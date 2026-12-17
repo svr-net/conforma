@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "conforma/actor.hpp"
 #include "test_framework.hpp"
@@ -783,4 +785,111 @@ TEST(actor, the_sweeper_thread_passivates_idle_actors) {
   CHECK(wait_for([&system, &id] { return system.stats(id).passivations >= 1; }));
   CHECK_EQ(get(system, id), std::int64_t{11});  // reactivated from the snapshot
   CHECK(system.stats(id).activations >= 2);
+}
+
+// --- waiting inside a handler ---------------------------------------------------
+
+namespace {
+
+/// A tree of asks: an actor whose key is shorter than three letters asks its two
+/// children ("r" -> "r0", "r1" -> "r00", ...) and adds their answers; a leaf answers 1.
+class Adder final : public Actor {
+ public:
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+    if (m.type != "total") return UnitV{};
+    const std::string& key = ctx.self().key;
+    if (key.size() >= 3) return std::int64_t{1};
+    std::int64_t sum = 0;
+    for (const char* child : {"0", "1"}) {
+      sum += ctx.ask_sync(ActorId{"adder", key + child}, ActorMessage{"total", {}, nullptr}).as<std::int64_t>();
+    }
+    return sum;
+  }
+};
+
+/// "loose" awaits a reply without saying whom it waits for.
+class Waiter final : public Actor {
+ public:
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+    if (m.type != "loose") return UnitV{};
+    std::future<RuntimeValue> reply = ctx.ask(m.args.at(0).as<ActorId>(), ActorMessage{"get", {}, nullptr});
+    return ctx.system().await(reply);
+  }
+};
+
+/// Requests from outside for every level of the tree at once: 4 from the root, 2 from
+/// a middle actor, 1 from a leaf.
+void ask_the_whole_tree(ActorSystem& system) {
+  system.register_virtual_actor("adder", [](const ActorId&) { return std::make_unique<Adder>(); });
+  std::vector<std::pair<std::int64_t, std::future<RuntimeValue>>> replies;
+  for (int round = 0; round < 3; ++round) {
+    replies.emplace_back(4, system.ask(ActorId{"adder", "r"}, msg("total")));
+    replies.emplace_back(2, system.ask(ActorId{"adder", "r0"}, msg("total")));
+    replies.emplace_back(1, system.ask(ActorId{"adder", "r01"}, msg("total")));
+    replies.emplace_back(2, system.ask(ActorId{"adder", "r1"}, msg("total")));
+  }
+  for (auto& [expected, reply] : replies) CHECK_EQ(system.await(reply).as<std::int64_t>(), expected);
+}
+
+}  // namespace
+
+TEST(actor, a_waiting_handler_runs_only_the_actor_it_waits_for) {
+  // Middle actors and leaves have requests of their own queued while a parent waits for
+  // them. Whichever actor the seeded scheduler picks first, a waiting handler steps only
+  // the actor it asked, so no handler ends up waiting for one that is suspended beneath it.
+  for (std::uint64_t seed = 1; seed <= 25; ++seed) {
+    ActorSystem system(det(seed));
+    ask_the_whole_tree(system);
+  }
+}
+
+TEST(actor, a_tree_of_asks_completes_in_small_pools) {
+  // With one worker the whole tree runs on the stack of the thread that waits.
+  for (const unsigned threads : {1u, 2u, 4u}) {
+    ActorSystem system(pool(threads));
+    ask_the_whole_tree(system);
+  }
+}
+
+TEST(actor, an_unnamed_wait_runs_only_actors_that_never_wait) {
+  SystemConfig config = pool(1);
+  config.ask_timeout = 1s;
+  ActorSystem system(config);
+  ActorOptions leaf;
+  leaf.never_waits = true;
+  system.register_virtual_actor("leaf", counter_factory(), leaf);
+  system.register_virtual_actor("counter", counter_factory());
+  system.register_virtual_actor("waiter", [](const ActorId&) { return std::make_unique<Waiter>(); });
+  // The only worker is inside the waiter's handler. It may run an actor that promises
+  // never to wait, so the reply arrives.
+  system.tell(ActorId{"leaf", "a"}, msg("add", {int_value(5)}));
+  CHECK_EQ(system.ask_sync(ActorId{"waiter", "w"}, msg("loose", {RuntimeValue(ActorId{"leaf", "a"})})).as<std::int64_t>(),
+           std::int64_t{5});
+  // An ordinary actor is not run on top of a waiting handler, and no other thread exists:
+  // the wait ends in an error after the timeout instead of in a deadlock.
+  bool failed = false;
+  const auto started = std::chrono::steady_clock::now();
+  try {
+    (void)system.ask_sync(ActorId{"waiter", "w2"}, msg("loose", {RuntimeValue(ActorId{"counter", "b"})}));
+  } catch (const ActorError&) {
+    failed = true;
+  }
+  CHECK(failed);
+  CHECK(std::chrono::steady_clock::now() - started < 4s);
+}
+
+TEST(actor, a_cycle_of_asks_times_out_in_the_pool) {
+  SystemConfig config = pool(2);
+  config.ask_timeout = 500ms;
+  ActorSystem system(config);
+  system.register_virtual_actor("relay", [](const ActorId&) { return std::make_unique<Relay>(); });
+  bool failed = false;
+  const auto started = std::chrono::steady_clock::now();
+  try {
+    (void)system.ask_sync(ActorId{"relay", "a"}, msg("ping", {RuntimeValue(ActorId{"relay", "b"})}));
+  } catch (const ActorError&) {
+    failed = true;
+  }
+  CHECK(failed);
+  CHECK(std::chrono::steady_clock::now() - started < 4s);
 }

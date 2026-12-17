@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -965,21 +966,43 @@ class Vm {
         }
       }
     } catch (const RuntimeError&) {
-      --depth_;
+      leave_failed();
       throw;
     } catch (const BlockError& e) {
-      --depth_;
+      leave_failed();
       throw RuntimeError(e.what(), current != nullptr ? current->span : Span{});
     } catch (const std::exception& e) {
-      --depth_;
+      leave_failed();
       throw RuntimeError(e.what(), current != nullptr ? current->span : Span{});
     }
     --depth_;
     return result;
   }
 
+  /// Qubits this interpreter allocated and has not released: after a successful
+  /// top-level run, the ones its variables hold.
+  const std::vector<std::uint32_t>& live_qubits() const noexcept { return live_; }
+
  private:
   static std::size_t reg(ir::Reg r) { return static_cast<std::size_t>(r); }
+
+  /// A run ended in an error. When it was the outermost one, nothing can hold the
+  /// qubits it allocated any more - no variable of a failed chunk or handler survives -
+  /// so they go back to the machine instead of staying allocated for good.
+  void leave_failed() noexcept {
+    if (--depth_ > 0 || live_.empty()) return;
+    pending_.instrs.clear();
+    pending_.spans.clear();
+    collectors_.clear();
+    ValueList list;
+    for (const std::uint32_t q : live_) list.emplace_back(static_cast<std::int64_t>(q));
+    live_.clear();
+    try {
+      (void)request(sys_, executor_id(), "Release", {RuntimeValue(std::move(list))});
+    } catch (...) {
+      // The error that ended the run is the one to report.
+    }
+  }
 
   std::vector<RuntimeValue> values(const std::vector<ir::Reg>& regs_list, const std::vector<RuntimeValue>& regs) const {
     std::vector<RuntimeValue> out;
@@ -1599,6 +1622,7 @@ class Vm {
         if (n < 1 || n > 24) throw std::runtime_error("a register has 1 to 24 qubits");
         const RuntimeValue reply = request(sys_, executor_id(), "Alloc", {RuntimeValue(n)});
         const ValueList& indices = std::get<ValueList>(reply.v);
+        for (const RuntimeValue& q : indices) live_.push_back(static_cast<std::uint32_t>(to_int(q)));
         if (op.index == 1) {
           QRegV r;
           for (const RuntimeValue& q : indices) r.indices.push_back(static_cast<std::uint32_t>(to_int(q)));
@@ -1615,7 +1639,10 @@ class Vm {
           std::vector<std::uint32_t> qubits;
           expand_qubits(held, qubits);
           ValueList list;
-          for (const std::uint32_t q : qubits) list.emplace_back(static_cast<std::int64_t>(q));
+          for (const std::uint32_t q : qubits) {
+            list.emplace_back(static_cast<std::int64_t>(q));
+            live_.erase(std::remove(live_.begin(), live_.end(), q), live_.end());
+          }
           held = UnitV{};
           (void)request(sys_, executor_id(), "Release", {RuntimeValue(std::move(list))});
         }
@@ -1683,6 +1710,7 @@ class Vm {
   std::string client_;
   ActorContext* ctx_;
   int depth_ = 0;
+  std::vector<std::uint32_t> live_;  ///< qubits allocated here and not released
   ir::QisaBlock pending_;
   std::vector<ir::QisaBlock> collectors_;
 };
@@ -2000,10 +2028,8 @@ struct Engine::Impl {
         options);
   }
 
-  void load_and_run(std::unique_ptr<ast::Program> owned) {
-    const ast::Program& program = *owned;
-    shared.programs.push_back(std::move(owned));
-
+  /// Applies the settings and declarations of a chunk and lowers its code.
+  const ir::Module* load(const ast::Program& program) {
     bool quantum_changed = false;
     Span quantum_span;
     for (const ast::Item& item : program.items) {
@@ -2052,9 +2078,55 @@ struct Engine::Impl {
     const ir::Module* module = shared.modules.back().get();
     for (const auto& [name, fn] : module->funcs) shared.funcs[name] = Shared::Code{module, &fn};
     for (const auto& [name, code] : module->actors) register_actor(*code.decl, module, &code);
+    return module;
+  }
+
+  /// Refuses, before anything takes effect, what would make a declaration of this
+  /// chunk fail while it is loaded.
+  void validate(const ast::Program& program) const {
+    for (const ast::Item& item : program.items) {
+      if (item.kind == ast::Item::Kind::Config && item.config->section == "system" && system) {
+        throw RuntimeError("the actor system is already running; `system { }` belongs to the first chunk", item.config->span);
+      }
+      if (item.kind != ast::Item::Kind::Space) continue;
+      for (const ast::KeyValue& kv : item.space->props) {
+        const ast::Expr& v = *kv.value;
+        if (kv.key == "metric" && v.text != "midpoint" && v.text != "path" && !interop::find_metric(v.text)) {
+          throw RuntimeError("no metric named `" + v.text + "` is registered", v.span);
+        }
+        if (kv.key == "embedding" && !interop::find_embedding(v.text)) {
+          throw RuntimeError("no embedding named `" + v.text + "` is registered", v.span);
+        }
+      }
+    }
+  }
+
+  void load_and_run(std::unique_ptr<ast::Program> owned) {
+    const ast::Program& program = *owned;
+    shared.programs.push_back(std::move(owned));
+    const ir::Module* module = nullptr;
+    try {
+      validate(program);
+      module = load(program);
+    } catch (...) {
+      // The declarations of this chunk did not load: the checker forgets the chunk.
+      checker.forget_last_program();
+      throw;
+    }
 
     Vm vm(shared, *system, globals, "main", nullptr);
-    (void)vm.run(*module, module->main, {});
+    try {
+      (void)vm.run(*module, module->main, {});
+    } catch (...) {
+      // A chunk that fails while running declares no variables: the interpreter has
+      // returned its qubits, and neither the checker nor the session keeps its names.
+      // What it did to spaces and actors before the error has happened and stays.
+      checker.forget_last_variables();
+      for (auto it = globals.begin(); it != globals.end();) {
+        it = checker.info().globals.count(it->first) == 0 ? globals.erase(it) : std::next(it);
+      }
+      throw;
+    }
   }
 };
 

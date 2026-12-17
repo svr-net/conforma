@@ -2073,9 +2073,23 @@ bool Checker::check(const ast::Program& program, std::vector<Diagnostic>& diagno
   for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
   if (ok) {
     work.diags = nullptr;
-    *impl_ = std::move(work);
+    before_ = std::move(impl_);
+    impl_ = std::make_unique<Impl>(std::move(work));
   }
   return ok;
+}
+
+void Checker::forget_last_variables() {
+  if (!before_) return;
+  impl_->scopes = before_->scopes;
+  impl_->info.globals.clear();
+  if (!impl_->scopes.empty()) {
+    for (const auto& [name, var] : impl_->scopes.front()) impl_->info.globals[name] = var.type;
+  }
+}
+
+void Checker::forget_last_program() {
+  if (before_) impl_ = std::move(before_);
 }
 
 const ProgramInfo& Checker::info() const noexcept { return impl_->info; }

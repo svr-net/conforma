@@ -102,7 +102,8 @@ add_executable(test_conforma ${CONFORMA_TEST_SOURCES})
 target_include_directories(test_conforma PRIVATE src tests)
 target_link_libraries(test_conforma PRIVATE conforma_lib)
 target_compile_definitions(test_conforma PRIVATE
-  CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+  CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+  CONFORMA_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
 conforma_configure(test_conforma)
 
 enable_testing()

@@ -823,6 +823,96 @@ TEST(engine, top_level_qubits_live_across_chunks) {
   CHECK(!sink.lines.empty() && sink.lines.back() == "1");
 }
 
+TEST(engine, a_chunk_that_fails_while_running_declares_nothing) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("quantum { max_qubits: 4 }\nspace S { dim: 3 }\nlet kept = qreg(1);\nvar count = 1;\n", d));
+  // This chunk takes the three remaining qubits, changes a variable and the space,
+  // declares a name and then fails.
+  CHECK(!engine.run("let a = qreg(3);\ncount = count + 1;\ninsert(S, \"p\", [1.0, 0.0, 0.0]);\nlet later = 5;\nfail(\"boom\");\n", d));
+  CHECK(!engine.global("a").has_value());
+  CHECK(!engine.global("later").has_value());
+  d.clear();
+  // Its qubits are free again and its names can be declared anew, with other types.
+  // What it did before the error - the assignment, the insert - has happened.
+  CHECK(engine.run("let a = qreg(3);\nlet later = \"text\";\nx kept[0];\n"
+                   "print(count, size(S), later, round(prob(kept[0]), 6), round(prob(a[2]), 6));\n",
+                   d));
+  CHECK_MSG(d.empty(), (d.empty() ? std::string() : d[0].code + ": " + d[0].message));
+  CHECK(!sink.lines.empty() && sink.lines.back() == "2 1 text 1 0");
+  // A qubit of an earlier chunk that the failed chunk measured: the checker no longer
+  // knows, the machine does.
+  CHECK(!engine.run("let m = measure kept[0];\nfail(\"after the measurement\");\n", d));
+  d.clear();
+  CHECK(!engine.run("h kept[0];\n", d));
+  CHECK(d.size() == 1 && d[0].code == "E0900" && d[0].message.find("after measurement") != std::string::npos);
+  d.clear();
+  CHECK(engine.run("reset kept[0];\nh kept[0];\nprint(round(prob(kept[0]), 6));\n", d));
+  CHECK(!sink.lines.empty() && sink.lines.back() == "0.5");
+}
+
+TEST(engine, a_chunk_whose_declarations_do_not_load_is_forgotten) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("let x = 1;\n", d));
+  // The metric does not exist, so nothing of this chunk takes effect.
+  CHECK(!engine.run("space P { dim: 3, metric: no_such_metric }\nlet y = 2;\ndef f() -> Int { return 1; }\n", d));
+  CHECK(!d.empty() && d.back().code == "E0900" && d.back().span.line == 1);
+  d.clear();
+  // The space, the variable and the function can all be declared, differently.
+  CHECK(engine.run("space P { dim: 3 }\nlet y = \"two\";\ndef f() -> String { return \"one\"; }\n"
+                   "insert(P, \"a\", [1.0, 0.0, 0.0]);\nprint(x, y, f(), size(P));\n",
+                   d));
+  CHECK_MSG(d.empty(), (d.empty() ? std::string() : d[0].code + ": " + d[0].message));
+  CHECK(!sink.lines.empty() && sink.lines.back() == "1 two one 1");
+  CHECK(!engine.run("system { seed: 3 }\nlet z = 1;\n", d));  // the system is already running
+  d.clear();
+  CHECK(engine.run("let z = 2;\nprint(z);\n", d));
+  CHECK(!sink.lines.empty() && sink.lines.back() == "2");
+}
+
+TEST(engine, a_failing_function_or_handler_gives_its_qubits_back) {
+  // Each failed call would otherwise keep three qubits of a machine that has three.
+  const Outcome out = run_ok("quantum { max_qubits: 3 }\n"
+                             "actor Lab [max_restarts: 100] {\n"
+                             "  on Try(ok: Bool) -> Int {\n"
+                             "    let r = qreg(3);\n"
+                             "    h r[0];\n"
+                             "    assert(ok, \"failed on purpose\");\n"
+                             "    return 1;\n"
+                             "  }\n"
+                             "}\n"
+                             "for i in 0 .. 5 { Lab(\"l\") ! Try(false); }\n"
+                             "settle();\n"
+                             "print(await Lab(\"l\") ? Try(true), restarts(Lab(\"l\")));\n");
+  CHECK_EQ(out.last(), std::string("1 5"));
+
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("quantum { max_qubits: 3 }\n"
+                   "def risky(ok: Bool) -> Float {\n"
+                   "  let r = qreg(2);\n"
+                   "  x r[1];\n"
+                   "  assert(ok, \"no\");\n"
+                   "  return 1.0;\n"
+                   "}\n"
+                   "let mine = qubit();\nx mine;\n",
+                   d));
+  for (int i = 0; i < 4; ++i) CHECK(!engine.run("print(risky(false));\n", d));
+  d.clear();
+  CHECK(engine.run("print(risky(true), round(prob(mine), 6));\n", d));  // the caller's qubit was not touched
+  CHECK(!sink.lines.empty() && sink.lines.back() == "1 1");
+}
+
 // --- examples -------------------------------------------------------------------------------
 
 TEST(examples, every_program_prints_its_expected_output) {
@@ -858,6 +948,42 @@ TEST(examples, rejected_programs_get_their_expected_diagnostics) {
     CHECK_MSG(rendered == read_file(expected_path), entry.path().filename().string() << " reported:\n" << rendered);
   }
   CHECK(seen >= 3);
+}
+
+// --- the reference -----------------------------------------------------------------------------
+
+// docs/language.md shows programs in ```conforma blocks; a block followed by "prints"
+// and a plain block states its output. Each one is run here, so the page cannot drift
+// away from the implementation.
+TEST(docs, the_programs_in_the_reference_run) {
+  const std::string text = read_file(std::filesystem::path(CONFORMA_DOCS_DIR) / "language.md");
+  CHECK_MSG(!text.empty(), "docs/language.md was not found in " << CONFORMA_DOCS_DIR);
+  const std::string open = "```conforma\n";
+  const std::string close = "```";
+  const std::string prints = "\n\nprints\n\n```\n";
+  std::size_t at = 0;
+  std::size_t programs = 0;
+  std::size_t compared = 0;
+  while ((at = text.find(open, at)) != std::string::npos) {
+    const std::size_t begin = at + open.size();
+    const std::size_t end = text.find(close, begin);
+    if (end == std::string::npos) break;
+    const auto line = 1 + std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n');
+    const Outcome out = run(text.substr(begin, end - begin));
+    ++programs;
+    CHECK_MSG(out.ok, "docs/language.md line " << line << " failed:\n" << out.errors());
+    at = end + close.size();
+    if (text.compare(at, prints.size(), prints) == 0) {
+      const std::size_t expected_begin = at + prints.size();
+      const std::size_t expected_end = text.find(close, expected_begin);
+      if (expected_end == std::string::npos) break;
+      ++compared;
+      CHECK_MSG(out.text() == text.substr(expected_begin, expected_end - expected_begin),
+                "docs/language.md line " << line << " printed:\n" << out.text());
+      at = expected_end + close.size();
+    }
+  }
+  CHECK_MSG(programs >= 12 && compared >= 6, programs << " programs, " << compared << " with a stated output");
 }
 
 // --- plugins and the C ABI --------------------------------------------------------------------

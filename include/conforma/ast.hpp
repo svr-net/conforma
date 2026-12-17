@@ -329,11 +329,20 @@ class Checker {
   /// Returns true when no error was reported for this program. A program
   /// with errors leaves the checker's state as it was before.
   bool check(const ast::Program& program, std::vector<Diagnostic>& diagnostics);
+  /// For a program that passed check() and then failed while running: forgets
+  /// the top-level variables it declared and what it recorded about earlier
+  /// ones (a qubit it measured counts as before; the machine still knows).
+  /// Its spaces, functions, gates and actors stay declared.
+  void forget_last_variables();
+  /// For a program that passed check() and whose declarations could not be
+  /// loaded: the checker is as it was before that program.
+  void forget_last_program();
   const ProgramInfo& info() const noexcept;
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<Impl> before_;  ///< the state before the last accepted program
 };
 
 }  // namespace conforma

@@ -8,6 +8,8 @@
 //  * ip(u, v) = |<u, v>| for `model: elliptic` (antipodal points are the same
 //    point), <u, v> for `model: spherical`.
 //  * Base geodesic distance:  d_E(u, v) = (1/sqrt(kappa)) * acos(clip(ip, -1, 1)).
+//    Angles under about 2.6 degrees are taken from the chord, 2 asin(|u -+ v| / 2),
+//    because acos loses half of its digits next to 1.
 //  * Conformal field:  Omega(u) = Omega_0 + sum_k w_k exp(-d_E(u, a_k)^2 / (2 sigma_k^2)),
 //    multiplied by a uniform zoom factor and clamped to at least 1e-6.
 //  * Conformal distance (symmetric midpoint rule):
@@ -78,7 +80,7 @@ struct Manifold {
   double radius() const noexcept;
   /// |<u,v>| (elliptic) or <u,v> (spherical).
   double ip(const Vec& u, const Vec& v) const noexcept;
-  /// acos(clip(ip, -1, 1)) in radians.
+  /// acos(clip(ip, -1, 1)) in radians (from the chord for small angles).
   double angle(const Vec& u, const Vec& v) const noexcept;
   /// d_E(u, v).
   double geodesic(const Vec& u, const Vec& v) const noexcept;

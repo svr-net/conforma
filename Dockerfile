@@ -1,13 +1,15 @@
 # Conforma is built and tested through this file only.
 #
-#   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma and every example
+#   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma, then the binary on
+#                                             every example and command (tests/cli.sh)
 #   docker build --target clang    -o out .   the same with clang++
 #   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
 #   docker build --target bench    -o out .   EC-HNSW recall / hops / latency and circuit benchmarks (measured in the build)
 #   docker build --target cli      -o out .   the conforma binary alone
+#   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #
-# Each target writes what it measured into the output directory (test.txt, bench.txt, ...).
+# Each target writes what it measured into the output directory (test.txt, cli.txt, bench.txt, ...).
 # The base image is pinned by digest and taken from Google's mirror of Docker Hub.
 FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS toolchain
 RUN apt-get update \
@@ -21,6 +23,7 @@ COPY include/ include/
 COPY src/ src/
 COPY tests/ tests/
 COPY examples/ examples/
+COPY docs/ docs/
 
 # --- g++ Release -------------------------------------------------------------
 FROM sources AS gcc-build
@@ -31,6 +34,8 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/n
 FROM gcc-build AS gcc-run
 RUN mkdir -p /out && cp /build.txt /out/build.txt \
  && { build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
+# The binary itself: every example, every rejected program, one pass over each command.
+RUN { sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; s=$?; cat /out/cli.txt; exit $s; }
 
 FROM scratch AS test
 COPY --from=gcc-run /out/ /
@@ -65,6 +70,15 @@ RUN mkdir -p /out \
 
 FROM scratch AS tsan
 COPY --from=tsan-build /out/ /
+
+# --- the plain g++ command of the README, without CMake -----------------------------
+FROM sources AS direct-build
+RUN g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc src/*.cpp -o conforma -pthread \
+ && mkdir -p /out && ./conforma run examples/tour.conforma > /out/direct.txt \
+ && cmp /out/direct.txt examples/tour.expected && cat /out/direct.txt
+
+FROM scratch AS direct
+COPY --from=direct-build /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
 FROM gcc-build AS bench-run

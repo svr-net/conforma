@@ -1,6 +1,8 @@
 // Quantum (QISA) tests: gate identities, modifiers, measurement, noise,
 // timing, kernels and OpenQASM 3 export (specification sections 4 and 7.3).
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -865,4 +867,57 @@ TEST(quantum, openqasm3_export_of_an_instruction_list) {
   for (const Instr& in : prog) m.execute(in);
   CHECK_EQ(qasm::number(0.1), std::string("0.1"));
   CHECK_EQ(qasm::number(1.0 / 3.0), std::string("0.3333333333333333"));
+}
+
+// --- benchmark (only with --bench) -------------------------------------------------
+
+// Layers of h, ry and a chain of cx on n qubits: gates per second of each simulator,
+// and the time of one swap-test kernel between two vectors.
+BENCH(quantum_simulators_gates_per_second) {
+  const auto run_layers = [](quantum::BackendKind backend, std::uint32_t n, int layers) {
+    quantum::MachineConfig config;
+    config.backend = backend;
+    config.max_qubits = n;
+    quantum::QuantumMachine machine(config);
+    for (std::uint32_t q = 0; q < n; ++q) (void)machine.allocate();
+    std::size_t gates = 0;
+    const auto started = std::chrono::steady_clock::now();
+    for (int layer = 0; layer < layers; ++layer) {
+      for (std::uint32_t q = 0; q < n; ++q) {
+        machine.apply("h", {q});
+        machine.apply("ry", {q}, {0.1 * (layer + 1) + 0.01 * q});
+        gates += 2;
+      }
+      for (std::uint32_t q = 0; q + 1 < n; ++q) {
+        machine.apply("cx", {q, q + 1});
+        ++gates;
+      }
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    std::printf("    %-11s %2u qubits: %6zu gates in %8.4f s = %10.0f gates/s (P(1) of qubit 0 = %.4f)\n",
+                backend == quantum::BackendKind::Statevector ? "statevector" : "density", n, gates, seconds,
+                static_cast<double>(gates) / seconds, machine.prob_one(0));
+  };
+  for (const std::uint32_t n : {8u, 12u, 16u, 20u}) run_layers(quantum::BackendKind::Statevector, n, n <= 12 ? 200 : 20);
+  for (const std::uint32_t n : {4u, 6u, 8u, 10u}) run_layers(quantum::BackendKind::DensityMatrix, n, n <= 6 ? 200 : 20);
+
+  for (const std::size_t dim : {8u, 32u, 128u}) {
+    Vec u(dim);
+    Vec v(dim);
+    for (std::size_t i = 0; i < dim; ++i) {
+      u[i] = std::sin(0.7 * static_cast<double>(i) + 0.3);
+      v[i] = std::cos(0.4 * static_cast<double>(i) - 0.2);
+    }
+    quantum::MachineConfig config;
+    config.max_qubits = 20;
+    quantum::QuantumMachine machine(config);
+    const auto started = std::chrono::steady_clock::now();
+    const int repeats = 20;
+    double kernel = 0.0;
+    for (int i = 0; i < repeats; ++i) kernel = machine.swap_kernel(u, v);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double cosine = dot(normalize(u), normalize(v));
+    std::printf("    swap kernel, dim %3zu: %9.1f us per kernel, value %.6f, cos^2 %.6f\n", dim, 1e6 * seconds / repeats,
+                kernel, cosine * cosine);
+  }
 }

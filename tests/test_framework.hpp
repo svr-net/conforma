@@ -16,14 +16,17 @@ struct Case {
 };
 
 std::vector<Case>& registry();
+/// Benchmarks are not tests: they run only with --bench, after the tests.
+std::vector<Case>& bench_registry();
 void fail(const char* file, int line, const std::string& message);
 /// Directory holding the example .conforma programs (overridable with --examples=).
 const std::string& examples_dir();
-/// True when the binary was started with --bench.
-bool bench_enabled();
 
 struct Registrar {
   Registrar(const char* group, const char* name, void (*fn)()) { registry().push_back({group, name, fn}); }
+};
+struct BenchRegistrar {
+  BenchRegistrar(const char* name, void (*fn)()) { bench_registry().push_back({"bench", name, fn}); }
 };
 
 template <class A, class B>
@@ -41,6 +44,11 @@ std::string describe(const char* expr_a, const char* expr_b, const A& a, const B
                                                          &test_##group##_##name); \
   static void test_##group##_##name()
 
+#define BENCH(name)                                                            \
+  static void bench_##name();                                                  \
+  static const ::t::BenchRegistrar bench_registrar_##name(#name, &bench_##name); \
+  static void bench_##name()
+
 #define CHECK(cond)                                                            \
   do {                                                                         \
     if (!(cond)) ::t::fail(__FILE__, __LINE__, "CHECK(" #cond ")");            \
@@ -57,8 +65,8 @@ std::string describe(const char* expr_a, const char* expr_b, const A& a, const B
 
 #define CHECK_EQ(a, b)                                                         \
   do {                                                                         \
-    const auto& check_a_ = (a);                                                \
-    const auto& check_b_ = (b);                                                \
+    const auto check_a_ = (a); /* by value: (a) may point into a temporary */  \
+    const auto check_b_ = (b);                                                 \
     if (!(check_a_ == check_b_))                                               \
       ::t::fail(__FILE__, __LINE__, ::t::describe(#a, #b, check_a_, check_b_)); \
   } while (0)

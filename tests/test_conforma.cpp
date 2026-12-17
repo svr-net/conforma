@@ -15,6 +15,10 @@
 
 namespace t {
 
+void set_examples_dir(const std::string& dir);
+int failures_in_current_test();
+void reset_failures();
+
 namespace {
 std::atomic<int> g_failures_in_test{0};
 std::mutex g_print_mutex;  // serialises failure output from worker threads
@@ -24,7 +28,6 @@ std::string g_examples_dir =
 #else
     "examples";
 #endif
-bool g_bench = false;
 }  // namespace
 
 std::vector<Case>& registry() {
@@ -38,24 +41,33 @@ void fail(const char* file, int line, const std::string& message) {
   std::printf("    %s:%d: %s\n", file, line, message.c_str());
 }
 
+std::vector<Case>& bench_registry() {
+  static std::vector<Case> cases;
+  return cases;
+}
+
 const std::string& examples_dir() { return g_examples_dir; }
-bool bench_enabled() { return g_bench; }
+
+void set_examples_dir(const std::string& dir) { g_examples_dir = dir; }
+int failures_in_current_test() { return g_failures_in_test.load(); }
+void reset_failures() { g_failures_in_test.store(0); }
 
 }  // namespace t
 
 int main(int argc, char** argv) {
   std::string filter;
   bool list = false;
+  bool bench = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--list") {
       list = true;
     } else if (arg == "--bench") {
-      t::g_bench = true;
+      bench = true;
     } else if (arg.rfind("--filter=", 0) == 0) {
       filter = arg.substr(9);
     } else if (arg.rfind("--examples=", 0) == 0) {
-      t::g_examples_dir = arg.substr(11);
+      t::set_examples_dir(arg.substr(11));
     } else {
       std::fprintf(stderr, "unknown argument: %s\n", arg.c_str());
       return 2;
@@ -79,7 +91,7 @@ int main(int argc, char** argv) {
     }
     std::printf("[ RUN  ] %s\n", full.c_str());
     std::fflush(stdout);
-    t::g_failures_in_test.store(0);
+    t::reset_failures();
     try {
       c.fn();
     } catch (const std::exception& e) {
@@ -87,7 +99,7 @@ int main(int argc, char** argv) {
     } catch (...) {
       t::fail(__FILE__, __LINE__, "uncaught non-standard exception");
     }
-    if (t::g_failures_in_test.load() == 0) {
+    if (t::failures_in_current_test() == 0) {
       ++passed;
       std::printf("[  OK  ] %s\n", full.c_str());
     } else {
@@ -101,5 +113,16 @@ int main(int argc, char** argv) {
 
   std::printf("\n%d passed, %d failed, %d total\n", passed, failed, passed + failed);
   for (const auto& name : failed_names) std::printf("  failed: %s\n", name.c_str());
+
+  if (bench) {
+    std::printf("\n== benchmarks ==\n");
+    for (const auto& b : t::bench_registry()) {
+      if (!filter.empty() && (std::string("bench.") + b.name).find(filter) == std::string::npos) continue;
+      std::printf("[ BENCH ] %s\n", b.name);
+      std::fflush(stdout);
+      b.fn();
+      std::fflush(stdout);
+    }
+  }
   return failed == 0 ? 0 : 1;
 }

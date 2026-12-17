@@ -43,11 +43,14 @@ find_package(Threads REQUIRED)
 
 set(CONFORMA_SOURCES
   src/common.cpp
+  src/geometry.cpp
+  src/bench.cpp
 )
 
 set(CONFORMA_TEST_SOURCES
   tests/test_conforma.cpp
   tests/test_common.cpp
+  tests/test_geometry.cpp
 )
 
 function(conforma_configure target)

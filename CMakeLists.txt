@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.16)
+project(conforma VERSION 0.1.0 LANGUAGES CXX)
+
+# ---------------------------------------------------------------------------
+# Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
+# ---------------------------------------------------------------------------
+set(CONFORMA_CXX_STANDARD 20 CACHE STRING "C++ standard to build with (20 or 23)")
+set(CMAKE_CXX_STANDARD ${CONFORMA_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(CONFORMA_SIMD "Use the AVX2/FMA dot-product kernel (x86-64 only)" OFF)
+option(CONFORMA_WASM "Apply Emscripten/WebAssembly flags (extension seam, not verified)" OFF)
+option(CONFORMA_WERROR "Treat warnings as errors" OFF)
+
+# ---------------------------------------------------------------------------
+# Build types: Debug, Release (default), ASan, UBSan, ASanUBSan, TSan.
+# ---------------------------------------------------------------------------
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release ASan UBSan ASanUBSan TSan)
+
+set(_conforma_san_common "-O1 -g -fno-omit-frame-pointer")
+set(CMAKE_CXX_FLAGS_ASAN "${_conforma_san_common} -fsanitize=address"
+    CACHE STRING "Flags for AddressSanitizer builds" FORCE)
+set(CMAKE_CXX_FLAGS_UBSAN "${_conforma_san_common} -fsanitize=undefined -fno-sanitize-recover=undefined"
+    CACHE STRING "Flags for UndefinedBehaviorSanitizer builds" FORCE)
+set(CMAKE_CXX_FLAGS_ASANUBSAN
+    "${_conforma_san_common} -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+    CACHE STRING "Flags for combined ASan+UBSan builds" FORCE)
+set(CMAKE_CXX_FLAGS_TSAN "${_conforma_san_common} -fsanitize=thread"
+    CACHE STRING "Flags for ThreadSanitizer builds" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_ASAN "-fsanitize=address" CACHE STRING "" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_UBSAN "-fsanitize=undefined" CACHE STRING "" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_ASANUBSAN "-fsanitize=address,undefined" CACHE STRING "" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_TSAN "-fsanitize=thread" CACHE STRING "" FORCE)
+mark_as_advanced(CMAKE_CXX_FLAGS_ASAN CMAKE_CXX_FLAGS_UBSAN CMAKE_CXX_FLAGS_ASANUBSAN
+                 CMAKE_CXX_FLAGS_TSAN CMAKE_EXE_LINKER_FLAGS_ASAN CMAKE_EXE_LINKER_FLAGS_UBSAN
+                 CMAKE_EXE_LINKER_FLAGS_ASANUBSAN CMAKE_EXE_LINKER_FLAGS_TSAN)
+
+find_package(Threads REQUIRED)
+
+set(CONFORMA_SOURCES
+  src/common.cpp
+)
+
+set(CONFORMA_TEST_SOURCES
+  tests/test_conforma.cpp
+  tests/test_common.cpp
+)
+
+function(conforma_configure target)
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  if(CONFORMA_WERROR)
+    target_compile_options(${target} PRIVATE -Werror)
+  endif()
+  if(CONFORMA_SIMD)
+    target_compile_options(${target} PRIVATE -mavx2 -mfma)
+    target_compile_definitions(${target} PRIVATE CONFORMA_SIMD_AVX2=1)
+  endif()
+  if(CONFORMA_WASM)
+    if(EMSCRIPTEN)
+      target_compile_options(${target} PRIVATE -pthread)
+      target_link_options(${target} PRIVATE -pthread -sPROXY_TO_PTHREAD=1 -sALLOW_MEMORY_GROWTH=1)
+    else()
+      message(WARNING "CONFORMA_WASM=ON without the Emscripten toolchain has no effect "
+                      "(configure with emcmake). This path is an unverified seam.")
+    endif()
+  endif()
+endfunction()
+
+add_library(conforma_lib STATIC ${CONFORMA_SOURCES})
+set_target_properties(conforma_lib PROPERTIES OUTPUT_NAME conforma)
+target_include_directories(conforma_lib PUBLIC include PRIVATE src)
+target_link_libraries(conforma_lib PUBLIC Threads::Threads)
+conforma_configure(conforma_lib)
+
+add_executable(conforma_cli src/main.cpp)
+set_target_properties(conforma_cli PROPERTIES OUTPUT_NAME conforma)
+target_include_directories(conforma_cli PRIVATE src)
+target_link_libraries(conforma_cli PRIVATE conforma_lib)
+conforma_configure(conforma_cli)
+
+add_executable(test_conforma ${CONFORMA_TEST_SOURCES})
+target_include_directories(test_conforma PRIVATE src tests)
+target_link_libraries(test_conforma PRIVATE conforma_lib)
+target_compile_definitions(test_conforma PRIVATE
+  CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+conforma_configure(test_conforma)
+
+enable_testing()
+add_test(NAME test_conforma COMMAND test_conforma)

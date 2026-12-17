@@ -1,0 +1,74 @@
+# Conforma is built and tested through this file only.
+#
+#   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma and every example
+#   docker build --target clang    -o out .   the same with clang++
+#   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
+#   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
+#   docker build --target bench    -o out .   EC-HNSW recall / hops / latency and circuit benchmarks (measured in the build)
+#   docker build --target cli      -o out .   the conforma binary alone
+#
+# Each target writes what it measured into the output directory (test.txt, bench.txt, ...).
+# The base image is pinned by digest and taken from Google's mirror of Docker Hub.
+FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS toolchain
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ clang cmake make \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+FROM toolchain AS sources
+COPY CMakeLists.txt ./
+COPY include/ include/
+COPY src/ src/
+COPY tests/ tests/
+COPY examples/ examples/
+
+# --- g++ Release -------------------------------------------------------------
+FROM sources AS gcc-build
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /build.txt
+
+FROM gcc-build AS gcc-run
+RUN mkdir -p /out && cp /build.txt /out/build.txt \
+ && { build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+
+FROM scratch AS test
+COPY --from=gcc-run /out/ /
+
+FROM scratch AS cli
+COPY --from=gcc-build /app/build/conforma /conforma
+
+# --- clang++ Release ---------------------------------------------------------
+FROM sources AS clang-build
+RUN cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /build.txt
+RUN mkdir -p /out && cp /build.txt /out/build.txt \
+ && { build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+
+FROM scratch AS clang
+COPY --from=clang-build /out/ /
+
+# --- sanitizers ----------------------------------------------------------------
+FROM sources AS sanitize-build
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=ASanUBSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+RUN mkdir -p /out \
+ && { ASAN_OPTIONS=detect_leaks=1 build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+
+FROM scratch AS sanitize
+COPY --from=sanitize-build /out/ /
+
+FROM sources AS tsan-build
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=TSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+RUN mkdir -p /out \
+ && { TSAN_OPTIONS=halt_on_error=1 build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+
+FROM scratch AS tsan
+COPY --from=tsan-build /out/ /
+
+# --- benchmarks ------------------------------------------------------------------
+FROM gcc-build AS bench-run
+RUN mkdir -p /out && { build/test_conforma --bench --filter=bench > /out/bench.txt 2>&1; s=$?; tail -n 80 /out/bench.txt; exit $s; }
+
+FROM scratch AS bench
+COPY --from=bench-run /out/ /

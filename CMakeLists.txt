@@ -45,6 +45,8 @@ set(CONFORMA_SOURCES
   src/common.cpp
   src/geometry.cpp
   src/quantum.cpp
+  src/value.cpp
+  src/actor.cpp
   src/bench.cpp
 )
 
@@ -53,6 +55,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_common.cpp
   tests/test_geometry.cpp
   tests/test_quantum.cpp
+  tests/test_actor.cpp
 )
 
 function(conforma_configure target)

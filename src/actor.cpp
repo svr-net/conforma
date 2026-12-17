@@ -475,6 +475,7 @@ struct ActorSystem::Impl {
   // Deterministic mode only (single thread).
   std::vector<Cell*> runnable;
   Rng sched_rng;
+  int handler_depth = 0;  ///< deterministic mode: handlers currently on the stack
 
   // --- directory -------------------------------------------------------------
   Cell* find(const ActorId& id) const {
@@ -554,8 +555,31 @@ struct ActorSystem::Impl {
     return true;
   }
 
-  void run_cell(Cell& cell) {
+  /// A handler on this pool thread is waiting (for a reply from `target`, or
+  /// for room in its mailbox). Running an arbitrary actor on top of the
+  /// waiting one could make that actor wait for the one suspended below it on
+  /// this very stack, so only two kinds of work are taken: the target itself,
+  /// one message at a time until `done` holds (a wait can only end through the
+  /// target's own progress), and actors whose handlers never wait. Any other
+  /// actor goes back into the run queue for a free worker.
+  bool help_waiting(Cell* target, const std::function<bool()>& done) {
+    Cell* cell = nullptr;
+    if (!ring->pop(cell)) return false;
+    if (cell == target) {
+      run_cell(*cell, &done);
+      return true;
+    }
+    if (cell->type->options.never_waits) {
+      run_cell(*cell);
+      return true;
+    }
+    enqueue(cell);
+    return false;
+  }
+
+  void run_cell(Cell& cell, const std::function<bool()>* stop = nullptr) {
     for (int i = 0; i < kBatch; ++i) {
+      if (stop != nullptr && (*stop)()) break;
       if (!process_one(cell)) break;
     }
     cell.sys.drain();
@@ -573,23 +597,54 @@ struct ActorSystem::Impl {
     }
   }
 
+  /// Deterministic mode: one message of the runnable actor at `index`.
+  bool step_at(std::size_t index) {
+    Cell* cell = runnable[index];
+    runnable.erase(runnable.begin() + static_cast<std::ptrdiff_t>(index));
+    ++handler_depth;
+    bool did = false;
+    try {
+      did = process_one(*cell);
+    } catch (...) {
+      --handler_depth;
+      throw;
+    }
+    --handler_depth;
+    cell->sys.drain();
+    cell->user.drain();
+    if (!cell->sys.local.empty() || (!cell->suspended && !cell->user.local.empty())) {
+      runnable.push_back(cell);
+    } else {
+      cell->scheduled.store(false, std::memory_order_release);
+    }
+    return did;
+  }
+
   /// Deterministic mode: one message of one actor chosen by the seeded Rng.
   bool step() {
     while (!runnable.empty()) {
-      const auto index = static_cast<std::size_t>(sched_rng.below(runnable.size()));
-      Cell* cell = runnable[index];
-      runnable.erase(runnable.begin() + static_cast<std::ptrdiff_t>(index));
-      const bool did = process_one(*cell);
-      cell->sys.drain();
-      cell->user.drain();
-      if (!cell->sys.local.empty() || (!cell->suspended && !cell->user.local.empty())) {
-        runnable.push_back(cell);
-      } else {
-        cell->scheduled.store(false, std::memory_order_release);
-      }
-      if (did) return true;
+      if (step_at(static_cast<std::size_t>(sched_rng.below(runnable.size())))) return true;
     }
     return false;
+  }
+
+  /// Deterministic mode: one message of `target`, or false if it cannot run
+  /// (it has nothing to do, or it is itself in the middle of a handler).
+  bool step_cell(Cell* target) {
+    const auto it = std::find(runnable.begin(), runnable.end(), target);
+    if (it == runnable.end()) return false;
+    return step_at(static_cast<std::size_t>(it - runnable.begin()));
+  }
+
+  /// Deterministic mode, called by a waiter: the top level lets any actor run
+  /// (chosen by the seeded generator); a handler that waits lets only the
+  /// actor it waits for run. The handlers on the stack then always form the
+  /// chain of who waits for whom, so no actor is ever asked to answer while
+  /// it is suspended underneath the asker - except in a true cycle of asks,
+  /// which is reported.
+  bool step_for(Cell* target) {
+    if (handler_depth > 0 && target != nullptr) return step_cell(target);
+    return step();
   }
 
   void worker_loop() {
@@ -642,11 +697,14 @@ struct ActorSystem::Impl {
           continue;
         }
         if (deterministic) {
-          if (!step()) return SendStatus::MailboxFull;  // nobody can make room
+          if (!step_for(cell)) return SendStatus::MailboxFull;  // nobody can make room
         } else {
           if (stopping.load(std::memory_order_acquire)) return SendStatus::ShuttingDown;
           if (std::chrono::steady_clock::now() >= deadline) return SendStatus::MailboxFull;
-          if (tl_pool_of != this || !help_one()) std::this_thread::sleep_for(std::chrono::microseconds(50));
+          const std::function<bool()> room = [cell, capacity] {
+            return cell->user_count.load(std::memory_order_acquire) < capacity;
+          };
+          if (tl_pool_of != this || !help_waiting(cell, room)) std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
         count = cell->user_count.load(std::memory_order_acquire);
       }
@@ -975,23 +1033,46 @@ std::future<RuntimeValue> ActorSystem::ask(const ActorId& to, ActorMessage messa
 RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply) { return await(reply, config_.ask_timeout); }
 
 RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply, std::chrono::nanoseconds timeout) {
+  return await_from(reply, nullptr, timeout);
+}
+
+RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply, const ActorId& from) {
+  return await_from(reply, &from, config_.ask_timeout);
+}
+
+RuntimeValue ActorSystem::await_from(std::future<RuntimeValue>& reply, const ActorId* from,
+                                     std::chrono::nanoseconds timeout) {
   if (!reply.valid()) throw ActorError("await on a reply that was already taken");
-  const auto ready = [&reply] { return reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
+  const std::function<bool()> ready = [&reply] {
+    return reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+  };
+  if (ready()) return reply.get();
+  Cell* target = from != nullptr ? impl_->find(*from) : nullptr;
   if (config_.deterministic) {
-    // The waiting thread is the scheduler: run other actors until the reply exists.
+    // The waiting thread is the scheduler (see Impl::step_for).
     while (!ready()) {
-      if (!impl_->step()) {
-        throw AskTimeout("the reply cannot arrive: no actor is runnable (a cycle of asks, or the actor is stopped)");
+      if (!impl_->step_for(target)) {
+        throw AskTimeout(impl_->handler_depth > 0 && target != nullptr
+                             ? "the reply cannot arrive: " + from->str() +
+                                   " cannot run (it is waiting itself - a cycle of asks - or it is stopped)"
+                             : "the reply cannot arrive: no actor is runnable (a cycle of asks, or the actor is stopped)");
       }
     }
     return reply.get();
   }
   if (tl_pool_of == impl_.get()) {
-    // On a pool thread: keep the pool working while this handler waits.
+    // On a pool thread: see Impl::help_waiting for what may run meanwhile.
     const auto deadline = std::chrono::steady_clock::now() + timeout;
+    int misses = 0;
     while (!ready()) {
       if (std::chrono::steady_clock::now() >= deadline) throw AskTimeout("no reply within the ask timeout");
-      if (!impl_->help_one()) std::this_thread::sleep_for(std::chrono::microseconds(20));
+      if (impl_->help_waiting(target, ready)) {
+        misses = 0;
+      } else if (++misses < 32) {
+        std::this_thread::yield();
+      } else {
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+      }
     }
     return reply.get();
   }
@@ -1001,7 +1082,7 @@ RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply, std::chrono::n
 
 RuntimeValue ActorSystem::ask_sync(const ActorId& to, ActorMessage message) {
   std::future<RuntimeValue> reply = ask(to, std::move(message));
-  return await(reply);
+  return await(reply, to);
 }
 
 std::future<RuntimeValue> ActorSystem::passivate(const ActorId& id) {

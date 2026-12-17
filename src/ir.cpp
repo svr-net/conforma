@@ -1,0 +1,1018 @@
+// Conforma - lowering of the checked AST to the register HIR, the listing, the
+// gate / calibration declarations and the QISA scheduler. See ir.hpp.
+#include "ir.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+namespace conforma::ir {
+
+using namespace ast;
+
+const char* to_string(OpCode code) noexcept {
+  switch (code) {
+    case OpCode::Const: return "const";
+    case OpCode::Move: return "move";
+    case OpCode::Clear: return "clear";
+    case OpCode::GetVar: return "getvar";
+    case OpCode::SetVar: return "setvar";
+    case OpCode::Self: return "self";
+    case OpCode::Unary: return "unary";
+    case OpCode::Binary: return "binary";
+    case OpCode::List: return "list";
+    case OpCode::Index: return "index";
+    case OpCode::Field: return "field";
+    case OpCode::Call: return "call";
+    case OpCode::CallFn: return "callfn";
+    case OpCode::ActorRef: return "actor";
+    case OpCode::Tell: return "tell";
+    case OpCode::Ask: return "ask";
+    case OpCode::Await: return "await";
+    case OpCode::Jump: return "jump";
+    case OpCode::JumpIfNot: return "jumpifnot";
+    case OpCode::Return: return "return";
+    case OpCode::Route: return "route";
+    case OpCode::QAlloc: return "qalloc";
+    case OpCode::QRelease: return "qrelease";
+    case OpCode::Quantum: return "quantum";
+    case OpCode::QMeasure: return "qmeasure";
+    case OpCode::QValue: return "qvalue";
+    case OpCode::BoxBegin: return "boxbegin";
+    case OpCode::BoxEnd: return "boxend";
+    case OpCode::DurBegin: return "durbegin";
+    case OpCode::DurEnd: return "durend";
+  }
+  return "?";
+}
+
+const char* to_string(RoutePlan::Step step) noexcept {
+  switch (step) {
+    case RoutePlan::Step::Descend: return "descend";
+    case RoutePlan::Step::Beam: return "beam";
+    case RoutePlan::Step::Take: return "take";
+    case RoutePlan::Step::Radius: return "radius";
+    case RoutePlan::Step::Arc: return "arc";
+    case RoutePlan::Step::Scan: return "scan";
+  }
+  return "?";
+}
+
+double duration_seconds(const Expr& literal, double dt) {
+  const std::string& text = literal.text;
+  const bool steps = text.size() >= 2 && text.compare(text.size() - 2, 2, "dt") == 0;
+  return steps ? literal.number * dt : literal.number;
+}
+
+namespace {
+
+bool affine(const Type& t) noexcept { return t.kind == Type::Kind::Qubit || t.kind == Type::Kind::QReg; }
+
+class Lowerer {
+ public:
+  enum class Kind { Main, Def, Handler };
+
+  Lowerer(const ProgramInfo& info, const LowerOptions& options, Module& module)
+      : info_(info), options_(options), module_(module) {}
+
+  void begin(Function& fn, Kind kind) {
+    fn_ = &fn;
+    kind_ = kind;
+    scopes_.clear();
+    scopes_.emplace_back();
+  }
+
+  void params(const FuncDecl& decl, const FuncSig& sig) {
+    for (std::size_t i = 0; i < decl.params.size(); ++i) {
+      const Reg reg = fresh();
+      fn_->params.push_back(decl.params[i].name);
+      // Borrowed: a qubit parameter is never released by the callee.
+      scopes_.back()[decl.params[i].name] = Slot{reg, affine(sig.params[i].second), false};
+    }
+    scopes_.emplace_back();
+  }
+
+  void finish(Span span) {
+    release_all();
+    emit(OpCode::Return, span);
+  }
+
+  void statement(const Stmt& s) { stmt(s); }
+
+  Reg expression(const Expr& e) { return expr(e); }
+
+  void ret(Reg value, Span span) { emit(OpCode::Return, span).a = value; }
+
+ private:
+  struct Slot {
+    Reg reg = kNoReg;
+    bool is_affine = false;
+    bool owned = false;
+  };
+
+  Reg fresh() { return fn_->nregs++; }
+
+  Op& emit(OpCode code, Span span) {
+    Op op;
+    op.code = code;
+    op.span = span;
+    fn_->ops.push_back(std::move(op));
+    return fn_->ops.back();
+  }
+
+  int here() const { return static_cast<int>(fn_->ops.size()); }
+
+  Reg constant(RuntimeValue value, Span span) {
+    module_.consts.push_back(std::move(value));
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Const, span);
+    op.dst = dst;
+    op.index = static_cast<int>(module_.consts.size() - 1);
+    return dst;
+  }
+
+  Slot* lookup(const std::string& name) {
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+      const auto found = it->find(name);
+      if (found != it->end()) return &found->second;
+    }
+    return nullptr;
+  }
+
+  Type type_of(const Expr& e) const {
+    const auto it = info_.expr_types.find(&e);
+    return it != info_.expr_types.end() ? it->second : Type{};
+  }
+
+  /// A top-level `let` in the outermost block is a variable that later
+  /// chunks (the REPL) can still see: it lives in the variable store.
+  bool declares_global() const { return kind_ == Kind::Main && scopes_.size() == 1; }
+
+  void release_scope(const std::map<std::string, Slot>& scope, Span span) {
+    for (const auto& [name, slot] : scope) {
+      if (slot.is_affine && slot.owned) emit(OpCode::QRelease, span).a = slot.reg;
+    }
+  }
+
+  void release_all() {
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) release_scope(*it, Span{});
+  }
+
+  void push_scope() { scopes_.emplace_back(); }
+  void pop_scope(Span span) {
+    release_scope(scopes_.back(), span);
+    scopes_.pop_back();
+  }
+
+  void block(const Block& b) {
+    push_scope();
+    for (const auto& s : b.stmts) stmt(*s);
+    pop_scope(b.span);
+  }
+
+  // --- expressions -----------------------------------------------------------------
+  Reg unary_op(OpCode code, const std::string& name, Reg a, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(code, span);
+    op.dst = dst;
+    op.a = a;
+    op.name = name;
+    return dst;
+  }
+
+  Reg binary_op(const std::string& name, Reg a, Reg b, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Binary, span);
+    op.dst = dst;
+    op.a = a;
+    op.b = b;
+    op.name = name;
+    return dst;
+  }
+
+  Reg move_to_fresh(Reg src, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Move, span);
+    op.dst = dst;
+    op.a = src;
+    return dst;
+  }
+
+  /// The value of a qubit variable, taken out of the variable.
+  Reg take_variable(const Expr& ident) {
+    if (Slot* slot = lookup(ident.text)) {
+      const Reg dst = move_to_fresh(slot->reg, ident.span);
+      emit(OpCode::Clear, ident.span).a = slot->reg;
+      return dst;
+    }
+    const Reg dst = fresh();
+    Op& get = emit(OpCode::GetVar, ident.span);
+    get.dst = dst;
+    get.name = ident.text;
+    const Reg unit = constant(UnitV{}, ident.span);
+    Op& set = emit(OpCode::SetVar, ident.span);
+    set.a = unit;
+    set.name = ident.text;
+    return dst;
+  }
+
+  Reg short_circuit(const Expr& e) {
+    // a && b: if (!a) result = false else result = b;   a || b: if (a) result = true else result = b
+    const bool is_and = e.text == "&&";
+    const Reg dst = fresh();
+    const Reg lhs = expr(*e.args[0]);
+    Op& first = emit(OpCode::Move, e.span);
+    first.dst = dst;
+    first.a = lhs;
+    Reg test = dst;
+    if (!is_and) test = unary_op(OpCode::Unary, "!", dst, e.span);
+    const int jump = here();
+    emit(OpCode::JumpIfNot, e.span).a = test;
+    const Reg rhs = expr(*e.args[1]);
+    Op& second = emit(OpCode::Move, e.span);
+    second.dst = dst;
+    second.a = rhs;
+    fn_->ops[static_cast<std::size_t>(jump)].index = here();
+    return dst;
+  }
+
+  Reg space_or_value(const Expr& e) {
+    if (type_of(e).kind == Type::Kind::Space) return constant(e.text, e.span);
+    return expr(e);
+  }
+
+  int plan(std::string source, std::string space, std::vector<RoutePlan::Step> steps, bool approximate) {
+    RoutePlan p;
+    p.source = std::move(source);
+    p.space = std::move(space);
+    p.steps = std::move(steps);
+    p.approximate = approximate;
+    module_.plans.push_back(std::move(p));
+    return static_cast<int>(module_.plans.size() - 1);
+  }
+
+  int qop(QTemplate t) {
+    module_.qops.push_back(std::move(t));
+    return static_cast<int>(module_.qops.size() - 1);
+  }
+
+  Reg call(const Expr& e) {
+    const std::string& fn = e.text;
+    using Step = RoutePlan::Step;
+    if (info_.funcs.count(fn) != 0) {
+      std::vector<Reg> args;
+      for (const ExprPtr& a : e.args) args.push_back(expr(*a));
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::CallFn, e.span);
+      op.dst = dst;
+      op.name = fn;
+      op.args = std::move(args);
+      return dst;
+    }
+    if (info_.actors.count(fn) != 0) return unary_op(OpCode::ActorRef, fn, expr(*e.args[0]), e.span);
+
+    // --- geometric queries: one RoutePlan each -------------------------------------
+    int plan_index = -1;
+    std::size_t first = 1;
+    if (fn == "nearest") {
+      plan_index = plan(fn, e.args[0]->text, {Step::Descend, Step::Beam, Step::Take}, true);
+    } else if (fn == "hop") {
+      plan_index = plan(fn, e.args[0]->text, {Step::Descend}, true);
+    } else if (fn == "refine") {
+      plan_index = plan(fn, "", {Step::Beam}, true);
+      first = 0;
+    } else if (fn == "take") {
+      plan_index = plan(fn, "", {Step::Take}, true);
+      first = 0;
+    } else if (fn == "within") {
+      plan_index = plan(fn, e.args[0]->text, {Step::Radius}, true);
+    } else if (fn == "arc") {
+      plan_index = plan(fn, e.args[0]->text, {Step::Arc}, true);
+    } else if (fn == "exact") {
+      plan_index = plan(fn, e.args[0]->text, {Step::Scan, Step::Take}, false);
+    }
+    if (plan_index >= 0) {
+      std::vector<Reg> args;
+      for (std::size_t i = first; i < e.args.size(); ++i) args.push_back(expr(*e.args[i]));
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::Route, e.span);
+      op.dst = dst;
+      op.index = plan_index;
+      op.args = std::move(args);
+      return dst;
+    }
+
+    // --- quantum values ------------------------------------------------------------------
+    if (fn == "qubit" || fn == "qreg") {
+      const Reg count = fn == "qreg" ? expr(*e.args[0]) : kNoReg;
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::QAlloc, e.span);
+      op.dst = dst;
+      op.a = count;
+      op.index = fn == "qreg" ? 1 : 0;
+      return dst;
+    }
+    if (fn == "expect" || fn == "prob" || fn == "q_angle_sim" || fn == "q_swap_kernel") {
+      QTemplate t;
+      if (fn == "expect") {
+        t.kind = quantum::Instr::Kind::Expect;
+        t.text = expr(*e.args[0]);
+        for (std::size_t i = 1; i < e.args.size(); ++i) t.operands.push_back(expr(*e.args[i]));
+      } else if (fn == "prob") {
+        t.kind = quantum::Instr::Kind::Expect;
+        t.name = "prob";
+        t.operands.push_back(expr(*e.args[0]));
+      } else if (fn == "q_angle_sim") {
+        t.kind = quantum::Instr::Kind::SwapTest;
+        t.operands.push_back(expr(*e.args[0]));
+        t.operands.push_back(expr(*e.args[1]));
+      } else {
+        t.kind = quantum::Instr::Kind::SwapKernel;
+        t.name = e.args[2]->text;
+        t.params.push_back(expr(*e.args[0]));
+        t.params.push_back(expr(*e.args[1]));
+      }
+      const Reg dst = fresh();
+      const int index = qop(std::move(t));
+      Op& op = emit(OpCode::QValue, e.span);
+      op.dst = dst;
+      op.index = index;
+      return dst;
+    }
+
+    // --- everything else is a built-in call; a space argument travels as its name ---
+    std::vector<Reg> args;
+    for (const ExprPtr& a : e.args) args.push_back(space_or_value(*a));
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Call, e.span);
+    op.dst = dst;
+    op.name = fn;
+    op.args = std::move(args);
+    return dst;
+  }
+
+  Reg expr(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int: return constant(e.integer, e.span);
+      case Expr::Kind::Float: return constant(e.number, e.span);
+      case Expr::Kind::String: return constant(e.text, e.span);
+      case Expr::Kind::Bool: return constant(e.boolean, e.span);
+      case Expr::Kind::Duration: return constant(DurationV{duration_seconds(e, options_.dt)}, e.span);
+      case Expr::Kind::Angle: return constant(AngleV{e.number}, e.span);
+      case Expr::Kind::Ident: {
+        if (const Slot* slot = lookup(e.text)) return slot->reg;
+        // `pi` and `self` are reserved names: the checker lets nothing else be called so.
+        if (e.text == "pi") return constant(3.14159265358979323846, e.span);
+        if (e.text == "self" && kind_ == Kind::Handler) {
+          const Reg dst = fresh();
+          emit(OpCode::Self, e.span).dst = dst;
+          return dst;
+        }
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::GetVar, e.span);
+        op.dst = dst;
+        op.name = e.text;
+        return dst;
+      }
+      case Expr::Kind::List: {
+        std::vector<Reg> items;
+        for (const ExprPtr& item : e.args) items.push_back(expr(*item));
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::List, e.span);
+        op.dst = dst;
+        op.args = std::move(items);
+        op.index = type_of(e).kind == Type::Kind::Vec ? 1 : 0;
+        return dst;
+      }
+      case Expr::Kind::Unary: return unary_op(OpCode::Unary, e.text, expr(*e.args[0]), e.span);
+      case Expr::Kind::Binary: {
+        if (e.text == "&&" || e.text == "||") return short_circuit(e);
+        const Reg a = expr(*e.args[0]);
+        const Reg b = expr(*e.args[1]);
+        if (e.text == "~") {
+          const Reg dst = fresh();
+          Op& op = emit(OpCode::Call, e.span);
+          op.dst = dst;
+          op.name = "cdist";
+          op.args = {a, b};
+          return dst;
+        }
+        return binary_op(e.text, a, b, e.span);
+      }
+      case Expr::Kind::Call: return call(e);
+      case Expr::Kind::Index: {
+        const Reg a = expr(*e.args[0]);
+        const Reg b = expr(*e.args[1]);
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::Index, e.span);
+        op.dst = dst;
+        op.a = a;
+        op.b = b;
+        return dst;
+      }
+      case Expr::Kind::Field: return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
+      case Expr::Kind::Ask: {
+        const Reg target = expr(*e.args[0]);
+        std::vector<Reg> args;
+        for (std::size_t i = 1; i < e.args.size(); ++i) args.push_back(expr(*e.args[i]));
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::Ask, e.span);
+        op.dst = dst;
+        op.a = target;
+        op.name = e.text;
+        op.args = std::move(args);
+        return dst;
+      }
+      case Expr::Kind::Await: return unary_op(OpCode::Await, "", expr(*e.args[0]), e.span);
+      case Expr::Kind::Measure: return unary_op(OpCode::QMeasure, "", expr(*e.args[0]), e.span);
+      case Expr::Kind::DurationOf: {
+        emit(OpCode::DurBegin, e.span);
+        push_scope();
+        for (const auto& s : e.block->stmts) stmt(*s);
+        scopes_.pop_back();
+        const Reg dst = fresh();
+        emit(OpCode::DurEnd, e.span).dst = dst;
+        return dst;
+      }
+    }
+    return kNoReg;
+  }
+
+  // --- statements ----------------------------------------------------------------------
+  void quantum(QTemplate t, Span span) {
+    const int index = qop(std::move(t));
+    emit(OpCode::Quantum, span).index = index;
+  }
+
+  std::vector<Reg> operands(const std::vector<ExprPtr>& list) {
+    std::vector<Reg> regs;
+    for (const ExprPtr& o : list) regs.push_back(expr(*o));
+    return regs;
+  }
+
+  void stmt(const Stmt& s) {
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var: {
+        Reg value = kNoReg;
+        bool is_affine = false;
+        if (!s.value) {
+          value = constant(DurationV{-1.0}, s.span);  // an unresolved stretch
+        } else {
+          is_affine = affine(type_of(*s.value));
+          if (is_affine && s.value->kind == Expr::Kind::Ident) {
+            value = take_variable(*s.value);
+          } else {
+            value = expr(*s.value);
+          }
+        }
+        if (declares_global()) {
+          Op& op = emit(OpCode::SetVar, s.span);
+          op.a = value;
+          op.name = s.name;
+        } else {
+          // A fresh register: the variable must not alias the register of another one.
+          scopes_.back()[s.name] = Slot{move_to_fresh(value, s.span), is_affine, true};
+        }
+        break;
+      }
+      case Stmt::Kind::Assign: {
+        const Reg value = expr(*s.value);
+        if (const Slot* slot = lookup(s.name)) {
+          Op& op = emit(OpCode::Move, s.span);
+          op.dst = slot->reg;
+          op.a = value;
+        } else {
+          Op& op = emit(OpCode::SetVar, s.span);
+          op.a = value;
+          op.name = s.name;
+        }
+        break;
+      }
+      case Stmt::Kind::If: {
+        const Reg cond = expr(*s.value);
+        const int to_else = here();
+        emit(OpCode::JumpIfNot, s.span).a = cond;
+        block(*s.body);
+        if (s.orelse) {
+          const int to_end = here();
+          emit(OpCode::Jump, s.span);
+          fn_->ops[static_cast<std::size_t>(to_else)].index = here();
+          block(*s.orelse);
+          fn_->ops[static_cast<std::size_t>(to_end)].index = here();
+        } else {
+          fn_->ops[static_cast<std::size_t>(to_else)].index = here();
+        }
+        break;
+      }
+      case Stmt::Kind::While: {
+        const int top = here();
+        const Reg cond = expr(*s.value);
+        const int exit = here();
+        emit(OpCode::JumpIfNot, s.span).a = cond;
+        block(*s.body);
+        emit(OpCode::Jump, s.span).index = top;
+        fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        break;
+      }
+      case Stmt::Kind::ForRange: {
+        const Reg counter = move_to_fresh(expr(*s.value), s.span);
+        const Reg end = move_to_fresh(expr(*s.value2), s.span);
+        const Reg one = constant(std::int64_t{1}, s.span);
+        const int top = here();
+        const Reg cond = binary_op("<", counter, end, s.span);
+        const int exit = here();
+        emit(OpCode::JumpIfNot, s.span).a = cond;
+        push_scope();
+        // The body sees a copy: assigning to it would not change the count.
+        scopes_.back()[s.name] = Slot{move_to_fresh(counter, s.span), false, false};
+        for (const auto& inner : s.body->stmts) stmt(*inner);
+        pop_scope(s.span);
+        Op& step = emit(OpCode::Binary, s.span);
+        step.dst = counter;
+        step.a = counter;
+        step.b = one;
+        step.name = "+";
+        emit(OpCode::Jump, s.span).index = top;
+        fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        break;
+      }
+      case Stmt::Kind::ForIn: {
+        const Reg list = move_to_fresh(expr(*s.value), s.span);
+        const Reg length = fresh();
+        Op& len = emit(OpCode::Call, s.span);
+        len.dst = length;
+        len.name = "len";
+        len.args = {list};
+        const Reg counter = constant(std::int64_t{0}, s.span);
+        const Reg one = constant(std::int64_t{1}, s.span);
+        const int top = here();
+        const Reg cond = binary_op("<", counter, length, s.span);
+        const int exit = here();
+        emit(OpCode::JumpIfNot, s.span).a = cond;
+        push_scope();
+        const Reg item = fresh();
+        Op& index = emit(OpCode::Index, s.span);
+        index.dst = item;
+        index.a = list;
+        index.b = counter;
+        scopes_.back()[s.name] = Slot{item, false, false};
+        for (const auto& inner : s.body->stmts) stmt(*inner);
+        pop_scope(s.span);
+        Op& step = emit(OpCode::Binary, s.span);
+        step.dst = counter;
+        step.a = counter;
+        step.b = one;
+        step.name = "+";
+        emit(OpCode::Jump, s.span).index = top;
+        fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        break;
+      }
+      case Stmt::Kind::Return: {
+        Reg value = kNoReg;
+        if (s.value) {
+          const bool moves = affine(type_of(*s.value)) && s.value->kind == Expr::Kind::Ident;
+          value = moves ? take_variable(*s.value) : expr(*s.value);
+        }
+        release_all();
+        emit(OpCode::Return, s.span).a = value;
+        break;
+      }
+      case Stmt::Kind::ExprStmt: (void)expr(*s.value); break;
+      case Stmt::Kind::Tell: {
+        const Reg target = expr(*s.value);
+        std::vector<Reg> args;
+        for (const ExprPtr& a : s.args) args.push_back(expr(*a));
+        Op& op = emit(OpCode::Tell, s.span);
+        op.a = target;
+        op.name = s.name;
+        op.args = std::move(args);
+        break;
+      }
+      case Stmt::Kind::Gate: {
+        QTemplate t;
+        t.kind = quantum::Instr::Kind::Gate;
+        const std::string canonical = quantum::canonical_gate_name(s.name);
+        t.name = quantum::find_builtin(canonical) != nullptr ? canonical : s.name;
+        for (const Modifier& m : s.mods) {
+          QTemplate::Mod mod;
+          switch (m.kind) {
+            case Modifier::Kind::Ctrl: mod.kind = quantum::Modifier::Kind::Ctrl; break;
+            case Modifier::Kind::NegCtrl: mod.kind = quantum::Modifier::Kind::NegCtrl; break;
+            case Modifier::Kind::Inv: mod.kind = quantum::Modifier::Kind::Inv; break;
+            case Modifier::Kind::Pow: mod.kind = quantum::Modifier::Kind::Pow; break;
+          }
+          if (m.kind == Modifier::Kind::Pow) {
+            mod.k = expr(*m.arg);
+          } else if (m.arg && m.kind != Modifier::Kind::Inv) {
+            mod.n = static_cast<std::uint32_t>(m.arg->integer);
+          }
+          t.mods.push_back(mod);
+        }
+        for (const ExprPtr& a : s.args) t.params.push_back(expr(*a));
+        t.operands = operands(s.operands);
+        quantum(std::move(t), s.span);
+        break;
+      }
+      case Stmt::Kind::Reset:
+      case Stmt::Kind::Barrier: {
+        QTemplate t;
+        t.kind = s.kind == Stmt::Kind::Reset ? quantum::Instr::Kind::Reset : quantum::Instr::Kind::Barrier;
+        t.operands = operands(s.operands);
+        quantum(std::move(t), s.span);
+        break;
+      }
+      case Stmt::Kind::Delay: {
+        QTemplate t;
+        t.kind = quantum::Instr::Kind::Delay;
+        t.params.push_back(expr(*s.value));
+        t.operands = operands(s.operands);
+        quantum(std::move(t), s.span);
+        break;
+      }
+      case Stmt::Kind::Channel: {
+        QTemplate t;
+        t.kind = quantum::Instr::Kind::Channel;
+        t.name = s.name;
+        t.params.push_back(expr(*s.value));
+        t.operands = operands(s.operands);
+        quantum(std::move(t), s.span);
+        break;
+      }
+      case Stmt::Kind::Box: {
+        const Reg duration = expr(*s.value);
+        emit(OpCode::BoxBegin, s.span).a = duration;
+        push_scope();
+        for (const auto& inner : s.body->stmts) stmt(*inner);
+        scopes_.pop_back();
+        emit(OpCode::BoxEnd, s.span);
+        break;
+      }
+    }
+  }
+
+  const ProgramInfo& info_;
+  const LowerOptions& options_;
+  Module& module_;
+  Function* fn_ = nullptr;
+  Kind kind_ = Kind::Main;
+  std::vector<std::map<std::string, Slot>> scopes_;
+};
+
+std::string reg_name(Reg r) { return r == kNoReg ? "_" : "r" + std::to_string(r); }
+
+std::string reg_list(const std::vector<Reg>& regs) {
+  std::string out;
+  for (const Reg r : regs) out += (out.empty() ? "" : ", ") + reg_name(r);
+  return out;
+}
+
+std::string quoted(const std::string& text) { return "\"" + json_escape(text) + "\""; }
+
+std::string print_qop(const QTemplate& t) {
+  std::string out;
+  switch (t.kind) {
+    case quantum::Instr::Kind::Gate: out = "gate"; break;
+    case quantum::Instr::Kind::Reset: out = "reset"; break;
+    case quantum::Instr::Kind::Barrier: out = "barrier"; break;
+    case quantum::Instr::Kind::Delay: out = "delay"; break;
+    case quantum::Instr::Kind::Channel: out = "channel"; break;
+    case quantum::Instr::Kind::Expect: out = t.name == "prob" ? "prob" : "expect"; break;
+    case quantum::Instr::Kind::SwapTest: out = "swap_test"; break;
+    case quantum::Instr::Kind::SwapKernel: out = "swap_kernel"; break;
+    default: out = "instr"; break;
+  }
+  for (const QTemplate::Mod& m : t.mods) {
+    switch (m.kind) {
+      case quantum::Modifier::Kind::Ctrl: out += " ctrl(" + std::to_string(m.n) + ") @"; break;
+      case quantum::Modifier::Kind::NegCtrl: out += " negctrl(" + std::to_string(m.n) + ") @"; break;
+      case quantum::Modifier::Kind::Inv: out += " inv @"; break;
+      case quantum::Modifier::Kind::Pow: out += " pow(" + reg_name(m.k) + ") @"; break;
+    }
+  }
+  if (!t.name.empty() && t.name != "prob") out += " " + t.name;
+  if (t.text != kNoReg) out += " text=" + reg_name(t.text);
+  if (!t.params.empty()) out += " (" + reg_list(t.params) + ")";
+  if (!t.operands.empty()) out += " on " + reg_list(t.operands);
+  return out;
+}
+
+std::string print_plan(const RoutePlan& p) {
+  std::string out = p.source;
+  if (!p.space.empty()) out += " in " + p.space;
+  out += ":";
+  for (std::size_t i = 0; i < p.steps.size(); ++i) out += std::string(i == 0 ? " " : " -> ") + to_string(p.steps[i]);
+  out += p.approximate ? "   [approximate]" : "   [exact]";
+  return out;
+}
+
+void print_function(const Function& fn, const Module& module, const std::string& title, std::string& out) {
+  out += title + "(";
+  for (std::size_t i = 0; i < fn.params.size(); ++i) {
+    out += (i == 0 ? "" : ", ") + fn.params[i] + "=r" + std::to_string(i);
+  }
+  out += ")  effects: " + effect_names(fn.effects) + "  registers: " + std::to_string(fn.nregs) + "\n";
+  for (std::size_t pc = 0; pc < fn.ops.size(); ++pc) {
+    const Op& op = fn.ops[pc];
+    char head[32];
+    std::snprintf(head, sizeof head, "  %04zu  ", pc);
+    std::string line = head;
+    if (op.dst != kNoReg) line += reg_name(op.dst) + " = ";
+    line += to_string(op.code);
+    switch (op.code) {
+      case OpCode::Const: line += " " + module.consts[static_cast<std::size_t>(op.index)].to_string(); break;
+      case OpCode::Jump: line += " -> " + std::to_string(op.index); break;
+      case OpCode::JumpIfNot: line += " " + reg_name(op.a) + " -> " + std::to_string(op.index); break;
+      case OpCode::Route:
+        line += " p" + std::to_string(op.index) + " (" + reg_list(op.args) + ")";
+        break;
+      case OpCode::Quantum:
+      case OpCode::QValue:
+        line += " q" + std::to_string(op.index) + "  ; " + print_qop(module.qops[static_cast<std::size_t>(op.index)]);
+        break;
+      case OpCode::QAlloc: line += op.index == 1 ? " register of " + reg_name(op.a) : " qubit"; break;
+      default:
+        if (!op.name.empty()) line += " " + (op.code == OpCode::Unary || op.code == OpCode::Binary ? op.name : quoted(op.name));
+        if (op.a != kNoReg) line += " " + reg_name(op.a);
+        if (op.b != kNoReg) line += ", " + reg_name(op.b);
+        if (!op.args.empty()) line += " (" + reg_list(op.args) + ")";
+        break;
+    }
+    if (op.span.line > 0) line += "   ; line " + std::to_string(op.span.line);
+    out += line + "\n";
+  }
+}
+
+}  // namespace
+
+Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOptions& options) {
+  Module module;
+  Lowerer lowerer(info, options, module);
+
+  for (const Item& item : program.items) {
+    if (item.kind == Item::Kind::Func) {
+      const FuncDecl& decl = *item.func;
+      const FuncSig& sig = info.funcs.at(decl.name);
+      Function fn;
+      fn.name = decl.name;
+      fn.effects = sig.effects;
+      lowerer.begin(fn, Lowerer::Kind::Def);
+      lowerer.params(decl, sig);
+      for (const auto& s : decl.body.stmts) lowerer.statement(*s);
+      lowerer.finish(decl.span);
+      module.funcs[decl.name] = std::move(fn);
+    } else if (item.kind == Item::Kind::Actor) {
+      const ActorDecl& decl = *item.actor;
+      const ActorInfo& actor = info.actors.at(decl.name);
+      ActorCode code;
+      code.name = decl.name;
+      code.decl = &decl;
+      for (const StateDecl& state : decl.state) {
+        Function init;
+        init.name = decl.name + "." + state.name;
+        lowerer.begin(init, Lowerer::Kind::Def);
+        const Reg value = lowerer.expression(*state.init);
+        lowerer.ret(value, state.span);
+        code.state.emplace_back(state.name, std::move(init));
+      }
+      for (const FuncDecl& handler : decl.handlers) {
+        const FuncSig& sig = actor.handlers.at(handler.name);
+        Function fn;
+        fn.name = decl.name + "." + handler.name;
+        fn.effects = sig.effects;
+        lowerer.begin(fn, Lowerer::Kind::Handler);
+        lowerer.params(handler, sig);
+        for (const auto& s : handler.body.stmts) lowerer.statement(*s);
+        lowerer.finish(handler.span);
+        code.handlers[handler.name] = std::move(fn);
+      }
+      module.actors[decl.name] = std::move(code);
+    }
+  }
+
+  module.main.name = "main";
+  module.main.effects = kAllEffects;
+  lowerer.begin(module.main, Lowerer::Kind::Main);
+  for (const Item& item : program.items) {
+    if (item.kind == Item::Kind::Stmt) lowerer.statement(*item.stmt);
+  }
+  lowerer.finish(Span{});
+  return module;
+}
+
+std::string print(const Module& module) {
+  std::string out;
+  for (const auto& [name, fn] : module.funcs) print_function(fn, module, "def " + name, out);
+  for (const auto& [name, actor] : module.actors) {
+    for (const auto& [state, init] : actor.state) print_function(init, module, "state " + init.name, out);
+    for (const auto& [message, fn] : actor.handlers) print_function(fn, module, "on " + fn.name, out);
+  }
+  print_function(module.main, module, "main", out);
+  if (!module.plans.empty()) out += "route plans\n";
+  for (std::size_t i = 0; i < module.plans.size(); ++i) {
+    out += "  p" + std::to_string(i) + "  " + print_plan(module.plans[i]) + "\n";
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Gate and calibration declarations
+// ---------------------------------------------------------------------------
+namespace {
+
+quantum::ParamExpr param_expr(const Expr& e, const std::vector<std::string>& params) {
+  quantum::ParamExpr out;
+  switch (e.kind) {
+    case Expr::Kind::Int:
+    case Expr::Kind::Float:
+    case Expr::Kind::Angle: {
+      const double value = e.kind == Expr::Kind::Int ? static_cast<double>(e.integer) : e.number;
+      out.eval = [value](std::span<const double>) { return value; };
+      out.text = quantum::qasm::number(value);
+      return out;
+    }
+    case Expr::Kind::Ident: {
+      if (e.text == "pi") {
+        out.eval = [](std::span<const double>) { return 3.14159265358979323846; };
+        out.text = "pi";
+        return out;
+      }
+      const auto it = std::find(params.begin(), params.end(), e.text);
+      const std::size_t index = static_cast<std::size_t>(it - params.begin());
+      out.eval = [index](std::span<const double> values) { return index < values.size() ? values[index] : 0.0; };
+      out.text = e.text;
+      return out;
+    }
+    case Expr::Kind::Unary: {
+      quantum::ParamExpr inner = param_expr(*e.args[0], params);
+      out.eval = [f = inner.eval](std::span<const double> values) { return -f(values); };
+      out.text = "-(" + inner.text + ")";
+      return out;
+    }
+    case Expr::Kind::Binary: {
+      quantum::ParamExpr a = param_expr(*e.args[0], params);
+      quantum::ParamExpr b = param_expr(*e.args[1], params);
+      const char op = e.text.empty() ? '+' : e.text[0];
+      out.eval = [fa = a.eval, fb = b.eval, op](std::span<const double> values) {
+        const double x = fa(values);
+        const double y = fb(values);
+        switch (op) {
+          case '+': return x + y;
+          case '-': return x - y;
+          case '*': return x * y;
+          default: return x / y;
+        }
+      };
+      out.text = "(" + a.text + " " + e.text + " " + b.text + ")";
+      return out;
+    }
+    default: break;
+  }
+  out.eval = [](std::span<const double>) { return 0.0; };
+  out.text = "0";
+  return out;
+}
+
+std::vector<quantum::GateBodyOp> gate_body(const Block& body, const std::vector<std::string>& params,
+                                           const std::vector<std::string>& qubits) {
+  std::vector<quantum::GateBodyOp> ops;
+  for (const auto& s : body.stmts) {
+    if (s->kind != Stmt::Kind::Gate) continue;
+    quantum::GateBodyOp op;
+    const std::string canonical = quantum::canonical_gate_name(s->name);
+    op.name = quantum::find_builtin(canonical) != nullptr ? canonical : s->name;
+    for (const ExprPtr& a : s->args) op.params.push_back(param_expr(*a, params));
+    for (const ast::Modifier& m : s->mods) {
+      quantum::BodyModifier mod;
+      switch (m.kind) {
+        case ast::Modifier::Kind::Ctrl: mod.kind = quantum::Modifier::Kind::Ctrl; break;
+        case ast::Modifier::Kind::NegCtrl: mod.kind = quantum::Modifier::Kind::NegCtrl; break;
+        case ast::Modifier::Kind::Inv: mod.kind = quantum::Modifier::Kind::Inv; break;
+        case ast::Modifier::Kind::Pow: mod.kind = quantum::Modifier::Kind::Pow; break;
+      }
+      if (m.kind == ast::Modifier::Kind::Pow && m.arg) {
+        mod.k = param_expr(*m.arg, params);
+      } else if (m.arg && m.arg->kind == Expr::Kind::Int) {
+        mod.n = static_cast<std::uint32_t>(m.arg->integer);
+      }
+      op.mods.push_back(std::move(mod));
+    }
+    for (const ExprPtr& o : s->operands) {
+      const auto it = std::find(qubits.begin(), qubits.end(), o->text);
+      op.qubits.push_back(static_cast<std::uint32_t>(it - qubits.begin()));
+    }
+    ops.push_back(std::move(op));
+  }
+  return ops;
+}
+
+}  // namespace
+
+quantum::GateDef lower_gate(const ast::GateDecl& decl) {
+  quantum::GateDef def;
+  def.name = decl.name;
+  for (const Param& p : decl.params) {
+    const bool is_qubit = p.type.empty() || p.type.name == "Qubit";
+    (is_qubit ? def.qubit_names : def.param_names).push_back(p.name);
+  }
+  def.body = gate_body(decl.body, def.param_names, def.qubit_names);
+  return def;
+}
+
+quantum::Calibration lower_calibration(const ast::DefcalDecl& decl, double dt) {
+  quantum::Calibration cal;
+  for (const KeyValue& kv : decl.props) {
+    const Expr& v = *kv.value;
+    const double number = v.kind == Expr::Kind::Int ? static_cast<double>(v.integer) : v.number;
+    if (kv.key == "duration") {
+      cal.duration = duration_seconds(v, dt);
+    } else if (kv.key == "depolarizing") {
+      cal.depolarizing = number;
+    } else if (kv.key == "amplitude_damping") {
+      cal.amplitude_damping = number;
+    } else if (kv.key == "phase_damping") {
+      cal.phase_damping = number;
+    }
+  }
+  if (decl.body) {
+    quantum::GateDef body;
+    body.name = decl.name;
+    for (const Param& p : decl.params) body.qubit_names.push_back(p.name);
+    body.body = gate_body(*decl.body, body.param_names, body.qubit_names);
+    cal.body = std::move(body);
+  }
+  return cal;
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler
+// ---------------------------------------------------------------------------
+namespace {
+
+double instr_duration(const quantum::Instr& instr, const quantum::GateTable* gates, const quantum::TimingModel& timing,
+                      double stretch) {
+  using Kind = quantum::Instr::Kind;
+  switch (instr.kind) {
+    case Kind::Gate:
+      return quantum::gate_duration(gates, timing, instr.name, quantum::control_count(instr.mods), instr.qubits.size());
+    case Kind::Measure: return timing.measure;
+    case Kind::Reset: return timing.reset;
+    case Kind::Delay: {
+      const double seconds = instr.params.empty() ? 0.0 : instr.params[0];
+      return seconds < 0.0 ? stretch : seconds;
+    }
+    default: return 0.0;
+  }
+}
+
+Schedule asap(const QisaBlock& block, const quantum::GateTable* gates, const quantum::TimingModel& timing,
+              double stretch) {
+  Schedule out;
+  out.stretch = stretch;
+  std::map<std::uint32_t, double> free_at;
+  for (const quantum::Instr& instr : block.instrs) {
+    double start = 0.0;
+    for (const std::uint32_t q : instr.qubits) start = std::max(start, free_at[q]);
+    const double duration = instr_duration(instr, gates, timing, stretch);
+    for (const std::uint32_t q : instr.qubits) free_at[q] = start + duration;
+    out.start.push_back(start);
+    out.duration.push_back(duration);
+    out.length = std::max(out.length, start + duration);
+  }
+  return out;
+}
+
+}  // namespace
+
+Schedule schedule(const QisaBlock& block, const quantum::GateTable* gates, const quantum::TimingModel& timing) {
+  bool has_stretch = false;
+  for (const quantum::Instr& instr : block.instrs) {
+    has_stretch = has_stretch || (instr.kind == quantum::Instr::Kind::Delay && !instr.params.empty() && instr.params[0] < 0.0);
+  }
+  if (block.box_seconds < 0.0) {
+    if (has_stretch) throw std::runtime_error("a stretch has a length only inside a box");
+    return asap(block, gates, timing, 0.0);
+  }
+  Schedule fixed = asap(block, gates, timing, 0.0);
+  // Relative slack for rounding: one part in 1e12 of the box.
+  if (fixed.length > block.box_seconds * (1.0 + 1e-12) + 1e-18) {
+    throw std::runtime_error("the content of the box takes " + quantum::qasm::duration_ns(fixed.length) +
+                             ", longer than the box of " + quantum::qasm::duration_ns(block.box_seconds));
+  }
+  if (!has_stretch) return fixed;
+  double lo = 0.0;                // fits
+  double hi = block.box_seconds;  // a stretch as long as the box fits only if nothing else takes time
+  if (asap(block, gates, timing, hi).length <= block.box_seconds) return asap(block, gates, timing, hi);
+  for (int i = 0; i < 80; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    if (asap(block, gates, timing, mid).length <= block.box_seconds) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return asap(block, gates, timing, lo);
+}
+
+}  // namespace conforma::ir

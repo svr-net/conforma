@@ -1,0 +1,30 @@
+documents: 12 - layers: 4
+u == -u: true - dist(u, -u): 0
+same neighbours from u and from -u: true
+nearest:
+  conformal maps preserve angles  0.6969
+  measurement collapses a quantum state  1.2108
+  conformal scaling of a metric  1.2152
+after hop: layer 1 - candidates 1
+hop -> refine -> take:
+  conformal maps preserve angles  0.6969
+  measurement collapses a quantum state  1.2108
+  conformal scaling of a metric  1.2152
+recall against the exact scan: 1
+before the anchor: omega 1 geodesic 1.0604 conformal 1.0604
+after the anchor:  omega 3 geodesic 1.0604 conformal 2.3432
+far from the anchor: omega 1.065
+nearest to the quantum query under the new field:
+  quantum gates are unitary matrices  1.838
+  measurement collapses a quantum state  2.3432
+  hierarchical navigable small world graphs  2.5745
+zoom 2: conformal 4.6865
+anchor switched off: omega 1
+within 0.9 of the actor query:
+  virtual actors are activated on demand  0.7726
+along the arc from actors to graphs:
+  virtual actors are activated on demand  0.636
+  greedy routing in layered graphs  1.1503
+entity active before: false
+its name: conformal maps preserve angles - touched: 1
+entity active after: true

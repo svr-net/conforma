@@ -125,12 +125,38 @@ double Manifold::ip(const Vec& u, const Vec& v) const noexcept {
   return model == Model::Elliptic ? std::fabs(d) : d;
 }
 
+namespace {
+
+/// 2 asin(|u - sign * v| / 2): the angle between u and sign * v taken from the chord.
+double chord_angle(const Vec& u, const Vec& v, double sign) noexcept {
+  double sum = 0.0;
+  for (std::size_t i = 0; i < u.size() && i < v.size(); ++i) {
+    const double d = u[i] - sign * v[i];
+    sum += d * d;
+  }
+  return 2.0 * std::asin(std::min(1.0, 0.5 * std::sqrt(sum)));
+}
+
+/// Above this cosine (an angle under about 2.6 degrees) acos loses half of its digits:
+/// acos(1 - 1e-16) is 1.5e-8, not 0. Such angles are taken from the chord instead, so
+/// that a point is at distance 0 from itself and, in an elliptic space, from its antipode.
+constexpr double kNearCos = 0.999;
+
+}  // namespace
+
 double Manifold::angle(const Vec& u, const Vec& v) const noexcept {
-  return std::acos(clip(ip(u, v), -1.0, 1.0));
+  const double d = dot(u, v);
+  if (model == Model::Elliptic) {
+    if (std::fabs(d) > kNearCos) return chord_angle(u, v, d < 0.0 ? -1.0 : 1.0);
+    return std::acos(std::fabs(d));
+  }
+  if (d > kNearCos) return chord_angle(u, v, 1.0);
+  if (d < -kNearCos) return kPi - chord_angle(u, v, -1.0);
+  return std::acos(d);
 }
 
 double Manifold::geodesic(const Vec& u, const Vec& v) const noexcept {
-  return (1.0 / std::sqrt(kappa)) * std::acos(clip(ip(u, v), -1.0, 1.0));
+  return (1.0 / std::sqrt(kappa)) * angle(u, v);
 }
 
 double Manifold::diameter() const noexcept {

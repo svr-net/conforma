@@ -1,0 +1,1025 @@
+// End-to-end: programs run on the engine (interpreter + engine actors), the
+// plugin registry and the C ABI, and every example with its expected output.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <set>
+
+#include "conforma/engine.hpp"
+#include "conforma/interop.hpp"
+#include "test_framework.hpp"
+
+using namespace conforma;
+
+namespace {
+
+struct Outcome {
+  bool ok = false;
+  std::vector<std::string> lines;
+  std::vector<Diagnostic> diagnostics;
+
+  std::string text() const {
+    std::string out;
+    for (const std::string& line : lines) out += line + "\n";
+    return out;
+  }
+  std::string errors() const {
+    std::string out;
+    for (const Diagnostic& d : diagnostics) out += d.code + " line " + std::to_string(d.span.line) + ": " + d.message + "\n";
+    return out;
+  }
+  /// The last printed line (most tests print their result last).
+  std::string last() const { return lines.empty() ? std::string("<nothing printed>") : lines.back(); }
+};
+
+/// Collects printed lines; the Console actor may call it from a pool thread.
+struct Sink {
+  std::mutex mu;
+  std::vector<std::string> lines;
+  std::function<void(std::string_view)> fn() {
+    return [this](std::string_view line) {
+      const std::lock_guard<std::mutex> lock(mu);
+      lines.emplace_back(line);
+    };
+  }
+};
+
+Outcome run(const std::string& source, EngineOptions options = {}) {
+  Sink sink;
+  Outcome out;
+  {
+    options.out = sink.fn();
+    Engine engine(std::move(options));
+    out.ok = engine.run(source, out.diagnostics);
+  }
+  out.lines = sink.lines;
+  return out;
+}
+
+/// Runs and expects success; a failure is reported with its diagnostics.
+Outcome run_ok(const std::string& source, EngineOptions options = {}) {
+  Outcome out = run(source, std::move(options));
+  CHECK_MSG(out.ok, "the program failed:\n" << out.errors());
+  return out;
+}
+
+/// Expects a run-time error (E0900) on `line` whose message contains `part`.
+void expect_runtime_error(const std::string& source, int line, const std::string& part) {
+  const Outcome out = run(source);
+  CHECK_MSG(!out.ok, "expected a run-time error, the program printed:\n" << out.text());
+  bool found = false;
+  for (const Diagnostic& d : out.diagnostics) {
+    found = found || (d.code == "E0900" && d.span.line == line && d.message.find(part) != std::string::npos);
+  }
+  CHECK_MSG(found, "expected E0900 on line " << line << " containing \"" << part << "\", found:\n" << out.errors());
+}
+
+double number(const std::string& text) { return std::stod(text); }
+
+std::string read_file(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/// 300 deterministic points of a 6-dimensional space named S.
+const char* const kCloud = R"(
+space S { dim: 6, model: elliptic, M: 8, ef_construction: 64, ef_search: 48, seed: 11 }
+var i = 0;
+while (i < 300) {
+  let t = float(i);
+  insert(S, "p" + str(i), [sin(t * 1.7), cos(t * 2.3), sin(t * 0.9 + 1.0), cos(t * 3.1 + 0.5), sin(t * 4.3), cos(t * 0.37)]);
+  i = i + 1;
+}
+)";
+
+}  // namespace
+
+// --- the interpreter ------------------------------------------------------------------
+
+TEST(engine, values_and_operators) {
+  const Outcome out = run_ok("print(1 + 2 * 3, 7 / 2, 7 % 3, 7.0 / 2, -3, 2 - 5);\n"
+                             "print(\"a\" + \"b\", len(\"abc\"), str(12) + \"!\", true && !false, 1 < 2, \"a\" < \"b\");\n"
+                             "print([1, 2, 3], len([1, 2, 3]), [1.5, 2.5][1], push([1.0], 2.0));\n"
+                             "print(90deg / 1deg, 3ns * 2, 10ns / 5ns, 1us + 500ns, int(2us));\n"
+                             "print(min(2, 3), max(2.5, 1), abs(-4), floor(2.7), ceil(2.1), round(2.5), round(1.26, 1), pow(2, 10));\n"
+                             "print(round(sin(pi / 2), 9), round(dot([1.0, 2.0], [3.0, 4.0]), 9), round(norm([3.0, 4.0]), 9));\n");
+  CHECK_EQ(out.lines.size(), 6u);
+  if (out.lines.size() != 6) return;
+  CHECK_EQ(out.lines[0], std::string("7 3 1 3.5 -3 -3"));
+  CHECK_EQ(out.lines[1], std::string("ab 3 12! true true true"));
+  CHECK_EQ(out.lines[2], std::string("[1, 2, 3] 3 2.5 [1, 2]"));
+  CHECK_EQ(out.lines[3], std::string("90 6ns 2 1.5us 2000"));
+  CHECK_EQ(out.lines[4], std::string("2 2.5 4 2 3 3 1.3 1024"));
+  CHECK_EQ(out.lines[5], std::string("1 11 5"));
+}
+
+TEST(engine, control_flow_and_functions) {
+  const Outcome out = run_ok("def fib(n: Int) -> Int {\n"
+                             "  if (n < 2) { return n; }\n"
+                             "  return fib(n - 1) + fib(n - 2);\n"
+                             "}\n"
+                             "def never() -> Bool { fail(\"the right side of a decided && or || must not run\"); return true; }\n"
+                             "var total = 0;\n"
+                             "for i in 0 .. 5 { total = total + i; }\n"
+                             "for v in [10, 20] { total = total + int(v); }\n"   // a list of numbers is a vector: its items are Float
+
+                             "var n = 0;\n"
+                             "while (n * n < 50) { n = n + 1; }\n"
+                             "print(fib(15), total, n, false && never(), true || never());\n");
+  CHECK_EQ(out.last(), std::string("610 40 8 false true"));
+}
+
+TEST(engine, run_time_errors_carry_their_line) {
+  expect_runtime_error("let a = [1, 2];\nprint(a[5]);", 2, "index 5");
+  expect_runtime_error("let zero = 0;\nlet x = 1;\nprint(x / zero);", 3, "division by zero");
+  expect_runtime_error("let ok = false;\nassert(ok, \"it must hold\");", 2, "it must hold");
+  expect_runtime_error("def f(n: Int) -> Int { return f(n + 1); }\nprint(f(0));", 1, "nested");
+  // What was printed before the error stays printed.
+  const Outcome out = run("print(\"before\");\nfail(\"stop here\");\nprint(\"after\");");
+  CHECK(!out.ok);
+  CHECK_EQ(out.text(), std::string("before\n"));
+}
+
+TEST(engine, a_static_error_runs_nothing) {
+  const Outcome out = run("print(\"side effect\");\nlet x: Int = \"a\";");
+  CHECK(!out.ok);
+  CHECK(out.lines.empty());
+  CHECK(!out.diagnostics.empty() && out.diagnostics[0].code == "E0302");
+}
+
+// --- elliptic conformal spaces ----------------------------------------------------------
+
+TEST(engine, antipodes_are_one_point_in_an_elliptic_space) {
+  const Outcome out = run_ok(std::string(kCloud) +
+                             "let v = [0.3, -0.2, 0.5, 0.1, -0.7, 0.4];\n"
+                             "let u = point(S, v);\n"
+                             "let w = point(S, v * -1.0);\n"
+                             "print(u == w, round(dist(u, w), 9), round(u ~ w, 9));\n"
+                             "let a = nearest(S, u, 5);\n"
+                             "let b = nearest(S, w, 5);\n"
+                             "var same = true;\n"
+                             "for k in 0 .. 5 { same = same && a[k].name == b[k].name && round(a[k].dist, 9) == round(b[k].dist, 9); }\n"
+                             "print(same);\n"
+                             "var longest = 0.0;\n"
+                             "for k in 0 .. 300 { longest = max(longest, dist(u, lookup(S, \"p\" + str(k)))); }\n"
+                             "print(longest <= pi / 2 + 0.000000001);\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("true 0 0"));
+  CHECK_EQ(out.lines[1], std::string("true"));
+  CHECK_EQ(out.lines[2], std::string("true"));  // no two points of an elliptic space are further apart than pi/2
+}
+
+TEST(engine, antipodes_differ_on_a_sphere) {
+  const Outcome out = run_ok("space B { dim: 3, model: spherical }\n"
+                             "let u = point(B, [0.0, 0.0, 1.0]);\n"
+                             "let w = point(B, [0.0, 0.0, -1.0]);\n"
+                             "print(u == w, round(dist(u, w), 6));\n");
+  CHECK_EQ(out.last(), std::string("false 3.14159"));
+}
+
+TEST(engine, curvature_scales_geodesic_distance) {
+  const Outcome out = run_ok("space A { dim: 3, kappa: 1.0 }\nspace B { dim: 3, kappa: 4.0 }\n"
+                             "let d1 = dist(point(A, [1.0, 0.0, 0.0]), point(A, [1.0, 1.0, 0.0]));\n"
+                             "let d4 = dist(point(B, [1.0, 0.0, 0.0]), point(B, [1.0, 1.0, 0.0]));\n"
+                             "print(round(d1, 6), round(d4, 6), round(d1 / d4, 6));\n");
+  CHECK_EQ(out.last(), std::string("0.785398 0.392699 2"));  // radius 1/sqrt(kappa)
+}
+
+TEST(engine, the_field_scales_conformal_distance) {
+  const Outcome out = run_ok("space S { dim: 3, omega0: 1.5 }\n"
+                             "let a = point(S, [1.0, 0.0, 0.0]);\n"
+                             "let b = point(S, [1.0, 0.4, 0.0]);\n"
+                             "let far = point(S, [0.0, 0.0, 1.0]);\n"
+                             "let g = dist(a, b);\n"
+                             "print(round(omega(a), 9), round((a ~ b) / g, 9));\n"                 // 1: omega0 everywhere
+                             "let id = anchor(S, a, 2.0, 0.3);\n"
+                             "print(round(omega(a), 9), omega(far) < 1.5001, (a ~ b) / g > 1.5, round(dist(a, b) - g, 12));\n"  // 2
+                             "let before = a ~ b;\n"
+                             "zoom(S, 3.0);\n"
+                             "print(round((a ~ b) / before, 9), round(dist(a, b) - g, 12));\n"       // 3: zoom scales, geodesic stays
+                             "zoom(S, 1.0);\n"
+                             "print(round((a ~ b) - cdist(a, b), 12), abs(pathdist(a, b, 64) - (a ~ b)) / (a ~ b) < 0.05);\n"  // 4
+                             "print(set_anchor(S, id, -0.5, 0.3), omega(a) < 1.5, set_anchor(S, 99, 1.0, 1.0));\n"  // 5: a negative weight compresses
+                             "let target = adapt(S, far, 2.5, 1.0);\n"
+                             "print(round(omega(far), 3) == round(target, 3), omega(far) > 1.6);\n");  // 6
+  CHECK_EQ(out.lines.size(), 6u);
+  if (out.lines.size() != 6) return;
+  CHECK_EQ(out.lines[0], std::string("1.5 1.5"));
+  CHECK_EQ(out.lines[1], std::string("3.5 true true 0"));
+  CHECK_EQ(out.lines[2], std::string("3 0"));
+  CHECK_EQ(out.lines[3], std::string("0 true"));
+  CHECK_EQ(out.lines[4], std::string("true true false"));
+  CHECK_EQ(out.lines[5], std::string("true true"));
+}
+
+TEST(engine, staged_route_equals_nearest_and_recall_is_measured) {
+  const Outcome out = run_ok(std::string(kCloud) +
+                             "var same = true;\n"
+                             "var total = 0.0;\n"
+                             "var worst = 1.0;\n"
+                             "for j in 0 .. 40 {\n"
+                             "  let t = float(j) + 0.5;\n"
+                             "  let q = point(S, [cos(t * 1.1), sin(t * 2.9), cos(t * 0.7), sin(t * 1.9), cos(t * 3.3), sin(t * 0.21)]);\n"
+                             "  let direct = nearest(S, q, 10);\n"
+                             "  let staged = take(refine(hop(S, q, 1), 48), 10);\n"
+                             "  for k in 0 .. 10 { same = same && direct[k].name == staged[k].name; }\n"
+                             "  let truth = exact(S, q, 10);\n"
+                             "  let r = recall(direct, truth);\n"
+                             "  total = total + r;\n"
+                             "  worst = min(worst, r);\n"
+                             "  for k in 1 .. 10 { same = same && direct[k - 1].dist <= direct[k].dist; }\n"
+                             "}\n"
+                             "print(same, size(S), layers(S) > 1);\n"
+                             "print(total / 40);\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("true 300 true"));
+  CHECK_MSG(number(out.lines[1]) >= 0.95, "mean recall@10 over 40 queries was " << out.lines[1]);
+}
+
+TEST(engine, a_route_can_be_inspected_between_stages) {
+  const Outcome out = run_ok(std::string(kCloud) +
+                             "let q = point(S, [0.2, 0.4, -0.1, 0.8, 0.3, -0.5]);\n"
+                             "let coarse = hop(S, q, 1);\n"
+                             "let fine = refine(coarse, 32);\n"
+                             "print(coarse.layer, coarse.refined, coarse.size >= 1, fine.layer, fine.refined, fine.size >= 10);\n"
+                             "print(len(take(fine, 3)), len(take(fine, 0)), len(take(coarse, 1)));\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("1 false true 0 true true"));
+  CHECK_EQ(out.lines[1], std::string("3 0 1"));
+}
+
+TEST(engine, insert_update_remove_lookup) {
+  const Outcome out = run_ok("space S { dim: 3 }\n"
+                             "insert(S, \"a\", [1.0, 0.0, 0.0]);\n"
+                             "insert(S, \"b\", [0.0, 1.0, 0.0]);\n"
+                             "insert(S, \"c\", [0.0, 0.0, 1.0]);\n"
+                             "let q = point(S, [0.9, 0.1, 0.0]);\n"
+                             "print(size(S), nearest(S, q, 1)[0].name, lookup(S, \"a\") == point(S, [2.0, 0.0, 0.0]));\n"
+                             "print(update(S, \"a\", [0.0, 0.1, 1.0]), update(S, \"nobody\", [1.0, 0.0, 0.0]), nearest(S, q, 1)[0].name);\n"
+                             "print(remove(S, \"b\"), remove(S, \"b\"), size(S), len(exact(S, q, 10)), len(nearest(S, q, 10)));\n"
+                             "print(repair(S) >= 0, compact(S) >= 0, size(S), nearest(S, q, 1)[0].name);\n");
+  CHECK_EQ(out.lines.size(), 4u);
+  if (out.lines.size() != 4) return;
+  CHECK_EQ(out.lines[0], std::string("3 a true"));
+  CHECK_EQ(out.lines[1], std::string("true false b"));
+  CHECK_EQ(out.lines[2], std::string("true false 2 2 2"));
+  CHECK_EQ(out.lines[3], std::string("true true 2 a"));
+  expect_runtime_error("space S { dim: 3 }\ninsert(S, \"a\", [1.0, 0.0, 0.0]);\ninsert(S, \"a\", [0.0, 1.0, 0.0]);", 3, "already holds");
+  expect_runtime_error("space S { dim: 3 }\nprint(lookup(S, \"ghost\"));", 2, "no entity named");
+  expect_runtime_error("space S { dim: 3 }\nlet v = [1.0, 2.0];\nlet n = len(v);\nprint(point(S, push(v, 1.0)), nearest(S, push(push(v, 1.0), 2.0), 1));", 4, "dim 3");
+}
+
+TEST(engine, an_empty_space_answers_with_nothing) {
+  const Outcome out = run_ok("space S { dim: 3 }\nlet q = point(S, [1.0, 0.0, 0.0]);\n"
+                             "print(len(nearest(S, q, 3)), len(exact(S, q, 3)), len(within(S, q, 1.0)), hop(S, q, 2).size, size(S));\n");
+  CHECK_EQ(out.last(), std::string("0 0 0 0 0"));
+}
+
+TEST(engine, radius_and_arc_queries) {
+  const Outcome out = run_ok("space S { dim: 3, M: 4 }\n"
+                             "for i in 0 .. 9 {\n"
+                             "  let t = float(i) * 0.19;\n"
+                             "  insert(S, \"p\" + str(i), [cos(t), sin(t), 0.0]);\n"
+                             "}\n"
+                             "insert(S, \"pole\", [0.0, 0.0, 1.0]);\n"
+                             "let near = within(S, point(S, [1.0, 0.0, 0.0]), 0.4);\n"
+                             "var names = \"\";\n"
+                             "for h in near { names = names + h.name + \" \"; }\n"
+                             "print(names);\n"
+                             "var all_inside = true;\n"
+                             "for h in near { all_inside = all_inside && h.dist <= 0.4; }\n"
+                             "print(all_inside);\n"
+                             "let along = arc(S, point(S, [1.0, 0.0, 0.0]), point(S, [0.0, 1.0, 0.0]), 8, 1);\n"
+                             "var pole_seen = false;\n"
+                             "for h in along { pole_seen = pole_seen || h.name == \"pole\"; }\n"
+                             "print(len(along) >= 5, pole_seen);\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("p0 p1 p2 "));  // 0, 0.19 and 0.38 radians away, nearest first
+  CHECK_EQ(out.lines[1], std::string("true"));
+  CHECK_EQ(out.lines[2], std::string("true false"));  // the arc stays on the equator
+}
+
+TEST(engine, a_plugin_free_embedding_places_text) {
+  const Outcome out = run_ok("space D { dim: 64, embedding: hash }\n"
+                             "for title in [\"conformal geometry\", \"quantum gates\", \"virtual actors\"] { insert(D, title, embed(D, title)); }\n"
+                             "print(nearest(D, embed(D, \"Quantum Gate\"), 1)[0].name, embed(D, \"abc\") == embed(D, \"ABC\"));\n");
+  CHECK_EQ(out.last(), std::string("quantum gates true"));
+  expect_runtime_error("space D { dim: 8 }\nprint(embed(D, \"x\"));", 2, "no embedding");
+}
+
+// --- actors -----------------------------------------------------------------------------
+
+TEST(engine, entities_are_virtual_actors) {
+  const Outcome out = run("space S { dim: 3 }\n"
+                             "insert(S, \"a\", [1.0, 0.0, 0.0]);\n"
+                             "insert(S, \"b\", [0.0, 1.0, 0.0]);\n"
+                             "let e = nearest(S, [0.9, 0.1, 0.0], 1)[0].entity;\n"
+                             "print(e.type, e.key, is_active(e), activations(e));\n"                      // 1: nothing exists yet
+                             "print(await e ? Name(), await e ? Space(), await e ? Touch(), await e ? Touch(), is_active(e));\n"  // 2
+                             "e ! Set(\"colour\", \"red\");\n"
+                             "print(passivate(e), is_active(e), state_of(e));\n"                          // 3
+                             "print(await e ? Touch(), await e ? Get(\"colour\"), activations(e), passivations(e));\n"  // 4: state came back
+                             "update(S, \"a\", [0.0, 0.0, 1.0]);\n"
+                             "print(await e ? Vector());\n"                                               // 5: the entity follows its point
+                             "remove(S, \"a\");\n"
+                             "settle();\n"
+                             "let gone = e ? Name();\n"
+                             "print(\"asked\");\n"
+                             "print(await gone);\n");
+  CHECK(!out.ok);  // the last await reports that the entity was removed
+  CHECK_EQ(out.lines.size(), 6u);
+  if (out.lines.size() != 6) return;
+  CHECK_EQ(out.lines[0], std::string("Entity S/a false 0"));
+  CHECK_EQ(out.lines[1], std::string("a S 1 2 true"));
+  CHECK_EQ(out.lines[2], std::string("true false passive"));
+  CHECK_EQ(out.lines[3], std::string("3 red 2 1"));
+  CHECK_EQ(out.lines[4], std::string("[0, 0, 1]"));
+  CHECK_EQ(out.lines[5], std::string("asked"));
+  CHECK(!out.diagnostics.empty() && out.diagnostics.back().message.find("was removed") != std::string::npos);
+  CHECK(!out.diagnostics.empty() && out.diagnostics.back().span.line == 16);
+}
+
+TEST(engine, idle_entities_are_passivated_by_the_sweep) {
+  const Outcome out = run_ok("system { entity_idle: 2s }\nspace S { dim: 3 }\n"
+                             "insert(S, \"a\", [1.0, 0.0, 0.0]);\n"
+                             "let e = nearest(S, [1.0, 0.0, 0.0], 1)[0].entity;\n"
+                             "print(await e ? Touch(), sweep(), is_active(e));\n"
+                             "advance(3s);\n"
+                             "print(sweep(), is_active(e), await e ? Touch());\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("1 0 true"));
+  CHECK_EQ(out.lines[1], std::string("1 false 2"));
+}
+
+TEST(engine, declared_actors_have_a_lifecycle) {
+  const Outcome out = run_ok("actor Counter [idle: 5s] {\n"
+                             "  state count: Int = 10;\n"
+                             "  on activate { print(\"up\", self.key, count); }\n"
+                             "  on passivate { print(\"down\", self.key, count); }\n"
+                             "  on Add(n: Int) -> Int { count = count + n; return count; }\n"
+                             "}\n"
+                             "let c = Counter(\"k\");\n"
+                             "print(is_active(c), state_of(c));\n"
+                             "c ! Add(1);\n"
+                             "c ! Add(2);\n"
+                             "print(await c ? Add(3));\n"
+                             "advance(6s);\n"
+                             "print(sweep(), is_active(c));\n"
+                             "print(await c ? Add(4), activations(c), passivations(c));\n");
+  const std::vector<std::string> expected = {"false idle", "up k 10", "16", "down k 16", "1 false", "up k 16", "20 2 1"};
+  CHECK_EQ(out.text(), [&] {
+    std::string joined;
+    for (const std::string& line : expected) joined += line + "\n";
+    return joined;
+  }());
+}
+
+TEST(engine, actors_ask_each_other) {
+  const Outcome out = run_ok("actor Account {\n"
+                             "  state balance: Int = 100;\n"
+                             "  on Withdraw(n: Int) -> Int { assert(n <= balance, \"not enough\"); balance = balance - n; return balance; }\n"
+                             "  on Deposit(n: Int) -> Int { balance = balance + n; return balance; }\n"
+                             "  on Balance() -> Int { return balance; }\n"
+                             "}\n"
+                             "actor Teller {\n"
+                             "  on Move(source: Actor<Account>, target: Actor<Account>, n: Int) -> Int {\n"
+                             "    let left = await source ? Withdraw(n);\n"
+                             "    let there = await target ? Deposit(n);\n"
+                             "    return left + there;\n"
+                             "  }\n"
+                             "}\n"
+                             "let a = Account(\"a\");\n"
+                             "let b = Account(\"b\");\n"
+                             "print(await Teller(\"t\") ? Move(a, b, 30), await a ? Balance(), await b ? Balance());\n");
+  CHECK_EQ(out.last(), std::string("200 70 130"));
+}
+
+TEST(engine, a_failing_handler_answers_the_asker_with_its_error) {
+  const Outcome out = run("actor Strict {\n"
+                          "  on Check(n: Int) -> Int {\n"
+                          "    assert(n > 0, \"n must be positive\");\n"
+                          "    return n;\n"
+                          "  }\n"
+                          "}\n"
+                          "print(await Strict(\"s\") ? Check(1));\n"
+                          "print(await Strict(\"s\") ? Check(0));\n"
+                          "print(\"not reached\");\n");
+  CHECK(!out.ok);
+  CHECK_EQ(out.text(), std::string("1\n"));
+  CHECK_EQ(out.diagnostics.size(), 1u);
+  if (out.diagnostics.empty()) return;
+  CHECK_EQ(out.diagnostics[0].span.line, 8);
+  CHECK(out.diagnostics[0].message.find("Strict/s") != std::string::npos);
+  CHECK(out.diagnostics[0].message.find("line 3: assertion failed: n must be positive") != std::string::npos);
+}
+
+TEST(engine, supervision_policies) {
+  // restart (the default): the actor starts again from its last snapshot, and from its
+  // initial state when it never took one
+  Outcome out = run_ok("actor W [max_restarts: 5] {\n"
+                       "  state done: Int = 0;\n"
+                       "  on Work(n: Int) -> Int { assert(n >= 0, \"bad\"); done = done + n; return done; }\n"
+                       "  on Save() -> Int { checkpoint(); return done; }\n"
+                       "}\n"
+                       "let w = W(\"w\");\n"
+                       "print(await w ? Work(5));\n"
+                       "w ! Work(-1);\n"
+                       "settle();\n"
+                       "print(restarts(w), state_of(w), await w ? Work(1));\n"
+                       "print(await w ? Work(4), await w ? Save());\n"
+                       "w ! Work(-1);\n"
+                       "settle();\n"
+                       "print(restarts(w), await w ? Work(1));\n");
+  CHECK_EQ(out.lines.size(), 4u);
+  if (out.lines.size() == 4) {
+    CHECK_EQ(out.lines[0], std::string("5"));
+    CHECK_EQ(out.lines[1], std::string("1 passive 1"));
+    CHECK_EQ(out.lines[2], std::string("5 5"));
+    CHECK_EQ(out.lines[3], std::string("2 6"));
+  }
+
+  // stop
+  out = run_ok("actor W [on_failure: stop] {\n"
+               "  on Work(n: Int) -> Int { assert(n >= 0, \"bad\"); return n; }\n"
+               "}\n"
+               "let w = W(\"w\");\n"
+               "w ! Work(-1);\n"
+               "settle();\n"
+               "print(state_of(w));\n");
+  CHECK_EQ(out.last(), std::string("stopped"));
+
+  // a supervisor decides: restart twice, then stop
+  out = run_ok("actor Boss {\n"
+               "  state seen: Int = 0;\n"
+               "  on failure(child, error) {\n"
+               "    seen = seen + 1;\n"
+               "    if (seen > 2) { return \"stop\"; }\n"
+               "    return \"restart\";\n"
+               "  }\n"
+               "  on Seen() -> Int { return seen; }\n"
+               "}\n"
+               "actor W [supervisor: Boss(\"b\"), max_restarts: 10] {\n"
+               "  on Work(n: Int) -> Int { assert(n >= 0, \"bad\"); return n; }\n"
+               "}\n"
+               "let w = W(\"w\");\n"
+               "w ! Work(-1);\n"
+               "settle();\n"
+               "print(state_of(w), restarts(w));\n"
+               "w ! Work(-1);\n"
+               "w ! Work(-1);\n"
+               "settle();\n"
+               "print(state_of(w), await Boss(\"b\") ? Seen());\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("passive 1"));  // restarted: it wakes with its next message
+  CHECK_EQ(out.lines[1], std::string("stopped 3"));
+}
+
+TEST(engine, the_same_seed_replays_the_same_run) {
+  const std::string program = std::string(kCloud) +
+                              "actor Flipper {\n"
+                              "  state heads: Int = 0;\n"
+                              "  on Flip() -> Int with quantum_stochastic { let q = qubit(); h q; heads = heads + int(measure q); return heads; }\n"
+                              "}\n"
+                              "var bits = \"\";\n"
+                              "for i in 0 .. 60 {\n"
+                              "  let q = qubit();\n"
+                              "  h q;\n"
+                              "  bits = bits + str(int(measure q));\n"
+                              "  Flipper(\"f\" + str(i % 3)) ! Flip();\n"
+                              "}\n"
+                              "settle();\n"
+                              "print(bits);\n"
+                              "print(await Flipper(\"f0\") ? Flip(), await Flipper(\"f1\") ? Flip(), await Flipper(\"f2\") ? Flip());\n"
+                              "for h in nearest(S, [0.1, 0.9, 0.2, -0.4, 0.3, 0.6], 4) { print(h.name, h.dist); }\n";
+  EngineOptions seven;
+  seven.seed = 7;
+  EngineOptions eight;
+  eight.seed = 8;
+  const Outcome a = run_ok(program, seven);
+  const Outcome b = run_ok(program, seven);
+  const Outcome c = run_ok(program, eight);
+  CHECK(a.lines.size() == 6);
+  CHECK_EQ(a.text(), b.text());
+  CHECK(a.text() != c.text());  // 60 fair bits: two seeds agree with probability 2^-60
+}
+
+TEST(engine, the_thread_pool_runs_the_same_program) {
+  const std::string program = "actor Tally {\n"
+                              "  state sum: Int = 0;\n"
+                              "  on Add(n: Int) { sum = sum + n; }\n"
+                              "  on Sum() -> Int { return sum; }\n"
+                              "}\n"
+                              "actor Feeder {\n"
+                              "  on Feed(to: Actor<Tally>, count: Int) { for i in 0 .. count { to ! Add(1); } }\n"
+                              "}\n"
+                              "space S { dim: 3 }\n"
+                              "for i in 0 .. 50 { insert(S, \"p\" + str(i), [cos(float(i)), sin(float(i)), 0.3]); }\n"
+                              "for i in 0 .. 8 { Feeder(\"f\" + str(i)) ! Feed(Tally(\"t\"), 250); }\n"
+                              "settle();\n"
+                              "let q = qreg(2);\nh q[0];\ncx q[0], q[1];\n"
+                              "print(await Tally(\"t\") ? Sum(), size(S), nearest(S, [1.0, 0.0, 0.3], 1)[0].name, round(expect(\"ZZ\", q), 9));\n";
+  EngineOptions pooled;
+  pooled.threads = 4;
+  const Outcome threaded = run_ok(program, pooled);
+  const Outcome replay = run_ok(program);
+  CHECK_EQ(threaded.last(), std::string("2000 50 p0 1"));
+  CHECK_EQ(replay.last(), threaded.last());
+}
+
+// --- quantum ----------------------------------------------------------------------------
+
+TEST(engine, gate_identities) {
+  const Outcome out = run_ok("gate pair(a, b) { h a; cx a, b; }\n"
+                             "gate turn(theta: Angle, q) { rz(theta) q; ry(theta / 2) q; }\n"
+                             "let r = qreg(3);\n"
+                             "h r[0]; z r[0]; h r[0];\n"
+                             "print(round(prob(r[0]), 9));\n"                                    // 1: HZH = X
+                             "x r[0];\n"
+                             "turn(70deg) r[0]; inv @ turn(70deg) r[0];\n"
+                             "s r[0]; inv @ s r[0]; t r[0]; inv @ t r[0];\n"
+                             "print(round(prob(r[0]), 9));\n"                                    // 2: inverses undo
+                             "pow(2) @ s r[1]; z r[1]; pow(0.5) @ x r[1]; pow(0.5) @ x r[1];\n"
+                             "print(round(prob(r[1]), 9));\n"                                    // 3: s^2 = z, sqrt(x)^2 = x
+                             "ctrl @ x r[0], r[2];\n"
+                             "negctrl @ x r[1], r[2];\n"
+                             "print(round(prob(r[2]), 9));\n"                                    // 4: r0 = 0, r1 = 1: neither fires
+                             "x r[0];\n"
+                             "ctrl @ x r[0], r[2];\n"
+                             "ctrl(2) @ z r[0], r[1], r[2];\n"
+                             "ctrl @ negctrl @ x r[0], r[1], r[2];\n"
+                             "print(round(prob(r[2]), 9));\n"                                    // 5: only the first fires
+                             "reset r;\n"
+                             "pair r[0], r[1];\n"
+                             "print(round(expect(\"ZZ\", r[0], r[1]), 9), round(expect(\"XX\", r[0], r[1]), 9), round(expect(\"ZI\", r[0], r[1]), 9));\n"  // 6
+                             "inv @ pair r[0], r[1];\n"
+                             "swap r[0], r[2];\n"
+                             "x r[2];\n"
+                             "print(round(prob(r[0]), 9), round(prob(r[2]), 9));\n");            // 7
+  const std::vector<std::string> expected = {"1", "0", "1", "0", "1", "1 1 0", "0 1"};
+  CHECK_EQ(out.lines.size(), expected.size());
+  for (std::size_t i = 0; i < expected.size() && i < out.lines.size(); ++i) CHECK_EQ(out.lines[i], expected[i]);
+}
+
+TEST(engine, measurement_follows_the_born_rule) {
+  EngineOptions options;
+  options.seed = 12345;
+  const Outcome out = run_ok("var ones = 0;\n"
+                             "for shot in 0 .. 4000 {\n"
+                             "  let q = qubit();\n"
+                             "  ry(70deg) q;\n"
+                             "  ones = ones + int(measure q);\n"
+                             "}\n"
+                             "print(ones);\n"
+                             "var agree = 0;\n"
+                             "for shot in 0 .. 500 {\n"
+                             "  let r = qreg(2);\n"
+                             "  h r[0];\n"
+                             "  cx r[0], r[1];\n"
+                             "  let m = measure r;\n"
+                             "  if (m[0] == m[1]) { agree = agree + 1; }\n"
+                             "}\n"
+                             "print(agree);\n",
+                             options);
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  const double p = std::sin(35.0 * 3.14159265358979323846 / 180.0) * std::sin(35.0 * 3.14159265358979323846 / 180.0);
+  const double sigma = std::sqrt(4000.0 * p * (1.0 - p));
+  CHECK_MSG(std::fabs(number(out.lines[0]) - 4000.0 * p) < 5.0 * sigma,
+            "ry(70deg): " << out.lines[0] << " ones of 4000, expected " << 4000.0 * p << " +- " << sigma);
+  CHECK_EQ(out.lines[1], std::string("500"));  // a Bell pair always agrees
+}
+
+TEST(engine, mid_circuit_measurement_feeds_forward) {
+  const Outcome out = run_ok("def teleport(theta: Angle) -> Float with quantum_stochastic {\n"
+                             "  let message = qubit();\n  let here = qubit();\n  let there = qubit();\n"
+                             "  ry(theta) message;\n  h here;\n  cx here, there;\n  cx message, here;\n  h message;\n"
+                             "  let m1 = measure message;\n  let m2 = measure here;\n"
+                             "  if (m2 == 1) { x there; }\n  if (m1 == 1) { z there; }\n"
+                             "  return prob(there);\n"
+                             "}\n"
+                             "var worst = 0.0;\n"
+                             "for i in 0 .. 24 {\n"
+                             "  let theta = rad(float(i) * 0.26);\n"
+                             "  let expected = sin(float(i) * 0.13) * sin(float(i) * 0.13);\n"
+                             "  worst = max(worst, abs(teleport(theta) - expected));\n"
+                             "}\n"
+                             "print(worst < 0.000000001);\n");
+  CHECK_EQ(out.last(), std::string("true"));
+}
+
+TEST(engine, qubit_rules_hold_at_run_time_where_the_checker_cannot_see) {
+  // The checker does not follow computed indices; the machine does.
+  expect_runtime_error("let r = qreg(2);\nlet i = 1;\nlet j = 2 - 1;\ncx r[i], r[j];", 4, "twice");
+  expect_runtime_error("let r = qreg(2);\nvar i = 0;\nlet m = measure r[i];\ni = i + 0;\nh r[i];", 5, "after measurement");
+  expect_runtime_error("let r = qreg(2);\nlet i = 7;\nh r[i];", 3, "index 7");
+  expect_runtime_error("quantum { max_qubits: 3 }\nlet a = qreg(2);\nlet b = qreg(2);", 3, "limit is 3");
+  // Qubits are released at the end of their scope, so a loop does not exhaust the machine.
+  const Outcome out = run_ok("quantum { max_qubits: 2 }\nfor i in 0 .. 50 { let r = qreg(2); h r[0]; }\nprint(\"done\");");
+  CHECK_EQ(out.last(), std::string("done"));
+}
+
+TEST(engine, timing_boxes_and_stretches) {
+  const Outcome out = run_ok("defcal h [duration: 30ns];\n"
+                             "let q = qubit();\nlet p = qubit();\nlet pad: Stretch;\n"
+                             "print(durationof({ h q; }), durationof({ x q; }), durationof({ h q; cx q, p; }), durationof({ h q; x p; }));\n"
+                             "print(durationof({ delay[75ns] q; x q; }), durationof({ ctrl @ x q, p; }), durationof({ barrier q, p; }));\n"
+                             "box [duration: 400ns] { delay[pad] q; h q; delay[pad] q; }\n"
+                             "box [duration: 30ns] { h q; }\n"
+                             "print(round(prob(q), 9));\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("30ns 50ns 330ns 50ns"));
+  CHECK_EQ(out.lines[1], std::string("125ns 300ns 0ns"));
+  CHECK_EQ(out.lines[2], std::string("0"));  // h twice
+  expect_runtime_error("let q = qubit();\nbox [duration: 20ns] {\n  h q;\n}", 2, "box");
+}
+
+TEST(engine, noise_needs_the_density_backend_and_lowers_correlations) {
+  const Outcome clean = run_ok("let r = qreg(2);\nh r[0];\ncx r[0], r[1];\nprint(round(expect(\"ZZ\", r), 9));");
+  CHECK_EQ(clean.last(), std::string("1"));
+  const Outcome noisy = run_ok("quantum { backend: density, depolarizing: 0.05 }\n"
+                               "let r = qreg(2);\nh r[0];\ncx r[0], r[1];\nprint(expect(\"ZZ\", r), expect(\"XX\", r));\n"
+                               "let q = qubit();\nx q;\nchannel amplitude_damping(0.25) q;\nprint(prob(q));\n");
+  CHECK_EQ(noisy.lines.size(), 2u);
+  if (noisy.lines.size() != 2) return;
+  const double zz = number(noisy.lines[0].substr(0, noisy.lines[0].find(' ')));
+  CHECK_MSG(zz > 0.6 && zz < 0.95, "<ZZ> of a Bell pair with 5% depolarizing per gate: " << zz);
+  const double p1 = number(noisy.lines[1]);
+  CHECK_MSG(p1 > 0.65 && p1 < 0.75, "P(1) after x and amplitude damping 0.25: " << p1);
+  // T1 decay during a delay
+  const Outcome decay = run_ok("quantum { backend: density, t1: 100us }\nlet q = qubit();\nx q;\ndelay[100us] q;\nprint(prob(q));");
+  CHECK_NEAR(number(decay.last()), std::exp(-1.0), 2e-3);
+  // Readout errors flip reports, not states.
+  EngineOptions options;
+  options.seed = 99;
+  const Outcome readout = run_ok("quantum { backend: density, readout_p01: 0.1 }\n"
+                                 "var wrong = 0;\n"
+                                 "for shot in 0 .. 3000 { let q = qubit(); wrong = wrong + int(measure q); }\n"
+                                 "print(wrong);\n",
+                                 options);
+  CHECK_MSG(std::fabs(number(readout.last()) - 300.0) < 5.0 * std::sqrt(3000.0 * 0.1 * 0.9),
+            "|0> read as 1 in " << readout.last() << " of 3000 shots, expected about 300");
+  // The statevector backend refuses noise it cannot represent.
+  expect_runtime_error("quantum { depolarizing: 0.05 }\nlet q = qubit();", 1, "density");
+}
+
+TEST(engine, quantum_kernels) {
+  const Outcome exact = run_ok("space S { dim: 4 }\n"
+                               "let u = point(S, [0.5, 0.0, 0.9, 0.1]);\n"
+                               "let v = point(S, [0.7, 0.0, 0.7, 0.1]);\n"
+                               "let w = point(S, [0.0, 1.0, 0.0, 0.0]);\n"
+                               "print(round(q_swap_kernel(u, u, S), 9), round(q_swap_kernel(u, w, S), 9));\n"
+                               "print(round(q_swap_kernel(u, v, S) - cos(dist(u, v)) * cos(dist(u, v)), 9));\n"
+                               "print(round(q_swap_kernel(u, point(S, [-0.5, 0.0, -0.9, -0.1]), S), 9));\n"
+                               "let a = qreg(1);\nlet b = qreg(1);\nry(40deg) a[0];\nry(40deg) b[0];\n"
+                               "print(round(q_angle_sim(a, b), 9));\n"
+                               "ry(50deg) b[0];\n"   // b is now ry(90deg)|0>: the overlap is cos^2(25deg)
+                               "print(round(q_angle_sim(a, b), 4));\n");
+  CHECK_EQ(exact.lines.size(), 5u);
+  if (exact.lines.size() != 5) return;
+  CHECK_EQ(exact.lines[0], std::string("1 0"));
+  CHECK_EQ(exact.lines[1], std::string("0"));
+  CHECK_EQ(exact.lines[2], std::string("1"));   // the kernel of an elliptic space: u and -u are one point
+  CHECK_EQ(exact.lines[3], std::string("1"));
+  CHECK_EQ(exact.lines[4], std::string("0.8214"));
+
+  EngineOptions options;
+  options.seed = 5;
+  const Outcome sampled = run_ok("space S { dim: 4 }\nquantum { shots: 4000 }\n"
+                                 "let u = point(S, [0.5, 0.0, 0.9, 0.1]);\n"
+                                 "let v = point(S, [0.7, 0.0, 0.7, 0.1]);\n"
+                                 "print(q_swap_kernel(u, v, S), cos(dist(u, v)) * cos(dist(u, v)));\n",
+                                 options);
+  const std::string line = sampled.last();
+  const double estimate = number(line.substr(0, line.find(' ')));
+  const double truth = number(line.substr(line.find(' ') + 1));
+  CHECK_MSG(std::fabs(estimate - truth) < 0.08 && estimate != truth, "sampled kernel " << estimate << " against " << truth);
+}
+
+TEST(engine, openqasm_export_of_what_ran) {
+  EngineOptions options;
+  options.record_quantum = true;
+  options.out = [](std::string_view) {};
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = engine.run("gate pair(a, b) { h a; cx a, b; }\n"
+                             "let r = qreg(2);\n"
+                             "pair r[0], r[1];\n"
+                             "ctrl @ rz(pi / 4) r[0], r[1];\n"
+                             "negctrl @ inv @ s r[0], r[1];\n"
+                             "pow(0.5) @ x r[1];\n"
+                             "delay[20ns] r[0];\n"
+                             "barrier r;\n"
+                             "let m = measure r[0];\n"
+                             "if (m == 1) { x r[1]; }\n"
+                             "reset r[0];\n",
+                             diagnostics);
+  CHECK(ok);
+  const std::string qasm = engine.export_qasm();
+  for (const char* part : {"OPENQASM 3.0;", "gate pair a, b {", "qubit[2] q;", "pair q[0], q[1];", "ctrl @ rz(", "negctrl @ inv @ s q[0], q[1];",
+                           "pow(0.5) @ x q[1];", "delay[20ns] q[0];", "barrier q[0], q[1];", "= measure q[0];", "reset q[0];"}) {
+    CHECK_MSG(qasm.find(part) != std::string::npos, "the export lacks `" << part << "`:\n" << qasm);
+  }
+  // Without recording nothing is kept.
+  EngineOptions plain;
+  plain.out = [](std::string_view) {};
+  Engine other(std::move(plain));
+  CHECK(other.run("let q = qubit();\nh q;\n", diagnostics));
+  CHECK(other.export_qasm().find("h q") == std::string::npos);
+}
+
+// --- traces, chunks, globals ---------------------------------------------------------------
+
+TEST(engine, explain_trace_covers_routes_quantum_actors_and_messages) {
+  EngineOptions options;
+  options.trace = true;
+  options.out = [](std::string_view) {};
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> diagnostics;
+  CHECK(engine.run("space S { dim: 3 }\n"
+                   "insert(S, \"a\", [1.0, 0.0, 0.0]);\ninsert(S, \"b\", [0.0, 1.0, 0.0]);\n"
+                   "actor Echo { on Say(text: String) -> String { return text; } }\n"
+                   "let hits = nearest(S, [0.9, 0.1, 0.0], 1);\n"
+                   "let truth = exact(S, [0.9, 0.1, 0.0], 1);\n"
+                   "let q = qubit();\nh q;\nlet m = measure q;\n"
+                   "print(await Echo(\"e\") ? Say(\"hello\"));\n",
+                   diagnostics));
+  const std::vector<TraceEvent> trace = engine.take_trace();
+  std::map<std::string, std::string> text_by_kind;
+  std::uint64_t last = 0;
+  bool ordered = true;
+  for (const TraceEvent& e : trace) {
+    text_by_kind[e.kind] += e.actor + " " + e.text + "\n";
+    ordered = ordered && e.seq > last;
+    last = e.seq;
+  }
+  CHECK(ordered);
+  for (const char* kind : {"route", "quantum", "actor", "message", "print"}) {
+    CHECK_MSG(text_by_kind.count(kind) == 1, "no trace event of kind " << kind);
+  }
+  const std::string& route = text_by_kind["route"];
+  CHECK(route.find("Query/main nearest in S: descend -> beam -> take") != std::string::npos);
+  CHECK(route.find("approximate") != std::string::npos);
+  CHECK(route.find("exact in S: scan -> take   [exact scan]") != std::string::npos);
+  CHECK(route.find("result: a ") != std::string::npos);
+  CHECK(route.find("hops") != std::string::npos);
+  CHECK(text_by_kind["quantum"].find("measure") != std::string::npos);
+  CHECK(text_by_kind["quantum"].find("QuantumExecutor/main") != std::string::npos);
+  CHECK(text_by_kind["actor"].find("Echo/e activated") != std::string::npos);
+  CHECK(text_by_kind["message"].find("main ask Echo/e Say") != std::string::npos);
+  CHECK(text_by_kind["print"].find("hello") != std::string::npos);
+  CHECK(!trace.empty() && to_json(trace.front()).find("\"seq\":") != std::string::npos);
+  CHECK(engine.take_trace().empty());  // taken means taken
+  CHECK(engine.ir().find("route plans") != std::string::npos);
+}
+
+TEST(engine, chunks_share_one_session) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("space S { dim: 3 }\nlet x = 20;\ndef twice(n: Int) -> Int { return n * 2; }\n"
+                   "actor Box { state v: Int = 0; on Put(n: Int) -> Int { v = v + n; return v; } }\n",
+                   d));
+  CHECK(engine.run("insert(S, \"a\", [1.0, 0.0, 0.0]);\nlet y = twice(x) + 2;\nprint(y, await Box(\"b\") ? Put(y));\n", d));
+  CHECK(!engine.run("let z = y + nope;\n", d));       // a static error: nothing ran, nothing was declared
+  CHECK(!engine.run("print(1 / (y - 42));\n", d));    // a run-time error
+  d.clear();
+  CHECK(engine.run("let z = y + 1;\nprint(z, size(S), await Box(\"b\") ? Put(1));\n", d));
+  CHECK(d.empty());
+  CHECK(!engine.run("system { seed: 3 }\n", d));       // the system is already running
+  CHECK_EQ(sink.lines.size(), 2u);
+  if (sink.lines.size() == 2) {
+    CHECK_EQ(sink.lines[0], std::string("42 42"));
+    CHECK_EQ(sink.lines[1], std::string("43 1 43"));
+  }
+  const std::optional<RuntimeValue> y = engine.global("y");
+  CHECK(y.has_value() && y->is<std::int64_t>() && y->as<std::int64_t>() == 42);
+  CHECK(!engine.global("nope").has_value());
+  CHECK(engine.system() != nullptr);
+}
+
+TEST(engine, top_level_qubits_live_across_chunks) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("let q = qubit();\nx q;\n", d));
+  CHECK(engine.run("print(round(prob(q), 9));\n", d));
+  CHECK_MSG(d.empty(), (d.empty() ? std::string() : d[0].message));
+  CHECK(!sink.lines.empty() && sink.lines.back() == "1");
+}
+
+// --- examples -------------------------------------------------------------------------------
+
+TEST(examples, every_program_prints_its_expected_output) {
+  std::set<std::string> seen;
+  for (const auto& entry : std::filesystem::directory_iterator(t::examples_dir())) {
+    if (entry.path().extension() != ".conforma") continue;
+    const std::string name = entry.path().stem().string();
+    seen.insert(name);
+    std::filesystem::path expected_path = entry.path();
+    expected_path.replace_extension(".expected");
+    CHECK_MSG(std::filesystem::exists(expected_path), name << " has no .expected file");
+    const Outcome out = run(read_file(entry.path()));
+    CHECK_MSG(out.ok, name << " failed:\n" << out.errors());
+    CHECK_MSG(out.text() == read_file(expected_path), name << " printed:\n" << out.text());
+  }
+  for (const char* name : {"semantic_search", "actors", "quantum", "hybrid_kernel", "noise", "effects"}) {
+    CHECK_MSG(seen.count(name) == 1, "the example " << name << " is missing");
+  }
+}
+
+TEST(examples, rejected_programs_get_their_expected_diagnostics) {
+  std::size_t seen = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(t::examples_dir()) / "errors")) {
+    if (entry.path().extension() != ".conforma") continue;
+    ++seen;
+    const std::string source = read_file(entry.path());
+    std::vector<Diagnostic> diagnostics;
+    CHECK_MSG(!Engine::check(source, diagnostics), entry.path().string() << " was accepted");
+    std::string rendered;
+    for (const Diagnostic& d : diagnostics) rendered += render(d, source, entry.path().filename().string());
+    std::filesystem::path expected_path = entry.path();
+    expected_path.replace_extension(".expected");
+    CHECK_MSG(rendered == read_file(expected_path), entry.path().filename().string() << " reported:\n" << rendered);
+  }
+  CHECK(seen >= 3);
+}
+
+// --- plugins and the C ABI --------------------------------------------------------------------
+
+namespace {
+
+std::atomic<int> g_metric_calls{0};
+std::atomic<int> g_backend_applies{0};
+std::atomic<int> g_backends_alive{0};
+
+double chord_metric(const double* u, const double* v, size_t dim, void* user) {
+  g_metric_calls.fetch_add(1, std::memory_order_relaxed);
+  const double scale = *static_cast<const double*>(user);
+  double dot = 0.0;
+  for (size_t i = 0; i < dim; ++i) dot += u[i] * v[i];
+  return scale * std::sqrt(std::max(0.0, 2.0 - 2.0 * std::fabs(dot)));  // chord length up to sign: fits an elliptic space
+}
+
+int byte_embedding(const char* text, size_t length, double* out, size_t dim, void*) {
+  if (length == 0) return 1;  // refuses the empty text
+  for (size_t i = 0; i < dim; ++i) out[i] = 0.0;
+  for (size_t i = 0; i < length; ++i) out[static_cast<unsigned char>(text[i]) % dim] += 1.0;
+  return 0;
+}
+
+quantum::StatevectorBackend* sv(void* state) { return static_cast<quantum::StatevectorBackend*>(state); }
+
+conforma_backend_vtable statevector_vtable() {
+  conforma_backend_vtable vt{};
+  vt.create = [](void*) -> void* {
+    g_backends_alive.fetch_add(1);
+    return new quantum::StatevectorBackend();
+  };
+  vt.destroy = [](void* state) {
+    g_backends_alive.fetch_sub(1);
+    delete sv(state);
+  };
+  vt.num_qubits = [](void* state) -> size_t { return sv(state)->num_qubits(); };
+  vt.grow = [](void* state, size_t n) { sv(state)->grow(n); };
+  vt.apply = [](void* state, const double* matrix, size_t dim, const uint32_t* targets, size_t n_targets, const uint32_t* controls,
+                const uint8_t* control_values, size_t n_controls) {
+    g_backend_applies.fetch_add(1, std::memory_order_relaxed);
+    quantum::Matrix u(dim);
+    for (size_t r = 0; r < dim; ++r) {
+      for (size_t c = 0; c < dim; ++c) u(r, c) = quantum::Complex(matrix[2 * (r * dim + c)], matrix[2 * (r * dim + c) + 1]);
+    }
+    std::vector<quantum::Control> cs;
+    for (size_t i = 0; i < n_controls; ++i) cs.push_back(quantum::Control{controls[i], control_values[i] != 0});
+    sv(state)->apply(u, std::span<const std::uint32_t>(targets, n_targets), cs);
+  };
+  vt.prob_one = [](void* state, uint32_t q) -> double { return sv(state)->prob_one(q); };
+  vt.collapse = [](void* state, uint32_t q, int outcome) { sv(state)->collapse(q, outcome); };
+  vt.expect_pauli = [](void* state, const char* paulis, const uint32_t* qubits, size_t n) -> double {
+    return sv(state)->expect_pauli(paulis, std::span<const std::uint32_t>(qubits, n));
+  };
+  return vt;
+}
+
+}  // namespace
+
+TEST(interop, plugin_metric_embedding_and_backend) {
+  static double scale = 2.0;
+  static const conforma_backend_vtable vt = statevector_vtable();
+  CHECK_EQ(conforma_register_metric("test_chord", &chord_metric, &scale, 0), 1);
+  CHECK_EQ(conforma_register_metric("test_chord", &chord_metric, &scale, 0), 0);  // taken
+  CHECK_EQ(conforma_register_metric("midpoint", &chord_metric, &scale, 0), 0);    // built in
+  CHECK_EQ(conforma_register_metric("bad name", &chord_metric, &scale, 0), 0);
+  CHECK_EQ(conforma_register_embedding("test_bytes", &byte_embedding, nullptr), 1);
+  CHECK_EQ(conforma_register_embedding("hash", &byte_embedding, nullptr), 0);
+  CHECK_EQ(conforma_register_backend("test_sv", &vt, nullptr), 1);
+  CHECK_EQ(conforma_register_backend("density", &vt, nullptr), 0);
+  conforma_backend_vtable broken = vt;
+  broken.apply = nullptr;
+  CHECK_EQ(conforma_register_backend("test_broken", &broken, nullptr), 0);
+
+  const int calls_before = g_metric_calls.load();
+  const Outcome space = run_ok("space P { dim: 8, metric: test_chord, embedding: test_bytes }\n"
+                               "for word in [\"aaaa\", \"abab\", \"bbbb\", \"cccc\"] { insert(P, word, embed(P, word)); }\n"
+                               "let q = embed(P, \"aaab\");\n"
+                               "let found = nearest(P, q, 2);\n"
+                               "print(found[0].name, found[1].name, recall(found, exact(P, q, 2)));\n");
+  CHECK_EQ(space.last(), std::string("aaaa abab 1"));
+  CHECK(g_metric_calls.load() > calls_before);  // the index routed with the plugin's distance
+  expect_runtime_error("space P { dim: 8, embedding: test_bytes }\nprint(embed(P, \"\"));", 2, "embedding plugin");
+  expect_runtime_error("space P { dim: 8, metric: no_such_metric }", 1, "no metric named");
+  expect_runtime_error("space P { dim: 8, embedding: no_such_embedding }", 1, "no embedding named");
+
+  const int applies_before = g_backend_applies.load();
+  const Outcome circuit = run_ok("quantum { backend: test_sv }\n"
+                                 "let r = qreg(2);\nh r[0];\nctrl @ x r[0], r[1];\n"
+                                 "print(round(expect(\"ZZ\", r), 9), round(prob(r[1]), 9));\n"
+                                 "let m = measure r;\nprint(m[0] == m[1]);\n");
+  CHECK_EQ(circuit.lines.size(), 2u);
+  if (circuit.lines.size() == 2) {
+    CHECK_EQ(circuit.lines[0], std::string("1 0.5"));
+    CHECK_EQ(circuit.lines[1], std::string("true"));
+  }
+  CHECK(g_backend_applies.load() >= applies_before + 2);
+  CHECK_EQ(g_backends_alive.load(), 0);  // every backend the engine made was destroyed with it
+  expect_runtime_error("quantum { backend: test_sv }\nlet q = qubit();\nchannel depolarizing(0.1) q;", 3, "");
+  expect_runtime_error("quantum { backend: no_such_backend }\nlet q = qubit();", 1, "no quantum backend named");
+}
+
+TEST(interop, hash_embedding) {
+  const Vec a = interop::hash_embedding("Conformal Geometry", 32);
+  const Vec b = interop::hash_embedding("conformal geometry", 32);
+  const Vec c = interop::hash_embedding("conformal geometries", 32);
+  const Vec d = interop::hash_embedding("zzz qqq xxx", 32);
+  CHECK_EQ(a.size(), 32u);
+  CHECK(a == b);
+  const Manifold m{32, 1.0, Model::Elliptic};
+  CHECK(m.geodesic(normalize(a), normalize(c)) < m.geodesic(normalize(a), normalize(d)));
+  CHECK(interop::hash_embedding("", 4) == (Vec{1.0, 0.0, 0.0, 0.0}));
+  CHECK(interop::hash_embedding("abc", 0).empty());
+}
+
+TEST(interop, the_c_engine_handle) {
+  CHECK(std::string(conforma_version()) == kVersion);
+  conforma_engine* engine = conforma_engine_new(3, 0);
+  CHECK(engine != nullptr);
+  if (engine == nullptr) return;
+  CHECK_EQ(conforma_engine_run(engine, "let x = 6;\nprint(x * 7);\n"), 0);
+  CHECK_EQ(std::string(conforma_engine_output(engine)), std::string("42\n"));
+  CHECK_EQ(std::string(conforma_engine_diagnostics(engine)), std::string());
+  CHECK_EQ(conforma_engine_run(engine, "print(x + );\n"), 1);
+  const std::string diagnostics = conforma_engine_diagnostics(engine);
+  CHECK(diagnostics.find("\"code\":\"E0210\"") != std::string::npos);
+  CHECK_EQ(conforma_engine_run(engine, "print(x + 1);\n"), 0);
+  CHECK_EQ(std::string(conforma_engine_output(engine)), std::string("42\n7\n"));
+  CHECK_EQ(conforma_engine_run(nullptr, "print(1);"), 1);
+  CHECK_EQ(conforma_engine_run(engine, nullptr), 1);
+  conforma_engine_free(engine);
+  conforma_engine_free(nullptr);
+}
+
+// --- benchmark: the same search through the language and the actors ---------------------------
+
+BENCH(engine_query_through_actors) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  const bool ok = engine.run("space S { dim: 16, M: 12, ef_construction: 96, ef_search: 64, seed: 3 }\n"
+                             "var i = 0;\n"
+                             "while (i < 3000) {\n"
+                             "  let t = float(i);\n"
+                             "  var v = [0.0];\n"
+                             "  v = [sin(t * 1.7), cos(t * 2.3), sin(t * 0.9), cos(t * 3.1), sin(t * 4.3), cos(t * 0.37), sin(t * 5.9), cos(t * 7.7),\n"
+                             "       sin(t * 0.13), cos(t * 1.31), sin(t * 2.71), cos(t * 0.57), sin(t * 3.3), cos(t * 6.1), sin(t * 8.3), cos(t * 9.1)];\n"
+                             "  insert(S, \"p\" + str(i), v);\n"
+                             "  i = i + 1;\n"
+                             "}\n"
+                             "var total = 0.0;\n"
+                             "for j in 0 .. 200 {\n"
+                             "  let t = float(j) + 0.5;\n"
+                             "  let q = [cos(t * 1.1), sin(t * 2.9), cos(t * 0.7), sin(t * 1.9), cos(t * 3.3), sin(t * 0.21), cos(t * 4.1), sin(t * 6.3),\n"
+                             "           cos(t * 0.33), sin(t * 1.77), cos(t * 2.05), sin(t * 0.81), cos(t * 5.5), sin(t * 3.9), cos(t * 7.3), sin(t * 8.8)];\n"
+                             "  total = total + recall(nearest(S, q, 10), exact(S, q, 10));\n"
+                             "}\n"
+                             "print(\"language-level recall@10 over 200 queries on 3000 points:\", total / 200);\n",
+                             d);
+  CHECK(ok);
+  for (const std::string& line : sink.lines) std::printf("    %s\n", line.c_str());
+}

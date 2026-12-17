@@ -1,0 +1,188 @@
+// Conforma - intermediate representations.
+//
+//   AST (checked)  --lower-->  HIR: a register machine per function / handler,
+//                              typed by the checker, with explicit moves and
+//                              releases of qubits and explicit jumps
+//                  --at run--> LIR: * RoutePlan  - a geometric query as a list of
+//                                     routing steps (descend, beam, take, ...),
+//                                     executed step by step by the QueryActor
+//                                   * QisaBlock  - a straight-line list of QISA
+//                                     instructions with concrete qubits, sent to
+//                                     the QuantumExecutorActor; `schedule` puts
+//                                     it on per-qubit timelines and resolves
+//                                     stretches inside a box
+//
+// The engine executes exactly these structures (src/engine.cpp is the HIR
+// interpreter); `conforma explain --ir` prints them with `print`.
+//
+// ILoweringBackend is the seam for other targets (an LLVM or MLIR emitter
+// would implement it and receive the same Module); none is built here.
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "conforma/ast.hpp"
+#include "conforma/quantum.hpp"
+#include "conforma/value.hpp"
+
+namespace conforma::ir {
+
+using Reg = int;
+inline constexpr Reg kNoReg = -1;
+
+enum class OpCode {
+  Const,      ///< dst = consts[index]
+  Move,       ///< dst = a
+  Clear,      ///< a = unit (the value was moved away)
+  GetVar,     ///< dst = variable `name` (a top-level variable, or actor state inside a handler)
+  SetVar,     ///< variable `name` = a
+  Self,       ///< dst = the running actor's reference
+  Unary,      ///< dst = name a
+  Binary,     ///< dst = a name b
+  List,       ///< dst = [args]; index 1 = a Vec of numbers, 0 = a list
+  Index,      ///< dst = a[b]
+  Field,      ///< dst = a.name
+  Call,       ///< dst = built-in `name`(args)
+  CallFn,     ///< dst = user function `name`(args)
+  ActorRef,   ///< dst = actor type `name`, key a
+  Tell,       ///< a ! name(args)
+  Ask,        ///< dst = a ? name(args)   (a future)
+  Await,      ///< dst = await a
+  Jump,       ///< goto index
+  JumpIfNot,  ///< if (!a) goto index
+  Return,     ///< return a (kNoReg = unit)
+  Route,      ///< dst = run plans[index] with args
+  QAlloc,     ///< dst = one qubit (index 0), or a register of `a` qubits (index 1)
+  QRelease,   ///< give the qubits in a back (nothing if a was moved away)
+  Quantum,    ///< append qops[index] to the pending QISA block
+  QMeasure,   ///< dst = measure a
+  QValue,     ///< dst = value of qops[index] (expect, prob, swap test, swap kernel)
+  BoxBegin,   ///< open a box of duration a
+  BoxEnd,     ///< schedule and run the box
+  DurBegin,   ///< start collecting instructions for durationof
+  DurEnd,     ///< dst = scheduled length of the collected instructions (nothing is run)
+};
+const char* to_string(OpCode code) noexcept;
+
+struct Op {
+  OpCode code = OpCode::Const;
+  Reg dst = kNoReg;
+  Reg a = kNoReg;
+  Reg b = kNoReg;
+  std::vector<Reg> args;
+  std::string name;
+  int index = -1;
+  Span span;
+};
+
+/// One quantum statement before its registers are read.
+struct QTemplate {
+  struct Mod {
+    quantum::Modifier::Kind kind = quantum::Modifier::Kind::Ctrl;
+    std::uint32_t n = 1;
+    Reg k = kNoReg;  ///< exponent of pow
+  };
+  quantum::Instr::Kind kind = quantum::Instr::Kind::Gate;
+  std::string name;           ///< gate or channel name; "prob" for prob()
+  std::vector<Mod> mods;
+  std::vector<Reg> params;    ///< gate parameters; channel strength; delay duration; kernel vectors
+  std::vector<Reg> operands;  ///< qubits, or registers (expanded when run)
+  Reg text = kNoReg;          ///< the Pauli string of expect
+};
+
+/// LIR of a geometric query. The arguments are read from the Route op.
+struct RoutePlan {
+  enum class Step {
+    Descend,  ///< greedy descent to a layer                 (approximate)
+    Beam,     ///< beam search on layer 0                     (approximate)
+    Take,     ///< keep the k nearest candidates
+    Radius,   ///< expanding beam up to a conformal radius    (approximate)
+    Arc,      ///< k hits per sample along a great-circle arc (approximate)
+    Scan,     ///< exact scan of every live point             (exact)
+  };
+  std::string source;  ///< nearest, hop, refine, take, within, arc, exact
+  std::string space;   ///< empty for refine / take: the route carries its space
+  std::vector<Step> steps;
+  bool approximate = true;
+};
+const char* to_string(RoutePlan::Step step) noexcept;
+
+struct Function {
+  std::string name;
+  std::vector<std::string> params;  ///< held in registers 0 .. params.size()-1
+  int nregs = 0;
+  unsigned effects = kPure;
+  std::vector<Op> ops;
+};
+
+struct ActorCode {
+  std::string name;
+  const ast::ActorDecl* decl = nullptr;
+  std::vector<std::pair<std::string, Function>> state;  ///< name, initialiser
+  std::map<std::string, Function> handlers;
+};
+
+struct Module {
+  std::vector<RuntimeValue> consts;
+  std::vector<QTemplate> qops;
+  std::vector<RoutePlan> plans;
+  Function main;
+  std::map<std::string, Function> funcs;
+  std::map<std::string, ActorCode> actors;
+};
+
+struct LowerOptions {
+  double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
+};
+
+/// Lowers a program that passed the checker (it must be the Checker's own
+/// `info`, taken after the successful check).
+Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOptions& options = {});
+
+/// Listing of a module: functions, handlers, route plans and QISA templates.
+std::string print(const Module& module);
+
+/// Seam for other code generators.
+class ILoweringBackend {
+ public:
+  virtual ~ILoweringBackend() = default;
+  virtual const char* name() const noexcept = 0;
+  virtual std::string emit(const Module& module) = 0;
+};
+
+// --- quantum declarations --------------------------------------------------------
+
+/// `gate` declaration -> the machine's gate definition.
+quantum::GateDef lower_gate(const ast::GateDecl& decl);
+/// `defcal` declaration -> calibration (durations in seconds).
+quantum::Calibration lower_calibration(const ast::DefcalDecl& decl, double dt);
+/// Seconds of a duration literal (`dt` is multiplied by the step).
+double duration_seconds(const ast::Expr& literal, double dt);
+
+// --- scheduled QISA ----------------------------------------------------------------
+
+/// A straight-line block with concrete qubits. A Delay whose parameter is
+/// negative is a stretch: its length is found by `schedule`.
+struct QisaBlock {
+  std::vector<quantum::Instr> instrs;
+  std::vector<Span> spans;      ///< source of each instruction
+  double box_seconds = -1.0;    ///< >= 0: the block is a box of this duration
+};
+
+struct Schedule {
+  double length = 0.0;          ///< end of the last instruction
+  double stretch = 0.0;         ///< resolved length of every stretch delay
+  std::vector<double> start;    ///< start time of each instruction
+  std::vector<double> duration;
+};
+
+/// As-soon-as-possible schedule on per-qubit timelines starting at 0: an
+/// instruction starts when all of its qubits are free. With box_seconds >= 0,
+/// every stretch delay gets the same length, the largest for which the block
+/// still fits the box (found by bisection: the length is monotone in it).
+/// Throws std::runtime_error when the fixed content alone is longer than the box.
+Schedule schedule(const QisaBlock& block, const quantum::GateTable* gates, const quantum::TimingModel& timing);
+
+}  // namespace conforma::ir

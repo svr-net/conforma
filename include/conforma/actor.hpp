@@ -113,6 +113,10 @@ struct ActorOptions {
   bool pinned = false;
   /// Receives escalated failures; without one, escalation stops the actor.
   std::optional<ActorId> supervisor;
+  /// A promise by the type: its handlers never wait for another actor (no
+  /// await, no bounded-mailbox send). A thread whose own handler is waiting
+  /// may then run actors of this type meanwhile.
+  bool never_waits = false;
 };
 
 class ActorSystem;
@@ -275,11 +279,24 @@ class ActorSystem {
   /// Sends and returns the future of the reply. A send that is refused
   /// yields a future holding the corresponding exception.
   std::future<RuntimeValue> ask(const ActorId& to, ActorMessage message);
-  /// Waits for a reply. In deterministic mode (and on pool threads) the
-  /// waiting thread runs other actors meanwhile. Rethrows the handler's
-  /// exception; throws AskTimeout on timeout or (deterministic) deadlock.
+  /// Waits for a reply. Rethrows the handler's exception; throws AskTimeout
+  /// on timeout or (deterministic) when the reply cannot arrive.
+  ///
+  /// What runs while a caller waits:
+  ///  * outside any handler, deterministic mode: any runnable actor, chosen
+  ///    by the seeded generator; threaded mode: the pool runs, the caller sleeps;
+  ///  * inside a handler: only the actor named by `from` (one message at a
+  ///    time, until the reply exists) and, in threaded mode, actors whose type
+  ///    promises `never_waits`. Running anything else on top of a waiting
+  ///    handler could make it wait for the actor suspended beneath it. A
+  ///    handler should therefore use the overload that names `from` (ask_sync
+  ///    does); without it only `never_waits` actors (threaded) or any actor
+  ///    (deterministic) run, and a reply that depends on other work can time out.
+  /// A cycle of asks (A waits for B while B waits for A) cannot be resolved
+  /// by any schedule and ends in AskTimeout.
   RuntimeValue await(std::future<RuntimeValue>& reply);
   RuntimeValue await(std::future<RuntimeValue>& reply, std::chrono::nanoseconds timeout);
+  RuntimeValue await(std::future<RuntimeValue>& reply, const ActorId& from);
   RuntimeValue ask_sync(const ActorId& to, ActorMessage message);
 
   /// Requests passivation; the future yields true if an activation was
@@ -322,6 +339,7 @@ class ActorSystem {
  private:
   friend class ActorContext;
   struct Impl;
+  RuntimeValue await_from(std::future<RuntimeValue>& reply, const ActorId* from, std::chrono::nanoseconds timeout);
   SystemConfig config_;
   std::unique_ptr<Impl> impl_;
 };

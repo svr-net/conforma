@@ -1,0 +1,1132 @@
+// Conforma - recursive-descent parser and the formatter (`fmt`).
+//
+// Grammar (informal; the formatter prints exactly this shape):
+//
+//   program  := item*
+//   item     := space | actor | def | gate | defcal | config | stmt
+//   space    := "space" NAME "{" (KEY ":" expr [","|";"])* "}"
+//   config   := ("quantum" | "system") "{" (KEY ":" expr [","|";"])* "}"
+//   actor    := "actor" NAME ["[" KEY ":" expr {"," ...} "]"] "{" member* "}"
+//   member   := "state" NAME ":" type "=" expr ";"
+//             | "on" NAME "(" params ")" ["->" type] ["with" effects] block
+//             | "on" ("activate" | "passivate") block
+//             | "on" "failure" "(" NAME "," NAME ")" block
+//   def      := "def" NAME "(" params ")" ["->" type] ["with" effects] block
+//   gate     := "gate" NAME "(" NAME [":" type] {"," ...} ")" block
+//   defcal   := "defcal" NAME ["(" NAME {"," NAME} ")"] "[" KEY ":" expr ... "]" (";" | block)
+//   stmt     := "let" NAME [":" type] ["=" expr] ";"  |  "var" NAME [":" type] "=" expr ";"
+//             | NAME "=" expr ";"  |  "if" "(" expr ")" block ["else" (block | if)]
+//             | "while" "(" expr ")" block  |  "for" NAME "in" expr [".." expr] block
+//             | "return" [expr] ";"  |  "reset" operands ";"  |  "delay" postfix operands ";"
+//             | "barrier" operands ";"  |  "box" "[" "duration" ":" expr "]" block
+//             | "channel" NAME "(" expr ")" operands ";"
+//             | {modifier "@"} NAME ["(" args ")"] operands ";"          (gate application)
+//             | expr "!" NAME "(" args ")" ";"                           (tell)
+//             | expr ";"
+//   modifier := ("ctrl" | "negctrl") ["(" expr ")"] | "inv" | "pow" "(" expr ")"
+//   expr     := or;  or := and {"||" and};  and := cmp {"&&" cmp}
+//   cmp      := sim [("==" | "!=" | "<" | "<=" | ">" | ">=") sim];  sim := add ["~" add]
+//   add      := mul {("+" | "-") mul};  mul := unary {("*" | "/" | "%") unary}
+//   unary    := ("-" | "!") unary | "measure" unary | "await" unary | postfix
+//   postfix  := primary {"(" args ")" | "[" expr "]" | "." NAME | "?" NAME "(" args ")"}
+//   primary  := literal | NAME | "(" expr ")" | "[" args "]" | "durationof" "(" block ")"
+//
+// A statement is a gate application when it starts with a modifier, with
+// NAME NAME, or with NAME "(" ... ")" NAME: none of these can start an
+// expression, so gate names need not be reserved words.
+#include <cstdio>
+
+#include "conforma/ast.hpp"
+#include "conforma/common.hpp"
+
+namespace conforma {
+
+namespace ast {
+
+std::string TypeRef::str() const {
+  if (name.empty()) return "";
+  if (!arg.empty()) return name + "<" + arg + ">";
+  if (n >= 0) return name + "<" + std::to_string(n) + ">";
+  if (elem) return name + "<" + elem->str() + ">";
+  return name;
+}
+
+}  // namespace ast
+
+namespace {
+
+using namespace ast;
+
+bool is_keyword(std::string_view text) noexcept {
+  static const char* const kWords[] = {"let",   "var",     "if",    "else",  "while",  "for",    "in",
+                                       "return", "true",   "false", "measure", "reset", "delay",  "barrier",
+                                       "box",   "await",   "def",   "gate",  "defcal", "space",  "actor",
+                                       "state", "on",      "with",  "channel", "durationof"};
+  for (const char* word : kWords) {
+    if (text == word) return true;
+  }
+  return false;
+}
+
+class Parser {
+ public:
+  Parser(std::vector<Token> tokens, std::vector<Diagnostic>& diagnostics)
+      : toks_(std::move(tokens)), diags_(diagnostics) {}
+
+  std::unique_ptr<Program> program() {
+    auto prog = std::make_unique<Program>();
+    while (!at_end()) {
+      const std::size_t before = pos_;
+      Item item;
+      item.comments = peek().comments;
+      try {
+        parse_item(item);
+        prog->items.push_back(std::move(item));
+      } catch (const Bail&) {
+        synchronize();
+      }
+      if (pos_ == before) ++pos_;  // never loop on one token
+    }
+    prog->trailing_comments = peek().comments;
+    return prog;
+  }
+
+ private:
+  struct Bail {};
+
+  // --- token helpers ---------------------------------------------------------
+  const Token& peek(std::size_t ahead = 0) const {
+    const std::size_t index = pos_ + ahead < toks_.size() ? pos_ + ahead : toks_.size() - 1;
+    return toks_[index];
+  }
+  bool at_end() const { return peek().kind == Token::Kind::End; }
+  bool is_punct(std::string_view text, std::size_t ahead = 0) const {
+    const Token& t = peek(ahead);
+    return t.kind == Token::Kind::Punct && t.text == text;
+  }
+  bool is_word(std::string_view text, std::size_t ahead = 0) const {
+    const Token& t = peek(ahead);
+    return t.kind == Token::Kind::Ident && t.text == text;
+  }
+  bool is_name(std::size_t ahead = 0) const {
+    const Token& t = peek(ahead);
+    return t.kind == Token::Kind::Ident && !is_keyword(t.text);
+  }
+  Token take() { return toks_[pos_ < toks_.size() - 1 ? pos_++ : pos_]; }
+  bool accept(std::string_view punct) {
+    if (!is_punct(punct)) return false;
+    ++pos_;
+    return true;
+  }
+  bool accept_word(std::string_view word) {
+    if (!is_word(word)) return false;
+    ++pos_;
+    return true;
+  }
+
+  static std::string describe(const Token& t) {
+    switch (t.kind) {
+      case Token::Kind::End: return "the end of the file";
+      case Token::Kind::String: return "the string \"" + t.text + "\"";
+      default: return "`" + t.text + "`";
+    }
+  }
+
+  [[noreturn]] void fail(const Token& at, std::string code, std::string message, std::string hint = {}) {
+    Diagnostic d;
+    d.code = std::move(code);
+    d.message = std::move(message);
+    d.span = at.span;
+    d.hint = std::move(hint);
+    diags_.push_back(std::move(d));
+    throw Bail{};
+  }
+
+  void expect(std::string_view punct, std::string_view where) {
+    if (accept(punct)) return;
+    fail(peek(), "E0201",
+         "expected `" + std::string(punct) + "` " + std::string(where) + ", found " + describe(peek()));
+  }
+  void expect_word(std::string_view word, std::string_view where) {
+    if (accept_word(word)) return;
+    fail(peek(), "E0201", "expected `" + std::string(word) + "` " + std::string(where) + ", found " + describe(peek()));
+  }
+  Token expect_name(std::string_view what) {
+    if (is_name()) return take();
+    if (peek().kind == Token::Kind::Ident) {
+      fail(peek(), "E0202", "`" + peek().text + "` is a reserved word and cannot be " + std::string(what));
+    }
+    fail(peek(), "E0201", "expected " + std::string(what) + ", found " + describe(peek()));
+  }
+
+  /// Skips to the start of the next statement after a syntax error.
+  void synchronize() {
+    int depth = 0;
+    while (!at_end()) {
+      if (is_punct("{")) ++depth;
+      if (is_punct("}")) {
+        if (depth == 0) {
+          ++pos_;
+          return;
+        }
+        --depth;
+      }
+      if (is_punct(";") && depth == 0) {
+        ++pos_;
+        return;
+      }
+      ++pos_;
+    }
+  }
+
+  /// Index just past the `)` matching the `(` at `ahead`, or 0 if unbalanced.
+  std::size_t after_parens(std::size_t ahead) const {
+    int depth = 0;
+    for (std::size_t k = ahead; pos_ + k < toks_.size(); ++k) {
+      if (is_punct("(", k)) ++depth;
+      if (is_punct(")", k) && --depth == 0) return k + 1;
+      if (peek(k).kind == Token::Kind::End || is_punct(";", k) || is_punct("{", k)) break;
+    }
+    return 0;
+  }
+
+  // --- items -------------------------------------------------------------------
+  void parse_item(Item& item) {
+    if (is_word("space") && is_name(1)) {
+      item.kind = Item::Kind::Space;
+      item.space = parse_space();
+    } else if (is_word("actor")) {
+      item.kind = Item::Kind::Actor;
+      item.actor = parse_actor();
+    } else if (is_word("def")) {
+      item.kind = Item::Kind::Func;
+      item.func = std::make_unique<FuncDecl>(parse_func(true));
+      item.comments.clear();  // the function carries them
+    } else if (is_word("gate")) {
+      item.kind = Item::Kind::Gate;
+      item.gate = parse_gate();
+    } else if (is_word("defcal")) {
+      item.kind = Item::Kind::Defcal;
+      item.defcal = parse_defcal();
+    } else if ((is_word("quantum") || is_word("system")) && is_punct("{", 1)) {
+      item.kind = Item::Kind::Config;
+      item.config = std::make_unique<ConfigDecl>();
+      item.config->span = peek().span;
+      item.config->section = take().text;
+      item.config->props = parse_props("{", "}");
+    } else {
+      item.kind = Item::Kind::Stmt;
+      item.stmt = parse_stmt();
+      item.comments.clear();  // the statement carries them
+    }
+  }
+
+  /// `open KEY: expr {sep KEY: expr} close`, separators `,` or `;`, optional at the end.
+  std::vector<KeyValue> parse_props(std::string_view open, std::string_view close) {
+    expect(open, "to open the settings");
+    std::vector<KeyValue> props;
+    while (!is_punct(close)) {
+      if (at_end()) fail(peek(), "E0203", "the settings are not closed with `" + std::string(close) + "`");
+      KeyValue kv;
+      kv.span = peek().span;
+      kv.key = expect_name("a setting name").text;
+      expect(":", "after the setting name");
+      kv.value = parse_expr();
+      props.push_back(std::move(kv));
+      if (!accept(",") && !accept(";")) break;
+    }
+    expect(close, "to close the settings");
+    return props;
+  }
+
+  std::unique_ptr<SpaceDecl> parse_space() {
+    auto decl = std::make_unique<SpaceDecl>();
+    decl->span = take().span;  // space
+    decl->name = expect_name("a space name").text;
+    decl->props = parse_props("{", "}");
+    return decl;
+  }
+
+  TypeRef parse_type() {
+    TypeRef type;
+    const Token name = expect_name("a type");
+    type.name = name.text;
+    type.span = name.span;
+    if (accept("<")) {
+      if (peek().kind == Token::Kind::Int) {
+        type.n = static_cast<int>(take().integer);
+      } else if (type.name == "List" || type.name == "Future") {
+        type.elem = std::make_shared<TypeRef>(parse_type());
+      } else {
+        type.arg = expect_name("a name inside `<` `>`").text;
+      }
+      expect(">", "to close the type argument");
+    }
+    return type;
+  }
+
+  std::vector<Param> parse_params(bool types_required) {
+    std::vector<Param> params;
+    expect("(", "to open the parameter list");
+    while (!is_punct(")")) {
+      Param p;
+      const Token name = expect_name("a parameter name");
+      p.name = name.text;
+      p.span = name.span;
+      if (accept(":")) {
+        p.type = parse_type();
+      } else if (types_required) {
+        fail(peek(), "E0204", "the parameter `" + p.name + "` needs a type", "write `" + p.name + ": Int`, for example");
+      }
+      params.push_back(std::move(p));
+      if (!accept(",")) break;
+    }
+    expect(")", "to close the parameter list");
+    return params;
+  }
+
+  void parse_effects(FuncDecl& fn) {
+    if (!accept_word("with")) return;
+    fn.has_effects = true;
+    do {
+      const Token name = expect_name("an effect name");
+      unsigned effect = kPure;
+      if (!parse_effect(name.text, effect)) {
+        fail(name, "E0205", "`" + name.text + "` is not an effect",
+             "the effects are pure, actor_io, approx_route and quantum_stochastic");
+      }
+      fn.effects |= effect;
+    } while (accept(","));
+  }
+
+  FuncDecl parse_func(bool is_def) {
+    FuncDecl fn;
+    fn.comments = peek().comments;
+    fn.span = take().span;  // def / on
+    const Token name = expect_name(is_def ? "a function name" : "a message name");
+    fn.name = name.text;
+    fn.span = name.span;
+    if (!is_def && (fn.name == "activate" || fn.name == "passivate") && is_punct("{")) {
+      fn.body = parse_block();
+      return fn;
+    }
+    if (!is_def && fn.name == "failure") {
+      expect("(", "after `on failure`");
+      for (int i = 0; i < 2; ++i) {
+        Param p;
+        const Token param = expect_name("a parameter name");
+        p.name = param.text;
+        p.span = param.span;
+        p.type.name = "String";
+        fn.params.push_back(std::move(p));
+        if (i == 0) expect(",", "between the two parameters of `on failure`");
+      }
+      expect(")", "to close `on failure(child, error)`");
+      fn.ret.name = "String";
+      fn.body = parse_block();
+      return fn;
+    }
+    fn.params = parse_params(true);
+    if (accept("->")) fn.ret = parse_type();
+    parse_effects(fn);
+    fn.body = parse_block();
+    return fn;
+  }
+
+  std::unique_ptr<ActorDecl> parse_actor() {
+    auto decl = std::make_unique<ActorDecl>();
+    decl->span = take().span;  // actor
+    const Token name = expect_name("an actor type name");
+    decl->name = name.text;
+    decl->span = name.span;
+    if (is_punct("[")) decl->options = parse_props("[", "]");
+    expect("{", "to open the actor");
+    while (!is_punct("}")) {
+      if (at_end()) fail(peek(), "E0203", "the actor `" + decl->name + "` is not closed with `}`");
+      if (is_word("state")) {
+        StateDecl state;
+        state.comments = peek().comments;
+        take();
+        const Token sname = expect_name("a state variable name");
+        state.name = sname.text;
+        state.span = sname.span;
+        expect(":", "after the state variable name");
+        state.type = parse_type();
+        expect("=", "(a state variable needs its initial value)");
+        state.init = parse_expr();
+        expect(";", "after the state variable");
+        decl->state.push_back(std::move(state));
+      } else if (is_word("on")) {
+        decl->handlers.push_back(parse_func(false));
+      } else {
+        fail(peek(), "E0206", "expected `state` or `on` inside an actor, found " + describe(peek()));
+      }
+    }
+    decl->trailing_comments = peek().comments;
+    take();  // }
+    return decl;
+  }
+
+  std::unique_ptr<GateDecl> parse_gate() {
+    auto decl = std::make_unique<GateDecl>();
+    take();  // gate
+    const Token name = expect_name("a gate name");
+    decl->name = name.text;
+    decl->span = name.span;
+    decl->params = parse_params(false);
+    decl->body = parse_block();
+    return decl;
+  }
+
+  std::unique_ptr<DefcalDecl> parse_defcal() {
+    auto decl = std::make_unique<DefcalDecl>();
+    take();  // defcal
+    const Token name = expect_name("a gate name");
+    decl->name = name.text;
+    decl->span = name.span;
+    if (is_punct("(")) decl->params = parse_params(false);
+    decl->props = parse_props("[", "]");
+    if (is_punct("{")) {
+      decl->body = std::make_unique<Block>(parse_block());
+    } else {
+      expect(";", "after the calibration");
+    }
+    return decl;
+  }
+
+  // --- statements ----------------------------------------------------------------
+  Block parse_block() {
+    Block block;
+    block.span = peek().span;
+    expect("{", "to open a block");
+    while (!is_punct("}")) {
+      if (at_end()) fail(peek(), "E0203", "this block is not closed with `}`");
+      const std::size_t before = pos_;
+      try {
+        block.stmts.push_back(parse_stmt());
+      } catch (const Bail&) {
+        synchronize_in_block();
+      }
+      if (pos_ == before) ++pos_;
+    }
+    block.trailing_comments = peek().comments;
+    take();  // }
+    return block;
+  }
+
+  /// Like synchronize, but leaves the `}` that closes the enclosing block.
+  void synchronize_in_block() {
+    int depth = 0;
+    while (!at_end()) {
+      if (is_punct("{")) ++depth;
+      if (is_punct("}")) {
+        if (depth == 0) return;
+        --depth;
+        if (depth == 0) {
+          ++pos_;
+          return;
+        }
+      }
+      if (is_punct(";") && depth == 0) {
+        ++pos_;
+        return;
+      }
+      ++pos_;
+    }
+  }
+
+  bool starts_modifier() const {
+    if (!(is_word("ctrl") || is_word("negctrl") || is_word("inv") || is_word("pow"))) return false;
+    if (is_punct("@", 1)) return true;
+    if (!is_punct("(", 1)) return false;
+    const std::size_t after = after_parens(1);
+    return after != 0 && is_punct("@", after);
+  }
+
+  bool starts_gate() const {
+    if (starts_modifier()) return true;
+    if (!is_name()) return false;
+    if (is_name(1)) return true;
+    if (!is_punct("(", 1)) return false;
+    const std::size_t after = after_parens(1);
+    return after != 0 && is_name(after);
+  }
+
+  std::vector<ExprPtr> parse_operands() {
+    std::vector<ExprPtr> operands;
+    do {
+      operands.push_back(parse_postfix());
+    } while (accept(","));
+    return operands;
+  }
+
+  std::vector<ExprPtr> parse_args(std::string_view close) {
+    std::vector<ExprPtr> args;
+    while (!is_punct(close)) {
+      args.push_back(parse_expr());
+      if (!accept(",")) break;
+    }
+    expect(close, "to close the list");
+    return args;
+  }
+
+  std::unique_ptr<Stmt> parse_gate_stmt(std::unique_ptr<Stmt> stmt) {
+    stmt->kind = Stmt::Kind::Gate;
+    while (starts_modifier()) {
+      Modifier mod;
+      mod.span = peek().span;
+      const std::string word = take().text;
+      mod.kind = word == "ctrl" ? Modifier::Kind::Ctrl
+                 : word == "negctrl" ? Modifier::Kind::NegCtrl
+                 : word == "inv" ? Modifier::Kind::Inv
+                                 : Modifier::Kind::Pow;
+      if (accept("(")) {
+        mod.arg = parse_expr();
+        expect(")", "to close the modifier's argument");
+      }
+      expect("@", "after the modifier");
+      stmt->mods.push_back(std::move(mod));
+    }
+    const Token name = expect_name("a gate name");
+    stmt->name = name.text;
+    if (stmt->mods.empty()) stmt->span = name.span;
+    if (accept("(")) stmt->args = parse_args(")");
+    stmt->operands = parse_operands();
+    expect(";", "after the gate application");
+    return stmt;
+  }
+
+  std::unique_ptr<Stmt> parse_stmt() {
+    depth_ = 0;  // an earlier syntax error may have left the counter raised
+    auto stmt = std::make_unique<Stmt>();
+    stmt->comments = peek().comments;
+    stmt->span = peek().span;
+    if (is_word("let") || is_word("var")) {
+      stmt->kind = take().text == "let" ? Stmt::Kind::Let : Stmt::Kind::Var;
+      stmt->name = expect_name("a variable name").text;
+      if (accept(":")) stmt->type = parse_type();
+      if (accept("=")) {
+        stmt->value = parse_expr();
+      } else if (stmt->kind == Stmt::Kind::Var) {
+        fail(peek(), "E0207", "`var " + stmt->name + "` needs an initial value");
+      }
+      expect(";", "after the declaration");
+    } else if (accept_word("if")) {
+      stmt->kind = Stmt::Kind::If;
+      expect("(", "after `if`");
+      stmt->value = parse_expr();
+      expect(")", "to close the condition");
+      stmt->body = std::make_unique<Block>(parse_block());
+      if (accept_word("else")) {
+        if (is_word("if")) {
+          auto nested = std::make_unique<Block>();
+          nested->span = peek().span;
+          nested->stmts.push_back(parse_stmt());
+          stmt->orelse = std::move(nested);
+        } else {
+          stmt->orelse = std::make_unique<Block>(parse_block());
+        }
+      }
+    } else if (accept_word("while")) {
+      stmt->kind = Stmt::Kind::While;
+      expect("(", "after `while`");
+      stmt->value = parse_expr();
+      expect(")", "to close the condition");
+      stmt->body = std::make_unique<Block>(parse_block());
+    } else if (accept_word("for")) {
+      stmt->name = expect_name("a loop variable").text;
+      expect_word("in", "after the loop variable");
+      stmt->value = parse_expr();
+      if (accept("..")) {
+        stmt->kind = Stmt::Kind::ForRange;
+        stmt->value2 = parse_expr();
+      } else {
+        stmt->kind = Stmt::Kind::ForIn;
+      }
+      stmt->body = std::make_unique<Block>(parse_block());
+    } else if (accept_word("return")) {
+      stmt->kind = Stmt::Kind::Return;
+      if (!is_punct(";")) stmt->value = parse_expr();
+      expect(";", "after `return`");
+    } else if (accept_word("reset")) {
+      stmt->kind = Stmt::Kind::Reset;
+      stmt->operands = parse_operands();
+      expect(";", "after `reset`");
+    } else if (accept_word("delay")) {
+      stmt->kind = Stmt::Kind::Delay;
+      if (accept("[")) {  // OpenQASM's form: delay[50ns] q;
+        stmt->value = parse_expr();
+        expect("]", "to close the duration of `delay`");
+      } else {
+        stmt->value = parse_postfix();
+      }
+      stmt->operands = parse_operands();
+      expect(";", "after `delay`");
+    } else if (accept_word("barrier")) {
+      stmt->kind = Stmt::Kind::Barrier;
+      stmt->operands = parse_operands();
+      expect(";", "after `barrier`");
+    } else if (accept_word("box")) {
+      stmt->kind = Stmt::Kind::Box;
+      expect("[", "after `box`");
+      expect_word("duration", "inside `box [...]`");
+      expect(":", "after `duration`");
+      stmt->value = parse_expr();
+      expect("]", "to close `box [duration: ...]`");
+      stmt->body = std::make_unique<Block>(parse_block());
+    } else if (accept_word("channel")) {
+      stmt->kind = Stmt::Kind::Channel;
+      stmt->name = expect_name("a channel name").text;
+      expect("(", "after the channel name");
+      stmt->value = parse_expr();
+      expect(")", "to close the channel's parameter");
+      stmt->operands = parse_operands();
+      expect(";", "after the channel");
+    } else if (starts_gate()) {
+      return parse_gate_stmt(std::move(stmt));
+    } else if (is_name() && is_punct("=", 1)) {
+      stmt->kind = Stmt::Kind::Assign;
+      stmt->name = take().text;
+      take();  // =
+      stmt->value = parse_expr();
+      expect(";", "after the assignment");
+    } else {
+      stmt->value = parse_expr();
+      if (is_punct("!") && is_name(1) && is_punct("(", 2)) {
+        take();  // !
+        stmt->kind = Stmt::Kind::Tell;
+        stmt->name = take().text;
+        take();  // (
+        stmt->args = parse_args(")");
+      }
+      expect(";", "after the statement");
+    }
+    return stmt;
+  }
+
+  // --- expressions ---------------------------------------------------------------
+  static ExprPtr make(Expr::Kind kind, Span span) {
+    auto e = std::make_unique<Expr>();
+    e->kind = kind;
+    e->span = span;
+    return e;
+  }
+
+  static ExprPtr binary(std::string op, ExprPtr lhs, ExprPtr rhs) {
+    auto e = make(Expr::Kind::Binary, lhs->span);
+    e->span.len = rhs->span.line == lhs->span.line ? rhs->span.col + rhs->span.len - lhs->span.col : lhs->span.len;
+    e->text = std::move(op);
+    e->args.push_back(std::move(lhs));
+    e->args.push_back(std::move(rhs));
+    return e;
+  }
+
+  ExprPtr parse_expr() {
+    if (++depth_ > 200) fail(peek(), "E0208", "this expression is nested too deeply");
+    ExprPtr e = parse_or();
+    --depth_;
+    return e;
+  }
+
+  ExprPtr parse_or() {
+    ExprPtr lhs = parse_and();
+    while (is_punct("||")) {
+      take();
+      lhs = binary("||", std::move(lhs), parse_and());
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_and() {
+    ExprPtr lhs = parse_cmp();
+    while (is_punct("&&")) {
+      take();
+      lhs = binary("&&", std::move(lhs), parse_cmp());
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_cmp() {
+    ExprPtr lhs = parse_sim();
+    for (const char* op : {"==", "!=", "<=", ">=", "<", ">"}) {
+      if (is_punct(op)) {
+        take();
+        return binary(op, std::move(lhs), parse_sim());
+      }
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_sim() {
+    ExprPtr lhs = parse_add();
+    if (is_punct("~")) {
+      take();
+      return binary("~", std::move(lhs), parse_add());
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_add() {
+    ExprPtr lhs = parse_mul();
+    while (is_punct("+") || is_punct("-")) {
+      const std::string op = take().text;
+      lhs = binary(op, std::move(lhs), parse_mul());
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_mul() {
+    ExprPtr lhs = parse_unary();
+    while (is_punct("*") || is_punct("/") || is_punct("%")) {
+      const std::string op = take().text;
+      lhs = binary(op, std::move(lhs), parse_unary());
+    }
+    return lhs;
+  }
+
+  ExprPtr parse_unary() {
+    if (++depth_ > 200) fail(peek(), "E0208", "this expression is nested too deeply");
+    ExprPtr result;
+    if (is_punct("-") || is_punct("!")) {
+      const Token op = take();
+      result = make(Expr::Kind::Unary, op.span);
+      result->text = op.text;
+      result->args.push_back(parse_unary());
+    } else if (is_word("measure") || is_word("await")) {
+      const Token op = take();
+      result = make(op.text == "measure" ? Expr::Kind::Measure : Expr::Kind::Await, op.span);
+      result->args.push_back(parse_unary());
+    } else {
+      result = parse_postfix();
+    }
+    --depth_;
+    return result;
+  }
+
+  ExprPtr parse_postfix() {
+    ExprPtr e = parse_primary();
+    for (;;) {
+      if (is_punct("(") && e->kind == Expr::Kind::Ident) {
+        take();
+        auto call = make(Expr::Kind::Call, e->span);
+        call->text = e->text;
+        call->args = parse_args(")");
+        e = std::move(call);
+      } else if (is_punct("[")) {
+        take();
+        auto index = make(Expr::Kind::Index, e->span);
+        index->args.push_back(std::move(e));
+        index->args.push_back(parse_expr());
+        expect("]", "to close the index");
+        e = std::move(index);
+      } else if (is_punct(".") && peek(1).kind == Token::Kind::Ident) {  // a field may be spelt like a reserved word: p.space
+        take();
+        auto field = make(Expr::Kind::Field, e->span);
+        field->text = take().text;
+        field->args.push_back(std::move(e));
+        e = std::move(field);
+      } else if (is_punct("?") && is_name(1) && is_punct("(", 2)) {
+        take();
+        auto ask = make(Expr::Kind::Ask, e->span);
+        ask->text = take().text;
+        take();  // (
+        ask->args.push_back(std::move(e));
+        for (ExprPtr& arg : parse_args(")")) ask->args.push_back(std::move(arg));
+        e = std::move(ask);
+      } else {
+        return e;
+      }
+    }
+  }
+
+  ExprPtr parse_primary() {
+    const Token& t = peek();
+    switch (t.kind) {
+      case Token::Kind::Int: {
+        auto e = make(Expr::Kind::Int, t.span);
+        e->integer = t.integer;
+        e->number = t.number;
+        e->text = t.text;
+        take();
+        return e;
+      }
+      case Token::Kind::Float:
+      case Token::Kind::Duration:
+      case Token::Kind::Angle: {
+        auto e = make(t.kind == Token::Kind::Float ? Expr::Kind::Float
+                      : t.kind == Token::Kind::Duration ? Expr::Kind::Duration
+                                                        : Expr::Kind::Angle,
+                      t.span);
+        e->number = t.number;
+        e->text = t.text;
+        take();
+        return e;
+      }
+      case Token::Kind::String: {
+        auto e = make(Expr::Kind::String, t.span);
+        e->text = t.text;
+        take();
+        return e;
+      }
+      case Token::Kind::Ident: {
+        if (t.text == "true" || t.text == "false") {
+          auto e = make(Expr::Kind::Bool, t.span);
+          e->boolean = t.text == "true";
+          take();
+          return e;
+        }
+        if (t.text == "durationof") {
+          auto e = make(Expr::Kind::DurationOf, t.span);
+          take();
+          expect("(", "after `durationof`");
+          e->block = std::make_unique<Block>(parse_block());
+          expect(")", "to close `durationof(...)`");
+          return e;
+        }
+        if (is_keyword(t.text)) {
+          fail(t, "E0209", "`" + t.text + "` cannot start an expression");
+        }
+        auto e = make(Expr::Kind::Ident, t.span);
+        e->text = t.text;
+        take();
+        return e;
+      }
+      case Token::Kind::Punct:
+        if (t.text == "(") {
+          take();
+          ExprPtr inner = parse_expr();
+          expect(")", "to close the parenthesis");
+          return inner;
+        }
+        if (t.text == "[") {
+          auto e = make(Expr::Kind::List, t.span);
+          take();
+          e->args = parse_args("]");
+          return e;
+        }
+        break;
+      case Token::Kind::End: break;
+    }
+    fail(t, "E0210", "expected an expression, found " + describe(t));
+  }
+
+  std::vector<Token> toks_;
+  std::vector<Diagnostic>& diags_;
+  std::size_t pos_ = 0;
+  int depth_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Formatter
+// ---------------------------------------------------------------------------
+int precedence(const Expr& e) noexcept {
+  if (e.kind == Expr::Kind::Unary || e.kind == Expr::Kind::Measure || e.kind == Expr::Kind::Await) return 7;
+  if (e.kind != Expr::Kind::Binary) return 9;
+  const std::string& op = e.text;
+  if (op == "||") return 1;
+  if (op == "&&") return 2;
+  if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") return 3;
+  if (op == "~") return 4;
+  if (op == "+" || op == "-") return 5;
+  return 6;
+}
+
+std::string quote(std::string_view text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else {
+      out += c;
+    }
+  }
+  return out + "\"";
+}
+
+class Formatter {
+ public:
+  std::string program(const Program& prog) {
+    bool first = true;
+    Item::Kind last = Item::Kind::Stmt;
+    for (const Item& item : prog.items) {
+      // A blank line around every declaration; statements stay together.
+      if (!first && (item.kind != Item::Kind::Stmt || last != Item::Kind::Stmt)) out_ += "\n";
+      first = false;
+      last = item.kind;
+      comments(item.comments);
+      switch (item.kind) {
+        case Item::Kind::Space:
+          line("space " + item.space->name + " {");
+          props_block(item.space->props);
+          line("}");
+          break;
+        case Item::Kind::Config:
+          line(item.config->section + " {");
+          props_block(item.config->props);
+          line("}");
+          break;
+        case Item::Kind::Actor: actor(*item.actor); break;
+        case Item::Kind::Func: func("def", *item.func); break;
+        case Item::Kind::Gate:
+          line("gate " + item.gate->name + "(" + params(item.gate->params) + ") {");
+          block_body(item.gate->body);
+          line("}");
+          break;
+        case Item::Kind::Defcal: {
+          const DefcalDecl& d = *item.defcal;
+          std::string head = "defcal " + d.name;
+          if (!d.params.empty()) head += "(" + params(d.params) + ")";
+          head += " [" + props_inline(d.props) + "]";
+          if (d.body) {
+            line(head + " {");
+            block_body(*d.body);
+            line("}");
+          } else {
+            line(head + ";");
+          }
+          break;
+        }
+        case Item::Kind::Stmt: stmt(*item.stmt); break;
+      }
+    }
+    if (!prog.trailing_comments.empty() && !first) out_ += "\n";
+    comments(prog.trailing_comments);
+    return out_;
+  }
+
+  static std::string expr(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Duration:
+      case Expr::Kind::Angle: return e.text;
+      case Expr::Kind::String: return quote(e.text);
+      case Expr::Kind::Bool: return e.boolean ? "true" : "false";
+      case Expr::Kind::Ident: return e.text;
+      case Expr::Kind::List: return "[" + list(e.args, 0) + "]";
+      case Expr::Kind::Unary: return e.text + child(*e.args[0], 7, false);
+      case Expr::Kind::Measure: return "measure " + child(*e.args[0], 7, false);
+      case Expr::Kind::Await: return "await " + child(*e.args[0], 7, false);
+      case Expr::Kind::Binary: {
+        const int p = precedence(e);
+        // Comparison and `~` do not chain: both sides need parentheses at equal precedence.
+        const bool chain = p != 3 && p != 4;
+        return child(*e.args[0], p, !chain) + " " + e.text + " " + child(*e.args[1], p, true);
+      }
+      case Expr::Kind::Call: return e.text + "(" + list(e.args, 0) + ")";
+      case Expr::Kind::Index: return child(*e.args[0], 9, false) + "[" + expr(*e.args[1]) + "]";
+      case Expr::Kind::Field: return child(*e.args[0], 9, false) + "." + e.text;
+      case Expr::Kind::Ask: return child(*e.args[0], 9, false) + " ? " + e.text + "(" + list(e.args, 1) + ")";
+      case Expr::Kind::DurationOf: {
+        Formatter inner;
+        inner.indent_ = 1;
+        inner.block_body(*e.block);
+        std::string body = inner.out_;
+        // One line when the block is a single short statement list.
+        std::string flat;
+        for (const char c : body) flat += c == '\n' ? ' ' : c;
+        while (!flat.empty() && flat.back() == ' ') flat.pop_back();
+        std::size_t start = 0;
+        while (start < flat.size() && flat[start] == ' ') ++start;
+        std::string squeezed;
+        bool space = false;
+        for (std::size_t i = start; i < flat.size(); ++i) {
+          if (flat[i] == ' ') {
+            space = true;
+            continue;
+          }
+          if (space) squeezed += ' ';
+          space = false;
+          squeezed += flat[i];
+        }
+        return "durationof({ " + squeezed + " })";
+      }
+    }
+    return "";
+  }
+
+ private:
+  static std::string child(const Expr& e, int parent, bool strict) {
+    const int p = precedence(e);
+    const bool parens = strict ? p <= parent : p < parent;
+    return parens ? "(" + expr(e) + ")" : expr(e);
+  }
+
+  static std::string list(const std::vector<ExprPtr>& items, std::size_t from) {
+    std::string out;
+    for (std::size_t i = from; i < items.size(); ++i) out += (i > from ? ", " : "") + expr(*items[i]);
+    return out;
+  }
+
+  static std::string params(const std::vector<Param>& ps) {
+    std::string out;
+    for (std::size_t i = 0; i < ps.size(); ++i) {
+      out += (i > 0 ? ", " : "") + ps[i].name;
+      if (!ps[i].type.empty()) out += ": " + ps[i].type.str();
+    }
+    return out;
+  }
+
+  static std::string props_inline(const std::vector<KeyValue>& props) {
+    std::string out;
+    for (std::size_t i = 0; i < props.size(); ++i) {
+      out += (i > 0 ? ", " : "") + props[i].key + ": " + expr(*props[i].value);
+    }
+    return out;
+  }
+
+  void line(const std::string& text) { out_ += std::string(static_cast<std::size_t>(indent_) * 2, ' ') + text + "\n"; }
+  void comments(const std::vector<std::string>& lines) {
+    for (const std::string& c : lines) line(c);
+  }
+
+  void props_block(const std::vector<KeyValue>& props) {
+    ++indent_;
+    for (const KeyValue& kv : props) line(kv.key + ": " + expr(*kv.value) + ",");
+    --indent_;
+  }
+
+  void block_body(const Block& block) {
+    ++indent_;
+    for (const auto& s : block.stmts) stmt(*s);
+    comments(block.trailing_comments);
+    --indent_;
+  }
+
+  void func(const std::string& keyword, const FuncDecl& fn) {
+    comments(fn.comments);
+    std::string head = keyword + " " + fn.name;
+    const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
+    if (keyword == "on" && fn.name == "failure") {
+      head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";
+    } else if (!hook) {
+      head += "(" + params(fn.params) + ")";
+      if (!fn.ret.empty()) head += " -> " + fn.ret.str();
+      if (fn.has_effects) head += " with " + effect_names(fn.effects);
+    }
+    line(head + " {");
+    block_body(fn.body);
+    line("}");
+  }
+
+  void actor(const ActorDecl& decl) {
+    std::string head = "actor " + decl.name;
+    if (!decl.options.empty()) head += " [" + props_inline(decl.options) + "]";
+    line(head + " {");
+    ++indent_;
+    for (const StateDecl& s : decl.state) {
+      comments(s.comments);
+      line("state " + s.name + ": " + s.type.str() + " = " + expr(*s.init) + ";");
+    }
+    bool first = decl.state.empty();
+    for (const FuncDecl& h : decl.handlers) {
+      if (!first) out_ += "\n";
+      first = false;
+      func("on", h);
+    }
+    comments(decl.trailing_comments);
+    --indent_;
+    line("}");
+  }
+
+  static std::string operands(const std::vector<ExprPtr>& ops) { return list(ops, 0); }
+
+  void stmt(const Stmt& s) {
+    comments(s.comments);
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var: {
+        std::string text = std::string(s.kind == Stmt::Kind::Let ? "let " : "var ") + s.name;
+        if (!s.type.empty()) text += ": " + s.type.str();
+        if (s.value) text += " = " + expr(*s.value);
+        line(text + ";");
+        break;
+      }
+      case Stmt::Kind::Assign: line(s.name + " = " + expr(*s.value) + ";"); break;
+      case Stmt::Kind::If: if_chain(s, "if"); break;
+      case Stmt::Kind::While:
+        line("while (" + expr(*s.value) + ") {");
+        block_body(*s.body);
+        line("}");
+        break;
+      case Stmt::Kind::ForRange:
+        line("for " + s.name + " in " + expr(*s.value) + " .. " + expr(*s.value2) + " {");
+        block_body(*s.body);
+        line("}");
+        break;
+      case Stmt::Kind::ForIn:
+        line("for " + s.name + " in " + expr(*s.value) + " {");
+        block_body(*s.body);
+        line("}");
+        break;
+      case Stmt::Kind::Return: line(s.value ? "return " + expr(*s.value) + ";" : "return;"); break;
+      case Stmt::Kind::ExprStmt: line(expr(*s.value) + ";"); break;
+      case Stmt::Kind::Tell: line(child(*s.value, 9, false) + " ! " + s.name + "(" + list(s.args, 0) + ");"); break;
+      case Stmt::Kind::Gate: {
+        std::string text;
+        for (const Modifier& m : s.mods) {
+          text += m.kind == Modifier::Kind::Ctrl ? "ctrl"
+                  : m.kind == Modifier::Kind::NegCtrl ? "negctrl"
+                  : m.kind == Modifier::Kind::Inv ? "inv"
+                                                  : "pow";
+          if (m.arg) text += "(" + expr(*m.arg) + ")";
+          text += " @ ";
+        }
+        text += s.name;
+        if (!s.args.empty()) text += "(" + list(s.args, 0) + ")";
+        line(text + " " + operands(s.operands) + ";");
+        break;
+      }
+      case Stmt::Kind::Reset: line("reset " + operands(s.operands) + ";"); break;
+      case Stmt::Kind::Delay: line("delay[" + expr(*s.value) + "] " + operands(s.operands) + ";"); break;
+      case Stmt::Kind::Barrier: line("barrier " + operands(s.operands) + ";"); break;
+      case Stmt::Kind::Box:
+        line("box [duration: " + expr(*s.value) + "] {");
+        block_body(*s.body);
+        line("}");
+        break;
+      case Stmt::Kind::Channel:
+        line("channel " + s.name + "(" + expr(*s.value) + ") " + operands(s.operands) + ";");
+        break;
+    }
+  }
+
+  void if_chain(const Stmt& s, const std::string& head) {
+    line(head + " (" + expr(*s.value) + ") {");
+    block_body(*s.body);
+    if (!s.orelse) {
+      line("}");
+      return;
+    }
+    const Block& other = *s.orelse;
+    if (other.stmts.size() == 1 && other.stmts[0]->kind == Stmt::Kind::If && other.stmts[0]->comments.empty() &&
+        other.trailing_comments.empty()) {
+      if_chain(*other.stmts[0], "} else if");
+      return;
+    }
+    line("} else {");
+    block_body(other);
+    line("}");
+  }
+
+  std::string out_;
+  int indent_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<ast::Program> parse(std::string_view source, std::vector<Diagnostic>& diagnostics) {
+  Parser parser(lex(source, diagnostics), diagnostics);
+  return parser.program();
+}
+
+std::string format(const ast::Program& program) { return Formatter().program(program); }
+
+std::string format(const ast::Expr& expr) { return Formatter::expr(expr); }
+
+}  // namespace conforma

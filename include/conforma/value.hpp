@@ -90,6 +90,7 @@ struct BitsV {
 /// Pending reply of an `ask`. Not serialisable and not sendable.
 struct FutureV {
   std::shared_ptr<std::future<RuntimeValue>> future;
+  ActorId from;  ///< the actor that will answer (lets a waiting handler run exactly that actor)
   // Compared through the raw pointers: comparing the shared_ptrs would make the
   // compiler look into std::future<RuntimeValue> while RuntimeValue is incomplete.
   friend bool operator==(const FutureV& a, const FutureV& b) { return a.future.get() == b.future.get(); }

@@ -1,0 +1,2083 @@
+// Conforma - static checker.
+//
+// What is checked before anything runs
+// ------------------------------------
+//  * Names and types, with Int -> Float as the only implicit conversion.
+//  * Space safety: Point<S>, Hit<S> and Route<S> carry their space; values of
+//    two spaces never meet in `~`, `cdist`, `==`, a search or a kernel, and a
+//    literal vector must have the space's dimension.
+//  * Capabilities / effects: a `def` is pure unless it says `with ...`; a
+//    handler has actor_io unless it says otherwise; the top level has every
+//    effect. Using an operation, or calling a function, that needs an effect
+//    the enclosing body does not have is an error. The split follows the
+//    specification: exact math is pure (this includes dist and angle, the
+//    geodesic distance and angle of the manifold itself); `~`, cdist,
+//    pathdist, omega, hop, refine, take, nearest, within and arc read the
+//    conformal field or the index and are approx_route; measure, reset,
+//    expect, prob, channels and the swap kernels are quantum_stochastic;
+//    sends, asks, awaits, space mutation, embeddings and exact scans through
+//    the actors are actor_io.
+//  * Affine qubits: a qubit is never copied (`let b = a;` moves it), never
+//    appears twice in one gate, cannot be used after `measure` until `reset`,
+//    cannot be stored in actor state or sent in a message, and a function
+//    must hand back the qubits it borrowed unmeasured. Branches are joined
+//    conservatively ("may have been measured"); loop bodies are checked
+//    against the state after any number of iterations.
+//  * Messages: the target's actor type must declare the message, with the
+//    right number and types of arguments; only values that can be
+//    serialised may travel.
+//
+// What is deliberately dynamic: list element types of mixed literals (Any),
+// replies of built-in entity actors, and the size of a register allocated
+// with a non-literal count.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <set>
+
+#include "conforma/ast.hpp"
+#include "conforma/quantum.hpp"
+
+namespace conforma {
+
+using namespace ast;
+
+std::string Type::str() const {
+  switch (kind) {
+    case Kind::Error: return "<error>";
+    case Kind::Unit: return "Unit";
+    case Kind::Bool: return "Bool";
+    case Kind::Int: return "Int";
+    case Kind::Float: return "Float";
+    case Kind::String: return "String";
+    case Kind::Angle: return "Angle";
+    case Kind::Duration: return "Duration";
+    case Kind::Stretch: return "Stretch";
+    case Kind::Vec: return "Vec";
+    case Kind::Point: return "Point<" + name + ">";
+    case Kind::Hit: return "Hit<" + name + ">";
+    case Kind::Route: return "Route<" + name + ">";
+    case Kind::List: return "List<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::Qubit: return "Qubit";
+    case Kind::QReg: return n >= 0 ? "QReg<" + std::to_string(n) + ">" : "QReg";
+    case Kind::CBit: return "CBit";
+    case Kind::CReg: return n >= 0 ? "CReg<" + std::to_string(n) + ">" : "CReg";
+    case Kind::Actor: return "Actor<" + name + ">";
+    case Kind::Future: return "Future<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::Space: return "Space<" + name + ">";
+    case Kind::Any: return "Any";
+  }
+  return "?";
+}
+
+bool operator==(const Type& a, const Type& b) {
+  if (a.kind != b.kind || a.name != b.name) return false;
+  if ((a.kind == Type::Kind::QReg || a.kind == Type::Kind::CReg) && a.n >= 0 && b.n >= 0 && a.n != b.n) return false;
+  if (static_cast<bool>(a.elem) != static_cast<bool>(b.elem)) return !a.elem || !b.elem;
+  return !a.elem || *a.elem == *b.elem;
+}
+
+namespace {
+
+using K = Type::Kind;
+
+Type make(K kind, std::string name = {}) {
+  Type t;
+  t.kind = kind;
+  t.name = std::move(name);
+  return t;
+}
+Type list_of(Type elem) {
+  Type t = make(K::List);
+  t.elem = std::make_shared<Type>(std::move(elem));
+  return t;
+}
+Type future_of(Type elem) {
+  Type t = make(K::Future);
+  t.elem = std::make_shared<Type>(std::move(elem));
+  return t;
+}
+Type sized(K kind, int n) {
+  Type t = make(kind);
+  t.n = n;
+  return t;
+}
+
+/// The built-in actor type of every indexed entity.
+const char* const kEntityActor = "Entity";
+
+enum class QState { Live, Measured, Moved, MaybeMeasured, MaybeMoved };
+
+struct QInfo {
+  QState whole = QState::Live;
+  std::map<int, QState> elems;  ///< elements whose state differs from `whole`
+  bool owned = true;            ///< false for borrowed parameters
+};
+
+QState join(QState a, QState b) noexcept {
+  if (a == b) return a;
+  if (a == QState::Moved || b == QState::Moved || a == QState::MaybeMoved || b == QState::MaybeMoved) {
+    return QState::MaybeMoved;
+  }
+  return QState::MaybeMeasured;
+}
+
+struct Var {
+  Type type;
+  bool is_mutable = false;
+  bool is_state = false;
+  QInfo q;
+  Span span;
+};
+
+using Scopes = std::vector<std::map<std::string, Var>>;
+
+const std::set<std::string>& space_keys() {
+  static const std::set<std::string> keys = {"dim", "kappa", "model", "omega0", "M", "M_max", "ef_construction",
+                                            "ef_search", "alpha", "gamma", "min_angle_deg", "prune_mode", "backfill",
+                                            "seed", "max_level", "metric", "path_steps", "embedding"};
+  return keys;
+}
+
+}  // namespace
+
+struct Checker::Impl {
+  ProgramInfo info;
+  std::string quantum_backend = "statevector";
+
+  // --- state of one check() call --------------------------------------------
+  std::vector<Diagnostic>* diags = nullptr;
+  int silent = 0;
+  Scopes scopes;
+  unsigned allowed = kAllEffects;   ///< effects of the body being checked
+  std::string body_name = "the top level";
+  std::string body_kind = "top";    ///< "top", "def", "handler", "gate"
+  /// Actor types of the chunk being checked: a signature may name its own type or a later one.
+  std::set<std::string> declaring_actors;
+  Type ret_type = make(K::Unit);
+  bool in_box = false;
+  std::string self_actor;
+
+  // --- diagnostics --------------------------------------------------------------
+  void error(Span span, std::string code, std::string message, std::string hint = {}) {
+    if (silent > 0) return;
+    Diagnostic d;
+    d.code = std::move(code);
+    d.message = std::move(message);
+    d.span = span;
+    d.hint = std::move(hint);
+    diags->push_back(std::move(d));
+  }
+
+  // --- scopes -------------------------------------------------------------------
+  Var* find(const std::string& name) {
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+      const auto found = it->find(name);
+      if (found != it->end()) return &found->second;
+    }
+    return nullptr;
+  }
+
+  void declare(const std::string& name, Var var, Span span) {
+    if (scopes.back().count(name) != 0) {
+      error(span, "E0305", "`" + name + "` is already declared in this scope");
+    }
+    if (info.spaces.count(name) != 0 || info.actors.count(name) != 0) {
+      error(span, "E0305", "`" + name + "` is already the name of a space or an actor");
+    }
+    if (name == "pi" || name == "self") error(span, "E0305", "`" + name + "` is a reserved name");
+    var.span = span;
+    scopes.back()[name] = std::move(var);
+  }
+
+  static void join_scopes(Scopes& into, const Scopes& other) {
+    for (std::size_t i = 0; i < into.size() && i < other.size(); ++i) {
+      for (auto& [name, var] : into[i]) {
+        const auto found = other[i].find(name);
+        if (found == other[i].end()) continue;
+        const QInfo& b = found->second.q;
+        QInfo& a = var.q;
+        std::set<int> indices;
+        for (const auto& [index, state] : a.elems) indices.insert(index);
+        for (const auto& [index, state] : b.elems) indices.insert(index);
+        for (const int index : indices) {
+          const QState sa = a.elems.count(index) != 0 ? a.elems[index] : a.whole;
+          const auto bi = b.elems.find(index);
+          const QState sb = bi != b.elems.end() ? bi->second : b.whole;
+          a.elems[index] = join(sa, sb);
+        }
+        a.whole = join(a.whole, b.whole);
+      }
+    }
+  }
+
+  // --- types ---------------------------------------------------------------------
+  Type resolve(const TypeRef& ref) {
+    static const std::map<std::string, K> simple = {
+        {"Unit", K::Unit},   {"Bool", K::Bool},         {"Int", K::Int},         {"Float", K::Float},
+        {"String", K::String}, {"Angle", K::Angle},     {"Duration", K::Duration}, {"Stretch", K::Stretch},
+        {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any}};
+    const auto it = simple.find(ref.name);
+    if (it != simple.end()) return make(it->second);
+    if (ref.name == "QReg" || ref.name == "CReg") {
+      if (ref.n < 0) {
+        error(ref.span, "E0302", "`" + ref.name + "` needs its size, as in `" + ref.name + "<3>`");
+      }
+      return sized(ref.name == "QReg" ? K::QReg : K::CReg, ref.n);
+    }
+    if (ref.name == "Point" || ref.name == "Hit" || ref.name == "Route") {
+      if (info.spaces.count(ref.arg) == 0) {
+        error(ref.span, "E0300", "`" + ref.name + "<" + ref.arg + ">` names no declared space",
+              "declare it first: `space " + (ref.arg.empty() ? std::string("S") : ref.arg) + " { dim: 3 }`");
+        return make(K::Error);
+      }
+      return make(ref.name == "Point" ? K::Point : ref.name == "Hit" ? K::Hit : K::Route, ref.arg);
+    }
+    if (ref.name == "Actor") {
+      if (info.actors.count(ref.arg) == 0 && declaring_actors.count(ref.arg) == 0 && ref.arg != kEntityActor) {
+        error(ref.span, "E0701", "`Actor<" + ref.arg + ">` names no declared actor type");
+        return make(K::Error);
+      }
+      return make(K::Actor, ref.arg);
+    }
+    if (ref.name == "List" || ref.name == "Future") {
+      Type elem = ref.elem ? resolve(*ref.elem) : make(K::Any);
+      return ref.name == "List" ? list_of(std::move(elem)) : future_of(std::move(elem));
+    }
+    error(ref.span, "E0300", "`" + ref.name + "` is not a type",
+          "the types are Int, Float, Bool, String, Unit, Angle, Duration, Stretch, Vec, Point<S>, Hit<S>, Route<S>, "
+          "List<T>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A> and Future<T>");
+    return make(K::Error);
+  }
+
+  /// Can a value of type `from` be used where `to` is expected?
+  static bool fits(const Type& from, const Type& to) {
+    if (from.kind == K::Error || to.kind == K::Error || to.kind == K::Any || from.kind == K::Any) return true;
+    if (from.kind == K::Int && to.kind == K::Float) return true;
+    if (from.kind == K::List && to.kind == K::List) {
+      return !from.elem || !to.elem || fits(*from.elem, *to.elem);
+    }
+    if (from.kind == K::Vec && to.kind == K::List) return !to.elem || fits(make(K::Float), *to.elem);
+    if (from.kind == K::Future && to.kind == K::Future) return !from.elem || !to.elem || fits(*from.elem, *to.elem);
+    return from == to;
+  }
+
+  static bool sendable(const Type& t) {
+    switch (t.kind) {
+      case K::Qubit:
+      case K::QReg:
+      case K::Future:
+      case K::Space:
+      case K::Stretch: return false;
+      case K::List: return !t.elem || sendable(*t.elem);
+      default: return true;
+    }
+  }
+
+  static bool affine(const Type& t) { return t.kind == K::Qubit || t.kind == K::QReg; }
+
+  // --- effects ---------------------------------------------------------------------
+  void need(unsigned effects, const Expr* expr, Span span, const std::string& what) {
+    if (expr != nullptr) info.expr_effects[expr] |= effects;
+    const unsigned missing = effects & ~allowed;
+    if (missing == 0) return;
+    std::string hint;
+    if (body_kind == "def" || body_kind == "handler") {
+      hint = "add `with " + effect_names(allowed | effects) + "` to " + body_name +
+             ", or move this out of it";
+    }
+    error(span, "E0401",
+          what + " needs the effect " + effect_names(missing) + ", but " + body_name + " is " +
+              (allowed == kPure ? std::string("pure") : "declared with " + effect_names(allowed) + " only"),
+          hint);
+  }
+
+  // --- constant expressions (settings) -------------------------------------------------
+  static bool constant(const Expr& e, double& out) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Duration:
+      case Expr::Kind::Angle: out = e.kind == Expr::Kind::Int ? static_cast<double>(e.integer) : e.number; return true;
+      case Expr::Kind::Ident:
+        if (e.text == "pi") {
+          out = 3.14159265358979323846;
+          return true;
+        }
+        return false;
+      case Expr::Kind::Unary: {
+        double v = 0.0;
+        if (e.text != "-" || !constant(*e.args[0], v)) return false;
+        out = -v;
+        return true;
+      }
+      case Expr::Kind::Binary: {
+        double a = 0.0;
+        double b = 0.0;
+        if (!constant(*e.args[0], a) || !constant(*e.args[1], b)) return false;
+        if (e.text == "+") out = a + b;
+        else if (e.text == "-") out = a - b;
+        else if (e.text == "*") out = a * b;
+        else if (e.text == "/" && b != 0.0) out = a / b;
+        else return false;
+        return true;
+      }
+      default: return false;
+    }
+  }
+
+  void check_number_setting(const KeyValue& kv, double lo, double hi, bool integer) {
+    double v = 0.0;
+    if (!constant(*kv.value, v)) {
+      error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a constant number");
+      return;
+    }
+    if (v < lo || v > hi || (integer && std::floor(v) != v)) {
+      error(kv.value->span, "E0306",
+            "the setting `" + kv.key + "` is out of range (" + format_number(lo) + " to " + format_number(hi) +
+                (integer ? ", whole numbers" : "") + ")");
+    }
+  }
+
+  static std::string format_number(double v) {
+    if (v >= 1e300) return "any";
+    if (v == std::floor(v) && std::fabs(v) < 1e15) return std::to_string(static_cast<long long>(v));
+    char buffer[32];
+    std::snprintf(buffer, sizeof buffer, "%g", v);
+    return buffer;
+  }
+
+  void check_word_setting(const KeyValue& kv, std::initializer_list<const char*> words) {
+    std::string all;
+    for (const char* w : words) {
+      if (kv.value->kind == Expr::Kind::Ident && kv.value->text == w) return;
+      all += (all.empty() ? "" : ", ") + std::string(w);
+    }
+    error(kv.value->span, "E0306", "the setting `" + kv.key + "` must be one of: " + all);
+  }
+
+  void check_bool_setting(const KeyValue& kv) {
+    if (kv.value->kind != Expr::Kind::Bool) error(kv.value->span, "E0306", "the setting `" + kv.key + "` must be true or false");
+  }
+
+  void check_duration_setting(const KeyValue& kv) {
+    if (kv.value->kind != Expr::Kind::Duration) {
+      error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a duration such as 50ms");
+    }
+  }
+
+  void check_space(const SpaceDecl& decl) {
+    bool has_dim = false;
+    std::set<std::string> seen;
+    for (const KeyValue& kv : decl.props) {
+      if (!seen.insert(kv.key).second) error(kv.span, "E0306", "the setting `" + kv.key + "` is given twice");
+      if (space_keys().count(kv.key) == 0) {
+        error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a space",
+              "the settings are dim, kappa, model, omega0, M, M_max, ef_construction, ef_search, alpha, gamma, "
+              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps and embedding");
+        continue;
+      }
+      if (kv.key == "dim") {
+        has_dim = true;
+        check_number_setting(kv, 2, 4096, true);
+      } else if (kv.key == "kappa") {
+        double v = 0.0;
+        if (!constant(*kv.value, v) || !(v > 0.0)) {
+          error(kv.value->span, "E0306", "the curvature kappa must be a constant greater than 0",
+                "an elliptic or spherical space has positive curvature; its radius is 1/sqrt(kappa)");
+        }
+      } else if (kv.key == "model") {
+        check_word_setting(kv, {"elliptic", "spherical"});
+      } else if (kv.key == "prune_mode") {
+        check_word_setting(kv, {"point", "edge"});
+      } else if (kv.key == "metric" || kv.key == "embedding") {
+        // midpoint, path, or the name of a registered plugin (checked when the space is created).
+        if (kv.value->kind != Expr::Kind::Ident) {
+          error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a name",
+                kv.key == "metric" ? "midpoint, path, or the name of a registered metric plugin"
+                                   : "hash, or the name of a registered embedding plugin");
+        }
+      } else if (kv.key == "backfill") {
+        check_bool_setting(kv);
+      } else if (kv.key == "omega0") {
+        check_number_setting(kv, 1e-6, 1e9, false);
+      } else if (kv.key == "alpha" || kv.key == "gamma") {
+        check_number_setting(kv, 0.0, 1e6, false);
+      } else if (kv.key == "min_angle_deg") {
+        check_number_setting(kv, 0.0, 90.0, false);
+      } else if (kv.key == "seed") {
+        check_number_setting(kv, 0, 9e15, true);
+      } else {
+        check_number_setting(kv, 1, 100000, true);
+      }
+    }
+    if (!has_dim) {
+      error(decl.span, "E0306", "the space `" + decl.name + "` needs its dimension",
+            "add `dim: 3` (the number of coordinates of its unit vectors)");
+    }
+  }
+
+  void check_config(const ConfigDecl& decl) {
+    for (const KeyValue& kv : decl.props) {
+      if (decl.section == "quantum") {
+        if (kv.key == "backend") {
+          // statevector, density, or the name of a registered backend plugin.
+          if (kv.value->kind == Expr::Kind::Ident) {
+            quantum_backend = kv.value->text;
+          } else {
+            error(kv.value->span, "E0306", "the setting `backend` needs a name",
+                  "statevector, density, or the name of a registered backend plugin");
+          }
+        } else if (kv.key == "seed") {
+          check_number_setting(kv, 0, 9e15, true);
+        } else if (kv.key == "max_qubits") {
+          check_number_setting(kv, 1, 24, true);
+        } else if (kv.key == "shots") {
+          check_number_setting(kv, 0, 1000000, true);
+        } else if (kv.key == "depolarizing" || kv.key == "readout_p01" || kv.key == "readout_p10") {
+          check_number_setting(kv, 0.0, 1.0, false);
+        } else if (kv.key == "t1" || kv.key == "t2" || kv.key == "dt") {
+          check_duration_setting(kv);
+        } else {
+          error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `quantum`",
+                "the settings are backend, seed, max_qubits, shots, depolarizing, readout_p01, readout_p10, t1, t2 and dt");
+        }
+      } else {
+        if (kv.key == "seed") {
+          check_number_setting(kv, 0, 9e15, true);
+        } else if (kv.key == "threads") {
+          check_number_setting(kv, 0, 256, true);
+        } else if (kv.key == "ask_timeout" || kv.key == "sweep" || kv.key == "entity_idle") {
+          check_duration_setting(kv);
+        } else {
+          error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `system`",
+                "the settings are seed, threads, ask_timeout, sweep and entity_idle");
+        }
+      }
+    }
+  }
+
+  // --- declarations --------------------------------------------------------------------
+  FuncSig signature(const FuncDecl& fn, unsigned default_effects) {
+    FuncSig sig;
+    for (const Param& p : fn.params) sig.params.emplace_back(p.name, resolve(p.type));
+    sig.ret = fn.ret.empty() ? make(K::Unit) : resolve(fn.ret);
+    sig.effects = fn.has_effects ? fn.effects : default_effects;
+    return sig;
+  }
+
+  void declare_actor(const ActorDecl& decl) {
+    ActorInfo actor;
+    actor.decl = &decl;
+    for (const KeyValue& kv : decl.options) {
+      if (kv.key == "idle") {
+        check_duration_setting(kv);
+      } else if (kv.key == "on_failure") {
+        check_word_setting(kv, {"restart", "stop", "escalate"});
+      } else if (kv.key == "max_restarts") {
+        check_number_setting(kv, 0, 1000000, true);
+      } else if (kv.key == "mailbox") {
+        check_number_setting(kv, 0, 1000000, true);
+      } else if (kv.key == "pinned" || kv.key == "restore") {
+        check_bool_setting(kv);
+      } else if (kv.key == "supervisor") {
+        const Expr& e = *kv.value;
+        if (e.kind != Expr::Kind::Call || e.args.size() != 1 || e.args[0]->kind != Expr::Kind::String) {
+          error(e.span, "E0306", "the supervisor is written as an actor reference, e.g. `Guardian(\"root\")`");
+        }
+      } else {
+        error(kv.span, "E0306", "`" + kv.key + "` is not an option of an actor",
+              "the options are idle, on_failure, max_restarts, mailbox, pinned, restore and supervisor");
+      }
+    }
+    for (const StateDecl& s : decl.state) {
+      Type t = resolve(s.type);
+      if (!sendable(t) || t.kind == K::Route) {
+        error(s.span, "E0704", "the state variable `" + s.name + "` has type " + t.str() + ", which cannot be kept in a snapshot",
+              affine(t) ? "a qubit lives in the quantum executor; an actor can only hold classical values" : "");
+      }
+      if (actor.state.count(s.name) != 0) error(s.span, "E0305", "the state variable `" + s.name + "` is declared twice");
+      if (s.name == "pi" || s.name == "self") error(s.span, "E0305", "`" + s.name + "` is a reserved name");
+      actor.state[s.name] = std::move(t);
+    }
+    for (const FuncDecl& h : decl.handlers) {
+      if (actor.handlers.count(h.name) != 0) {
+        error(h.span, "E0305", "the actor `" + decl.name + "` handles `" + h.name + "` twice");
+      }
+      FuncSig sig = signature(h, kActorIo);
+      for (const auto& [name, type] : sig.params) {
+        if (!sendable(type)) {
+          error(h.span, "E0703", "the parameter `" + name + "` of the message `" + h.name + "` has type " + type.str() +
+                                     ", which cannot travel in a message");
+        }
+      }
+      if (!sendable(sig.ret)) {
+        error(h.span, "E0703", "the reply of `" + h.name + "` has type " + sig.ret.str() + ", which cannot travel in a message");
+      }
+      actor.handlers[h.name] = std::move(sig);
+    }
+    info.actors[decl.name] = std::move(actor);
+  }
+
+  // --- qubit states -----------------------------------------------------------------
+  struct QRef {
+    Var* var = nullptr;
+    std::string name;
+    int index = -1;       ///< constant element index, or -1
+    bool whole = true;    ///< the variable itself (a qubit, or all of a register)
+    bool dynamic = false; ///< element with a non-constant index
+  };
+
+  /// Resolves `q`, `r[2]` or `r[i]` to a variable; nullopt-like (var == nullptr) otherwise.
+  QRef qref(const Expr& e) {
+    QRef ref;
+    const Expr* base = &e;
+    if (e.kind == Expr::Kind::Index) {
+      base = e.args[0].get();
+      ref.whole = false;
+      if (e.args[1]->kind == Expr::Kind::Int) {
+        ref.index = static_cast<int>(e.args[1]->integer);
+      } else {
+        ref.dynamic = true;
+      }
+    }
+    if (base->kind != Expr::Kind::Ident) return ref;
+    ref.name = base->text;
+    ref.var = find(base->text);
+    if (ref.var != nullptr && !affine(ref.var->type)) ref.var = nullptr;
+    return ref;
+  }
+
+  static QState state_of(const QRef& ref) {
+    const QInfo& q = ref.var->q;
+    if (!ref.whole && !ref.dynamic) {
+      const auto it = q.elems.find(ref.index);
+      return it != q.elems.end() ? it->second : q.whole;
+    }
+    // An element reached through a computed index: only what is known of the
+    // whole register can be said here. The engine checks the element itself
+    // when the program runs (the same rule, reported as a run-time error).
+    if (ref.dynamic) return q.whole;
+    QState s = q.whole;  // the variable as a whole: the worst of its parts
+    for (const auto& [index, state] : q.elems) {
+      if (state != QState::Live) s = s == QState::Live ? state : join(s, state);
+    }
+    return s;
+  }
+
+  static void set_state(const QRef& ref, QState s) {
+    QInfo& q = ref.var->q;
+    if (!ref.whole && !ref.dynamic) {
+      q.elems[ref.index] = s;
+    } else if (ref.dynamic) {
+      // Unknown element: nothing is recorded statically (see state_of).
+    } else {
+      q.whole = s;
+      q.elems.clear();
+    }
+  }
+
+  std::string describe(const Expr& e) { return "`" + format(e) + "`"; }
+
+  /// A gate, delay or barrier touches the qubit: it must be live.
+  void use_qubit(const Expr& e, const std::string& what) {
+    const QRef ref = qref(e);
+    if (ref.var == nullptr) return;
+    const QState s = state_of(ref);
+    const std::string fix = "add `reset " + format(e) + ";` before this, or keep the measurement for last";
+    switch (s) {
+      case QState::Live: break;
+      case QState::Measured:
+        error(e.span, "E0501", describe(e) + " was measured and not reset, so " + what + " cannot use it", fix);
+        break;
+      case QState::MaybeMeasured:
+        error(e.span, "E0505",
+              describe(e) + " may have been measured on another path (a branch or an earlier loop pass), so " + what +
+                  " cannot use it",
+              fix);
+        break;
+      case QState::Moved:
+        error(e.span, "E0502", describe(e) + " was moved away and no longer names a qubit");
+        break;
+      case QState::MaybeMoved:
+        error(e.span, "E0502", describe(e) + " may have been moved away on another path");
+        break;
+    }
+  }
+
+  void move_out(const Expr& e) {
+    const QRef ref = qref(e);
+    if (ref.var == nullptr) return;
+    if (!ref.whole) {
+      error(e.span, "E0506", "a single qubit cannot be moved out of its register",
+            "use " + describe(e) + " where it is needed; registers are moved whole");
+      return;
+    }
+    const QState s = state_of(ref);
+    if (s == QState::Moved || s == QState::MaybeMoved) {
+      error(e.span, "E0502", describe(e) + " was already moved away; a qubit cannot be copied");
+      return;
+    }
+    if (!ref.var->q.owned) {
+      error(e.span, "E0506", describe(e) + " is borrowed from the caller and cannot be moved",
+            "a function may use its qubit parameters, not keep or return them");
+      return;
+    }
+    set_state(ref, QState::Moved);
+  }
+
+  // --- expressions --------------------------------------------------------------------
+  Type remember(const Expr& e, Type t) {
+    info.expr_types[&e] = t;
+    return t;
+  }
+
+  Type check_expr(const Expr& e) { return remember(e, expr_type(e)); }
+
+  Type expect_type(const Expr& e, const Type& want, const std::string& where) {
+    Type got = check_expr(e);
+    if (!fits(got, want)) {
+      error(e.span, "E0302", where + " needs " + want.str() + ", found " + got.str());
+    }
+    return got;
+  }
+
+  bool space_arg(const Expr& e, std::string& space, const std::string& fn) {
+    if (e.kind == Expr::Kind::Ident && info.spaces.count(e.text) != 0 && find(e.text) == nullptr) {
+      space = e.text;
+      info.expr_types[&e] = make(K::Space, e.text);
+      return true;
+    }
+    error(e.span, "E0300", "the first argument of `" + fn + "` must be a declared space, found " + describe(e));
+    return false;
+  }
+
+  int space_dim(const std::string& space) const {
+    const auto it = info.spaces.find(space);
+    if (it == info.spaces.end()) return -1;
+    for (const KeyValue& kv : it->second->props) {
+      double v = 0.0;
+      if (kv.key == "dim" && constant(*kv.value, v)) return static_cast<int>(v);
+    }
+    return -1;
+  }
+
+  /// A Vec or a Point<space> where a position in `space` is expected.
+  void position_arg(const Expr& e, const std::string& space, const std::string& where) {
+    const Type t = check_expr(e);
+    if (t.kind == K::Point) {
+      if (t.name != space) {
+        error(e.span, "E0301",
+              where + " is a point of the space `" + t.name + "`, but the operation works in `" + space + "`",
+              "values of two spaces never mix; convert explicitly with point(" + space + ", ...) from coordinates");
+      }
+      return;
+    }
+    if (t.kind == K::Vec || t.kind == K::Error || t.kind == K::Any) {
+      const int dim = space_dim(space);
+      if (e.kind == Expr::Kind::List && dim > 0 && static_cast<int>(e.args.size()) != dim) {
+        error(e.span, "E0308",
+              where + " has " + std::to_string(e.args.size()) + " coordinates, but the space `" + space + "` has dim " +
+                  std::to_string(dim));
+      }
+      return;
+    }
+    error(e.span, "E0302", where + " needs a Vec or a Point<" + space + ">, found " + t.str());
+  }
+
+  /// Two points that must share a space; returns the space (empty on error).
+  std::string same_space(const Expr& a, const Expr& b, const std::string& op) {
+    const Type ta = check_expr(a);
+    const Type tb = check_expr(b);
+    const std::pair<const Expr*, const Type*> sides[] = {{&a, &ta}, {&b, &tb}};
+    for (const auto& [expr, type] : sides) {
+      if (type->kind != K::Point && type->kind != K::Error && type->kind != K::Any) {
+        error(expr->span, "E0302", "`" + op + "` works on points of a space, found " + type->str(),
+              "make a point with point(S, [x, y, z])");
+        return {};
+      }
+    }
+    if (ta.kind == K::Point && tb.kind == K::Point && ta.name != tb.name) {
+      error(a.span, "E0301",
+            "`" + op + "` mixes the spaces `" + ta.name + "` and `" + tb.name + "`: " + describe(a) + " is a " + ta.str() +
+                " and " + describe(b) + " is a " + tb.str(),
+            "a distance is only defined inside one space");
+      return {};
+    }
+    return ta.kind == K::Point ? ta.name : tb.name;
+  }
+
+  Type numeric_result(const Type& a, const Type& b) {
+    return a.kind == K::Int && b.kind == K::Int ? make(K::Int) : make(K::Float);
+  }
+
+  Type binary_type(const Expr& e) {
+    const std::string& op = e.text;
+    const Expr& lhs = *e.args[0];
+    const Expr& rhs = *e.args[1];
+    if (op == "~") {
+      need(kApproxRoute, &e, e.span, "`~` (conformal proximity)");
+      same_space(lhs, rhs, "~");
+      return make(K::Float);
+    }
+    if (op == "&&" || op == "||") {
+      expect_type(lhs, make(K::Bool), "the left side of `" + op + "`");
+      expect_type(rhs, make(K::Bool), "the right side of `" + op + "`");
+      return make(K::Bool);
+    }
+    if (op == "==" || op == "!=") {
+      // Exact equality. Points compare inside one space only.
+      const Type a = check_expr(lhs);
+      const Type b = check_expr(rhs);
+      if (a.kind == K::Point && b.kind == K::Point) {
+        if (a.name != b.name) {
+          error(e.span, "E0301", "`" + op + "` compares points of the spaces `" + a.name + "` and `" + b.name + "`",
+                "points of two spaces are never equal or unequal: they are not comparable");
+        }
+        return make(K::Bool);
+      }
+      const bool bits_a = a.kind == K::CBit || a.kind == K::CReg;
+      const bool bits_b = b.kind == K::CBit || b.kind == K::CReg;
+      const bool ok = fits(a, b) || fits(b, a) || (bits_a && (b.kind == K::Int || bits_b)) || (bits_b && a.kind == K::Int);
+      if (!ok) error(e.span, "E0302", "`" + op + "` cannot compare " + a.str() + " with " + b.str());
+      if (affine(a) || affine(b)) error(e.span, "E0506", "qubits cannot be compared; measure them first");
+      return make(K::Bool);
+    }
+    const Type a = check_expr(lhs);
+    const Type b = check_expr(rhs);
+    if (a.kind == K::Error || b.kind == K::Error) return make(K::Error);
+    if (a.kind == K::Any || b.kind == K::Any) return op == "<" || op == "<=" || op == ">" || op == ">=" ? make(K::Bool) : make(K::Any);
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      const bool ok = (a.numeric() && b.numeric()) || (a.kind == b.kind && (a.kind == K::Duration || a.kind == K::Angle || a.kind == K::String));
+      if (!ok) error(e.span, "E0302", "`" + op + "` cannot order " + a.str() + " and " + b.str());
+      return make(K::Bool);
+    }
+    if (a.numeric() && b.numeric()) {
+      if (op == "%" && !(a.kind == K::Int && b.kind == K::Int)) {
+        error(e.span, "E0302", "`%` needs two Int values, found " + a.str() + " and " + b.str());
+      }
+      return numeric_result(a, b);
+    }
+    if (op == "+" && a.kind == K::String && b.kind == K::String) return make(K::String);
+    if ((op == "+" || op == "-") && a.kind == b.kind && (a.kind == K::Angle || a.kind == K::Duration || a.kind == K::Vec)) {
+      return a;
+    }
+    if ((op == "*" || op == "/") && (a.kind == K::Angle || a.kind == K::Duration || a.kind == K::Vec) && b.numeric()) return a;
+    if (op == "*" && a.numeric() && (b.kind == K::Angle || b.kind == K::Duration || b.kind == K::Vec)) return b;
+    if (op == "/" && a.kind == b.kind && (a.kind == K::Angle || a.kind == K::Duration)) return make(K::Float);
+    error(e.span, "E0302", "`" + op + "` is not defined for " + a.str() + " and " + b.str());
+    return make(K::Error);
+  }
+
+  /// Numeric argument of a math function or a gate parameter.
+  void numeric_arg(const Expr& e, const std::string& where) {
+    const Type t = check_expr(e);
+    if (!t.numeric() && t.kind != K::Angle && t.kind != K::Error && t.kind != K::Any) {
+      error(e.span, "E0302", where + " needs a number or an angle, found " + t.str());
+    }
+  }
+
+  bool arity(const Expr& e, std::size_t lo, std::size_t hi) {
+    if (e.args.size() >= lo && e.args.size() <= hi) return true;
+    const std::string want = lo == hi ? std::to_string(lo) : std::to_string(lo) + " to " + std::to_string(hi);
+    error(e.span, "E0303",
+          "`" + e.text + "` takes " + want + (hi == 1 ? " argument" : " arguments") + ", found " +
+              std::to_string(e.args.size()));
+    for (const ExprPtr& arg : e.args) check_expr(*arg);
+    return false;
+  }
+
+  Type hits_of(const std::string& space) { return list_of(make(K::Hit, space)); }
+
+  Type call_type(const Expr& e) {
+    const std::string& fn = e.text;
+    const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
+
+    // --- variables shadow nothing callable; user functions first --------------------
+    if (const auto it = info.funcs.find(fn); it != info.funcs.end()) {
+      const FuncSig& sig = it->second;
+      if (sig.effects != kPure) need(sig.effects, &e, e.span, "calling `" + fn + "`");
+      if (e.args.size() != sig.params.size()) {
+        error(e.span, "E0303",
+              "`" + fn + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(e.args.size()));
+        for (const ExprPtr& a : e.args) check_expr(*a);
+        return sig.ret;
+      }
+      std::set<std::string> lent;
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const Type& want = sig.params[i].second;
+        if (affine(want)) {
+          // A qubit argument is lent for the call: it must be live, and lent once.
+          const Type got = check_expr(arg(i));
+          if (!fits(got, want)) error(arg(i).span, "E0302", "argument " + std::to_string(i + 1) + " of `" + fn + "` needs " + want.str() + ", found " + got.str());
+          use_qubit(arg(i), "the call of `" + fn + "`");
+          if (!lent.insert(format(arg(i))).second) {
+            error(arg(i).span, "E0503", describe(arg(i)) + " is passed twice to `" + fn + "`; a qubit cannot be in two places");
+          }
+        } else {
+          expect_type(arg(i), want, "argument " + std::to_string(i + 1) + " of `" + fn + "`");
+        }
+      }
+      return sig.ret;
+    }
+    // --- actor references: Name("key") ----------------------------------------------------
+    if (info.actors.count(fn) != 0) {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the key of an actor reference");
+      return make(K::Actor, fn);
+    }
+
+    // --- math ---------------------------------------------------------------------------
+    if (fn == "round") {  // round(x) -> Int; round(x, decimals) -> Float
+      if (arity(e, 1, 2)) {
+        numeric_arg(arg(0), "`round`");
+        if (e.args.size() == 2) expect_type(arg(1), make(K::Int), "the number of decimals");
+      }
+      return e.args.size() == 2 ? make(K::Float) : make(K::Int);
+    }
+    static const std::set<std::string> unary_math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan",
+                                                     "exp",  "log", "abs", "floor", "ceil"};
+    if (unary_math.count(fn) != 0) {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      return fn == "floor" || fn == "ceil" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "min" || fn == "max" || fn == "pow") {
+      if (!arity(e, 2, 2)) return make(K::Float);
+      numeric_arg(arg(0), "`" + fn + "`");
+      numeric_arg(arg(1), "`" + fn + "`");
+      const Type a = info.expr_types[&arg(0)];
+      const Type b = info.expr_types[&arg(1)];
+      return fn != "pow" && a.kind == K::Int && b.kind == K::Int ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "int" || fn == "float") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const bool ok = t.numeric() || t.kind == K::Angle || t.kind == K::Bool || t.kind == K::CBit || t.kind == K::CReg ||
+                        t.kind == K::Duration || t.kind == K::Any || t.kind == K::Error;
+        if (!ok) error(arg(0).span, "E0302", "`" + fn + "` cannot convert " + t.str());
+      }
+      return fn == "int" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "deg" || fn == "rad") {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      return make(K::Angle);
+    }
+    if (fn == "str") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (affine(t)) error(arg(0).span, "E0506", "a qubit has no text form; measure it first");
+      }
+      return make(K::String);
+    }
+    if (fn == "len") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const bool ok = t.kind == K::List || t.kind == K::Vec || t.kind == K::String || t.kind == K::QReg ||
+                        t.kind == K::CReg || t.kind == K::Any || t.kind == K::Error;
+        if (!ok) error(arg(0).span, "E0302", "`len` needs a list, a vector, a string or a register, found " + t.str());
+      }
+      return make(K::Int);
+    }
+    if (fn == "dot") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::Vec), "`dot`");
+        expect_type(arg(1), make(K::Vec), "`dot`");
+      }
+      return make(K::Float);
+    }
+    if (fn == "norm" || fn == "normalize") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Vec), "`" + fn + "`");
+      return fn == "norm" ? make(K::Float) : make(K::Vec);
+    }
+    if (fn == "push") {
+      if (!arity(e, 2, 2)) return make(K::Any);
+      const Type list = check_expr(arg(0));
+      const Type item = check_expr(arg(1));
+      if (affine(item)) error(arg(1).span, "E0506", "a qubit cannot be put in a list");
+      if (list.kind == K::Vec) {
+        if (!item.numeric() && item.kind != K::Error) error(arg(1).span, "E0302", "a Vec holds numbers, found " + item.str());
+        return list;
+      }
+      if (list.kind != K::List && list.kind != K::Error && list.kind != K::Any) {
+        error(arg(0).span, "E0302", "`push` needs a list, found " + list.str());
+        return make(K::Error);
+      }
+      if (list.kind == K::List && list.elem && list.elem->kind != K::Any && !fits(item, *list.elem)) {
+        error(arg(1).span, "E0302", "the list holds " + list.elem->str() + ", found " + item.str());
+      }
+      if (list.kind == K::List && (!list.elem || list.elem->kind == K::Any)) return list_of(item);
+      return list;
+    }
+    if (fn == "print") {
+      for (const ExprPtr& a : e.args) {
+        const Type t = check_expr(*a);
+        if (affine(t)) error(a->span, "E0506", "a qubit cannot be printed; measure it first");
+      }
+      return make(K::Unit);
+    }
+    if (fn == "fail") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`fail`");
+      return make(K::Unit);
+    }
+    if (fn == "assert") {
+      if (arity(e, 1, 2)) {
+        expect_type(arg(0), make(K::Bool), "`assert`");
+        if (e.args.size() == 2) expect_type(arg(1), make(K::String), "the message of `assert`");
+      }
+      return make(K::Unit);
+    }
+
+    // --- spaces ---------------------------------------------------------------------------
+    std::string space;
+    if (fn == "point") {
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the position");
+      return make(K::Point, space);
+    }
+    if (fn == "insert" || fn == "update") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      position_arg(arg(2), space, "the position");
+      return fn == "insert" ? make(K::Int) : make(K::Bool);
+    }
+    if (fn == "remove" || fn == "lookup" || fn == "layer") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      return fn == "remove" ? make(K::Bool) : fn == "lookup" ? make(K::Point, space) : make(K::Int);
+    }
+    if (fn == "anchor") {
+      need(kActorIo, &e, e.span, "`anchor`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the anchor's position");
+      numeric_arg(arg(2), "the anchor's weight");
+      numeric_arg(arg(3), "the anchor's width");
+      return make(K::Int);
+    }
+    if (fn == "set_anchor") {
+      need(kActorIo, &e, e.span, "`set_anchor`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::Int), "the anchor's index");
+      numeric_arg(arg(2), "the anchor's weight");
+      numeric_arg(arg(3), "the anchor's width");
+      return make(K::Bool);
+    }
+    if (fn == "zoom") {
+      need(kActorIo, &e, e.span, "`zoom`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      numeric_arg(arg(1), "the zoom factor");
+      return make(K::Unit);
+    }
+    if (fn == "adapt") {
+      need(kActorIo, &e, e.span, "`adapt`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the position");
+      numeric_arg(arg(2), "the target value of the field");
+      numeric_arg(arg(3), "the learning rate");
+      return make(K::Float);
+    }
+    if (fn == "repair" || fn == "compact" || fn == "size" || fn == "layers") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return make(K::Int);
+    }
+    if (fn == "omega") {
+      need(kApproxRoute, &e, e.span, "`omega` (the conformal scale field)");
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (t.kind != K::Point && t.kind != K::Error) error(arg(0).span, "E0302", "`omega` needs a point of a space, found " + t.str());
+      }
+      return make(K::Float);
+    }
+    if (fn == "dist") {
+      // Exact geodesic distance of the manifold: no field and no index involved.
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Float);
+    }
+    if (fn == "cdist") {
+      need(kApproxRoute, &e, e.span, "`cdist` (conformal distance)");
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Float);
+    }
+    if (fn == "embed") {
+      need(kActorIo, &e, e.span, "`embed`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the text to embed");
+      return make(K::Point, space);
+    }
+    if (fn == "pathdist") {
+      need(kApproxRoute, &e, e.span, "`pathdist`");
+      if (arity(e, 3, 3)) {
+        same_space(arg(0), arg(1), fn);
+        expect_type(arg(2), make(K::Int), "the number of integration steps");
+      }
+      return make(K::Float);
+    }
+    if (fn == "angle") {
+      // Exact manifold math on two points: no index and no field involved.
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Angle);
+    }
+    if (fn == "hop") {
+      need(kApproxRoute, &e, e.span, "`hop`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the layer to descend to");
+      return make(K::Route, space);
+    }
+    if (fn == "refine" || fn == "take") {
+      need(kApproxRoute, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2)) return make(K::Error);
+      const Type route = check_expr(arg(0));
+      expect_type(arg(1), make(K::Int), fn == "refine" ? "the beam width" : "the number of hits");
+      if (route.kind != K::Route) {
+        if (route.kind != K::Error) error(arg(0).span, "E0302", "`" + fn + "` needs a Route (from hop or refine), found " + route.str());
+        return make(K::Error);
+      }
+      return fn == "refine" ? route : hits_of(route.name);
+    }
+    if (fn == "nearest" || fn == "exact") {
+      need(fn == "nearest" ? kApproxRoute : kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the number of hits");
+      return hits_of(space);
+    }
+    if (fn == "within") {
+      need(kApproxRoute, &e, e.span, "`within`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      numeric_arg(arg(2), "the conformal radius");
+      return hits_of(space);
+    }
+    if (fn == "arc") {
+      need(kApproxRoute, &e, e.span, "`arc`");
+      if (!arity(e, 5, 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the start of the arc");
+      position_arg(arg(2), space, "the end of the arc");
+      expect_type(arg(3), make(K::Int), "the number of steps");
+      expect_type(arg(4), make(K::Int), "the number of hits per step");
+      return hits_of(space);
+    }
+    if (fn == "recall") {
+      if (arity(e, 2, 2)) {
+        const Type a = check_expr(arg(0));
+        const Type b = check_expr(arg(1));
+        const bool hits_a = a.kind == K::List && a.elem && a.elem->kind == K::Hit;
+        const bool hits_b = b.kind == K::List && b.elem && b.elem->kind == K::Hit;
+        if (!hits_a || !hits_b) {
+          error(e.span, "E0302", "`recall` compares two lists of hits, found " + a.str() + " and " + b.str());
+        } else if (a.elem->name != b.elem->name) {
+          error(e.span, "E0301", "`recall` mixes hits of the spaces `" + a.elem->name + "` and `" + b.elem->name + "`");
+        }
+      }
+      return make(K::Float);
+    }
+
+    // --- quantum --------------------------------------------------------------------------
+    if (fn == "qubit") {
+      arity(e, 0, 0);
+      return make(K::Qubit);
+    }
+    if (fn == "qreg") {
+      if (!arity(e, 1, 1)) return make(K::QReg);
+      expect_type(arg(0), make(K::Int), "the size of a register");
+      if (arg(0).kind == Expr::Kind::Int) {
+        if (arg(0).integer < 1 || arg(0).integer > 24) error(arg(0).span, "E0605", "a register has 1 to 24 qubits");
+        return sized(K::QReg, static_cast<int>(arg(0).integer));
+      }
+      return make(K::QReg);
+    }
+    if (fn == "expect" || fn == "prob") {
+      need(kQuantumStochastic, &e, e.span, "`" + fn + "`");
+      const std::size_t first = fn == "expect" ? 1 : 0;
+      if (e.args.size() <= first) {
+        arity(e, first + 1, 99);
+        return make(K::Float);
+      }
+      std::size_t qubits = 0;
+      bool known = true;
+      if (fn == "expect") expect_type(arg(0), make(K::String), "the observable (a Pauli string such as \"ZZ\")");
+      for (std::size_t i = first; i < e.args.size(); ++i) {
+        const Type t = check_expr(arg(i));
+        if (t.kind == K::Qubit) {
+          ++qubits;
+        } else if (t.kind == K::QReg) {
+          if (t.n < 0) known = false;
+          qubits += t.n > 0 ? static_cast<std::size_t>(t.n) : 0;
+        } else if (t.kind != K::Error) {
+          error(arg(i).span, "E0302", "`" + fn + "` reads qubits or registers, found " + t.str());
+          known = false;
+        }
+        use_qubit(arg(i), "`" + fn + "`");
+      }
+      if (fn == "prob" && (e.args.size() != 1 || info.expr_types[&arg(0)].kind == K::QReg)) {
+        error(e.span, "E0303", "`prob` reads one qubit");
+      }
+      if (fn == "expect" && arg(0).kind == Expr::Kind::String) {
+        const std::string& paulis = arg(0).text;
+        if (paulis.find_first_not_of("IXYZ") != std::string::npos || paulis.empty()) {
+          error(arg(0).span, "E0606", "an observable is a string of the letters I, X, Y and Z");
+        } else if (known && paulis.size() != qubits) {
+          error(arg(0).span, "E0606",
+                "the observable \"" + paulis + "\" has " + std::to_string(paulis.size()) + " letters for " +
+                    std::to_string(qubits) + " qubit(s)");
+        }
+      }
+      return make(K::Float);
+    }
+    if (fn == "q_angle_sim") {
+      need(kQuantumStochastic, &e, e.span, "`q_angle_sim`");
+      if (arity(e, 2, 2)) {
+        const Type a = check_expr(arg(0));
+        const Type b = check_expr(arg(1));
+        for (std::size_t i = 0; i < 2; ++i) {
+          const Type& t = i == 0 ? a : b;
+          if (t.kind != K::QReg && t.kind != K::Qubit && t.kind != K::Error) {
+            error(arg(i).span, "E0302", "`q_angle_sim` compares two registers (or two qubits), found " + t.str());
+          }
+          use_qubit(arg(i), "`q_angle_sim`");
+        }
+        const int na = a.kind == K::Qubit ? 1 : a.n;
+        const int nb = b.kind == K::Qubit ? 1 : b.n;
+        if (na >= 0 && nb >= 0 && na != nb) {
+          error(e.span, "E0605", "`q_angle_sim` needs registers of one size, found " + std::to_string(na) + " and " + std::to_string(nb) + " qubits");
+        }
+        if (format(arg(0)) == format(arg(1))) {
+          error(arg(1).span, "E0503", "`q_angle_sim` needs two different registers; a quantum state cannot be copied to compare it with itself");
+        }
+      }
+      return make(K::Float);
+    }
+    if (fn == "q_swap_kernel") {
+      need(kQuantumStochastic, &e, e.span, "`q_swap_kernel`");
+      if (arity(e, 3, 3) && space_arg(arg(2), space, fn)) {
+        position_arg(arg(0), space, "the first vector");
+        position_arg(arg(1), space, "the second vector");
+      }
+      return make(K::Float);
+    }
+
+    // --- actors and the system ---------------------------------------------------------------
+    if (fn == "passivate" || fn == "is_active" || fn == "activations" || fn == "passivations" || fn == "restarts" ||
+        fn == "state_of") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (t.kind != K::Actor && t.kind != K::Error) error(arg(0).span, "E0302", "`" + fn + "` needs an actor reference, found " + t.str());
+      }
+      return fn == "passivate" || fn == "is_active" ? make(K::Bool) : fn == "state_of" ? make(K::String) : make(K::Int);
+    }
+    if (fn == "advance") {
+      need(kActorIo, &e, e.span, "`advance`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Duration), "`advance`");
+      return make(K::Unit);
+    }
+    if (fn == "sweep" || fn == "settle") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      arity(e, 0, 0);
+      if (fn == "settle" && body_kind != "top") {
+        error(e.span, "E0705", "`settle` waits for every actor, so it stands only at the top level",
+              "a handler that waited for all actors would wait for itself");
+      }
+      return fn == "sweep" ? make(K::Int) : make(K::Unit);
+    }
+    if (fn == "checkpoint") {
+      need(kActorIo, &e, e.span, "`checkpoint`");
+      arity(e, 0, 0);
+      if (body_kind != "handler") {
+        error(e.span, "E0705", "`checkpoint` saves the snapshot of the running actor, so it stands only inside a handler");
+      }
+      return make(K::Unit);
+    }
+
+    for (const ExprPtr& a : e.args) check_expr(*a);
+    std::string hint;
+    if (quantum::find_builtin(quantum::canonical_gate_name(fn)) != nullptr || info.gates.count(fn) != 0) {
+      hint = "`" + fn + "` is a gate: apply it as a statement, e.g. `" + fn + " q;`";
+    }
+    error(e.span, "E0300", "there is no function named `" + fn + "`", hint);
+    return make(K::Error);
+  }
+
+  Type ask_type(const Expr& e) {
+    need(kActorIo, &e, e.span, "an ask (`?`)");
+    const Type target = check_expr(*e.args[0]);
+    const Type reply = message(target, e.text, e, 1, e.span);
+    return future_of(reply);
+  }
+
+  /// Checks a message against the target's actor type; returns the reply type.
+  Type message(const Type& target, const std::string& name, const Expr& holder, std::size_t first, Span span) {
+    return message_args(target, name, holder.args, first, span);
+  }
+
+  Type message_args(const Type& target, const std::string& name, const std::vector<ExprPtr>& args, std::size_t first,
+                    Span span) {
+    std::vector<Type> got;
+    for (std::size_t i = first; i < args.size(); ++i) {
+      got.push_back(check_expr(*args[i]));
+      if (!sendable(got.back())) {
+        error(args[i]->span, "E0703",
+              "a " + got.back().str() + " cannot travel in a message",
+              affine(got.back()) ? "a qubit cannot be copied into a mailbox; send classical values, or measure first" : "");
+      }
+    }
+    if (target.kind == K::Error || target.kind == K::Any) return make(K::Any);
+    if (target.kind != K::Actor) {
+      error(span, "E0701", "a message needs an actor reference on its left, found " + target.str(),
+            "make one with the actor's type and a key, e.g. `Counter(\"a\")`");
+      return make(K::Any);
+    }
+    if (target.name == kEntityActor) {
+      struct EntityMessage {
+        std::vector<K> params;
+        K ret;
+      };
+      static const std::map<std::string, EntityMessage> entity = {
+          {"Vector", {{}, K::Vec}},        {"Name", {{}, K::String}},         {"Space", {{}, K::String}},
+          {"Touch", {{}, K::Int}},         {"Set", {{K::String, K::Any}, K::Unit}}, {"Get", {{K::String}, K::Any}}};
+      const auto it = entity.find(name);
+      if (it == entity.end()) {
+        error(span, "E0701", "an entity does not handle `" + name + "`",
+              "entities handle Vector(), Name(), Space(), Touch(), Set(key, value) and Get(key)");
+        return make(K::Any);
+      }
+      if (got.size() != it->second.params.size()) {
+        error(span, "E0702",
+              "`" + name + "` of an entity takes " + std::to_string(it->second.params.size()) + " argument(s), found " +
+                  std::to_string(got.size()));
+      } else {
+        for (std::size_t i = 0; i < got.size(); ++i) {
+          if (!fits(got[i], make(it->second.params[i]))) {
+            error(args[first + i]->span, "E0702",
+                  "argument " + std::to_string(i + 1) + " of `" + name + "` needs " + make(it->second.params[i]).str() +
+                      ", found " + got[i].str());
+          }
+        }
+      }
+      return make(it->second.ret);
+    }
+    const auto actor = info.actors.find(target.name);
+    if (actor == info.actors.end()) return make(K::Any);
+    const auto handler = actor->second.handlers.find(name);
+    if (handler == actor->second.handlers.end() || name == "activate" || name == "passivate" || name == "failure") {
+      std::string known;
+      for (const auto& [hname, sig] : actor->second.handlers) {
+        if (hname == "activate" || hname == "passivate" || hname == "failure") continue;
+        known += (known.empty() ? "" : ", ") + hname;
+      }
+      error(span, "E0701", "the actor type `" + target.name + "` does not handle the message `" + name + "`",
+            known.empty() ? "it declares no message handlers" : "it handles: " + known);
+      return make(K::Any);
+    }
+    const FuncSig& sig = handler->second;
+    if (got.size() != sig.params.size()) {
+      error(span, "E0702",
+            "the message `" + name + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(got.size()));
+      return sig.ret;
+    }
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      if (!fits(got[i], sig.params[i].second)) {
+        error(args[first + i]->span, "E0702",
+              "the argument `" + sig.params[i].first + "` of the message `" + name + "` needs " + sig.params[i].second.str() +
+                  ", found " + got[i].str());
+      }
+    }
+    return sig.ret;
+  }
+
+  Type expr_type(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int: return make(K::Int);
+      case Expr::Kind::Float: return make(K::Float);
+      case Expr::Kind::String: return make(K::String);
+      case Expr::Kind::Bool: return make(K::Bool);
+      case Expr::Kind::Duration: return make(K::Duration);
+      case Expr::Kind::Angle: return make(K::Angle);
+      case Expr::Kind::Ident: {
+        if (const Var* var = find(e.text)) return var->type;
+        if (e.text == "pi") return make(K::Float);
+        if (e.text == "self" && !self_actor.empty()) return make(K::Actor, self_actor);
+        if (info.spaces.count(e.text) != 0) {
+          error(e.span, "E0302", "the space `" + e.text + "` is not a value",
+                "pass it as the first argument of point, insert, nearest, hop, ...");
+          return make(K::Error);
+        }
+        error(e.span, "E0300", "`" + e.text + "` is not declared",
+              info.funcs.count(e.text) != 0 ? "`" + e.text + "` is a function: call it with ( )" : "");
+        return make(K::Error);
+      }
+      case Expr::Kind::List: {
+        if (e.args.empty()) return list_of(make(K::Any));
+        bool all_numeric = true;
+        std::vector<Type> types;
+        for (const ExprPtr& item : e.args) {
+          types.push_back(check_expr(*item));
+          if (affine(types.back())) error(item->span, "E0506", "a qubit cannot be put in a list; use a register (qreg)");
+          all_numeric = all_numeric && types.back().numeric();
+        }
+        if (all_numeric) return make(K::Vec);
+        Type elem = types[0];
+        for (const Type& t : types) {
+          if (!fits(t, elem) && !fits(elem, t)) return list_of(make(K::Any));
+          if (fits(elem, t)) elem = t;
+        }
+        return list_of(elem);
+      }
+      case Expr::Kind::Unary: {
+        const Type t = check_expr(*e.args[0]);
+        if (e.text == "!") {
+          if (!fits(t, make(K::Bool))) error(e.span, "E0302", "`!` needs a Bool, found " + t.str());
+          return make(K::Bool);
+        }
+        if (!t.numeric() && t.kind != K::Angle && t.kind != K::Duration && t.kind != K::Vec && t.kind != K::Error && t.kind != K::Any) {
+          error(e.span, "E0302", "`-` needs a number, found " + t.str());
+          return make(K::Error);
+        }
+        return t;
+      }
+      case Expr::Kind::Binary: return binary_type(e);
+      case Expr::Kind::Call: return call_type(e);
+      case Expr::Kind::Index: {
+        const Type base = check_expr(*e.args[0]);
+        expect_type(*e.args[1], make(K::Int), "an index");
+        const Expr& index = *e.args[1];
+        if ((base.kind == K::QReg || base.kind == K::CReg) && base.n >= 0 && index.kind == Expr::Kind::Int &&
+            (index.integer < 0 || index.integer >= base.n)) {
+          error(index.span, "E0605",
+                "index " + std::to_string(index.integer) + " is outside the register of " + std::to_string(base.n) + " (0 to " +
+                    std::to_string(base.n - 1) + ")");
+        }
+        switch (base.kind) {
+          case K::List: return base.elem ? *base.elem : make(K::Any);
+          case K::Vec: return make(K::Float);
+          case K::QReg: return make(K::Qubit);
+          case K::CReg: return make(K::CBit);
+          case K::Error:
+          case K::Any: return make(K::Any);
+          default: break;
+        }
+        error(e.span, "E0302", base.str() + " cannot be indexed");
+        return make(K::Error);
+      }
+      case Expr::Kind::Field: {
+        const Type base = check_expr(*e.args[0]);
+        const std::string& f = e.text;
+        if (base.kind == K::Hit) {
+          if (f == "name") return make(K::String);
+          if (f == "dist") return make(K::Float);
+          if (f == "label") return make(K::Int);
+          if (f == "entity") return make(K::Actor, kEntityActor);
+          error(e.span, "E0304", "a hit has the fields name, dist, label and entity, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Route) {
+          if (f == "layer" || f == "size") return make(K::Int);
+          if (f == "refined") return make(K::Bool);
+          error(e.span, "E0304", "a route has the fields layer, size and refined, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Point) {
+          if (f == "vec") return make(K::Vec);
+          if (f == "space") return make(K::String);
+          error(e.span, "E0304", "a point has the fields vec and space, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Actor) {
+          if (f == "key" || f == "type") return make(K::String);
+          error(e.span, "E0304", "an actor reference has the fields type and key, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind != K::Error && base.kind != K::Any) error(e.span, "E0304", base.str() + " has no field `" + f + "`");
+        return base.kind == K::Any ? make(K::Any) : make(K::Error);
+      }
+      case Expr::Kind::Ask: return ask_type(e);
+      case Expr::Kind::Await: {
+        need(kActorIo, &e, e.span, "`await`");
+        const Type t = check_expr(*e.args[0]);
+        if (t.kind == K::Future) return t.elem ? *t.elem : make(K::Any);
+        if (t.kind != K::Error && t.kind != K::Any) {
+          error(e.span, "E0705", "`await` needs the reply of an ask, found " + t.str(), "write `await target ? Message(...)`");
+        }
+        return make(K::Any);
+      }
+      case Expr::Kind::Measure: {
+        need(kQuantumStochastic, &e, e.span, "`measure`");
+        const Expr& target = *e.args[0];
+        const Type t = check_expr(target);
+        if (t.kind != K::Qubit && t.kind != K::QReg) {
+          if (t.kind != K::Error) error(target.span, "E0302", "`measure` needs a qubit or a register, found " + t.str());
+          return make(K::Error);
+        }
+        const QRef ref = qref(target);
+        if (ref.var != nullptr) {
+          use_qubit(target, "`measure`");
+          set_state(ref, QState::Measured);
+        }
+        return t.kind == K::Qubit ? make(K::CBit) : sized(K::CReg, t.n);
+      }
+      case Expr::Kind::DurationOf: {
+        const bool saved = in_box;
+        in_box = true;
+        scopes.emplace_back();
+        const Scopes before = scopes;
+        for (const auto& s : e.block->stmts) {
+          straight_line(*s, "`durationof`");
+          check_stmt(*s);
+        }
+        scopes = before;  // nothing inside durationof is executed: qubit states stay
+        scopes.pop_back();
+        in_box = saved;
+        return make(K::Duration);
+      }
+    }
+    return make(K::Error);
+  }
+
+  // --- statements ----------------------------------------------------------------------
+  void straight_line(const Stmt& s, const std::string& where) {
+    const bool ok = s.kind == Stmt::Kind::Gate || s.kind == Stmt::Kind::Delay || s.kind == Stmt::Kind::Barrier ||
+                    s.kind == Stmt::Kind::Reset;
+    if (!ok) {
+      error(s.span, "E0603", "only gates, delays, barriers and resets may stand inside " + where,
+            "its content is scheduled as one timed sequence, so it cannot branch, loop or measure into variables");
+    }
+  }
+
+  void check_operand(const Expr& e, const std::string& what, bool allow_register) {
+    const Type t = check_expr(e);
+    if (t.kind == K::Qubit || (allow_register && t.kind == K::QReg)) {
+      const QRef ref = qref(e);
+      if (ref.var == nullptr && t.kind != K::Error) {
+        error(e.span, "E0506", "the operand of " + what + " must be a qubit variable or an element of a register");
+      }
+      return;
+    }
+    if (t.kind == K::QReg) {
+      error(e.span, "E0302", what + " works on single qubits; " + describe(e) + " is a whole register",
+            "index it, e.g. `" + format(e) + "[0]`");
+    } else if (t.kind != K::Error) {
+      error(e.span, "E0302", what + " needs a qubit, found " + t.str());
+    }
+  }
+
+  void check_gate(const Stmt& s) {
+    const std::string canonical = quantum::canonical_gate_name(s.name);
+    std::size_t nparams = 0;
+    std::size_t arity_of = 0;
+    if (const quantum::BuiltinInfo* builtin = quantum::find_builtin(canonical)) {
+      nparams = static_cast<std::size_t>(builtin->nparams);
+      arity_of = static_cast<std::size_t>(builtin->arity);
+    } else if (const auto it = info.gates.find(s.name); it != info.gates.end()) {
+      nparams = it->second.nparams;
+      arity_of = it->second.arity;
+    } else {
+      for (const ExprPtr& a : s.args) check_expr(*a);
+      for (const ExprPtr& o : s.operands) check_expr(*o);
+      error(s.span, "E0601", "there is no gate named `" + s.name + "`",
+            "native gates: h x y z s sdg t tdg id rx ry rz p u gphase cx (cnot) cz swap iswap ccx (toffoli); "
+            "define others with `gate`");
+      return;
+    }
+    std::size_t controls = 0;
+    for (const Modifier& m : s.mods) {
+      if (m.kind == Modifier::Kind::Ctrl || m.kind == Modifier::Kind::NegCtrl) {
+        std::size_t n = 1;
+        if (m.arg) {
+          if (m.arg->kind != Expr::Kind::Int || m.arg->integer < 1 || m.arg->integer > 8) {
+            error(m.arg->span, "E0602", "the number of controls is a literal from 1 to 8");
+          } else {
+            n = static_cast<std::size_t>(m.arg->integer);
+          }
+        }
+        controls += n;
+      } else if (m.kind == Modifier::Kind::Pow) {
+        if (!m.arg) {
+          error(m.span, "E0602", "`pow` needs its exponent, as in `pow(0.5) @`");
+        } else {
+          numeric_arg(*m.arg, "the exponent of `pow`");
+        }
+      } else if (m.arg) {
+        error(m.arg->span, "E0602", "`inv` takes no argument");
+      }
+    }
+    if (s.args.size() != nparams) {
+      error(s.span, "E0602",
+            "the gate `" + s.name + "` takes " + std::to_string(nparams) + " parameter(s), found " + std::to_string(s.args.size()));
+    }
+    for (const ExprPtr& a : s.args) numeric_arg(*a, "a parameter of `" + s.name + "`");
+    if (s.operands.size() != arity_of + controls) {
+      std::string want = std::to_string(arity_of + controls) + " qubit(s)";
+      if (controls > 0) want += " (" + std::to_string(controls) + " control(s), then " + std::to_string(arity_of) + ")";
+      error(s.span, "E0602", "`" + s.name + "` here acts on " + want + ", found " + std::to_string(s.operands.size()));
+    }
+    std::set<std::string> seen;
+    for (const ExprPtr& o : s.operands) {
+      check_operand(*o, "the gate `" + s.name + "`", false);
+      use_qubit(*o, "the gate `" + s.name + "`");
+      if (!seen.insert(format(*o)).second) {
+        error(o->span, "E0503", describe(*o) + " appears twice in one gate; a qubit cannot be both of its own operands",
+              "no-cloning: every operand must be a different qubit");
+      }
+    }
+  }
+
+  void check_block(const Block& block) {
+    scopes.emplace_back();
+    for (const auto& s : block.stmts) check_stmt(*s);
+    scopes.pop_back();
+  }
+
+  void check_loop(const Block& body, const std::function<void()>& declare_loop_var) {
+    // Pass 1, silent: what state do the qubits have after one more iteration?
+    Scopes entry = scopes;
+    ++silent;
+    scopes.emplace_back();
+    declare_loop_var();
+    for (const auto& s : body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    --silent;
+    join_scopes(entry, scopes);  // entry state joined with the state after the body
+    scopes = entry;
+    // Pass 2, reported: the body must be valid from that joined state.
+    scopes.emplace_back();
+    declare_loop_var();
+    for (const auto& s : body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    join_scopes(scopes, entry);
+  }
+
+  void check_stmt(const Stmt& s) {
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var: {
+        Var var;
+        var.is_mutable = s.kind == Stmt::Kind::Var;
+        const bool has_type = !s.type.empty();
+        const Type declared = has_type ? resolve(s.type) : make(K::Any);
+        if (!s.value) {
+          if (!has_type || declared.kind != K::Stretch) {
+            error(s.span, "E0302", "`let " + s.name + "` needs a value",
+                  "only a stretch is declared without one: `let s: Stretch;`");
+          }
+          var.type = declared;
+          declare(s.name, std::move(var), s.span);
+          break;
+        }
+        Type got = check_expr(*s.value);
+        if (has_type && !fits(got, declared)) {
+          error(s.value->span, "E0302", "`" + s.name + "` is declared " + declared.str() + ", but its value is " + got.str());
+        }
+        if (got.kind == K::Unit) error(s.value->span, "E0302", "this expression has no value to give `" + s.name + "`");
+        var.type = has_type && declared.kind != K::Error ? declared : got;
+        if (has_type && declared.kind == K::QReg && declared.n < 0) var.type = got;
+        if (affine(var.type)) {
+          if (var.is_mutable) error(s.span, "E0506", "a qubit variable cannot be `var`: it is never reassigned");
+          const Expr& v = *s.value;
+          if (v.kind == Expr::Kind::Ident || v.kind == Expr::Kind::Index) {
+            move_out(v);  // `let b = a;` moves the qubit: `a` is no longer usable
+          } else if (v.kind != Expr::Kind::Call) {
+            error(v.span, "E0506", "a qubit comes from qubit(), qreg(n), a function that returns one, or a move");
+          }
+        }
+        declare(s.name, std::move(var), s.span);
+        break;
+      }
+      case Stmt::Kind::Assign: {
+        Var* var = find(s.name);
+        const Type got = check_expr(*s.value);
+        if (var == nullptr) {
+          error(s.span, "E0300", "`" + s.name + "` is not declared", "declare it with `var " + s.name + " = ...;`");
+          break;
+        }
+        if (!var->is_mutable) {
+          error(s.span, "E0307", "`" + s.name + "` cannot be assigned: it was declared with `let`",
+                "declare it with `var` to change it later");
+        }
+        if (affine(var->type)) error(s.span, "E0506", "a qubit variable is never reassigned");
+        if (!fits(got, var->type)) {
+          error(s.value->span, "E0302", "`" + s.name + "` holds " + var->type.str() + ", but the new value is " + got.str());
+        }
+        if (var->is_state && body_kind != "handler") {
+          error(s.span, "E0307", "actor state is only changed inside the actor's own handlers");
+        }
+        break;
+      }
+      case Stmt::Kind::If: {
+        const Type cond = check_expr(*s.value);
+        if (!fits(cond, make(K::Bool))) {
+          error(s.value->span, "E0302", "a condition needs a Bool, found " + cond.str(),
+                cond.kind == K::CBit ? "compare the bit: `b == 1`" : "");
+        }
+        const Scopes before = scopes;
+        check_block(*s.body);
+        Scopes after_then = scopes;
+        scopes = before;
+        if (s.orelse) check_block(*s.orelse);
+        join_scopes(scopes, after_then);
+        break;
+      }
+      case Stmt::Kind::While: {
+        const Type cond = check_expr(*s.value);
+        if (!fits(cond, make(K::Bool))) error(s.value->span, "E0302", "a condition needs a Bool, found " + cond.str());
+        check_loop(*s.body, [] {});
+        break;
+      }
+      case Stmt::Kind::ForRange: {
+        expect_type(*s.value, make(K::Int), "the start of a range");
+        expect_type(*s.value2, make(K::Int), "the end of a range");
+        check_loop(*s.body, [this, &s] {
+          Var var;
+          var.type = make(K::Int);
+          declare(s.name, std::move(var), s.span);
+        });
+        break;
+      }
+      case Stmt::Kind::ForIn: {
+        const Type list = check_expr(*s.value);
+        Type elem = make(K::Any);
+        if (list.kind == K::List) {
+          elem = list.elem ? *list.elem : make(K::Any);
+        } else if (list.kind == K::Vec) {
+          elem = make(K::Float);
+        } else if (list.kind != K::Error && list.kind != K::Any) {
+          error(s.value->span, "E0302", "`for ... in` walks a list or a vector, found " + list.str(),
+                list.kind == K::Int ? "for a range write `for i in 0 .. n`" : "");
+        }
+        check_loop(*s.body, [this, &s, elem] {
+          Var var;
+          var.type = elem;
+          declare(s.name, std::move(var), s.span);
+        });
+        break;
+      }
+      case Stmt::Kind::Return: {
+        if (body_kind == "top") {
+          error(s.span, "E0309", "`return` stands only inside a function or a handler");
+          if (s.value) check_expr(*s.value);
+          break;
+        }
+        if (!s.value) {
+          if (ret_type.kind != K::Unit) error(s.span, "E0309", body_name + " returns " + ret_type.str() + "; this `return` gives nothing");
+          break;
+        }
+        const Type got = check_expr(*s.value);
+        if (ret_type.kind == K::Unit) {
+          error(s.value->span, "E0309", body_name + " declares no result, but this returns " + got.str(),
+                "add `-> " + got.str() + "` to its header");
+        } else if (!fits(got, ret_type)) {
+          error(s.value->span, "E0309", body_name + " returns " + ret_type.str() + ", but this is " + got.str());
+        }
+        if (affine(got)) move_out(*s.value);
+        break;
+      }
+      case Stmt::Kind::ExprStmt: check_expr(*s.value); break;
+      case Stmt::Kind::Tell: {
+        need(kActorIo, nullptr, s.span, "a tell (`!`)");
+        const Type target = check_expr(*s.value);
+        message_args(target, s.name, s.args, 0, s.span);
+        break;
+      }
+      case Stmt::Kind::Gate: check_gate(s); break;
+      case Stmt::Kind::Reset:
+        need(kQuantumStochastic, nullptr, s.span, "`reset`");
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`reset`", true);
+          const QRef ref = qref(*o);
+          if (ref.var == nullptr) continue;
+          const QState state = state_of(ref);
+          if (state == QState::Moved || state == QState::MaybeMoved) {
+            error(o->span, "E0502", describe(*o) + " was moved away and no longer names a qubit");
+          } else {
+            set_state(ref, QState::Live);  // no static change for a computed index
+          }
+        }
+        break;
+      case Stmt::Kind::Delay: {
+        const Type t = check_expr(*s.value);
+        if (t.kind == K::Stretch) {
+          if (!in_box) {
+            error(s.value->span, "E0603", "a stretch has a length only inside a `box [duration: ...]`",
+                  "the box's duration is what the stretch fills");
+          }
+        } else if (t.kind != K::Duration && t.kind != K::Error) {
+          error(s.value->span, "E0302", "`delay` needs a duration such as 500ns, found " + t.str());
+        }
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`delay`", true);
+          use_qubit(*o, "`delay`");
+        }
+        break;
+      }
+      case Stmt::Kind::Barrier:
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`barrier`", true);
+          use_qubit(*o, "`barrier`");
+        }
+        break;
+      case Stmt::Kind::Box: {
+        expect_type(*s.value, make(K::Duration), "the duration of a box");
+        if (in_box) error(s.span, "E0603", "a box cannot stand inside another box or inside `durationof`");
+        const bool saved = in_box;
+        in_box = true;
+        scopes.emplace_back();
+        for (const auto& inner : s.body->stmts) {
+          straight_line(*inner, "a `box`");
+          if (inner->kind == Stmt::Kind::Reset) {
+            error(inner->span, "E0603", "`reset` is not scheduled inside a box in this version");
+          }
+          check_stmt(*inner);
+        }
+        scopes.pop_back();
+        in_box = saved;
+        break;
+      }
+      case Stmt::Kind::Channel: {
+        need(kQuantumStochastic, nullptr, s.span, "a noise channel");
+        if (s.name != "depolarizing" && s.name != "amplitude_damping" && s.name != "phase_damping") {
+          error(s.span, "E0604", "`" + s.name + "` is not a noise channel",
+                "the channels are depolarizing, amplitude_damping and phase_damping");
+        }
+        if (quantum_backend == "statevector") {
+          error(s.span, "E0604", "a noise channel needs the density-matrix backend",
+                "add `quantum { backend: density }` before this; the statevector backend cannot hold mixed states");
+        }
+        numeric_arg(*s.value, "the channel's strength");
+        double p = 0.0;
+        if (constant(*s.value, p) && (p < 0.0 || p > 1.0)) error(s.value->span, "E0604", "a channel's strength lies between 0 and 1");
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "a channel", false);
+          use_qubit(*o, "a channel");
+        }
+        break;
+      }
+    }
+  }
+
+  // --- bodies ---------------------------------------------------------------------------
+  void check_function(const FuncDecl& fn, const FuncSig& sig, const std::string& kind, const std::string& name,
+                      const ActorInfo* actor) {
+    const Scopes saved_scopes = scopes;
+    // A function or a handler sees its parameters (and the actor's own state)
+    // only: no top-level variable is visible, so no state is shared between
+    // actors or between an actor and the top level except through messages.
+    scopes.assign(1, {});
+    const unsigned saved_allowed = allowed;
+    const std::string saved_name = body_name;
+    const std::string saved_kind = body_kind;
+    const Type saved_ret = ret_type;
+    allowed = sig.effects;
+    body_name = name;
+    body_kind = kind;
+    ret_type = sig.ret;
+    scopes.emplace_back();
+    if (actor != nullptr) {
+      for (const auto& [sname, type] : actor->state) {
+        Var var;
+        var.type = type;
+        var.is_mutable = true;
+        var.is_state = true;
+        scopes.back()[sname] = std::move(var);
+      }
+      scopes.emplace_back();
+    }
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      Var var;
+      var.type = sig.params[i].second;
+      var.q.owned = false;
+      declare(fn.params[i].name, std::move(var), fn.params[i].span);
+    }
+    scopes.emplace_back();
+    for (const auto& s : fn.body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    // Borrowed qubits go back to the caller unmeasured.
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      const Var* var = find(fn.params[i].name);
+      if (var == nullptr || !affine(var->type)) continue;
+      QRef ref;
+      ref.var = const_cast<Var*>(var);
+      const QState s = state_of(ref);
+      if (s == QState::Measured || s == QState::MaybeMeasured) {
+        error(fn.params[i].span, "E0504",
+              name + " measures its borrowed qubit `" + fn.params[i].name + "` and may hand it back measured",
+              "end with `reset " + fn.params[i].name + ";`, or return the measured bit and leave the reset to this function");
+      }
+    }
+    if (sig.ret.kind != K::Unit && sig.ret.kind != K::Error && !ends_in_return(fn.body)) {
+      error(fn.span, "E0309", name + " must end by returning a " + sig.ret.str());
+    }
+    scopes = saved_scopes;
+    allowed = saved_allowed;
+    body_name = saved_name;
+    body_kind = saved_kind;
+    ret_type = saved_ret;
+  }
+
+  static bool ends_in_return(const Block& block) {
+    if (block.stmts.empty()) return false;
+    const Stmt& last = *block.stmts.back();
+    if (last.kind == Stmt::Kind::Return) return true;
+    if (last.kind == Stmt::Kind::If && last.orelse) return ends_in_return(*last.body) && ends_in_return(*last.orelse);
+    if (last.kind == Stmt::Kind::ExprStmt && last.value->kind == Expr::Kind::Call && last.value->text == "fail") return true;
+    return false;
+  }
+
+  void check_gate_decl(const GateDecl& decl) {
+    std::set<std::string> params;
+    std::set<std::string> qubits;
+    for (const Param& p : decl.params) {
+      const bool is_qubit = p.type.empty() || p.type.name == "Qubit";
+      if (!is_qubit && p.type.name != "Angle" && p.type.name != "Float") {
+        error(p.span, "E0602", "a gate parameter is an Angle or a Float; untyped names are its qubits");
+      }
+      if (!(is_qubit ? qubits : params).insert(p.name).second || (is_qubit ? params : qubits).count(p.name) != 0) {
+        error(p.span, "E0305", "`" + p.name + "` appears twice in the gate's header");
+      }
+    }
+    if (qubits.empty()) error(decl.span, "E0602", "the gate `" + decl.name + "` needs at least one qubit");
+    if (quantum::find_builtin(quantum::canonical_gate_name(decl.name)) != nullptr) {
+      error(decl.span, "E0305", "`" + decl.name + "` is a native gate and cannot be redefined", "calibrate it with `defcal` instead");
+    }
+    for (const auto& s : decl.body.stmts) {
+      if (s->kind != Stmt::Kind::Gate) {
+        error(s->span, "E0603", "a gate body holds gate applications only",
+              "a gate is a unitary: no measurement, reset, delay or classical code");
+        continue;
+      }
+      const std::string canonical = quantum::canonical_gate_name(s->name);
+      std::size_t nparams = 0;
+      std::size_t arity_of = 0;
+      if (const quantum::BuiltinInfo* builtin = quantum::find_builtin(canonical)) {
+        nparams = static_cast<std::size_t>(builtin->nparams);
+        arity_of = static_cast<std::size_t>(builtin->arity);
+      } else if (const auto it = info.gates.find(s->name); it != info.gates.end()) {
+        nparams = it->second.nparams;
+        arity_of = it->second.arity;
+      } else {
+        error(s->span, "E0601", "there is no gate named `" + s->name + "` (a gate may use native gates and gates defined before it)");
+        continue;
+      }
+      std::size_t controls = 0;
+      for (const Modifier& m : s->mods) {
+        if (m.kind == Modifier::Kind::Ctrl || m.kind == Modifier::Kind::NegCtrl) {
+          controls += m.arg && m.arg->kind == Expr::Kind::Int && m.arg->integer > 0 ? static_cast<std::size_t>(m.arg->integer) : 1;
+        } else if (m.kind == Modifier::Kind::Pow && m.arg) {
+          gate_param_expr(*m.arg, params);
+        }
+      }
+      if (s->args.size() != nparams) {
+        error(s->span, "E0602", "the gate `" + s->name + "` takes " + std::to_string(nparams) + " parameter(s), found " + std::to_string(s->args.size()));
+      }
+      for (const ExprPtr& a : s->args) gate_param_expr(*a, params);
+      if (s->operands.size() != arity_of + controls) {
+        error(s->span, "E0602", "`" + s->name + "` here acts on " + std::to_string(arity_of + controls) + " qubit(s), found " + std::to_string(s->operands.size()));
+      }
+      std::set<std::string> seen;
+      for (const ExprPtr& o : s->operands) {
+        if (o->kind != Expr::Kind::Ident || qubits.count(o->text) == 0) {
+          error(o->span, "E0602", "inside a gate, operands are the gate's own qubits (" + join_names(qubits) + ")");
+        } else if (!seen.insert(o->text).second) {
+          error(o->span, "E0503", "`" + o->text + "` appears twice in one gate; a qubit cannot be both of its own operands");
+        }
+      }
+    }
+    GateInfo g;
+    g.nparams = params.size();
+    g.arity = qubits.size();
+    info.gates[decl.name] = g;
+    info.gate_decls[decl.name] = &decl;
+  }
+
+  static std::string join_names(const std::set<std::string>& names) {
+    std::string out;
+    for (const std::string& n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+  }
+
+  /// Gate-body parameter: numbers, pi, the gate's parameters, + - * / and unary minus.
+  void gate_param_expr(const Expr& e, const std::set<std::string>& params) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Angle: return;
+      case Expr::Kind::Ident:
+        if (e.text == "pi" || params.count(e.text) != 0) return;
+        error(e.span, "E0300", "`" + e.text + "` is not a parameter of this gate");
+        return;
+      case Expr::Kind::Unary:
+        if (e.text == "-") {
+          gate_param_expr(*e.args[0], params);
+          return;
+        }
+        break;
+      case Expr::Kind::Binary:
+        if (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/") {
+          gate_param_expr(*e.args[0], params);
+          gate_param_expr(*e.args[1], params);
+          return;
+        }
+        break;
+      default: break;
+    }
+    error(e.span, "E0602", "a gate parameter is built from numbers, pi, the gate's own parameters and + - * /");
+  }
+
+  void check_defcal(const DefcalDecl& decl) {
+    const std::string canonical = quantum::canonical_gate_name(decl.name);
+    if (quantum::find_builtin(canonical) == nullptr && info.gates.count(decl.name) == 0) {
+      error(decl.span, "E0601", "`defcal` calibrates a gate that exists; there is no gate named `" + decl.name + "`");
+    }
+    for (const KeyValue& kv : decl.props) {
+      if (kv.key == "duration") {
+        check_duration_setting(kv);
+      } else if (kv.key == "depolarizing" || kv.key == "amplitude_damping" || kv.key == "phase_damping") {
+        check_number_setting(kv, 0.0, 1.0, false);
+        double v = 0.0;
+        if (constant(*kv.value, v) && v > 0.0 && quantum_backend == "statevector") {
+          error(kv.span, "E0604", "a calibration with noise needs the density-matrix backend",
+                "add `quantum { backend: density }` before this");
+        }
+      } else {
+        error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a calibration",
+              "the settings are duration, depolarizing, amplitude_damping and phase_damping");
+      }
+    }
+    if (decl.body) {
+      std::set<std::string> qubits;
+      for (const Param& p : decl.params) qubits.insert(p.name);
+      for (const auto& s : decl.body->stmts) {
+        if (s->kind != Stmt::Kind::Gate || quantum::find_builtin(quantum::canonical_gate_name(s->name)) == nullptr) {
+          error(s->span, "E0603", "a calibration body holds native gates only");
+          continue;
+        }
+        for (const ExprPtr& o : s->operands) {
+          if (o->kind != Expr::Kind::Ident || qubits.count(o->text) == 0) {
+            error(o->span, "E0602", "inside a calibration, operands are its own qubits");
+          }
+        }
+        for (const ExprPtr& a : s->args) gate_param_expr(*a, {});
+      }
+    }
+  }
+
+  // --- the whole program ------------------------------------------------------------------
+  void run(const Program& program) {
+    if (scopes.empty()) scopes.emplace_back();
+    // Declarations first, so that order in the file does not matter for them.
+    for (const Item& item : program.items) {
+      switch (item.kind) {
+        case Item::Kind::Space:
+          if (info.spaces.count(item.space->name) != 0 || info.actors.count(item.space->name) != 0) {
+            error(item.space->span, "E0305", "`" + item.space->name + "` is already declared");
+          }
+          check_space(*item.space);
+          info.spaces[item.space->name] = item.space.get();
+          break;
+        case Item::Kind::Config: check_config(*item.config); break;
+        default: break;
+      }
+    }
+    declaring_actors.clear();
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Actor) declaring_actors.insert(item.actor->name);
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Actor) {
+        static const std::set<std::string> reserved = {"SpaceCoordinator", "LayerRouter", "Entity", "Query",
+                                                       "QuantumExecutor", "Console", "Trace"};
+        if (reserved.count(item.actor->name) != 0) {
+          error(item.actor->span, "E0305", "`" + item.actor->name + "` is an actor type of the engine itself");
+        } else if (info.actors.count(item.actor->name) != 0 || info.spaces.count(item.actor->name) != 0) {
+          error(item.actor->span, "E0305", "`" + item.actor->name + "` is already declared");
+        }
+        declare_actor(*item.actor);
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Func) {
+        const FuncDecl& fn = *item.func;
+        if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0) {
+          error(fn.span, "E0305", "`" + fn.name + "` is already declared");
+        }
+        info.funcs[fn.name] = signature(fn, kPure);
+        info.func_decls[fn.name] = &fn;
+      }
+    }
+    // Bodies, and the top level in order.
+    for (const Item& item : program.items) {
+      switch (item.kind) {
+        case Item::Kind::Gate: check_gate_decl(*item.gate); break;
+        case Item::Kind::Defcal: check_defcal(*item.defcal); break;
+        case Item::Kind::Func:
+          check_function(*item.func, info.funcs[item.func->name], "def", "the function `" + item.func->name + "`", nullptr);
+          break;
+        case Item::Kind::Actor: {
+          const ActorInfo& actor = info.actors[item.actor->name];
+          self_actor = item.actor->name;
+          for (const StateDecl& s : item.actor->state) {
+            const unsigned saved = allowed;
+            allowed = kPure;
+            const std::string saved_name = body_name;
+            body_name = "a state initialiser";
+            body_kind = "def";
+            const Scopes saved_scopes = scopes;
+            scopes.assign(1, {});
+            const Type got = check_expr(*s.init);
+            scopes = saved_scopes;
+            body_kind = "top";
+            body_name = saved_name;
+            allowed = saved;
+            const Type want = actor.state.at(s.name);
+            if (!fits(got, want)) {
+              error(s.init->span, "E0302", "the state variable `" + s.name + "` is " + want.str() + ", but its initial value is " + got.str());
+            }
+          }
+          for (const FuncDecl& h : item.actor->handlers) {
+            check_function(h, actor.handlers.at(h.name), "handler",
+                           "the handler `" + item.actor->name + "." + h.name + "`", &actor);
+          }
+          self_actor.clear();
+          break;
+        }
+        case Item::Kind::Stmt: check_stmt(*item.stmt); break;
+        default: break;
+      }
+    }
+    // Supervisors must be declared actor types.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Actor) continue;
+      for (const KeyValue& kv : item.actor->options) {
+        if (kv.key == "supervisor" && kv.value->kind == Expr::Kind::Call && info.actors.count(kv.value->text) == 0) {
+          error(kv.value->span, "E0701", "the supervisor `" + kv.value->text + "` is not a declared actor type");
+        }
+      }
+    }
+    info.globals.clear();
+    for (const auto& [name, var] : scopes.front()) info.globals[name] = var.type;
+  }
+};
+
+Checker::Checker() : impl_(std::make_unique<Impl>()) {}
+Checker::~Checker() = default;
+
+bool Checker::check(const ast::Program& program, std::vector<Diagnostic>& diagnostics) {
+  // Work on a copy, so that a program with errors leaves no trace.
+  Impl work = *impl_;
+  std::vector<Diagnostic> found;
+  work.diags = &found;
+  work.silent = 0;
+  work.run(program);
+  const bool ok = !has_errors(found);
+  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+  if (ok) {
+    work.diags = nullptr;
+    *impl_ = std::move(work);
+  }
+  return ok;
+}
+
+const ProgramInfo& Checker::info() const noexcept { return impl_->info; }
+
+}  // namespace conforma

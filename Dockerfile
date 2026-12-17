@@ -30,7 +30,7 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/n
 
 FROM gcc-build AS gcc-run
 RUN mkdir -p /out && cp /build.txt /out/build.txt \
- && { build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+ && { build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS test
 COPY --from=gcc-run /out/ /
@@ -44,7 +44,7 @@ RUN cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release 
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 RUN mkdir -p /out && cp /build.txt /out/build.txt \
- && { build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+ && { build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS clang
 COPY --from=clang-build /out/ /
@@ -53,7 +53,7 @@ COPY --from=clang-build /out/ /
 FROM sources AS sanitize-build
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=ASanUBSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
 RUN mkdir -p /out \
- && { ASAN_OPTIONS=detect_leaks=1 build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+ && { ASAN_OPTIONS=detect_leaks=1 build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS sanitize
 COPY --from=sanitize-build /out/ /
@@ -61,7 +61,7 @@ COPY --from=sanitize-build /out/ /
 FROM sources AS tsan-build
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=TSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
 RUN mkdir -p /out \
- && { TSAN_OPTIONS=halt_on_error=1 build/test_conforma > /out/test.txt 2>&1; s=$?; tail -n 60 /out/test.txt; exit $s; }
+ && { TSAN_OPTIONS=halt_on_error=1 build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS tsan
 COPY --from=tsan-build /out/ /

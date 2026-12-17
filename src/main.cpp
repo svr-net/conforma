@@ -1,15 +1,387 @@
 // conforma - command-line driver.
+//
+//   conforma run <file> [--seed N] [--threads N]
+//   conforma check <file> [--json]
+//   conforma fmt <file> [--write | --check]
+//   conforma explain <file> [--ir] [--json] [--seed N] [--threads N]
+//   conforma export-qasm <file> [-o out.qasm] [--seed N]
+//   conforma repl [--seed N]
+//   conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
+//
+// `-` as the file reads the program from standard input. Exit status: 0 on
+// success, 1 when the program has errors, 2 for a wrong command line.
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <optional>
 #include <string>
+#include <vector>
 
+#include "conforma/bench.hpp"
 #include "conforma/common.hpp"
+#include "conforma/engine.hpp"
+
+namespace {
+
+using conforma::Diagnostic;
+
+const char* const kUsage =
+    "usage: conforma <command> [arguments]\n"
+    "\n"
+    "  run <file> [--seed N] [--threads N]       run a program (threads 0, the default, replays by seed)\n"
+    "  check <file> [--json]                     syntax, types, spaces, effects and qubit use; nothing runs\n"
+    "  fmt <file> [--write | --check]            print the canonical form, rewrite the file, or compare\n"
+    "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
+    "                                            factors, quantum instructions, actor lifecycle, messages\n"
+    "  export-qasm <file> [-o out.qasm]          run and write the executed quantum instructions as OpenQASM 3\n"
+    "  repl [--seed N]                           read and run one statement or declaration at a time\n"
+    "  bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]\n"
+    "                                            EC-HNSW recall@k, hops and latency against the exact scan\n"
+    "  version\n"
+    "\n"
+    "  <file> may be - for standard input.\n";
+
+struct Args {
+  std::string command;
+  std::string file;
+  std::string output;
+  std::optional<std::uint64_t> seed;
+  std::optional<unsigned> threads;
+  bool json = false;
+  bool write = false;
+  bool check = false;
+  bool ir = false;
+  std::size_t n = 20000;
+  std::size_t dim = 32;
+  std::size_t queries = 500;
+  std::size_t k = 10;
+  std::string error;
+};
+
+bool parse_count(const std::string& text, std::uint64_t& out) {
+  if (text.empty() || text.size() > 19) return false;
+  std::uint64_t value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return false;
+    value = value * 10 + static_cast<std::uint64_t>(c - '0');
+  }
+  out = value;
+  return true;
+}
+
+Args parse_args(int argc, char** argv) {
+  Args args;
+  if (argc < 2) return args;
+  args.command = argv[1];
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const auto number = [&](std::uint64_t& out) {
+      if (i + 1 >= argc || !parse_count(argv[i + 1], out)) {
+        args.error = arg + " needs a number";
+        return false;
+      }
+      ++i;
+      return true;
+    };
+    std::uint64_t value = 0;
+    if (arg == "--json") {
+      args.json = true;
+    } else if (arg == "--write") {
+      args.write = true;
+    } else if (arg == "--check") {
+      args.check = true;
+    } else if (arg == "--ir") {
+      args.ir = true;
+    } else if (arg == "--seed") {
+      if (number(value)) args.seed = value;
+    } else if (arg == "--threads") {
+      if (number(value)) args.threads = static_cast<unsigned>(value > 256 ? 256 : value);
+    } else if (arg == "--n") {
+      if (number(value)) args.n = static_cast<std::size_t>(value);
+    } else if (arg == "--dim") {
+      if (number(value)) args.dim = static_cast<std::size_t>(value);
+    } else if (arg == "--queries") {
+      if (number(value)) args.queries = static_cast<std::size_t>(value);
+    } else if (arg == "--k") {
+      if (number(value)) args.k = static_cast<std::size_t>(value);
+    } else if (arg == "-o") {
+      if (i + 1 >= argc) {
+        args.error = "-o needs a file name";
+      } else {
+        args.output = argv[++i];
+      }
+    } else if (arg.size() > 1 && arg[0] == '-') {
+      args.error = "unknown option " + arg;
+    } else if (args.file.empty()) {
+      args.file = arg;
+    } else {
+      args.error = "more than one file was given";
+    }
+    if (!args.error.empty()) break;
+  }
+  return args;
+}
+
+bool read_source(const std::string& file, std::string& source) {
+  if (file == "-") {
+    source.assign(std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>());
+    return true;
+  }
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    std::fprintf(stderr, "conforma: cannot read %s\n", file.c_str());
+    return false;
+  }
+  source.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  return true;
+}
+
+void report(const std::vector<Diagnostic>& diagnostics, const std::string& source, const std::string& file, bool json) {
+  for (const Diagnostic& d : diagnostics) {
+    if (json) {
+      std::printf("%s\n", conforma::to_json(d, file).c_str());
+    } else {
+      std::fprintf(stderr, "%s", conforma::render(d, source, file).c_str());
+    }
+  }
+}
+
+void report_failures(conforma::Engine& engine) {
+  for (const conforma::RootFailure& failure : engine.root_failures()) {
+    std::fprintf(stderr, "actor %s failed: %s\n", failure.actor.str().c_str(), failure.error.c_str());
+  }
+}
+
+conforma::EngineOptions options_of(const Args& args) {
+  conforma::EngineOptions options;
+  options.seed = args.seed;
+  options.threads = args.threads;
+  return options;
+}
+
+int cmd_run(const Args& args) {
+  std::string source;
+  if (!read_source(args.file, source)) return 2;
+  conforma::Engine engine(options_of(args));
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = engine.run(source, diagnostics);
+  std::fflush(stdout);
+  report(diagnostics, source, args.file, args.json);
+  report_failures(engine);
+  return ok ? 0 : 1;
+}
+
+int cmd_check(const Args& args) {
+  std::string source;
+  if (!read_source(args.file, source)) return 2;
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = conforma::Engine::check(source, diagnostics);
+  report(diagnostics, source, args.file, args.json);
+  if (ok && !args.json) std::printf("%s: no errors\n", args.file.c_str());
+  return ok ? 0 : 1;
+}
+
+int cmd_fmt(const Args& args) {
+  std::string source;
+  if (!read_source(args.file, source)) return 2;
+  std::vector<Diagnostic> diagnostics;
+  const auto program = conforma::parse(source, diagnostics);
+  if (conforma::has_errors(diagnostics)) {
+    report(diagnostics, source, args.file, args.json);
+    return 1;
+  }
+  const std::string formatted = conforma::format(*program);
+  if (args.check) {
+    if (formatted == source) return 0;
+    std::fprintf(stderr, "%s is not in canonical form (run `conforma fmt --write`)\n", args.file.c_str());
+    return 1;
+  }
+  if (args.write && args.file != "-") {
+    if (formatted == source) return 0;
+    std::ofstream out(args.file, std::ios::binary | std::ios::trunc);
+    out << formatted;
+    if (!out) {
+      std::fprintf(stderr, "conforma: cannot write %s\n", args.file.c_str());
+      return 2;
+    }
+    return 0;
+  }
+  std::fwrite(formatted.data(), 1, formatted.size(), stdout);
+  return 0;
+}
+
+int cmd_explain(const Args& args) {
+  std::string source;
+  if (!read_source(args.file, source)) return 2;
+  conforma::EngineOptions options = options_of(args);
+  options.trace = true;
+  options.out = [](std::string_view) {};  // printed lines appear in the trace, in order
+  conforma::Engine engine(std::move(options));
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = engine.run(source, diagnostics);
+  if (args.ir && !args.json) std::printf("== ir ==\n%s\n== trace ==\n", engine.ir().c_str());
+  for (const conforma::TraceEvent& event : engine.take_trace()) {
+    if (args.json) {
+      std::printf("%s\n", conforma::to_json(event).c_str());
+    } else {
+      std::printf("%5llu  %-8s %-28s %s\n", static_cast<unsigned long long>(event.seq), event.kind.c_str(),
+                  event.actor.c_str(), event.text.c_str());
+    }
+  }
+  std::fflush(stdout);
+  report(diagnostics, source, args.file, args.json);
+  report_failures(engine);
+  return ok ? 0 : 1;
+}
+
+int cmd_export_qasm(const Args& args) {
+  std::string source;
+  if (!read_source(args.file, source)) return 2;
+  conforma::EngineOptions options = options_of(args);
+  options.record_quantum = true;
+  if (args.output.empty()) options.out = [](std::string_view) {};  // keep standard output pure OpenQASM
+  conforma::Engine engine(std::move(options));
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = engine.run(source, diagnostics);
+  report(diagnostics, source, args.file, false);
+  if (!ok) return 1;
+  const std::string qasm = engine.export_qasm();
+  if (args.output.empty()) {
+    std::fwrite(qasm.data(), 1, qasm.size(), stdout);
+    return 0;
+  }
+  std::ofstream out(args.output, std::ios::binary | std::ios::trunc);
+  out << qasm;
+  if (!out) {
+    std::fprintf(stderr, "conforma: cannot write %s\n", args.output.c_str());
+    return 2;
+  }
+  return 0;
+}
+
+/// True when the text has an open bracket or string (the chunk continues on the next line).
+bool incomplete(const std::string& text) {
+  int depth = 0;
+  bool in_string = false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (in_string) {
+      if (c == '\\') {
+        ++i;
+      } else if (c == '"') {
+        in_string = false;
+      }
+    } else if (c == '"') {
+      in_string = true;
+    } else if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+      while (i < text.size() && text[i] != '\n') ++i;
+    } else if (c == '{' || c == '(' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ')' || c == ']') {
+      --depth;
+    }
+  }
+  return depth > 0 || in_string;
+}
+
+int cmd_repl(const Args& args) {
+  conforma::EngineOptions options = options_of(args);
+  options.record_quantum = true;
+  conforma::Engine engine(std::move(options));
+  std::printf("conforma %s - :help for commands, :quit to leave\n", conforma::kVersion);
+  std::string chunk;
+  std::string line;
+  for (;;) {
+    std::printf("%s", chunk.empty() ? "> " : ". ");
+    std::fflush(stdout);
+    if (!std::getline(std::cin, line)) break;
+    if (chunk.empty()) {
+      if (line == ":quit" || line == ":q") break;
+      if (line == ":help") {
+        std::printf("  a statement or a declaration runs when its brackets are closed\n"
+                    "  :ir     the lowered code of everything run so far\n"
+                    "  :qasm   the quantum instructions executed so far, as OpenQASM 3\n"
+                    "  :quit\n");
+        continue;
+      }
+      if (line == ":ir") {
+        std::printf("%s", engine.ir().c_str());
+        continue;
+      }
+      if (line == ":qasm") {
+        std::printf("%s", engine.export_qasm().c_str());
+        continue;
+      }
+      if (line.empty()) continue;
+    }
+    chunk += line;
+    chunk += '\n';
+    if (incomplete(chunk)) continue;
+    std::vector<Diagnostic> diagnostics;
+    (void)engine.run(chunk, diagnostics);
+    std::fflush(stdout);
+    report(diagnostics, chunk, "<repl>", false);
+    report_failures(engine);
+    chunk.clear();
+  }
+  std::printf("\n");
+  return 0;
+}
+
+int cmd_bench(const Args& args) {
+  conforma::bench::HnswConfig config;
+  config.n = args.n;
+  config.dim = args.dim;
+  config.queries = args.queries;
+  config.k = args.k;
+  if (args.seed) config.seed = *args.seed;
+  if (config.n < 2 || config.dim < 2 || config.queries < 1 || config.k < 1) {
+    std::fprintf(stderr, "conforma: bench needs --n and --dim of at least 2, and at least 1 query and 1 hit\n");
+    return 2;
+  }
+  std::printf("%s\n", conforma::bench::describe(config).c_str());
+  const conforma::bench::HnswResult result = conforma::bench::run_hnsw(config);
+  std::printf("%s\n", conforma::bench::describe(result, config.k).c_str());
+  return 0;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
-  const std::string command = argc > 1 ? argv[1] : "help";
+  const Args args = parse_args(argc, argv);
+  const std::string& command = args.command;
+  if (command.empty() || command == "help" || command == "--help" || command == "-h") {
+    std::printf("conforma %s\n%s", conforma::kVersion, kUsage);
+    return command.empty() ? 2 : 0;
+  }
   if (command == "version" || command == "--version") {
     std::printf("conforma %s\n", conforma::kVersion);
     return 0;
   }
-  std::printf("conforma %s\nusage: conforma version\n", conforma::kVersion);
-  return command == "help" || command == "--help" ? 0 : 2;
+  if (!args.error.empty()) {
+    std::fprintf(stderr, "conforma: %s\n%s", args.error.c_str(), kUsage);
+    return 2;
+  }
+  const bool needs_file = command == "run" || command == "check" || command == "fmt" || command == "explain" ||
+                          command == "export-qasm";
+  if (needs_file && args.file.empty()) {
+    std::fprintf(stderr, "conforma: %s needs a file\n%s", command.c_str(), kUsage);
+    return 2;
+  }
+  try {
+    if (command == "run") return cmd_run(args);
+    if (command == "check") return cmd_check(args);
+    if (command == "fmt") return cmd_fmt(args);
+    if (command == "explain") return cmd_explain(args);
+    if (command == "export-qasm") return cmd_export_qasm(args);
+    if (command == "repl") return cmd_repl(args);
+    if (command == "bench") return cmd_bench(args);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "conforma: %s\n", e.what());
+    return 1;
+  }
+  std::fprintf(stderr, "conforma: unknown command %s\n%s", command.c_str(), kUsage);
+  return 2;
 }

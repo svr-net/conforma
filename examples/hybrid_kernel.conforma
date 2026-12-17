@@ -1,0 +1,61 @@
+// A hybrid query: the conformal index proposes candidates (classical, approximate) and a
+// quantum kernel re-ranks them (stochastic).
+//
+// q_swap_kernel(u, v, S) encodes two points of S as amplitudes and runs a swap test. Its
+// value estimates |<u|v>|^2 = cos^2 of the angle between them, which does not change when
+// either vector is negated: the kernel of an elliptic space. With shots: 0 the value is
+// the exact probability; with shots > 0 it is sampled, with a standard error of about
+// 1/sqrt(shots).
+space Items {
+  dim: 4,
+  model: elliptic,
+  M: 6,
+  ef_construction: 32,
+  seed: 2,
+}
+
+quantum {
+  seed: 21,
+  shots: 4000,
+  max_qubits: 12,
+}
+
+insert(Items, "north", [0.0, 0.0, 1.0, 0.1]);
+insert(Items, "north-east", [0.7, 0.0, 0.7, 0.1]);
+insert(Items, "east", [1.0, 0.0, 0.0, 0.1]);
+insert(Items, "up", [0.0, 0.0, 0.1, 1.0]);
+insert(Items, "front", [0.0, 1.0, 0.0, 0.0]);
+insert(Items, "front-up", [0.0, 0.7, 0.0, 0.7]);
+
+def kernel(u: Point<Items>, v: Point<Items>) -> Float with quantum_stochastic {
+  return q_swap_kernel(u, v, Items);
+}
+
+let q = point(Items, [0.5, 0.0, 0.9, 0.1]);
+let candidates = nearest(Items, q, 4);
+var best = "";
+var best_value = -1.0;
+for h in candidates {
+  let p = lookup(Items, h.name);
+  let value = kernel(q, p);
+  let exact_value = cos(dist(q, p)) * cos(dist(q, p));
+  print(h.name, "- conformal distance", round(h.dist, 4), "kernel", round(value, 2), "exact cos^2", round(exact_value, 2));
+  if (value > best_value) {
+    best_value = value;
+    best = h.name;
+  }
+}
+print("re-ranked best:", best);
+// The kernel sees u and -u as the same point, as the space does.
+let minus_q = point(Items, [-0.5, 0.0, -0.9, -0.1]);
+print("kernel(q, -q) =", round(kernel(q, minus_q), 2), "and dist(q, -q) =", round(dist(q, minus_q), 6));
+// The same test on two prepared registers: 1 when the states are equal, 0 when orthogonal.
+let a = qreg(1);
+let b = qreg(1);
+ry(50deg) a[0];
+ry(50deg) b[0];
+print("equal states:", round(q_angle_sim(a, b), 2));
+x b[0];
+z b[0];
+ry(-80deg) b[0];
+print("after turning one of them:", round(q_angle_sim(a, b), 2));

@@ -11,9 +11,13 @@
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
 #                                             tests/native/ compiled ahead of time, compared with the interpreter
+#   docker build --target dist     -o out .   the release build: conforma-<version>-linux-x86_64.tar.gz and its
+#                                             .sha256, made here, then unpacked and used on another system
 #
 # Each target writes what it measured into the output directory (test.txt, cli.txt, bench.txt, ...).
-# The base image is pinned by digest and taken from Google's mirror of Docker Hub.
+# The base image is pinned by digest and taken from Google's mirror of Docker Hub. So is the image the release
+# build is tried on, which must not be the one that builds it.
+ARG DIST_CHECK_IMAGE=mirror.gcr.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS toolchain
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ clang cmake make \
@@ -98,6 +102,67 @@ RUN { sh tests/native_bench.sh /opt/conforma/bin/conforma /app/bench > /out/nati
 
 FROM scratch AS native-bench
 COPY --from=native-bench-run /out/ /
+
+# --- the release build for Linux x86_64 ---------------------------------------------------
+# The objects of the g++ Release build, linked again with -static: the binary asks nothing of the system it runs
+# on, the C++ library least of all. The unit tests are linked the same way and run again, because the worker
+# threads of the actor runtime must work in a static binary too.
+FROM gcc-build AS dist-build
+RUN cmake -S . -B build -DCMAKE_EXE_LINKER_FLAGS=-static > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /link.txt 2>&1; s=$?; cat /link.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /link.txt
+RUN mkdir -p /out \
+ && { build/test_conforma > /out/static_test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 3 /out/static_test.txt; else cat /out/static_test.txt; fi; exit $s; }
+# The tarball: what `cmake --install` lays out (bin/conforma, and the headers and the library `conforma build`
+# compiles against), and the documents, under one directory conforma-<version>/. The name takes the version from
+# the binary itself.
+COPY README.md CHANGELOG.md LICENSE ./
+RUN version=$(build/conforma version | sed 's/^conforma //') && top=conforma-$version && tarball=$top-linux-x86_64.tar.gz \
+ && cmake --install build --prefix /dist/$top --strip > /dev/null \
+ && mkdir /dist/$top/docs && cp README.md CHANGELOG.md LICENSE /dist/$top/ && cp docs/language.md /dist/$top/docs/ \
+ && readelf -l /dist/$top/bin/conforma > /elf.txt && readelf -d /dist/$top/bin/conforma >> /elf.txt \
+ && ! grep -E 'INTERP|NEEDED' /elf.txt \
+ && tar -C /dist --sort=name --owner=0 --group=0 --numeric-owner -I 'gzip -9n' -cf /out/$tarball $top \
+ && (cd /out && sha256sum $tarball > $tarball.sha256) \
+ && { echo "built on $(. /etc/os-release && echo "$PRETTY_NAME") with $(g++ --version | head -n 1), $(ldd --version | head -n 1)"; \
+      echo "bin/conforma: $(wc -c < /dist/$top/bin/conforma) bytes, linked statically (no program interpreter, no shared library needed)"; \
+      echo "$tarball: $(wc -c < /out/$tarball) bytes, sha256 $(cut -d' ' -f1 /out/$tarball.sha256)"; \
+      tar -tzf /out/$tarball | sed 's/^/  /'; } > /out/dist.txt \
+ && cat /out/dist.txt
+
+# Another system, with nothing of the build on it: the tarball is unpacked and used there (tests/dist.sh), first
+# as the image comes, with no compiler at all, then with that system's own g++ added and nothing else, for
+# `conforma build`. Last, .github/release.sh is run against a stand-in for gh with the two files
+# (tests/release.sh). What is exported has passed all three.
+FROM ${DIST_CHECK_IMAGE} AS dist-system
+
+FROM dist-system AS dist-tools
+ARG DIST_CHECK_IMAGE
+COPY --from=dist-build /out/ /out/
+COPY examples/ /check/examples/
+COPY tests/dist.sh /check/dist.sh
+RUN { { echo "tried on $DIST_CHECK_IMAGE" && sh /check/dist.sh tools /out /check/examples; } > /check/tools.txt 2>&1; s=$?; \
+      cat /check/tools.txt >> /out/dist.txt; cat /check/tools.txt; exit $s; }
+
+FROM dist-system AS dist-compiler
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM dist-compiler AS dist-check
+COPY --from=dist-tools /out/ /out/
+COPY --from=dist-tools /check/ /check/
+RUN { sh /check/dist.sh build /out /check/examples > /check/build.txt 2>&1; s=$?; \
+      cat /check/build.txt >> /out/dist.txt; cat /check/build.txt; exit $s; }
+COPY CMakeLists.txt CHANGELOG.md /check/repository/
+COPY include/conforma/common.hpp /check/repository/include/conforma/common.hpp
+COPY .github/release.sh /check/repository/.github/release.sh
+COPY tests/release.sh /check/release.sh
+RUN { sh /check/release.sh /check/repository /out/conforma-*-linux-x86_64.tar.gz /out/conforma-*-linux-x86_64.tar.gz.sha256 > /out/release.txt 2>&1; s=$?; \
+      cat /out/release.txt; exit $s; }
+
+FROM scratch AS dist
+COPY --from=dist-check /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
 FROM gcc-build AS bench-run

@@ -63,13 +63,17 @@ results, and do not stop to ask what the order of work is: it is the order below
   The owner's "merge it on green" was said to an earlier session. If your session's
   permissions refuse the merge, do not get it done another way: the owner decides.
 - **Checks.** `.github/workflows/ci.yml` runs the docker targets `test`, `native`,
-  `clang`, `sanitize`, `tsan`, `direct` on every pull request, and `release-plan`.
+  `clang`, `sanitize`, `tsan`, `direct`, `dist` on every pull request, and `release-plan`.
 - **Releases.** `.github/release.sh` releases the version in
   `include/conforma/common.hpp` (`kVersion`) after a push to `main` passes every target,
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Version
-  0.1.0 is released; everything since is under `## Unreleased`.
+  0.1.0 is released; everything since is under `## Unreleased`. From the next version
+  on, a release carries the tarball and checksum that the `dist` target built in the
+  same run (`conforma-<version>-linux-x86_64.tar.gz`); release 0.1.0 has the source only.
+  The upload itself has never run on GitHub: `tests/release.sh` runs the script against a
+  stand-in for `gh`. Look at the first release that should carry files.
 - **Reporting.** Say only what was measured, and copy the measured lines (`230 passed, 0
   failed, 230 total`). Say "not verified" for the rest.
 
@@ -93,7 +97,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 6. Merged so far:
+`main` is at the merge of pull request 7. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -103,35 +107,33 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 4 | `match` on whole numbers, strings and Bools, `|` and ranges in a case, `match` as an expression; `tests/native.sh` runs its programs in parallel |
 | 5 | this file and `CLAUDE.md` |
 | 6 | traits and bounds on type parameters, checked at the use (step A below); the library modules `std:map`, `std:num`, `std:time`, `std:hash` and the clocks `clock_ns()` and `unix_ms()` |
+| 7 | release binaries: the docker target `dist` (a tarball for Linux x86_64 with a statically linked `conforma`, the headers and the library; unpacked and used on another system before it is let out), and `.github/release.sh` attaches it to a release |
 
-Measured on the tree of pull request 6, through `docker build`:
+Measured on the tree of pull request 7, through `docker build`:
 
 - `test`: 254 of 254 unit tests, 48 of 48 command-line checks.
 - `native`: 87 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- On GitHub, all six targets passed on that commit (a pull request is merged only then).
+- `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
+  Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
+  14.2.0 and compared, 23 checks of the release script against a stand-in for `gh`.
+- On GitHub, all seven targets passed on that commit (a pull request is merged only then).
 
 Not verified, as `README.md` also says: the AVX2 kernel (`-DCONFORMA_SIMD=ON`), the
 WebAssembly flags of the library (`-DCONFORMA_WASM=ON`), and the items under "Not
 measured" in the README.
 
-### Two pieces that were in progress and may be lost
+### One piece that was in progress and may be lost
 
-When this file was last edited, two pieces existed only in the earlier session's own
-machine, each on a local branch that was never pushed. If `CHANGELOG.md` on `main` does
-not mention them, they do not exist any more: build them again from these descriptions.
+When this file was last edited, one piece existed only in the earlier session's own
+machine, on a local branch that was never pushed. If `CHANGELOG.md` on `main` does not
+mention it, it does not exist any more: build it again from this description.
 
-1. **Release binaries.** A docker target `dist` that builds a tarball for x86_64 Linux
-   holding `conforma`, the runtime library and its headers, laid out so that `conforma
-   build` works from wherever it is unpacked on a machine with a C++20 compiler; a check
-   that unpacks it somewhere else and compiles and runs an example; `.github/release.sh`
-   uploads it to the release it makes. It was written and its own checks passed on the
-   tree of pull request 3; it was next to be brought onto `main`.
-2. **WebAssembly target.** `conforma build --target wasm`, a docker target `wasm` with a
-   pinned toolchain from a mirror that answers here, and a mode of `tests/native.sh`
-   that runs each compiled program under Node.js and compares it with the interpreter.
-   What cannot work there (threads of the actor pool, files) is said plainly in the docs.
-   It was partly written and never checked.
+**WebAssembly target.** `conforma build --target wasm`, a docker target `wasm` with a
+pinned toolchain from a mirror that answers here, and a mode of `tests/native.sh` that
+runs each compiled program under Node.js and compares it with the interpreter. What
+cannot work there (threads of the actor pool, files) is said plainly in the docs. It was
+partly written and never checked.
 
 What the library still lacks because the language lacks it (found while writing the
 modules): a function cannot be declared on a type of the language (`def Map.keep<K, V>`
@@ -214,8 +216,8 @@ stays. To add: `Fn(...) -> R` as the type of a variable, a field and an item of 
 
 ### 3. Release 0.2.0
 
-When items 1 and 2 and the three pieces above are on `main`: the version pull request
-described under "Releases". Check afterwards that the release exists and, if release
+When items 1 and 2 and the WebAssembly target are on `main`: the version pull request
+described under "Releases". Check afterwards that the release exists and, since release
 binaries are in, that the tarball is attached and works when unpacked.
 
 ### 4. After that

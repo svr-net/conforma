@@ -140,6 +140,43 @@ This is [examples/tour.conforma](examples/tour.conforma). More in [examples/](ex
 and supervision, gates and modifiers with teleportation, a quantum kernel re-ranking
 search hits, noise, and effects - plus three programs the checker rejects.
 
+## Install
+
+A release carries a build for Linux x86_64 beside the source (release 0.1.0 is the source
+alone): `conforma-<version>-linux-x86_64.tar.gz` and its checksum,
+`conforma-<version>-linux-x86_64.tar.gz.sha256`. Download both from the page of the
+release, then, in the directory they are in:
+
+```
+sha256sum -c conforma-<version>-linux-x86_64.tar.gz.sha256
+tar -xzf conforma-<version>-linux-x86_64.tar.gz
+export PATH="$PWD/conforma-<version>/bin:$PATH"
+conforma --version
+```
+
+The tree is used from wherever it is unpacked, and a link to `bin/conforma` from a
+directory of the `PATH` does as well: `conforma build` finds its headers (`include/`) and
+its library (`lib/libconforma.a`) from the place of the binary itself.
+
+- `bin/conforma` is linked statically: it asks for no library of the system it runs on,
+  the C++ library included.
+- `conforma build` alone needs more, because it hands generated C++ to the compiler of the
+  machine: a C++20 compiler there, called as `c++` (or `$CXX`, or `--cxx COMPILER`), and C
+  and C++ libraries that have what the library in the tarball was built against - g++
+  13.3.0 and glibc 2.39, on Ubuntu 24.04.
+
+`docker build --target dist` makes the tarball, then uses it in an image that did not
+build it, unpacked in a directory the build never knew. What that showed:
+
+| System | As the image comes, with no compiler | With the g++ of that system added |
+|---|---|---|
+| Debian 13, glibc 2.41 | the checksum holds; `--version`, and `run`, `check` and `fmt --check` on every example, are as expected | g++ 14.2.0: `conforma build` compiles every example, and each program prints what is expected |
+| Debian 12, glibc 2.36 (tried once by hand, with `--build-arg DIST_CHECK_IMAGE=`) | the same | g++ 12.2.0: `conforma build` fails at the link. The library asks for `__isoc23_strtoull` and for `std::string::_M_replace_cold`, which the C and C++ libraries of that system do not have |
+
+Not verified: other distributions, clang++ as the compiler of `conforma build`, a C
+library other than glibc. There is no build for other processors or other operating
+systems.
+
 ## Build and test
 
 Everything is built and tested through the Dockerfile:
@@ -155,10 +192,12 @@ docker build --target direct   -o out .   # the plain g++ command below
 docker build --target native   -o out .   # every example, every program of the reference and of tests/native/:
                                           #   compiled ahead of time and compared with the interpreter
 docker build --target native-bench -o out .  # bench/: interpreter, compiled, hand-written C++ - time and peak memory
+docker build --target dist     -o out .   # the release build: the tarball for Linux x86_64 and its .sha256, made,
+                                          #   then unpacked and used on another system (see Install)
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
-`native.txt`, `native_bench.txt`). Without CMake the compiler alone is enough:
+`native.txt`, `native_bench.txt`, `dist.txt`). Without CMake the compiler alone is enough:
 
 ```
 g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conforma -pthread
@@ -167,10 +206,11 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conform
 CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`;
 `-DCONFORMA_CXX_STANDARD=23` selects C++23.
 
-Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan` and `direct` as its
-checks (`.github/workflows/ci.yml`). A version is released when its number changes on
-`main` and those checks pass: the tag `v<version>` and a release whose notes are that
-version's section of [CHANGELOG.md](CHANGELOG.md).
+Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct` and `dist`
+as its checks (`.github/workflows/ci.yml`). A version is released when its number changes
+on `main` and those checks pass: the tag `v<version>` and a release whose notes are that
+version's section of [CHANGELOG.md](CHANGELOG.md), and which carries the tarball and the
+checksum that `dist` made in the same run (`.github/release.sh`).
 
 ## The command line
 
@@ -240,6 +280,7 @@ move by some per cent from run to run):
 | test suite, g++ / clang++ / ASan+UBSan / TSan | 254 of 254 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 48 of 48 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 87 programs: the same standard output, standard error and exit status |
+| release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 23 of 23 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best

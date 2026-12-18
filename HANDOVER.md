@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 11 (release 0.2.0). Work that is not
+Last edited on 2026-12-18, in pull request 12 (release 0.2.1, which carries its files). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -76,13 +76,15 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0 and 0.2.0 are released (0.2.0 by pull request 11); everything since is under
-  `## Unreleased`. From 0.2.0 on, a release carries the tarball and checksum that the
-  `dist` target built in the same run (`conforma-<version>-linux-x86_64.tar.gz`); release
-  0.1.0 has the source only. The run on `main` after pull request 7 shows the script
-  refusing to attach files to a release made from another commit ("v0.1.0: released
-  already, from commit c5f7a62...: the files built from this commit are not attached").
-  Whether the upload to 0.2.0 worked is under "Where the work stands".
+  0.1.0, 0.2.0 and 0.2.1 are released (0.2.1 by pull request 12); everything since is
+  under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
+  built in the same run (`conforma-<version>-linux-x86_64.tar.gz`). **This repository's
+  releases are immutable once published**: GitHub refuses a file sent to a published
+  release ("gh: Cannot upload assets to an immutable release. (HTTP 422)"). So the script
+  makes the release as a draft, attaches the two files, and then publishes it. 0.1.0 and
+  0.2.0 were published before their files and have the source only; they cannot be given
+  files any more, and the script says so instead of failing. Whether 0.2.1 got its files
+  is under "Where the work stands".
 - **Reporting.** Say only what was measured, and copy the measured lines (`230 passed, 0
   failed, 230 total`). Say "not verified" for the rest.
 
@@ -121,10 +123,11 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 9 | functions kept as values: `Fn(...) -> R` as the type of a variable, a field, a list item, a result (item 2 below) |
 | 10 | the WebAssembly target: `conforma build --target wasm`, run by Node.js; the docker target and CI job `wasm` |
 | 11 | release 0.2.0: the version number and the section `## 0.2.0` of `CHANGELOG.md`; no change to the language |
+| 12 | release 0.2.1: `.github/release.sh` attaches the files to a draft and then publishes it (0.2.0 was published without them); no change to the language |
 
 Measured on the tree of pull request 10, through `docker build` (`dist` on the tree of
-pull request 7, the last that changed what it builds; pull request 11 changes only the
-version number, and `test` and `native` were run again on it with the same counts):
+pull request 12, which changed the release script; pull requests 11 and 12 change no
+code of the language, and `test` was run again on 12 with the same counts):
 
 - `test`: 259 of 259 unit tests, 52 of 52 command-line checks.
 - `native`: 91 programs give the same standard output, standard error and exit status
@@ -133,11 +136,16 @@ version number, and `test` and `native` were run again on it with the same count
   Node.js 18.19.1, give the same as in the interpreter; none is left out.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
-  14.2.0 and compared, 23 checks of the release script against a stand-in for `gh`.
+  14.2.0 and compared, 29 checks of the release script against a stand-in for `gh`.
 - On GitHub, all eight targets passed on that commit (a pull request is merged only then).
-- Release 0.2.0 on GitHub: not verified when this was written (it is made after the
-  merge). Check that it exists, that it holds `conforma-0.2.0-linux-x86_64.tar.gz` and its
-  `.sha256`, and that the tarball works unpacked; then replace this line with what you saw.
+- Release 0.2.0 on GitHub: made by the run on `main` after pull request 11 (commit
+  7994c14), with the notes of `## 0.2.0`, and published **without files**: every docker
+  target of that run passed, then the release job failed at the first upload with "gh:
+  Cannot upload assets to an immutable release. (HTTP 422)". Pull request 12 is the fix.
+- Release 0.2.1 on GitHub: not verified when this was written (it is made after the
+  merge). Check that the release job passed, that the release holds
+  `conforma-0.2.1-linux-x86_64.tar.gz` and its `.sha256`, and that the tarball works
+  unpacked; then replace this line with what you saw.
 
 Not verified, as `README.md` also says: the AVX2 kernel (`-DCONFORMA_SIMD=ON`), the
 WebAssembly flags of the library (`-DCONFORMA_WASM=ON`), and the items under "Not
@@ -271,10 +279,11 @@ call (not measured).
 
 ### 3. Release 0.2.0
 
-**Done in pull request 11** (put before item 1 step B by the session that wrote this:
-eight pull requests of features waited unreleased since 0.1.0, and step B changes nothing
-a working program does). What is left is the check under "Where the work stands". **Next
-is item 1 step B.**
+**Done in pull requests 11 and 12** (put before item 1 step B by the session that wrote
+this: eight pull requests of features waited unreleased since 0.1.0). 0.2.0 was published
+without its build; 0.2.1, the same language, carries it. What is left is the check under
+"Where the work stands". **Next is item 1 step B**, which the session that wrote this had
+finished and tested in a working tree outside the repository, to follow as pull request 13.
 
 ### 4. After that
 

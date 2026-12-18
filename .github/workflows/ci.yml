@@ -51,7 +51,8 @@ jobs:
     # docker target, the current version (kVersion in include/conforma/common.hpp), if it has no GitHub release yet,
     # gets the tag v<version> on this green commit and a release whose notes are that version's section of
     # CHANGELOG.md (.github/release.sh). The release carries the build the dist target made in this same run, from
-    # this same commit: the tarball for Linux x86_64 and its checksum. To release: change the version and write its
+    # this same commit: the tarball for Linux x86_64 and its checksum, attached while the release is a draft (a
+    # published release of this repository is immutable and takes no files). To release: change the version and write its
     # section in a pull request; once it is merged and green, it is released. The only job that can write to the
     # repository; it builds nothing itself.
     needs: docker

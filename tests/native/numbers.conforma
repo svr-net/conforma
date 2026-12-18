@@ -1,0 +1,41 @@
+// Integers wrap, a division truncates, an Int becomes a Float where one is declared.
+def half(x: Float) -> Float {
+  return x / 2;
+}
+
+def fib(n: Int) -> Int {
+  if (n < 2) {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+def mean(xs: List<Float>) -> Float {
+  var total = 0.0;
+  for x in xs {
+    total = total + x;
+  }
+  return total / len(xs);
+}
+
+print(7 / 2, 7 % 2, -7 / 2, 7.0 / 2);
+print(half(7), half(8));
+print(9223372036854775807 + 1);
+print(fib(25));
+let ratio: Float = 3;
+print(ratio / 2, abs(-7) / 2, abs(-7.5));
+print(min(3, 4), max(3, 4.5), pow(2, 10), round(2.567, 2), round(2.5), floor(-1.5), ceil(1.2));
+print(mean([1, 2, 4]));
+var squares: List<Int> = [];
+for i in 0 .. 6 {
+  squares = push(squares, i * i);
+}
+print(squares, len(squares), squares[5]);
+var words: List<String> = ["a"];
+words = push(words, "b" + "c");
+for w in words {
+  print(w, len(w), w == "bc", w < "b");
+}
+let mixed = [1, 2.5];
+print(mixed, mixed[0] + mixed[1], dot(mixed, mixed));
+print(1 < 2 && 2 < 3, 1 > 2 || 2 > 3, !(1 == 1), 1 == 1.0, "a" != "b");

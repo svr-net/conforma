@@ -44,6 +44,10 @@
 
 namespace conforma {
 
+namespace native {
+struct Program;
+}
+
 struct EngineOptions {
   std::optional<std::uint64_t> seed;  ///< overrides `system { seed }` (default 1)
   std::optional<unsigned> threads;    ///< overrides `system { threads }`; 0 = replay mode
@@ -77,6 +81,10 @@ class Engine {
   /// static errors does not run at all; a run-time error (code E09xx) stops
   /// the chunk where it happened.
   bool run(std::string_view source, std::vector<Diagnostic>& diagnostics);
+
+  /// Runs a natively compiled program (see conforma/native.hpp): its source gives
+  /// the declarations, its code is the compiled one. Diagnostics as for `run`.
+  bool run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics);
 
   /// Static part only: parse and check, nothing runs.
   static bool check(std::string_view source, std::vector<Diagnostic>& diagnostics);

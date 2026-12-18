@@ -1,5 +1,6 @@
 // Conforma - lexer, diagnostics rendering and effect names.
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 
 #include "conforma/ast.hpp"
@@ -181,8 +182,10 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
       if (unit.empty()) {
         token.kind = is_float ? Token::Kind::Float : Token::Kind::Int;
         if (!is_float) {
-          token.integer = std::strtoll(digits.c_str(), nullptr, 10);
-          if (digits.size() > 18) {
+          errno = 0;
+          const unsigned long long parsed = std::strtoull(digits.c_str(), nullptr, 10);
+          token.integer = static_cast<std::int64_t>(parsed);
+          if (errno == ERANGE || parsed > 9223372036854775807ULL) {
             error(line, col, static_cast<int>(digits.size()), "E0102", "the integer " + digits + " is too large",
                   "integers have 64 bits; write a Float (1e20) for larger magnitudes");
           }

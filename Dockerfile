@@ -6,8 +6,11 @@
 #   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
 #   docker build --target bench    -o out .   EC-HNSW recall / hops / latency and circuit benchmarks (measured in the build)
+#   docker build --target native-bench -o out .  bench/: interpreter, native executable and hand-written C++, timed
 #   docker build --target cli      -o out .   the conforma binary alone
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
+#   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
+#                                             tests/native/ compiled ahead of time, compared with the interpreter
 #
 # Each target writes what it measured into the output directory (test.txt, cli.txt, bench.txt, ...).
 # The base image is pinned by digest and taken from Google's mirror of Docker Hub.
@@ -24,6 +27,7 @@ COPY src/ src/
 COPY tests/ tests/
 COPY examples/ examples/
 COPY docs/ docs/
+COPY bench/ bench/
 
 # --- g++ Release -------------------------------------------------------------
 FROM sources AS gcc-build
@@ -79,6 +83,21 @@ RUN g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc src/*.cp
 
 FROM scratch AS direct
 COPY --from=direct-build /out/ /
+
+# --- ahead-of-time compiled programs against the interpreter ---------------------------
+FROM gcc-build AS native-run
+RUN cmake --install build --prefix /opt/conforma > /dev/null
+RUN mkdir -p /out \
+ && { sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native > /out/native.txt 2>&1; s=$?; cat /out/native.txt; exit $s; }
+
+FROM scratch AS native
+COPY --from=native-run /out/ /
+
+FROM native-run AS native-bench-run
+RUN { sh tests/native_bench.sh /opt/conforma/bin/conforma /app/bench > /out/native_bench.txt 2>&1; s=$?; cat /out/native_bench.txt; exit $s; }
+
+FROM scratch AS native-bench
+COPY --from=native-bench-run /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
 FROM gcc-build AS bench-run

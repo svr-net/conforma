@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -35,6 +36,11 @@
 #include "conforma/common.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
+#include "conforma/native.hpp"
+
+#if defined(__GLIBC__)
+#include <pthread.h>
+#endif
 #include "conforma/quantum.hpp"
 #include "ir.hpp"
 
@@ -145,11 +151,7 @@ ActorMessage msg(std::string type, std::vector<RuntimeValue> args = {},
 }
 
 /// An error that carries the place in the source where it happened.
-class RuntimeError : public std::runtime_error {
- public:
-  RuntimeError(const std::string& message, Span where) : std::runtime_error(message), span(where) {}
-  Span span;
-};
+using RuntimeError = native::Failure;
 
 /// Carries the instruction index of a failed QISA block to the interpreter.
 class BlockError : public std::runtime_error {
@@ -254,6 +256,7 @@ struct Shared {
   std::map<std::string, Code> funcs;
   std::map<std::string, Manifold> manifolds;
   bool trace = false;
+  double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
 };
 
 // =============================================================================
@@ -983,8 +986,17 @@ class Vm {
   /// top-level run, the ones its variables hold.
   const std::vector<std::uint32_t>& live_qubits() const noexcept { return live_; }
 
- private:
+  // The operations below work on values, not on registers: the interpreter's `step`
+  // and natively compiled code (native::Ctx) both call them.
   static std::size_t reg(ir::Reg r) { return static_cast<std::size_t>(r); }
+
+  bool has_pending() const noexcept { return !pending_.instrs.empty(); }
+
+  /// A piece of native code ended in an error: as leave_failed for the outermost run.
+  void abandon() noexcept {
+    depth_ = 1;
+    leave_failed();
+  }
 
   /// A run ended in an error. When it was the outermost one, nothing can hold the
   /// qubits it allocated any more - no variable of a failed chunk or handler survives -
@@ -1081,21 +1093,35 @@ class Vm {
     (void)exec(std::move(block));
   }
 
-  quantum::Instr instruction(const ir::QTemplate& t, const std::vector<RuntimeValue>& regs) const {
-    quantum::Instr instr;
-    instr.kind = t.kind;
-    instr.name = t.name;
-    for (const ir::Reg r : t.operands) expand_qubits(regs[reg(r)], instr.qubits);
+  /// A statement of the lowered code with its registers read.
+  native::QStmt resolve(const ir::QTemplate& t, const std::vector<RuntimeValue>& regs) const {
+    native::QStmt s;
+    s.kind = t.kind;
+    s.name = t.name;
+    for (const ir::Reg r : t.operands) s.operands.push_back(regs[reg(r)]);
     for (const ir::QTemplate::Mod& m : t.mods) {
       quantum::Modifier mod;
       mod.kind = m.kind;
       mod.n = m.n;
       if (m.k != ir::kNoReg) mod.k = to_double(regs[reg(m.k)]);
-      instr.mods.push_back(mod);
+      s.mods.push_back(mod);
     }
-    if (t.kind != quantum::Instr::Kind::SwapKernel) {
-      for (const ir::Reg r : t.params) instr.params.push_back(to_double(regs[reg(r)]));
+    if (t.kind == quantum::Instr::Kind::SwapKernel) {
+      for (const ir::Reg r : t.params) s.operands.push_back(regs[reg(r)]);
+    } else {
+      for (const ir::Reg r : t.params) s.params.push_back(to_double(regs[reg(r)]));
     }
+    if (t.text != ir::kNoReg) s.text = to_text(regs[reg(t.text)]);
+    return s;
+  }
+
+  quantum::Instr instruction(const native::QStmt& t) const {
+    quantum::Instr instr;
+    instr.kind = t.kind;
+    instr.name = t.name;
+    for (const RuntimeValue& operand : t.operands) expand_qubits(operand, instr.qubits);
+    instr.mods = t.mods;
+    instr.params = t.params;
     if (t.kind == quantum::Instr::Kind::Gate) {
       std::vector<std::uint32_t> sorted = instr.qubits;
       std::sort(sorted.begin(), sorted.end());
@@ -1106,14 +1132,14 @@ class Vm {
     return instr;
   }
 
-  RuntimeValue quantum_value(const ir::QTemplate& t, const std::vector<RuntimeValue>& regs, Span span) {
+  RuntimeValue quantum_value(const native::QStmt& t, Span span) {
     quantum::Instr instr;
     instr.kind = t.kind;
     bool is_prob = false;
     if (t.kind == quantum::Instr::Kind::Expect) {
-      for (const ir::Reg r : t.operands) expand_qubits(regs[reg(r)], instr.qubits);
+      for (const RuntimeValue& operand : t.operands) expand_qubits(operand, instr.qubits);
       is_prob = t.name == "prob";
-      instr.name = is_prob ? std::string("Z") : to_text(regs[reg(t.text)]);
+      instr.name = is_prob ? std::string("Z") : t.text;
       if (instr.name.size() != instr.qubits.size()) {
         throw std::runtime_error("the observable \"" + instr.name + "\" has " + std::to_string(instr.name.size()) +
                                  " letters for " + std::to_string(instr.qubits.size()) + " qubit(s)");
@@ -1124,14 +1150,14 @@ class Vm {
     } else if (t.kind == quantum::Instr::Kind::SwapTest) {
       std::vector<std::uint32_t> a;
       std::vector<std::uint32_t> b;
-      expand_qubits(regs[reg(t.operands.at(0))], a);
-      expand_qubits(regs[reg(t.operands.at(1))], b);
+      expand_qubits(t.operands.at(0), a);
+      expand_qubits(t.operands.at(1), b);
       if (a.size() != b.size()) throw std::runtime_error("q_angle_sim needs two registers of one size");
       instr.qubits = a;
       instr.qubits.insert(instr.qubits.end(), b.begin(), b.end());
     } else {
-      instr.vec_u = position(t.name, regs[reg(t.params.at(0))]);
-      instr.vec_v = position(t.name, regs[reg(t.params.at(1))]);
+      instr.vec_u = position(t.name, t.operands.at(0));
+      instr.vec_v = position(t.name, t.operands.at(1));
     }
     if (!collectors_.empty()) throw std::runtime_error("a value cannot be read inside a box or durationof");
     pending_.instrs.push_back(std::move(instr));
@@ -1147,6 +1173,7 @@ class Vm {
 
   // --- operators ----------------------------------------------------------------------
   bool equal(const RuntimeValue& a, const RuntimeValue& b) const {
+    if (a.is<std::int64_t>() && b.is<std::int64_t>()) return a.as<std::int64_t>() == b.as<std::int64_t>();
     if (a.is_number() && b.is_number()) return to_double(a) == to_double(b);
     const bool bits_a = a.is<BitsV>();
     const bool bits_b = b.is<BitsV>();
@@ -1174,6 +1201,10 @@ class Vm {
       int order = 0;
       if (a.is<std::string>() && b.is<std::string>()) {
         order = to_text(a).compare(to_text(b));
+      } else if (a.is<std::int64_t>() && b.is<std::int64_t>()) {
+        const std::int64_t x = a.as<std::int64_t>();
+        const std::int64_t y = b.as<std::int64_t>();
+        order = x < y ? -1 : (x > y ? 1 : 0);
       } else {
         const double x = to_double(a);
         const double y = to_double(b);
@@ -1283,6 +1314,24 @@ class Vm {
     throw std::runtime_error(std::string(base.type_name()) + " has no field `" + name + "`");
   }
 
+  static RuntimeValue length(const RuntimeValue& v) {
+    if (const auto* p = std::get_if<std::vector<double>>(&v.v)) return static_cast<std::int64_t>(p->size());
+    if (const auto* p = std::get_if<ValueList>(&v.v)) return static_cast<std::int64_t>(p->size());
+    if (const auto* p = std::get_if<std::string>(&v.v)) return static_cast<std::int64_t>(p->size());
+    if (const auto* p = std::get_if<QRegV>(&v.v)) return static_cast<std::int64_t>(p->indices.size());
+    if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<std::int64_t>(p->bits.size());
+    throw std::runtime_error(std::string("`len` is not defined for ") + v.type_name());
+  }
+
+  /// `push` on the list itself.
+  static void append_item(RuntimeValue& list, const RuntimeValue& item) {
+    if (auto* v = std::get_if<std::vector<double>>(&list.v)) {
+      v->push_back(to_double(item));
+    } else {
+      std::get<ValueList>(list.v).push_back(item);
+    }
+  }
+
   // --- built-in functions ---------------------------------------------------------------
   RuntimeValue builtin(const std::string& fn, const std::vector<RuntimeValue>& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
@@ -1309,8 +1358,12 @@ class Vm {
     if (fn == "floor") return to_int(RuntimeValue(std::floor(num(0))));
     if (fn == "ceil") return to_int(RuntimeValue(std::ceil(num(0))));
     if (fn == "min" || fn == "max") {
+      if (a.at(0).is<std::int64_t>() && a.at(1).is<std::int64_t>()) {  // exact: not through doubles
+        const std::int64_t x = a[0].as<std::int64_t>();
+        const std::int64_t y = a[1].as<std::int64_t>();
+        return (fn == "min" ? x <= y : x >= y) ? x : y;
+      }
       const bool first = fn == "min" ? num(0) <= num(1) : num(0) >= num(1);
-      if (a.at(0).is<std::int64_t>() && a.at(1).is<std::int64_t>()) return first ? a[0] : a[1];
       return first ? num(0) : num(1);
     }
     if (fn == "pow") return std::pow(num(0), num(1));
@@ -1323,15 +1376,7 @@ class Vm {
     if (fn == "deg") return a.at(0).is<AngleV>() ? a[0] : RuntimeValue(AngleV{num(0) * 0.017453292519943295769});
     if (fn == "rad") return AngleV{num(0)};
     if (fn == "str") return a.at(0).to_string();
-    if (fn == "len") {
-      const RuntimeValue& v = a.at(0);
-      if (const auto* p = std::get_if<std::vector<double>>(&v.v)) return static_cast<std::int64_t>(p->size());
-      if (const auto* p = std::get_if<ValueList>(&v.v)) return static_cast<std::int64_t>(p->size());
-      if (const auto* p = std::get_if<std::string>(&v.v)) return static_cast<std::int64_t>(p->size());
-      if (const auto* p = std::get_if<QRegV>(&v.v)) return static_cast<std::int64_t>(p->indices.size());
-      if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<std::int64_t>(p->bits.size());
-      throw std::runtime_error(std::string("`len` is not defined for ") + v.type_name());
-    }
+    if (fn == "len") return length(a.at(0));
     if (fn == "dot") {
       const Vec x = to_vec(a.at(0));
       const Vec y = to_vec(a.at(1));
@@ -1478,6 +1523,7 @@ class Vm {
   }
 
   RuntimeValue route(const ir::RoutePlan& plan, const std::vector<RuntimeValue>& a) {
+    flush();
     auto req = std::make_shared<QueryRequest>();
     req->plan = plan;
     const std::string& source = plan.source;
@@ -1512,6 +1558,114 @@ class Vm {
     return request(sys_, ActorId{kQuery, client_}, "Run", {}, std::move(req));
   }
 
+  // --- actors ------------------------------------------------------------------------------
+  void tell(const RuntimeValue& target, const std::string& name, std::vector<RuntimeValue> args) {
+    flush();
+    const ActorId to = to_actor(target);
+    if (shared_.trace) trace_event(sys_, "message", client_, "tell " + to.str() + " " + name);
+    const SendStatus status = sys_.tell(to, msg(name, std::move(args)));
+    if (status != SendStatus::Accepted) {
+      throw std::runtime_error("the message " + name + " to " + to.str() + " was not accepted: " + to_string(status));
+    }
+  }
+
+  RuntimeValue ask(const RuntimeValue& target, const std::string& name, std::vector<RuntimeValue> args) {
+    flush();
+    FutureV future;
+    future.from = to_actor(target);
+    if (shared_.trace) trace_event(sys_, "message", client_, "ask " + future.from.str() + " " + name);
+    future.future = std::make_shared<std::future<RuntimeValue>>(sys_.ask(future.from, msg(name, std::move(args))));
+    return future;
+  }
+
+  RuntimeValue await_reply(const RuntimeValue& pending, Span span) {
+    flush();
+    const FutureV future = pending.as<FutureV>();
+    if (!future.future || !future.future->valid()) throw std::runtime_error("this reply was already awaited");
+    RuntimeValue value;
+    try {
+      value = sys_.await(*future.future, future.from);
+    } catch (const std::exception& e) {
+      throw RuntimeError("the ask to " + future.from.str() + " failed: " + e.what(), span);
+    }
+    if (const ErrorReply* error = as_error(value)) throw RuntimeError(error->message, span);
+    return value;
+  }
+
+  RuntimeValue self() const {
+    if (ctx_ == nullptr) throw std::runtime_error("`self` stands only inside an actor");
+    return ctx_->self();
+  }
+
+  // --- qubits --------------------------------------------------------------------------------
+  RuntimeValue qalloc(std::int64_t n, bool is_register) {
+    flush();
+    if (n < 1 || n > 24) throw std::runtime_error("a register has 1 to 24 qubits");
+    const RuntimeValue reply = request(sys_, executor_id(), "Alloc", {RuntimeValue(n)});
+    const ValueList& indices = std::get<ValueList>(reply.v);
+    for (const RuntimeValue& q : indices) live_.push_back(static_cast<std::uint32_t>(to_int(q)));
+    if (!is_register) return QubitV{static_cast<std::uint32_t>(to_int(indices.at(0)))};
+    QRegV r;
+    for (const RuntimeValue& q : indices) r.indices.push_back(static_cast<std::uint32_t>(to_int(q)));
+    return r;
+  }
+
+  void qrelease(RuntimeValue& held) {
+    if (!held.is<QubitV>() && !held.is<QRegV>()) return;
+    flush();
+    std::vector<std::uint32_t> qubits;
+    expand_qubits(held, qubits);
+    ValueList list;
+    for (const std::uint32_t q : qubits) {
+      list.emplace_back(static_cast<std::int64_t>(q));
+      live_.erase(std::remove(live_.begin(), live_.end(), q), live_.end());
+    }
+    held = UnitV{};
+    (void)request(sys_, executor_id(), "Release", {RuntimeValue(std::move(list))});
+  }
+
+  RuntimeValue qmeasure(const RuntimeValue& target, Span span) {
+    if (!collectors_.empty()) throw std::runtime_error("a measurement cannot stand inside a box or durationof");
+    quantum::Instr instr;
+    instr.kind = quantum::Instr::Kind::Measure;
+    expand_qubits(target, instr.qubits);
+    const bool is_register = target.is<QRegV>();
+    pending_.instrs.push_back(std::move(instr));
+    pending_.spans.push_back(span);
+    ir::QisaBlock block;
+    block.instrs.swap(pending_.instrs);
+    block.spans.swap(pending_.spans);
+    ValueList results = exec(std::move(block));
+    if (results.empty()) throw std::runtime_error("the quantum executor returned no measurement");
+    BitsV bits = results.back().as<BitsV>();
+    bits.is_register = is_register;
+    return bits;
+  }
+
+  void box_begin(double seconds) {
+    flush();
+    ir::QisaBlock block;
+    block.box_seconds = seconds;
+    if (!(block.box_seconds > 0.0)) throw std::runtime_error("a box needs a duration greater than 0");
+    collectors_.push_back(std::move(block));
+  }
+
+  void box_end() {
+    ir::QisaBlock block = std::move(collectors_.back());
+    collectors_.pop_back();
+    (void)exec(std::move(block), "Box");
+  }
+
+  void dur_begin() { collectors_.emplace_back(); }
+
+  RuntimeValue dur_end() {
+    auto payload = std::make_shared<BlockPayload>();
+    payload->block = std::move(collectors_.back());
+    collectors_.pop_back();
+    return request(sys_, executor_id(), "Duration", {}, std::move(payload));
+  }
+
+ private:
   void step(const ir::Module& module, const ir::Op& op, std::vector<RuntimeValue>& regs) {
     using ir::OpCode;
     const auto dst = [&]() -> RuntimeValue& { return regs[reg(op.dst)]; };
@@ -1530,10 +1684,7 @@ class Vm {
         break;
       }
       case OpCode::SetVar: vars_[op.name] = regs[reg(op.a)]; break;
-      case OpCode::Self:
-        if (ctx_ == nullptr) throw std::runtime_error("`self` stands only inside an actor");
-        dst() = ctx_->self();
-        break;
+      case OpCode::Self: dst() = self(); break;
       case OpCode::Unary: dst() = unary(op.name, regs[reg(op.a)]); break;
       case OpCode::Binary: {
         RuntimeValue value = binary(op.name, regs[reg(op.a)], regs[reg(op.b)]);
@@ -1561,8 +1712,23 @@ class Vm {
         break;
       }
       case OpCode::Call: {
+        if (op.name == "len" && op.args.size() == 1) {  // read in place: no copy of the list
+          dst() = length(regs[reg(op.args[0])]);
+          break;
+        }
         RuntimeValue value = builtin(op.name, values(op.args, regs), op.span);
         dst() = std::move(value);
+        break;
+      }
+      case OpCode::Append: {
+        const RuntimeValue item = regs[reg(op.a)];
+        if (op.dst != ir::kNoReg) {
+          append_item(dst(), item);
+        } else {
+          const auto it = vars_.find(op.name);
+          if (it == vars_.end()) throw std::runtime_error("the variable `" + op.name + "` has no value (the statement that sets it did not finish)");
+          append_item(it->second, item);
+        }
         break;
       }
       case OpCode::CallFn: {
@@ -1577,127 +1743,37 @@ class Vm {
         break;
       }
       case OpCode::ActorRef: dst() = ActorId{op.name, to_text(regs[reg(op.a)])}; break;
-      case OpCode::Tell: {
-        flush();
-        const ActorId to = to_actor(regs[reg(op.a)]);
-        if (shared_.trace) trace_event(sys_, "message", client_, "tell " + to.str() + " " + op.name);
-        const SendStatus status = sys_.tell(to, msg(op.name, values(op.args, regs)));
-        if (status != SendStatus::Accepted) {
-          throw std::runtime_error("the message " + op.name + " to " + to.str() + " was not accepted: " + to_string(status));
-        }
-        break;
-      }
-      case OpCode::Ask: {
-        flush();
-        FutureV future;
-        future.from = to_actor(regs[reg(op.a)]);
-        if (shared_.trace) trace_event(sys_, "message", client_, "ask " + future.from.str() + " " + op.name);
-        future.future = std::make_shared<std::future<RuntimeValue>>(sys_.ask(future.from, msg(op.name, values(op.args, regs))));
-        dst() = std::move(future);
-        break;
-      }
+      case OpCode::Tell: tell(regs[reg(op.a)], op.name, values(op.args, regs)); break;
+      case OpCode::Ask: dst() = ask(regs[reg(op.a)], op.name, values(op.args, regs)); break;
       case OpCode::Await: {
-        flush();
-        const FutureV future = regs[reg(op.a)].as<FutureV>();
-        if (!future.future || !future.future->valid()) throw std::runtime_error("this reply was already awaited");
-        RuntimeValue value;
-        try {
-          value = sys_.await(*future.future, future.from);
-        } catch (const std::exception& e) {
-          throw RuntimeError("the ask to " + future.from.str() + " failed: " + e.what(), op.span);
-        }
-        if (const ErrorReply* error = as_error(value)) throw RuntimeError(error->message, op.span);
+        RuntimeValue value = await_reply(regs[reg(op.a)], op.span);
         dst() = std::move(value);
         break;
       }
       case OpCode::Route: {
-        flush();
         RuntimeValue value = route(module.plans[static_cast<std::size_t>(op.index)], values(op.args, regs));
         dst() = std::move(value);
         break;
       }
-      case OpCode::QAlloc: {
-        flush();
-        const std::int64_t n = op.index == 1 ? to_int(regs[reg(op.a)]) : 1;
-        if (n < 1 || n > 24) throw std::runtime_error("a register has 1 to 24 qubits");
-        const RuntimeValue reply = request(sys_, executor_id(), "Alloc", {RuntimeValue(n)});
-        const ValueList& indices = std::get<ValueList>(reply.v);
-        for (const RuntimeValue& q : indices) live_.push_back(static_cast<std::uint32_t>(to_int(q)));
-        if (op.index == 1) {
-          QRegV r;
-          for (const RuntimeValue& q : indices) r.indices.push_back(static_cast<std::uint32_t>(to_int(q)));
-          dst() = std::move(r);
-        } else {
-          dst() = QubitV{static_cast<std::uint32_t>(to_int(indices.at(0)))};
-        }
-        break;
-      }
-      case OpCode::QRelease: {
-        RuntimeValue& held = regs[reg(op.a)];
-        if (held.is<QubitV>() || held.is<QRegV>()) {
-          flush();
-          std::vector<std::uint32_t> qubits;
-          expand_qubits(held, qubits);
-          ValueList list;
-          for (const std::uint32_t q : qubits) {
-            list.emplace_back(static_cast<std::int64_t>(q));
-            live_.erase(std::remove(live_.begin(), live_.end(), q), live_.end());
-          }
-          held = UnitV{};
-          (void)request(sys_, executor_id(), "Release", {RuntimeValue(std::move(list))});
-        }
-        break;
-      }
+      case OpCode::QAlloc: dst() = qalloc(op.index == 1 ? to_int(regs[reg(op.a)]) : 1, op.index == 1); break;
+      case OpCode::QRelease: qrelease(regs[reg(op.a)]); break;
       case OpCode::Quantum:
-        append(instruction(module.qops[static_cast<std::size_t>(op.index)], regs), op.span);
+        append(instruction(resolve(module.qops[static_cast<std::size_t>(op.index)], regs)), op.span);
         break;
       case OpCode::QMeasure: {
-        if (!collectors_.empty()) throw std::runtime_error("a measurement cannot stand inside a box or durationof");
-        const RuntimeValue& target = regs[reg(op.a)];
-        quantum::Instr instr;
-        instr.kind = quantum::Instr::Kind::Measure;
-        expand_qubits(target, instr.qubits);
-        const bool is_register = target.is<QRegV>();
-        pending_.instrs.push_back(std::move(instr));
-        pending_.spans.push_back(op.span);
-        ir::QisaBlock block;
-        block.instrs.swap(pending_.instrs);
-        block.spans.swap(pending_.spans);
-        ValueList results = exec(std::move(block));
-        if (results.empty()) throw std::runtime_error("the quantum executor returned no measurement");
-        BitsV bits = results.back().as<BitsV>();
-        bits.is_register = is_register;
-        dst() = std::move(bits);
+        RuntimeValue value = qmeasure(regs[reg(op.a)], op.span);
+        dst() = std::move(value);
         break;
       }
       case OpCode::QValue: {
-        RuntimeValue value = quantum_value(module.qops[static_cast<std::size_t>(op.index)], regs, op.span);
+        RuntimeValue value = quantum_value(resolve(module.qops[static_cast<std::size_t>(op.index)], regs), op.span);
         dst() = std::move(value);
         break;
       }
-      case OpCode::BoxBegin: {
-        flush();
-        ir::QisaBlock block;
-        block.box_seconds = to_double(regs[reg(op.a)]);
-        if (!(block.box_seconds > 0.0)) throw std::runtime_error("a box needs a duration greater than 0");
-        collectors_.push_back(std::move(block));
-        break;
-      }
-      case OpCode::BoxEnd: {
-        ir::QisaBlock block = std::move(collectors_.back());
-        collectors_.pop_back();
-        (void)exec(std::move(block), "Box");
-        break;
-      }
-      case OpCode::DurBegin: collectors_.emplace_back(); break;
-      case OpCode::DurEnd: {
-        auto payload = std::make_shared<BlockPayload>();
-        payload->block = std::move(collectors_.back());
-        collectors_.pop_back();
-        RuntimeValue value = request(sys_, executor_id(), "Duration", {}, std::move(payload));
-        dst() = std::move(value);
-        break;
-      }
+      case OpCode::BoxBegin: box_begin(to_double(regs[reg(op.a)])); break;
+      case OpCode::BoxEnd: box_end(); break;
+      case OpCode::DurBegin: dur_begin(); break;
+      case OpCode::DurEnd: dst() = dur_end(); break;
       case OpCode::Jump:
       case OpCode::JumpIfNot:
       case OpCode::Return: break;  // handled by run()
@@ -1786,6 +1862,238 @@ class ScriptActor final : public Actor {
   const ir::Module* module_;
   const ir::ActorCode* code_;
   std::map<std::string, RuntimeValue> state_;
+  bool restored_ = false;
+};
+
+// =============================================================================
+// Natively compiled code
+// =============================================================================
+
+/// The lowest address compiled code may let this thread's stack reach: the end of the
+/// stack plus room for what the engine itself needs beneath a call.
+const char* stack_floor() {
+  thread_local std::uintptr_t floor = 0;
+  if (floor == 0) {
+    constexpr std::size_t kReserve = 256 * 1024;
+#if defined(__GLIBC__)
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+      void* low = nullptr;
+      std::size_t size = 0;
+      if (pthread_attr_getstack(&attr, &low, &size) == 0 && size > 2 * kReserve) {
+        floor = reinterpret_cast<std::uintptr_t>(low) + kReserve;
+      }
+      pthread_attr_destroy(&attr);
+    }
+#endif
+    if (floor == 0) {  // unknown stack: allow one megabyte below this frame
+#if defined(__GNUC__) || defined(__clang__)
+      floor = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) - 1024 * 1024;
+#else
+      floor = 1;
+#endif
+    }
+  }
+  return reinterpret_cast<const char*>(floor);
+}
+
+/// native::Ctx on the interpreter's own operations: one machine for one
+/// activation, exactly like the Vm a script actor creates per call.
+class NativeCtx final : public native::Ctx {
+ public:
+  NativeCtx(const Shared& shared, ActorSystem& sys, std::string client, ActorContext* actor)
+      : vm_(shared, sys, no_vars_, std::move(client), actor) {
+    dt = shared.dt;
+    stack_limit = stack_floor();
+  }
+
+  void flush() override {
+    guard(Span{}, [&] { vm_.flush(); });
+  }
+  void abandon() noexcept {
+    vm_.abandon();
+    pending = false;
+  }
+
+  RuntimeValue builtin(const char* name, std::vector<RuntimeValue> args, Span where) override {
+    return guard(where, [&] { return vm_.builtin(name, args, where); });
+  }
+  RuntimeValue binary(const char* op, const RuntimeValue& a, const RuntimeValue& b, Span where) override {
+    return guard(where, [&] { return vm_.binary(op, a, b); });
+  }
+  RuntimeValue unary(const char* op, const RuntimeValue& a, Span where) override {
+    return guard(where, [&] { return Vm::unary(op, a); });
+  }
+  RuntimeValue index(const RuntimeValue& base, const RuntimeValue& at, Span where) override {
+    return guard(where, [&] { return Vm::index(base, at); });
+  }
+  RuntimeValue field(const RuntimeValue& base, const char* name, Span where) override {
+    return guard(where, [&] { return Vm::field(base, name); });
+  }
+  void print(std::string line) override {
+    guard(Span{}, [&] { (void)vm_.builtin("print", {RuntimeValue(std::move(line))}, Span{}); });
+  }
+
+  RuntimeValue route(const char* source, const char* space, std::vector<RuntimeValue> args, Span where) override {
+    return guard(where, [&] {
+      ir::RoutePlan plan;
+      plan.source = source;
+      plan.space = space;
+      using Step = ir::RoutePlan::Step;
+      if (plan.source == "nearest") plan.steps = {Step::Descend, Step::Beam, Step::Take};
+      else if (plan.source == "hop") plan.steps = {Step::Descend};
+      else if (plan.source == "refine") plan.steps = {Step::Beam};
+      else if (plan.source == "take") plan.steps = {Step::Take};
+      else if (plan.source == "within") plan.steps = {Step::Radius};
+      else if (plan.source == "arc") plan.steps = {Step::Arc};
+      else plan.steps = {Step::Scan, Step::Take};
+      plan.approximate = plan.source != "exact";
+      return vm_.route(plan, args);
+    });
+  }
+
+  RuntimeValue self(Span where) override {
+    return guard(where, [&] { return vm_.self(); });
+  }
+  void tell(const RuntimeValue& to, const char* message, std::vector<RuntimeValue> args, Span where) override {
+    guard(where, [&] { vm_.tell(to, message, std::move(args)); });
+  }
+  RuntimeValue ask(const RuntimeValue& to, const char* message, std::vector<RuntimeValue> args, Span where) override {
+    return guard(where, [&] { return vm_.ask(to, message, std::move(args)); });
+  }
+  RuntimeValue await(const RuntimeValue& future, Span where) override {
+    return guard(where, [&] { return vm_.await_reply(future, where); });
+  }
+
+  RuntimeValue qalloc(std::int64_t n, bool is_register, Span where) override {
+    return guard(where, [&] { return vm_.qalloc(n, is_register); });
+  }
+  void qrelease(RuntimeValue& held, Span where) override {
+    guard(where, [&] { vm_.qrelease(held); });
+  }
+  void quantum(const native::QStmt& stmt, Span where) override {
+    guard(where, [&] { vm_.append(vm_.instruction(stmt), where); });
+  }
+  RuntimeValue qmeasure(const RuntimeValue& target, Span where) override {
+    return guard(where, [&] { return vm_.qmeasure(target, where); });
+  }
+  RuntimeValue qvalue(const native::QStmt& stmt, Span where) override {
+    return guard(where, [&] { return vm_.quantum_value(stmt, where); });
+  }
+  void box_begin(const RuntimeValue& duration, Span where) override {
+    guard(where, [&] { vm_.box_begin(to_double(duration)); });
+  }
+  void box_end(Span where) override {
+    guard(where, [&] { vm_.box_end(); });
+  }
+  void dur_begin() override { vm_.dur_begin(); }
+  RuntimeValue dur_end(Span where) override {
+    return guard(where, [&] { return vm_.dur_end(); });
+  }
+
+ private:
+  /// Runs one operation; an error it reports carries the place of the statement.
+  template <class Fn>
+  auto guard(Span where, Fn&& fn) -> decltype(fn()) {
+    struct Sync {
+      NativeCtx& self;
+      ~Sync() { self.pending = self.vm_.has_pending(); }
+    } sync{*this};
+    try {
+      return fn();
+    } catch (const RuntimeError&) {
+      throw;
+    } catch (const std::exception& e) {
+      throw RuntimeError(e.what(), where);
+    }
+  }
+
+  std::map<std::string, RuntimeValue> no_vars_;
+  Vm vm_;
+};
+
+/// One activation of an actor whose handlers are compiled code.
+class NativeActorHost final : public Actor {
+ public:
+  NativeActorHost(const Shared* shared, std::string type, std::unique_ptr<native::NativeActor> actor)
+      : shared_(shared), type_(std::move(type)), actor_(std::move(actor)) {}
+
+  void on_activate(ActorContext& ctx) override {
+    if (!restored_) {
+      run(ctx, [this](native::Ctx& native) {
+        actor_->init(native);
+        return RuntimeValue(UnitV{});
+      });
+    }
+    lifecycle(ctx, "activate");
+  }
+
+  void on_passivate(ActorContext& ctx) override { lifecycle(ctx, "passivate"); }
+
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& message) override {
+    const int arity = actor_->arity(message.type);
+    if (arity < 0 || message.type == "activate" || message.type == "passivate" || message.type == "failure") {
+      throw ActorError("the actor type " + type_ + " does not handle the message " + message.type);
+    }
+    if (message.args.size() != static_cast<std::size_t>(arity)) {
+      throw ActorError("the message " + message.type + " takes " + std::to_string(arity) + " argument(s)");
+    }
+    return call(ctx, message.type, message.args);
+  }
+
+  std::string snapshot() const override {
+    ValueList list;
+    actor_->save(list);
+    return serialize(list);
+  }
+
+  void restore(std::string_view bytes) override {
+    const ValueList list = deserialize_list(bytes);
+    for (std::size_t i = 0; i + 1 < list.size(); i += 2) actor_->load(to_text(list[i]), list[i + 1]);
+    restored_ = true;
+  }
+
+  SupervisorDirective on_child_failure(ActorContext& ctx, const ActorId& child, const std::string& error) override {
+    if (actor_->arity("failure") < 0) return SupervisorDirective::Escalate;
+    const RuntimeValue decision = call(ctx, "failure", {RuntimeValue(child.str()), RuntimeValue(error)});
+    const std::string* word = std::get_if<std::string>(&decision.v);
+    if (word != nullptr && *word == "restart") return SupervisorDirective::Restart;
+    if (word != nullptr && *word == "stop") return SupervisorDirective::Stop;
+    return SupervisorDirective::Escalate;
+  }
+
+ private:
+  template <class Fn>
+  RuntimeValue run(ActorContext& ctx, Fn&& fn) {
+    NativeCtx native(*shared_, ctx.system(), ctx.self().str(), &ctx);
+    try {
+      RuntimeValue result = fn(native);
+      native.flush();
+      return result;
+    } catch (const RuntimeError& e) {
+      native.abandon();
+      // The place travels in the text: the failure crosses actors as a plain exception.
+      throw ActorError(e.span.line > 0 ? "line " + std::to_string(e.span.line) + ": " + e.what() : std::string(e.what()));
+    } catch (const ActorError&) {
+      native.abandon();
+      throw;
+    } catch (const std::exception& e) {
+      native.abandon();
+      throw ActorError(e.what());
+    }
+  }
+
+  RuntimeValue call(ActorContext& ctx, std::string_view message, const ValueList& args) {
+    return run(ctx, [&](native::Ctx& native) { return actor_->receive(native, message, args); });
+  }
+
+  void lifecycle(ActorContext& ctx, const char* name) {
+    if (actor_->arity(name) >= 0) (void)call(ctx, name, {});
+  }
+
+  const Shared* shared_;
+  std::string type_;
+  std::unique_ptr<native::NativeActor> actor_;
   bool restored_ = false;
 };
 
@@ -2001,7 +2309,7 @@ struct Engine::Impl {
     shared.manifolds[decl.name] = manifold;
   }
 
-  void register_actor(const ast::ActorDecl& decl, const ir::Module* module, const ir::ActorCode* code) {
+  ActorOptions actor_options(const ast::ActorDecl& decl) const {
     ActorOptions options;
     bool policy_given = false;
     for (const ast::KeyValue& kv : decl.options) {
@@ -2022,6 +2330,11 @@ struct Engine::Impl {
     }
     // An actor that names a supervisor asks it what to do, unless it states a policy of its own.
     if (options.supervisor && !policy_given) options.on_failure = SupervisorDirective::Escalate;
+    return options;
+  }
+
+  void register_actor(const ast::ActorDecl& decl, const ir::Module* module, const ir::ActorCode* code) {
+    const ActorOptions options = actor_options(decl);
     const Shared* code_base = &shared;
     system->register_virtual_actor(
         decl.name, [code_base, module, code](const ActorId&) { return std::make_unique<ScriptActor>(code_base, module, code); },
@@ -2030,6 +2343,18 @@ struct Engine::Impl {
 
   /// Applies the settings and declarations of a chunk and lowers its code.
   const ir::Module* load(const ast::Program& program) {
+    declare(program);
+    ir::LowerOptions lower_options;
+    lower_options.dt = shared.dt;
+    shared.modules.push_back(std::make_unique<ir::Module>(ir::lower(program, checker.info(), lower_options)));
+    const ir::Module* module = shared.modules.back().get();
+    for (const auto& [name, fn] : module->funcs) shared.funcs[name] = Shared::Code{module, &fn};
+    for (const auto& [name, code] : module->actors) register_actor(*code.decl, module, &code);
+    return module;
+  }
+
+  /// The settings, spaces, gates and calibrations of a chunk.
+  void declare(const ast::Program& program) {
     bool quantum_changed = false;
     Span quantum_span;
     for (const ast::Item& item : program.items) {
@@ -2047,6 +2372,7 @@ struct Engine::Impl {
       quantum_changed = true;
     }
     if (quantum_changed) send_quantum_config(quantum_span);
+    shared.dt = quantum.config.timing.dt;
 
     for (const ast::Item& item : program.items) {
       try {
@@ -2071,15 +2397,11 @@ struct Engine::Impl {
         throw RuntimeError(e.what(), span);
       }
     }
-
-    ir::LowerOptions lower_options;
-    lower_options.dt = quantum.config.timing.dt;
-    shared.modules.push_back(std::make_unique<ir::Module>(ir::lower(program, checker.info(), lower_options)));
-    const ir::Module* module = shared.modules.back().get();
-    for (const auto& [name, fn] : module->funcs) shared.funcs[name] = Shared::Code{module, &fn};
-    for (const auto& [name, code] : module->actors) register_actor(*code.decl, module, &code);
-    return module;
   }
+
+  /// A natively compiled program: its declarations are applied as `load` applies
+  /// them, its actors are the compiled ones, and its top level is `program.main`.
+  void run_native(const native::Program& program, const ast::Program& declarations);
 
   /// Refuses, before anything takes effect, what would make a declaration of this
   /// chunk fail while it is loaded.
@@ -2176,6 +2498,126 @@ bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) 
   for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
   return ok;
 }
+
+void Engine::Impl::run_native(const native::Program& program, const ast::Program& declarations) {
+  validate(declarations);
+  declare(declarations);
+  for (const ast::Item& item : declarations.items) {
+    if (item.kind != ast::Item::Kind::Actor) continue;
+    const std::string& name = item.actor->name;
+    const native::ActorEntry* entry = nullptr;
+    for (const native::ActorEntry& candidate : program.actors) {
+      if (candidate.name == name) entry = &candidate;
+    }
+    if (entry == nullptr) throw RuntimeError("the compiled program has no code for the actor `" + name + "`", item.actor->span);
+    const Shared* code_base = &shared;
+    const std::function<std::unique_ptr<native::NativeActor>()> make = entry->make;
+    system->register_virtual_actor(
+        name, [code_base, name, make](const ActorId&) { return std::make_unique<NativeActorHost>(code_base, name, make()); },
+        actor_options(*item.actor));
+  }
+  if (program.main == nullptr) return;
+  NativeCtx ctx(shared, *system, "main", nullptr);
+  try {
+    program.main(ctx);
+    ctx.flush();
+  } catch (...) {
+    ctx.abandon();
+    throw;
+  }
+}
+
+bool Engine::run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
+  std::vector<Diagnostic> found;
+  std::unique_ptr<ast::Program> declarations = parse(program.source, found);
+  if (!has_errors(found)) {
+    const auto runtime_error = [&found](const std::string& message, Span span) {
+      Diagnostic d;
+      d.code = "E0900";
+      d.message = message;
+      d.span = span;
+      found.push_back(std::move(d));
+    };
+    try {
+      const ast::Program& kept = *declarations;
+      impl_->shared.programs.push_back(std::move(declarations));
+      impl_->run_native(program, kept);
+    } catch (const RuntimeError& e) {
+      runtime_error(e.what(), e.span);
+    } catch (const std::exception& e) {
+      runtime_error(e.what(), Span{});
+    }
+    if (impl_->system) {
+      try {
+        impl_->system->run_until_idle();
+      } catch (const std::exception& e) {
+        runtime_error(std::string("while the actors finished: ") + e.what(), Span{});
+      }
+    }
+  }
+  const bool ok = !has_errors(found);
+  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+  return ok;
+}
+
+// --- the library side of conforma/native.hpp ---------------------------------------------
+namespace native {
+
+void fail(const std::string& message, Span where) { throw Failure(message, where); }
+
+void fail_stack(Span where) {
+  throw Failure("the call stack is used up: calls are nested too deep (a recursion without an end?)", where);
+}
+
+void fail_index(std::int64_t i, std::size_t size, Span where) {
+  throw Failure("index " + std::to_string(i) + " is outside 0 .. " + std::to_string(size) + " (exclusive)", where);
+}
+
+double as_double(const RuntimeValue& value) { return to_double(value); }
+std::int64_t as_int(const RuntimeValue& value) { return to_int(value); }
+const std::string& as_text(const RuntimeValue& value) { return to_text(value); }
+std::vector<double> as_vec(const RuntimeValue& value) { return to_vec(value); }
+void fail_int(double value, Span where) {
+  try {
+    (void)to_int(RuntimeValue(value));  // the interpreter's own message
+  } catch (const std::exception& e) {
+    throw Failure(e.what(), where);
+  }
+  throw Failure("the number has no integer value", where);
+}
+
+double dot(const std::vector<double>& a, const std::vector<double>& b, Span where) {
+  if (a.size() != b.size()) throw Failure("the two vectors have different sizes", where);
+  return conforma::dot(a, b);
+}
+double norm(const std::vector<double>& a) { return conforma::norm(a); }
+
+int run(const Program& program, int argc, char** argv) {
+  EngineOptions options;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const bool has_value = i + 1 < argc;
+    if (arg == "--seed" && has_value) {
+      options.seed = std::strtoull(argv[++i], nullptr, 10);
+    } else if (arg == "--threads" && has_value) {
+      options.threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+    } else {
+      std::fprintf(stderr, "usage: %s [--seed N] [--threads N]\n", argc > 0 ? argv[0] : "program");
+      return 2;
+    }
+  }
+  Engine engine(options);
+  std::vector<Diagnostic> diagnostics;
+  const bool ok = engine.run_native(program, diagnostics);
+  std::fflush(stdout);
+  for (const Diagnostic& d : diagnostics) std::fprintf(stderr, "%s", render(d, program.source, program.source_name).c_str());
+  for (const RootFailure& failure : engine.root_failures()) {
+    std::fprintf(stderr, "actor %s failed: %s\n", failure.actor.str().c_str(), failure.error.c_str());
+  }
+  return ok ? 0 : 1;
+}
+
+}  // namespace native
 
 std::vector<TraceEvent> Engine::take_trace() {
   std::vector<TraceEvent> events;

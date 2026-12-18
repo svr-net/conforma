@@ -25,6 +25,7 @@ const char* to_string(OpCode code) noexcept {
     case OpCode::Index: return "index";
     case OpCode::Field: return "field";
     case OpCode::Call: return "call";
+    case OpCode::Append: return "append";
     case OpCode::CallFn: return "callfn";
     case OpCode::ActorRef: return "actor";
     case OpCode::Tell: return "tell";
@@ -352,7 +353,23 @@ class Lowerer {
     return dst;
   }
 
+  /// The value of an expression, converted where the checker saw an Int flow into a Float.
   Reg expr(const Expr& e) {
+    const Reg value = expr_raw(e);
+    if (info_.widen.count(&e) == 0) return value;
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Call, e.span);
+    op.dst = dst;
+    op.name = "float";
+    op.args = {value};
+    return dst;
+  }
+
+  static bool is_numbers(const Type& t) {
+    return t.kind == Type::Kind::Vec || (t.kind == Type::Kind::List && t.elem && t.elem->kind == Type::Kind::Float);
+  }
+
+  Reg expr_raw(const Expr& e) {
     switch (e.kind) {
       case Expr::Kind::Int: return constant(e.integer, e.span);
       case Expr::Kind::Float: return constant(e.number, e.span);
@@ -382,7 +399,7 @@ class Lowerer {
         Op& op = emit(OpCode::List, e.span);
         op.dst = dst;
         op.args = std::move(items);
-        op.index = type_of(e).kind == Type::Kind::Vec ? 1 : 0;
+        op.index = is_numbers(type_of(e)) ? 1 : 0;  // a Vec and a List<Float> are one thing
         return dst;
       }
       case Expr::Kind::Unary: return unary_op(OpCode::Unary, e.text, expr(*e.args[0]), e.span);
@@ -478,6 +495,20 @@ class Lowerer {
         break;
       }
       case Stmt::Kind::Assign: {
+        const Expr& v = *s.value;
+        if (v.kind == Expr::Kind::Call && v.text == "push" && info_.funcs.count("push") == 0 && v.args.size() == 2 &&
+            v.args[0]->kind == Expr::Kind::Ident && v.args[0]->text == s.name) {
+          // `xs = push(xs, item);` grows the list where it is instead of copying it.
+          const Reg item = expr(*v.args[1]);
+          Op& op = emit(OpCode::Append, s.span);
+          op.a = item;
+          if (const Slot* slot = lookup(s.name)) {
+            op.dst = slot->reg;
+          } else {
+            op.name = s.name;
+          }
+          break;
+        }
         const Reg value = expr(*s.value);
         if (const Slot* slot = lookup(s.name)) {
           Op& op = emit(OpCode::Move, s.span);

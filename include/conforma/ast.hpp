@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -312,6 +313,12 @@ struct ProgramInfo {
   std::map<std::string, const ast::GateDecl*> gate_decls;
   std::map<const ast::Expr*, Type> expr_types;
   std::map<const ast::Expr*, unsigned> expr_effects;
+  /// Type of the variable a `let`, `var` or `for` statement declares.
+  std::map<const ast::Stmt*, Type> var_types;
+  /// Int expressions whose value flows into a Float (a parameter, a declared
+  /// variable, a result, a list item): both back ends convert it there, so a
+  /// value always has the type the checker gave it.
+  std::set<const ast::Expr*> widen;
   std::map<std::string, Type> globals;  ///< top-level variables (kept between REPL chunks)
 };
 

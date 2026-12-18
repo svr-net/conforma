@@ -5,6 +5,8 @@
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N]
 //   conforma export-qasm <file> [-o out.qasm] [--seed N]
+//   conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
+//   conforma emit-cpp <file> [-o out.cpp]
 //   conforma repl [--seed N]
 //   conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 //
@@ -12,6 +14,7 @@
 // success, 1 when the program has errors, 2 for a wrong command line.
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -22,6 +25,8 @@
 #include "conforma/bench.hpp"
 #include "conforma/common.hpp"
 #include "conforma/engine.hpp"
+
+#include "codegen.hpp"
 
 namespace {
 
@@ -36,6 +41,10 @@ const char* const kUsage =
     "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
     "                                            factors, quantum instructions, actor lifecycle, messages\n"
     "  export-qasm <file> [-o out.qasm]          run and write the executed quantum instructions as OpenQASM 3\n"
+    "  build <file> [-o program]                 compile ahead of time to a native executable (through C++:\n"
+    "        [--runtime DIR] [--cxx COMPILER]      DIR holds include/ and libconforma.a, default beside this\n"
+    "        [--keep-cpp]                          binary or $CONFORMA_HOME; COMPILER defaults to $CXX or c++)\n"
+    "  emit-cpp <file> [-o out.cpp]              the C++ translation unit `build` compiles\n"
     "  repl [--seed N]                           read and run one statement or declaration at a time\n"
     "  bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]\n"
     "                                            EC-HNSW recall@k, hops and latency against the exact scan\n"
@@ -47,6 +56,10 @@ struct Args {
   std::string command;
   std::string file;
   std::string output;
+  std::string runtime;
+  std::string cxx;
+  std::string self;  ///< argv[0]
+  bool keep_cpp = false;
   std::optional<std::uint64_t> seed;
   std::optional<unsigned> threads;
   bool json = false;
@@ -73,6 +86,7 @@ bool parse_count(const std::string& text, std::uint64_t& out) {
 
 Args parse_args(int argc, char** argv) {
   Args args;
+  if (argc > 0) args.self = argv[0];
   if (argc < 2) return args;
   args.command = argv[1];
   for (int i = 2; i < argc; ++i) {
@@ -111,6 +125,14 @@ Args parse_args(int argc, char** argv) {
         args.error = "-o needs a file name";
       } else {
         args.output = argv[++i];
+      }
+    } else if (arg == "--keep-cpp") {
+      args.keep_cpp = true;
+    } else if (arg == "--runtime" || arg == "--cxx") {
+      if (i + 1 >= argc) {
+        args.error = arg + " needs a value";
+      } else {
+        (arg == "--runtime" ? args.runtime : args.cxx) = argv[++i];
       }
     } else if (arg.size() > 1 && arg[0] == '-') {
       args.error = "unknown option " + arg;
@@ -261,6 +283,115 @@ int cmd_export_qasm(const Args& args) {
   return 0;
 }
 
+/// Checks the program and gives its C++ translation unit; false after reporting its errors.
+bool translate(const Args& args, std::string& cpp) {
+  std::string source;
+  if (!read_source(args.file, source)) return false;
+  std::vector<Diagnostic> diagnostics;
+  const auto program = conforma::parse(source, diagnostics);
+  conforma::Checker checker;
+  if (!conforma::has_errors(diagnostics)) (void)checker.check(*program, diagnostics);
+  report(diagnostics, source, args.file, args.json);
+  if (conforma::has_errors(diagnostics)) return false;
+  conforma::codegen::Options options;
+  options.source_name = args.file == "-" ? "<stdin>" : args.file;
+  cpp = conforma::codegen::emit_cpp(*program, checker.info(), source, options);
+  return true;
+}
+
+bool write_file(const std::string& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+  out.flush();
+  if (!out) std::fprintf(stderr, "conforma: cannot write %s\n", path.c_str());
+  return static_cast<bool>(out);
+}
+
+int cmd_emit_cpp(const Args& args) {
+  std::string cpp;
+  if (!translate(args, cpp)) return 1;
+  if (args.output.empty()) {
+    std::fwrite(cpp.data(), 1, cpp.size(), stdout);
+    return 0;
+  }
+  return write_file(args.output, cpp) ? 0 : 2;
+}
+
+/// Where the headers and the library of compiled programs are: the directory given, or
+/// $CONFORMA_HOME, or the installation (or build tree) this binary runs from.
+bool find_runtime(const Args& args, std::string& include_dir, std::string& library) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  if (!args.runtime.empty()) {
+    roots.emplace_back(args.runtime);
+  } else {
+    if (const char* home = std::getenv("CONFORMA_HOME"); home != nullptr && *home != '\0') roots.emplace_back(home);
+    std::error_code ec;
+    fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) self = fs::absolute(args.self, ec);
+    if (!self.empty()) {
+      roots.push_back(self.parent_path().parent_path());  // <prefix>/bin/conforma
+      roots.push_back(self.parent_path());                // a build tree: the library is beside the binary
+    }
+  }
+  for (const fs::path& root : roots) {
+    std::error_code ec;
+    for (const fs::path& lib : {root / "lib" / "libconforma.a", root / "libconforma.a"}) {
+      if (!fs::exists(lib, ec)) continue;
+      for (const fs::path& inc : {root / "include", root.parent_path() / "include"}) {
+        if (!fs::exists(inc / "conforma" / "native.hpp", ec)) continue;
+        include_dir = inc.string();
+        library = lib.string();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::string shell_quote(const std::string& text) {
+  std::string out = "'";
+  for (const char c : text) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  return out + "'";
+}
+
+int cmd_build(const Args& args) {
+  namespace fs = std::filesystem;
+  std::string include_dir;
+  std::string library;
+  if (!find_runtime(args, include_dir, library)) {
+    std::fprintf(stderr, "conforma: the runtime of compiled programs was not found (include/conforma/native.hpp and "
+                         "libconforma.a); pass --runtime DIR or set CONFORMA_HOME\n");
+    return 2;
+  }
+  std::string cpp;
+  if (!translate(args, cpp)) return 1;
+  std::string output = args.output;
+  if (output.empty()) {
+    output = args.file == "-" ? "program" : fs::path(args.file).stem().string();
+    if (output.empty()) output = "program";
+  }
+  const std::string cpp_path = output + ".cpp";
+  if (!write_file(cpp_path, cpp)) return 2;
+  std::string cxx = args.cxx;
+  if (cxx.empty()) {
+    const char* env = std::getenv("CXX");
+    cxx = env != nullptr && *env != '\0' ? env : "c++";
+  }
+  const std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) +
+                              " " + shell_quote(library) + " -pthread -o " + shell_quote(output);
+  const int status = std::system(command.c_str());
+  if (!args.keep_cpp) {
+    std::error_code ec;
+    fs::remove(cpp_path, ec);
+  }
+  if (status != 0) {
+    std::fprintf(stderr, "conforma: the C++ compiler failed: %s\n", command.c_str());
+    return 1;
+  }
+  return 0;
+}
+
 /// True when the text has an open bracket or string (the chunk continues on the next line).
 bool incomplete(const std::string& text) {
   int depth = 0;
@@ -365,7 +496,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const bool needs_file = command == "run" || command == "check" || command == "fmt" || command == "explain" ||
-                          command == "export-qasm";
+                          command == "export-qasm" || command == "build" || command == "emit-cpp";
   if (needs_file && args.file.empty()) {
     std::fprintf(stderr, "conforma: %s needs a file\n%s", command.c_str(), kUsage);
     return 2;
@@ -376,6 +507,8 @@ int main(int argc, char** argv) {
     if (command == "fmt") return cmd_fmt(args);
     if (command == "explain") return cmd_explain(args);
     if (command == "export-qasm") return cmd_export_qasm(args);
+    if (command == "build") return cmd_build(args);
+    if (command == "emit-cpp") return cmd_emit_cpp(args);
     if (command == "repl") return cmd_repl(args);
     if (command == "bench") return cmd_bench(args);
   } catch (const std::exception& e) {

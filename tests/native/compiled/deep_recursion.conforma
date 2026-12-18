@@ -1,0 +1,11 @@
+// The interpreter stops a recursion 200 calls deep; a compiled program stops
+// when its thread's stack is used up. Both report it as an error of the
+// function instead of crashing.
+def forever(n: Int) -> Int {
+  let below = forever(n + 1);
+  print("never printed", below);
+  return below + n;
+}
+
+print("start");
+print(forever(0));

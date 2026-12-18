@@ -1,0 +1,8 @@
+def third(xs: List<Int>) -> Int {
+  return xs[2];
+}
+
+print("before");
+let xs: List<Int> = [1, 2];
+print(third(xs));
+print("not reached");

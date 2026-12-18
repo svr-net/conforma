@@ -51,6 +51,7 @@ set(CONFORMA_SOURCES
   src/parser.cpp
   src/typecheck.cpp
   src/ir.cpp
+  src/codegen.cpp
   src/engine.cpp
   src/interop.cpp
   src/bench.cpp
@@ -105,6 +106,12 @@ target_compile_definitions(test_conforma PRIVATE
   CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
   CONFORMA_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
 conforma_configure(test_conforma)
+
+# `conforma build` looks for the headers and the library beside the binary:
+#   <prefix>/bin/conforma   <prefix>/include/conforma/*.hpp   <prefix>/lib/libconforma.a
+install(TARGETS conforma_cli RUNTIME DESTINATION bin)
+install(TARGETS conforma_lib ARCHIVE DESTINATION lib)
+install(DIRECTORY include/conforma DESTINATION include)
 
 enable_testing()
 add_test(NAME test_conforma COMMAND test_conforma)

@@ -1,0 +1,31 @@
+// Lists: grow one item at a time, walk it, index it.
+def build(n: Int) -> List<Int> {
+  var xs: List<Int> = [];
+  for i in 0 .. n {
+    xs = push(xs, (i * 7919) % 10007);
+  }
+  return xs;
+}
+
+def total(xs: List<Int>) -> Int {
+  var sum = 0;
+  for x in xs {
+    sum = sum + x;
+  }
+  return sum;
+}
+
+def inversions(xs: List<Int>, window: Int) -> Int {
+  var count = 0;
+  for i in 0 .. len(xs) - window {
+    for j in 1 .. window {
+      if (xs[i] > xs[i + j]) {
+        count = count + 1;
+      }
+    }
+  }
+  return count;
+}
+
+let xs = build(300000);
+print(len(xs), total(xs), inversions(xs, 16));

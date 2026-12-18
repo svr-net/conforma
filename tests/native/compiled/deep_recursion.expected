@@ -1,0 +1,4 @@
+start
+deep_recursion.conforma:4:5: error[E0900]: the call stack is used up: calls are nested too deep (a recursion without an end?)
+ 4 | def forever(n: Int) -> Int {
+   |     ^^^^^^^

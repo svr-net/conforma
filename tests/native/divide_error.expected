@@ -1,0 +1,4 @@
+3
+divide_error.conforma:2:10: error[E0900]: division by zero
+ 2 |   return total / people;
+   |          ^^^^^^^^^^^^^^

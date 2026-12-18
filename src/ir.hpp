@@ -45,6 +45,7 @@ enum class OpCode {
   Index,      ///< dst = a[b]
   Field,      ///< dst = a.name
   Call,       ///< dst = built-in `name`(args)
+  Append,     ///< `x = push(x, a);` in place: x is the register dst, or the variable `name` when dst is kNoReg
   CallFn,     ///< dst = user function `name`(args)
   ActorRef,   ///< dst = actor type `name`, key a
   Tell,       ///< a ! name(args)

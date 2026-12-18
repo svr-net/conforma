@@ -253,14 +253,26 @@ struct Checker::Impl {
 
   /// Can a value of type `from` be used where `to` is expected?
   static bool fits(const Type& from, const Type& to) {
-    if (from.kind == K::Error || to.kind == K::Error || to.kind == K::Any || from.kind == K::Any) return true;
     if (from.kind == K::Int && to.kind == K::Float) return true;
-    if (from.kind == K::List && to.kind == K::List) {
-      return !from.elem || !to.elem || fits(*from.elem, *to.elem);
+    return same_shape(from, to);
+  }
+
+  /// As `fits` without the Int -> Float conversion: what holds inside a list
+  /// or a future, whose items are not converted one by one. A Vec and a
+  /// List<Float> are one thing.
+  static bool same_shape(const Type& from, const Type& to) {
+    if (from.kind == K::Error || to.kind == K::Error || to.kind == K::Any || from.kind == K::Any) return true;
+    if ((from.kind == K::List || from.kind == K::Future) && to.kind == from.kind) {
+      return !from.elem || !to.elem || same_shape(*from.elem, *to.elem);
     }
-    if (from.kind == K::Vec && to.kind == K::List) return !to.elem || fits(make(K::Float), *to.elem);
-    if (from.kind == K::Future && to.kind == K::Future) return !from.elem || !to.elem || fits(*from.elem, *to.elem);
+    if (from.kind == K::Vec && to.kind == K::List) return !to.elem || same_shape(make(K::Float), *to.elem);
+    if (from.kind == K::List && to.kind == K::Vec) return !from.elem || same_shape(*from.elem, make(K::Float));
     return from == to;
+  }
+
+  static bool concrete(const Type& t) {
+    if (t.kind == K::Any || t.kind == K::Error) return false;
+    return !t.elem || concrete(*t.elem);
   }
 
   static bool sendable(const Type& t) {
@@ -635,8 +647,28 @@ struct Checker::Impl {
 
   Type check_expr(const Expr& e) { return remember(e, expr_type(e)); }
 
+  /// Checks `e` where a value of type `want` is expected. A list literal takes
+  /// the expected list type, and an Int that becomes a Float is noted (widen).
+  Type flow(const Expr& e, const Type& want) {
+    if (e.kind == Expr::Kind::List && want.kind == K::List && want.elem && concrete(*want.elem)) {
+      for (const ExprPtr& item : e.args) {
+        const Type got = flow(*item, *want.elem);
+        if (affine(got)) {
+          error(item->span, "E0506", "a qubit cannot be put in a list; use a register (qreg)");
+        } else if (!fits(got, *want.elem)) {
+          error(item->span, "E0302", "the list holds " + want.elem->str() + ", found " + got.str());
+        }
+      }
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::List && e.args.empty() && want.kind == K::Vec) return remember(e, want);
+    const Type got = check_expr(e);
+    if (got.kind == K::Int && want.kind == K::Float) info.widen.insert(&e);
+    return got;
+  }
+
   Type expect_type(const Expr& e, const Type& want, const std::string& where) {
-    Type got = check_expr(e);
+    Type got = flow(e, want);
     if (!fits(got, want)) {
       error(e.span, "E0302", where + " needs " + want.str() + ", found " + got.str());
     }
@@ -839,6 +871,7 @@ struct Checker::Impl {
                                                      "exp",  "log", "abs", "floor", "ceil"};
     if (unary_math.count(fn) != 0) {
       if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      if (fn == "abs" && e.args.size() == 1 && info.expr_types[&arg(0)].kind == K::Int) return make(K::Int);
       return fn == "floor" || fn == "ceil" ? make(K::Int) : make(K::Float);
     }
     if (fn == "min" || fn == "max" || fn == "pow") {
@@ -892,7 +925,9 @@ struct Checker::Impl {
     if (fn == "push") {
       if (!arity(e, 2, 2)) return make(K::Any);
       const Type list = check_expr(arg(0));
-      const Type item = check_expr(arg(1));
+      const Type item = list.kind == K::Vec                                               ? flow(arg(1), make(K::Float))
+                        : list.kind == K::List && list.elem && concrete(*list.elem) ? flow(arg(1), *list.elem)
+                                                                                    : check_expr(arg(1));
       if (affine(item)) error(arg(1).span, "E0506", "a qubit cannot be put in a list");
       if (list.kind == K::Vec) {
         if (!item.numeric() && item.kind != K::Error) error(arg(1).span, "E0302", "a Vec holds numbers, found " + item.str());
@@ -1216,8 +1251,18 @@ struct Checker::Impl {
   Type message_args(const Type& target, const std::string& name, const std::vector<ExprPtr>& args, std::size_t first,
                     Span span) {
     std::vector<Type> got;
+    const FuncSig* known = nullptr;
+    if (target.kind == K::Actor && target.name != kEntityActor) {
+      const auto actor = info.actors.find(target.name);
+      if (actor != info.actors.end()) {
+        const auto handler = actor->second.handlers.find(name);
+        if (handler != actor->second.handlers.end() && handler->second.params.size() == args.size() - first) {
+          known = &handler->second;
+        }
+      }
+    }
     for (std::size_t i = first; i < args.size(); ++i) {
-      got.push_back(check_expr(*args[i]));
+      got.push_back(known != nullptr ? flow(*args[i], known->params[i - first].second) : check_expr(*args[i]));
       if (!sendable(got.back())) {
         error(args[i]->span, "E0703",
               "a " + got.back().str() + " cannot travel in a message",
@@ -1563,10 +1608,11 @@ struct Checker::Impl {
                   "only a stretch is declared without one: `let s: Stretch;`");
           }
           var.type = declared;
+          info.var_types[&s] = var.type;
           declare(s.name, std::move(var), s.span);
           break;
         }
-        Type got = check_expr(*s.value);
+        Type got = has_type ? flow(*s.value, declared) : check_expr(*s.value);
         if (has_type && !fits(got, declared)) {
           error(s.value->span, "E0302", "`" + s.name + "` is declared " + declared.str() + ", but its value is " + got.str());
         }
@@ -1582,12 +1628,13 @@ struct Checker::Impl {
             error(v.span, "E0506", "a qubit comes from qubit(), qreg(n), a function that returns one, or a move");
           }
         }
+        info.var_types[&s] = var.type;
         declare(s.name, std::move(var), s.span);
         break;
       }
       case Stmt::Kind::Assign: {
         Var* var = find(s.name);
-        const Type got = check_expr(*s.value);
+        const Type got = var != nullptr ? flow(*s.value, Type(var->type)) : check_expr(*s.value);
         if (var == nullptr) {
           error(s.span, "E0300", "`" + s.name + "` is not declared", "declare it with `var " + s.name + " = ...;`");
           break;
@@ -1646,6 +1693,7 @@ struct Checker::Impl {
           error(s.value->span, "E0302", "`for ... in` walks a list or a vector, found " + list.str(),
                 list.kind == K::Int ? "for a range write `for i in 0 .. n`" : "");
         }
+        info.var_types[&s] = elem;
         check_loop(*s.body, [this, &s, elem] {
           Var var;
           var.type = elem;
@@ -1663,7 +1711,7 @@ struct Checker::Impl {
           if (ret_type.kind != K::Unit) error(s.span, "E0309", body_name + " returns " + ret_type.str() + "; this `return` gives nothing");
           break;
         }
-        const Type got = check_expr(*s.value);
+        const Type got = flow(*s.value, ret_type);
         if (ret_type.kind == K::Unit) {
           error(s.value->span, "E0309", body_name + " declares no result, but this returns " + got.str(),
                 "add `-> " + got.str() + "` to its header");
@@ -2024,7 +2072,7 @@ struct Checker::Impl {
             body_kind = "def";
             const Scopes saved_scopes = scopes;
             scopes.assign(1, {});
-            const Type got = check_expr(*s.init);
+            const Type got = flow(*s.init, actor.state.at(s.name));
             scopes = saved_scopes;
             body_kind = "top";
             body_name = saved_name;

@@ -1,0 +1,6 @@
+def share(total: Int, people: Int) -> Int {
+  return total / people;
+}
+
+print(share(10, 3));
+print(share(10, 0));

@@ -1,0 +1,94 @@
+// std:time and the two clocks. What a clock reads differs from run to run, so only what
+// must hold of it is printed; the calendar is printed in full.
+import "std:time";
+
+def wait(rounds: Int) -> Int {
+  var spin = 0;
+  for i in 0 .. rounds {
+    spin += i % 7;
+  }
+  return spin;
+}
+
+def show_clocks() with io {
+  let first = clock_ns();
+  let second = clock_ns();
+  let day = unix_ms();
+  let spin = wait(200000);
+  let late = elapsed_ns(first);
+  let took = elapsed(first);
+  print(second >= first, late > 0, clock_ns() - first >= late, took >= late * 1ns, took < 3600s, int(took) >= late, spin);
+  let now = DateTime.now();
+  print(day > 0, unix_ms() >= day - 60000, now.is_valid(), now.year >= 1970, now.unix() <= unix_ms() / 1000);
+}
+
+def show_calendar() {
+  print(DateTime.from_unix(0), iso_of_unix(0));
+  print(DateTime.from_unix(951825600), iso_of_unix(951825600), iso_of_unix(951782399), iso_of_unix(951868800));
+  print(DateTime.from_unix(-1), iso_of_unix(-1), iso_of_unix(-86400), iso_of_unix(-86401), iso_of_unix(-2208988800));
+  print(iso_of_unix(946684799), iso_of_unix(946684800), iso_of_unix(1798761599), iso_of_unix(2147483647), iso_of_unix(4107542400));
+  print(iso_of_unix(253402300799), iso_of_unix(253402300800), iso_of_unix(-62135596800), iso_of_unix(-62167219200), iso_of_unix(-62167219201));
+  print(DateTime(1970, 1, 1, 0, 0, 0).unix(), DateTime(2000, 2, 29, 12, 0, 0).unix(), DateTime(1969, 12, 31, 23, 59, 59).unix(), DateTime(1999, 12, 31, 23, 59, 59).unix());
+  print(DateTime(1900, 1, 1, 0, 0, 0).unix(), DateTime(1, 1, 1, 0, 0, 0).unix(), DateTime(2100, 3, 1, 0, 0, 0).unix(), DateTime(1969, 7, 20, 20, 17, 40).unix());
+  print(DateTime(1970, 1, 1, 0, 0, 0).weekday(), DateTime(2000, 2, 29, 0, 0, 0).weekday(), DateTime(1969, 12, 31, 0, 0, 0).weekday(), DateTime(2024, 9, 1, 0, 0, 0).weekday(), DateTime(1, 1, 1, 0, 0, 0).weekday());
+  print(is_leap_year(2000), is_leap_year(1900), is_leap_year(2024), is_leap_year(2023), is_leap_year(2100), is_leap_year(0), is_leap_year(-4), is_leap_year(-100), is_leap_year(-400));
+  var lengths: List<Int> = [];
+  for month in 0 .. 14 {
+    lengths.append(days_in_month(2023, month));
+  }
+  print(lengths, days_in_month(2024, 2), days_in_month(1900, 2), days_in_month(2000, 2));
+  print(days_from_date(1970, 1, 1), days_from_date(1969, 12, 31), days_from_date(2000, 3, 1), days_from_date(2000, 2, 30), days_from_date(1600, 3, 1));
+  print(DateTime(2000, 2, 29, 0, 0, 0).is_valid(), DateTime(2001, 2, 29, 0, 0, 0).is_valid(), DateTime(2000, 13, 1, 0, 0, 0).is_valid(), DateTime(2000, 4, 31, 0, 0, 0).is_valid(), DateTime(2000, 1, 1, 24, 0, 0).is_valid(), DateTime(2000, 1, 1, 0, 0, 60).is_valid());
+}
+
+def show_text() {
+  print(DateTime(2000, 2, 29, 12, 0, 0).iso(), DateTime(7, 3, 4, 5, 6, 7).iso(), DateTime(-44, 3, 15, 0, 0, 0).iso(), DateTime(12345, 1, 1, 0, 0, 0).iso());
+  print(DateTime.parse_iso("2000-02-29T12:00:00Z"), DateTime.parse_iso("0001-01-01T00:00:00Z"));
+  let wrong = ["", "2000-02-29", "2001-02-29T12:00:00Z", "2000-02-29 12:00:00Z", "2000-02-29T12:00:00", "2000-02-29T24:00:00Z", "2000-02-29T12:60:00Z", "2000-13-10T12:00:00Z", "2000-04-31T12:00:00Z", "20x0-02-29T12:00:00Z", "2000-02-29T12:00:00+00:00"];
+  var read = 0;
+  for s in wrong {
+    if (is_some(DateTime.parse_iso(s))) {
+      read += 1;
+    }
+  }
+  print(len(wrong), read);
+}
+
+// Every day from 1890 to 2110 follows the day before it, and a Unix time taken apart and
+// put together again is the same.
+def show_every_day() {
+  var wrong = 0;
+  var before = DateTime.from_unix(days_from_date(1890, 1, 1) * 86400 - 1);
+  var days = 0;
+  for d in days_from_date(1890, 1, 1) .. days_from_date(2110, 1, 1) {
+    let t = DateTime.from_unix(d * 86400 + 86399);
+    var follows = t.day == before.day + 1 && t.month == before.month && t.year == before.year;
+    if (t.day == 1 && before.day == days_in_month(before.year, before.month)) {
+      follows = t.month == before.month + 1 && t.year == before.year || t.month == 1 && before.month == 12 && t.year == before.year + 1;
+    }
+    if (!follows || t.hour != 23 || t.minute != 59 || t.second != 59 || t.weekday() != before.weekday() % 7 + 1 || !t.is_valid()) {
+      wrong += 1;
+    }
+    before = t;
+    days += 1;
+  }
+  print(wrong, days, before.iso());
+  var s = -5000000000;
+  var turns = 0;
+  while (s < 5000000000) {
+    let t = DateTime.from_unix(s);
+    if (t.unix() != s || !t.is_valid() || DateTime.parse_iso(t.iso()) != Some(t)) {
+      wrong += 1;
+    }
+    s += 7654321;
+    turns += 1;
+  }
+  print(wrong, turns);
+}
+
+def main() with io {
+  show_clocks();
+  show_calendar();
+  show_text();
+  show_every_day();
+}

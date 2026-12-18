@@ -3,7 +3,9 @@
 // Grammar (informal; the formatter prints exactly this shape):
 //
 //   program  := item*
-//   item     := import | ["private"] (const | def | struct | enum) | space | actor | gate | defcal | config | stmt
+//   item     := import | ["private"] (const | def | struct | enum | trait) | space | actor | gate | defcal | config | stmt
+//   trait    := "trait" NAME "{" ("def" NAME "(" params ")" ["->" type] ["with" effects] ";")* "}"
+//   names    := "<" NAME [":" NAME {"+" NAME}] {"," ...} ">"     after the name of a def, a struct or an enum
 //   import   := "import" STRING ["as" NAME] ";"
 //   const    := "const" NAME [":" type] "=" expr ";"
 //   struct   := "struct" NAME "{" (NAME ":" type [","])* "}"
@@ -222,7 +224,8 @@ class Parser {
   void parse_item(Item& item) {
     // `private` in front of a declaration: it is known in its own file only.
     bool is_private = false;
-    if (is_word("private") && (is_word("def", 1) || is_word("const", 1) || is_word("struct", 1) || is_word("enum", 1))) {
+    if (is_word("private") &&
+        (is_word("def", 1) || is_word("const", 1) || is_word("struct", 1) || is_word("enum", 1) || (is_word("trait", 1) && is_name(2)))) {
       (void)take();
       is_private = true;
     } else if (is_word("private") && (is_word("actor", 1) || is_word("space", 1) || is_word("gate", 1) || is_word("defcal", 1) ||
@@ -270,6 +273,10 @@ class Parser {
       item.kind = Item::Kind::Enum;
       item.choice = parse_enum();
       item.choice->is_private = is_private;
+    } else if (is_word("trait") && is_name(1) && is_punct("{", 2)) {
+      item.kind = Item::Kind::Trait;
+      item.trait = parse_trait();
+      item.trait->is_private = is_private;
     } else if (is_word("gate")) {
       item.kind = Item::Kind::Gate;
       item.gate = parse_gate();
@@ -373,7 +380,9 @@ class Parser {
   }
 
   /// `<A, B>` after the name of a function, a struct or an enum: the names that stand for types.
-  std::vector<std::string> parse_type_params() {
+  /// A name may ask traits of its type: `<T: Ordered, S: Shape + Named>`; `bounds` takes one
+  /// list per name.
+  std::vector<std::string> parse_type_params(std::vector<std::vector<std::string>>& bounds) {
     std::vector<std::string> names;
     do {
       const Token param = expect_name("a name that stands for a type");
@@ -381,9 +390,59 @@ class Parser {
         fail(param, "E0305", "`" + param.text + "` stands for a type twice");
       }
       names.push_back(param.text);
+      std::vector<std::string> asked;
+      if (accept(":")) {
+        do {
+          Token trait = expect_name("the name of a trait");
+          if (is_punct(".") && is_name(1)) {  // shapes.Shape: a trait of a file imported by name
+            (void)take();
+            trait.text += "." + take().text;
+          }
+          if (std::find(asked.begin(), asked.end(), trait.text) != asked.end()) {
+            fail(trait, "E0305", "`" + param.text + "` asks for `" + trait.text + "` twice");
+          }
+          asked.push_back(trait.text);
+        } while (accept("+"));
+      }
+      bounds.push_back(std::move(asked));
     } while (accept(","));
     expect(">", "to close the names that stand for types");
     return names;
+  }
+
+  /// `trait Shape { def area(s: Self) -> Float; def grow(inout s: Self, by: Float); }`
+  std::unique_ptr<TraitDecl> parse_trait() {
+    auto decl = std::make_unique<TraitDecl>();
+    take();  // trait
+    const Token name = expect_name("a trait name");
+    decl->name = name.text;
+    decl->span = name.span;
+    expect("{", "to open the trait");
+    while (!is_punct("}")) {
+      if (at_end()) fail(peek(), "E0203", "the trait `" + decl->name + "` is not closed with `}`");
+      if (!is_word("def")) {
+        fail(peek(), "E0201", "expected `def` to start a function of the trait, found `" + peek().text + "`",
+             "a trait lists what a type's functions take and give: `def area(s: Self) -> Float;`");
+      }
+      FuncDecl fn;
+      fn.comments = peek().comments;
+      (void)take();  // def
+      const Token fname = expect_name("a function name");
+      fn.name = fname.text;
+      fn.span = fname.span;
+      if (is_punct("<")) fail(peek(), "E0201", "a function of a trait takes no type parameters of its own");
+      fn.params = parse_params(true);
+      if (accept("->")) fn.ret = parse_type();
+      parse_effects(fn);
+      if (is_punct("{")) {
+        fail(peek(), "E0201", "a function of a trait has no body: end it with `;`",
+             "the type's own function has the body: `def Circle." + fn.name + "(...) { ... }`");
+      }
+      expect(";", "after a function of the trait");
+      decl->functions.push_back(std::move(fn));
+    }
+    expect("}", "to close the trait");
+    return decl;
   }
 
   std::unique_ptr<StructDecl> parse_struct() {
@@ -392,7 +451,7 @@ class Parser {
     const Token name = expect_name("a struct name");
     decl->name = name.text;
     decl->span = name.span;
-    if (accept("<")) decl->type_params = parse_type_params();
+    if (accept("<")) decl->type_params = parse_type_params(decl->type_bounds);
     expect("{", "to open the struct");
     while (!is_punct("}")) {
       if (at_end()) fail(peek(), "E0203", "the struct `" + decl->name + "` is not closed with `}`");
@@ -415,7 +474,7 @@ class Parser {
     const Token name = expect_name("an enum name");
     decl->name = name.text;
     decl->span = name.span;
-    if (accept("<")) decl->type_params = parse_type_params();
+    if (accept("<")) decl->type_params = parse_type_params(decl->type_bounds);
     expect("{", "to open the enum");
     while (!is_punct("}")) {
       if (at_end()) fail(peek(), "E0203", "the enum `" + decl->name + "` is not closed with `}`");
@@ -488,7 +547,7 @@ class Parser {
       take();
       fn.name += "." + take().text;
     }
-    if (is_def && accept("<")) fn.type_params = parse_type_params();  // def first<T>(xs: List<T>)
+    if (is_def && accept("<")) fn.type_params = parse_type_params(fn.type_bounds);  // def first<T>(xs: List<T>)
     if (!is_def && (fn.name == "activate" || fn.name == "passivate") && is_punct("{")) {
       fn.body = parse_block();
       return fn;
@@ -1337,15 +1396,28 @@ class Formatter {
         }
         case Item::Kind::Struct:
           line(std::string(item.record->is_private ? "private " : "") + "struct " + plain_name(item.record->name) +
-               type_params(item.record->type_params) + " {");
+               type_params(item.record->type_params, item.record->type_bounds) + " {");
           ++indent_;
           for (const Param& field : item.record->fields) line(field.name + ": " + plain_name(field.type.str()) + ",");
           --indent_;
           line("}");
           break;
+        case Item::Kind::Trait:
+          line(std::string(item.trait->is_private ? "private " : "") + "trait " + plain_name(item.trait->name) + " {");
+          ++indent_;
+          for (const FuncDecl& fn : item.trait->functions) {
+            comments(fn.comments);
+            std::string head = "def " + fn.name + "(" + params(fn.params) + ")";
+            if (!fn.ret.empty()) head += " -> " + plain_name(fn.ret.str());
+            if (fn.has_effects) head += " with " + effect_names(fn.effects);
+            line(head + ";");
+          }
+          --indent_;
+          line("}");
+          break;
         case Item::Kind::Enum:
           line(std::string(item.choice->is_private ? "private " : "") + "enum " + plain_name(item.choice->name) +
-               type_params(item.choice->type_params) + " {");
+               type_params(item.choice->type_params, item.choice->type_bounds) + " {");
           ++indent_;
           for (const VariantDecl& variant : item.choice->variants) {
             std::string text = plain_name(variant.name);
@@ -1539,9 +1611,13 @@ class Formatter {
   }
 
   /// `<A, B>` after a name, or nothing.
-  static std::string type_params(const std::vector<std::string>& names) {
+  static std::string type_params(const std::vector<std::string>& names, const std::vector<std::vector<std::string>>& bounds) {
     std::string out;
-    for (std::size_t i = 0; i < names.size(); ++i) out += (i == 0 ? "<" : ", ") + names[i];
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      out += (i == 0 ? "<" : ", ") + names[i];
+      if (i >= bounds.size()) continue;
+      for (std::size_t k = 0; k < bounds[i].size(); ++k) out += (k == 0 ? ": " : " + ") + plain_name(bounds[i][k]);
+    }
     return names.empty() ? out : out + ">";
   }
 
@@ -1555,7 +1631,7 @@ class Formatter {
   void func(const std::string& keyword, const FuncDecl& fn) {
     comments(fn.comments);
     std::string head = std::string(fn.is_private ? "private " : "") + keyword + " " + plain_name(fn.name);
-    head += type_params(fn.type_params);
+    head += type_params(fn.type_params, fn.type_bounds);
     const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
     if (keyword == "on" && fn.name == "failure") {
       head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";
@@ -1919,6 +1995,9 @@ class Namer {
       case Item::Kind::Struct:
         if (!methods) name(item.record->name, item.record->span.file, item.record->is_private);
         break;
+      case Item::Kind::Trait:
+        if (!methods) name(item.trait->name, item.trait->span.file, item.trait->is_private);
+        break;
       case Item::Kind::Enum:
         if (methods) break;
         name(item.choice->name, item.choice->span.file, item.choice->is_private);
@@ -2010,6 +2089,21 @@ class Namer {
     }
     if (type_params_ != nullptr && std::find(type_params_->begin(), type_params_->end(), ref.name) != type_params_->end()) return;
     if (const std::string* mine = own(ref.name)) ref.name = *mine;
+  }
+
+  /// The traits a name asks of its type, by the names they have in the program.
+  void bounds(std::vector<std::vector<std::string>>& asked) {
+    for (std::vector<std::string>& traits : asked) {
+      for (std::string& trait : traits) {
+        if (const std::size_t dot = trait.find('.'); dot != std::string::npos) {
+          const std::string alias = trait.substr(0, dot);
+          const int target = module(alias);
+          if (target >= 0) trait = offered(target, alias, trait.substr(dot + 1));
+        } else if (const std::string* mine = own(trait)) {
+          trait = *mine;
+        }
+      }
+    }
   }
 
   void expr(Expr& e) {
@@ -2144,8 +2238,20 @@ class Namer {
       case Item::Kind::Generic:
         file_ = item.func->span.file;
         type_params_ = &item.func->type_params;
+        bounds(item.func->type_bounds);
         function(*item.func, nullptr);
         break;
+      case Item::Kind::Trait: {
+        // `Self` is the type that has the trait: it is no name of the file.
+        static const std::vector<std::string> self = {"Self"};
+        file_ = item.trait->span.file;
+        type_params_ = &self;
+        for (FuncDecl& fn : item.trait->functions) {
+          for (Param& p : fn.params) type(p.type);
+          type(fn.ret);
+        }
+        break;
+      }
       case Item::Kind::Const:
         file_ = item.constant->span.file;
         type(item.constant->type);
@@ -2154,11 +2260,13 @@ class Namer {
       case Item::Kind::Struct:
         file_ = item.record->span.file;
         type_params_ = &item.record->type_params;
+        bounds(item.record->type_bounds);
         for (Param& field : item.record->fields) type(field.type);
         break;
       case Item::Kind::Enum:
         file_ = item.choice->span.file;
         type_params_ = &item.choice->type_params;
+        bounds(item.choice->type_bounds);
         for (VariantDecl& variant : item.choice->variants) {
           for (TypeRef& held : variant.fields) type(held);
         }
@@ -2451,6 +2559,7 @@ std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& from) {
   auto to = std::make_unique<FuncDecl>();
   to->name = from.name;
   to->type_params = from.type_params;
+  to->type_bounds = from.type_bounds;
   to->instance = from.instance;
   to->arrow = from.arrow;
   to->is_private = from.is_private;

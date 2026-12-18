@@ -1424,6 +1424,9 @@ class Generator {
       return {ordered(args, "cf::Unit", [&](const std::vector<std::string>& o) { return "cf::check(" + join(o) + ", " + sp + ")"; }), true};
     }
 
+    // --- the clocks: read where the call stands, in order with everything around it --------------
+    if ((fn == "clock_ns" || fn == "unix_ms") && n == 0) return {"cf::" + fn + "()", true};
+
     // --- typed binary records: the layout of the type is read once, where the call stands -----
     if ((fn == "pack" || fn == "unpack") && n == 1) {
       const Type packed = fn == "pack" ? arg_type(0) : (t.elem ? *t.elem : make(K::Any));

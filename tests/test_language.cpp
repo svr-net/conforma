@@ -1602,6 +1602,107 @@ TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
   CHECK_REJECTS("private const K = 1;\nlet K = 2;", "E0305");
 }
 
+TEST(checker, a_trait_is_what_a_name_asks_of_its_type) {
+  const std::string decl =
+      "trait Shape { def area(s: Self) -> Float; def scaled(s: Self, by: Float) -> Self; }\n"
+      "struct Circle { r: Float }\n"
+      "def Circle.area(c: Circle) -> Float { return 3.0 * c.r * c.r; }\n"
+      "def Circle.scaled(c: Circle, by: Float) -> Circle { return Circle(c.r * by); }\n"
+      "def total<T: Shape>(xs: List<T>) -> Float { var sum = 0.0; for x in xs { sum += x.scaled(2.0).area(); } return sum; }\n";
+  CHECK_ACCEPTS(decl + "print(total([Circle(1.0), Circle(2.0)]));");
+  // A type that lacks a function of the trait, or has it with another shape, is told at the call.
+  CHECK_REJECTS(decl + "struct Dot { x: Int }\nprint(total([Dot(1)]));", "E0324");
+  CHECK_REJECTS(decl + "let ns: List<Int> = [1];\nprint(total(ns));", "E0324");
+  CHECK_REJECTS(decl + "struct Sq { s: Float }\ndef Sq.area(q: Sq) -> Float { return q.s; }\nprint(total([Sq(1.0)]));", "E0324");
+  CHECK_REJECTS(decl + "struct Sq { s: Float }\ndef Sq.area(q: Sq) -> Int { return 1; }\n"
+                       "def Sq.scaled(q: Sq, by: Float) -> Sq { return q; }\nprint(total([Sq(1.0)]));",
+                "E0324");
+  CHECK_REJECTS(decl + "struct Sq { s: Float }\ndef Sq.area(q: Sq) -> Float { return q.s; }\n"
+                       "def Sq.scaled(q: Sq, by: Int) -> Sq { return q; }\nprint(total([Sq(1.0)]));",
+                "E0324");
+  CHECK_REJECTS(decl + "struct Sq { s: Float }\ndef Sq.area(q: Sq, twice: Bool) -> Float { return q.s; }\n"
+                       "def Sq.scaled(q: Sq, by: Float) -> Sq { return q; }\nprint(total([Sq(1.0)]));",
+                "E0324");
+  // `inout` and effects are part of what a function takes and does.
+  CHECK_ACCEPTS("trait Grows { def grow(inout x: Self, by: Int); }\nstruct C { n: Int }\n"
+                "def C.grow(inout c: C, by: Int) { c.n += by; }\n"
+                "def twice<T: Grows>(inout x: T) { x.grow(1); x.grow(1); }\nvar c = C(1);\ntwice(inout c);\nprint(c.n);");
+  CHECK_REJECTS("trait Grows { def grow(inout x: Self, by: Int); }\nstruct C { n: Int }\ndef C.grow(c: C, by: Int) { }\n"
+                "def twice<T: Grows>(inout x: T) { x.grow(1); }\nvar c = C(1);\ntwice(inout c);",
+                "E0324");
+  CHECK_ACCEPTS("trait Shown { def show(x: Self) with io; }\nstruct C { n: Int }\ndef C.show(c: C) with io { print(c.n); }\n"
+                "def twice<T: Shown>(x: T) with io { x.show(); x.show(); }\ntwice(C(4));");
+  CHECK_ACCEPTS("trait Shown { def show(x: Self) with io; }\nstruct C { n: Int }\ndef C.show(c: C) { }\n"
+                "def twice<T: Shown>(x: T) with io { x.show(); }\ntwice(C(4));");
+  CHECK_REJECTS("trait Shown { def show(x: Self); }\nstruct C { n: Int }\ndef C.show(c: C) with io { print(c.n); }\n"
+                "def twice<T: Shown>(x: T) with io { x.show(); }\ntwice(C(4));",
+                "E0324");
+  // Several traits; a type of the language, an enum and a struct with type parameters have traits too.
+  CHECK_ACCEPTS(decl + "trait Named { def name(x: Self) -> String; }\ndef Circle.name(c: Circle) -> String { return \"circle\"; }\n"
+                       "def tell<T: Shape + Named>(x: T) -> String { return x.name() + str(x.area()); }\nprint(tell(Circle(1.0)));");
+  CHECK_REJECTS(decl + "trait Named { def name(x: Self) -> String; }\n"
+                       "def tell<T: Shape + Named>(x: T) -> String { return x.name() + str(x.area()); }\nprint(tell(Circle(1.0)));",
+                "E0324");
+  CHECK_ACCEPTS("trait Half { def half(x: Self) -> Self; }\ndef Int.half(n: Int) -> Int { return n / 2; }\n"
+                "def quarter<T: Half>(x: T) -> T { return x.half().half(); }\nprint(quarter(40));");
+  CHECK_ACCEPTS("trait Named { def name(x: Self) -> String; }\nenum Colour { Red, Green }\n"
+                "def Colour.name(c: Colour) -> String { return match (c) { Red => \"red\", Green => \"green\", }; }\n"
+                "def hello<T: Named>(x: T) -> String { return \"hello \" + x.name(); }\nprint(hello(Green));");
+  CHECK_ACCEPTS(decl + "struct Box<T> { side: T }\ndef Box.area<T: Number>(b: Box<T>) -> Float { return 2.0; }\n"
+                       "def Box.scaled<T>(b: Box<T>, by: Float) -> Box<T> { return b; }\nlet b: Box<Int> = Box(3);\nprint(total([b, b]));");
+  // A function of the type with the type in front: `T.fresh()`.
+  CHECK_ACCEPTS("trait Fresh { def fresh() -> Self; }\nstruct C { n: Int }\ndef C.fresh() -> C { return C(7); }\n"
+                "def make<T: Fresh>(like: T) -> T { return T.fresh(); }\nprint(make(C(1)).n);");
+  // The declaration itself.
+  CHECK_REJECTS("def f<T: Shapely>(x: T) -> T { return x; }\nprint(f(1));", "E0324");
+  CHECK_REJECTS("trait A { def f(x: Self) -> Int; def f(x: Self) -> Int; }", "E0305");
+  CHECK_REJECTS("trait A { def f(x: Self, x: Int) -> Int; }", "E0305");
+  CHECK_REJECTS("trait A { def f(x: Self) -> Nope; }", "E0300");
+  CHECK_REJECTS("trait A { def f(x: Self<Int>) -> Int; }", "E0300");
+  CHECK_REJECTS("trait A { def f(x: Self) -> Int { return 1; } }", "E0201");
+  CHECK_REJECTS("trait A { def f<T>(x: Self) -> Int; }", "E0201");
+  CHECK_REJECTS("trait A { let x = 1; }", "E0201");
+  CHECK_REJECTS("struct A { x: Int }\ntrait A { def f(x: Self) -> Int; }", "E0305");
+  CHECK_REJECTS("trait A { def f(x: Self) -> Int; }\ntrait A { def g(x: Self) -> Int; }", "E0305");
+  CHECK_REJECTS("trait A { def f(x: Self) -> Int; }\ndef A() -> Int { return 1; }", "E0305");
+  CHECK_REJECTS("trait Ordered { def f(x: Self) -> Int; }", "E0305");
+  CHECK_REJECTS("def f<T: Ordered + Ordered>(x: T) -> T { return x; }", "E0305");
+}
+
+TEST(checker, the_operators_have_traits_of_the_language) {
+  const std::string decl =
+      "def largest<T: Ordered>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (x > best) { best = x; } } return best; }\n"
+      "def sum<T: Number>(xs: List<T>, zero: T) -> T { var all = zero; for x in xs { all = all + x; } return all; }\n"
+      "struct P { x: Int }\n";
+  CHECK_ACCEPTS(decl + "let ns: List<Int> = [3, 9, 4];\nlet raw: Bytes = bytes(\"ab\");\n"
+                       "print(largest(ns, 0), largest([\"pear\", \"apple\"], \"\"), largest(raw, 0), largest([1.5], 0.0));\n"
+                       "print(sum(ns, 0), sum([1.5, 2.25], 0.0), sum(raw, 0));");
+  CHECK_REJECTS(decl + "print(largest([P(1)], P(0)).x);", "E0324");
+  CHECK_REJECTS(decl + "print(largest([true], false));", "E0324");
+  CHECK_REJECTS(decl + "print(sum([\"a\"], \"\"));", "E0324");
+  CHECK_REJECTS(decl + "print(sum([P(1)], P(0)).x);", "E0324");
+  // A struct or an enum asks of the types it holds in the same way.
+  CHECK_ACCEPTS("struct Sorted<T: Ordered> { items: List<T> }\nlet ns: List<Int> = [1];\nlet s: Sorted<Int> = Sorted(ns);\nprint(s.items.len());");
+  CHECK_REJECTS("struct Sorted<T: Ordered> { items: List<T> }\nstruct P { x: Int }\nlet s: Sorted<P> = Sorted([P(1)]);", "E0324");
+  CHECK_ACCEPTS("enum Heap<T: Ordered> { Leaf, Node(T) }\nlet h: Heap<String> = Node(\"a\");\nprint(h);");
+  CHECK_REJECTS("enum Heap<T: Ordered> { Leaf, Node(T) }\nlet h: Heap<Bool> = Node(true);", "E0324");
+  CHECK_REJECTS("struct Sorted<T: Nope> { items: List<T> }", "E0324");
+}
+
+TEST(format, traits_and_bounds_are_printed_as_they_are_written) {
+  const std::string text =
+      "// What a shape can tell.\ntrait Shape {\n  def area(s: Self) -> Float;\n  // A copy, larger or smaller.\n"
+      "  def scaled(s: Self, by: Float) -> Self;\n  def grow(inout s: Self, by: Float);\n  def show(s: Self) with io;\n}\n\n"
+      "private trait Named {\n  def name(x: Self) -> String;\n}\n\n"
+      "struct Sorted<T: Ordered> {\n  items: List<T>,\n}\n\n"
+      "enum Heap<T: Ordered, U> {\n  Leaf,\n  Node(T, U),\n}\n\n"
+      "def tell<T: Shape + Named, U: Number>(x: T, n: U) -> String {\n  return x.name();\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("trait A{def f(x:Self)->Int;def g(x:Self);}\n"), std::string("trait A {\n  def f(x: Self) -> Int;\n  def g(x: Self);\n}\n"));
+  // `trait` is a word of its own only where a trait is declared.
+  CHECK_ACCEPTS("let trait = 3;\nprint(trait + 1);");
+}
+
 TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   const std::string text =
       "def kind(b: U8) -> String {\n  return match (b) {\n    48 .. 58 => \"digit\",\n    65 .. 91 | 97 .. 123 => \"letter\",\n"

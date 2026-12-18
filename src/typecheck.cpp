@@ -223,6 +223,8 @@ struct Checker::Impl {
   /// (`Pair<Int, String>`); the back ends see only those.
   std::map<std::string, const StructDecl*> generic_structs;
   std::map<std::string, const EnumDecl*> generic_enums;
+  /// The program's traits: what a name that stands for a type may ask of its type.
+  std::map<std::string, const TraitDecl*> traits;
   struct MadeType {
     std::string pattern;
     std::vector<Type> args;
@@ -525,6 +527,10 @@ struct Checker::Impl {
     const std::vector<std::string>& names = is_struct ? generic_structs.at(pattern)->type_params : generic_enums.at(pattern)->type_params;
     std::map<std::string, Type> bound;
     for (std::size_t i = 0; i < names.size(); ++i) bound[names[i]] = args[i];
+    if (!meets_bounds(pattern, names, is_struct ? generic_structs.at(pattern)->type_bounds : generic_enums.at(pattern)->type_bounds, bound,
+                      span)) {
+      return make(K::Error);
+    }
     made_types[name] = MadeType{pattern, args};
     const std::string saved_note = instance_note;
     instance_note = "`" + (name.size() > 80 ? name.substr(0, 60) + "..." : name) + "`";
@@ -1079,6 +1085,196 @@ struct Checker::Impl {
                                                  "U32",  "U64", "I8",    "I16",    "I32",   "File",     "Bytes"};
     return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0 || is_pattern_type(name);
   }
+  // --- traits -------------------------------------------------------------------------
+  /// The traits of the language itself: `Ordered` (two values are compared with `<`, `<=`,
+  /// `>`, `>=`) and `Number` (`+`, `-`, `*`, `/` on two values give one more).
+  static bool builtin_trait(const std::string& name) { return name == "Ordered" || name == "Number"; }
+  bool is_trait(const std::string& name) const { return builtin_trait(name) || traits.count(name) != 0; }
+
+  /// What a function takes and gives, laid out to be compared.
+  struct Shape {
+    std::vector<Type> params;
+    std::vector<bool> inout;
+    Type ret;
+    unsigned effects = kPure;
+  };
+  /// A function of a trait for the type `self`.
+  Shape trait_shape(const FuncDecl& fn, const Type& self) {
+    const std::map<std::string, Type> put = {{"Self", self}};
+    Shape shape;
+    ++silent;
+    for (const Param& p : fn.params) {
+      TypeRef ref = p.type;
+      put_types(ref, put);
+      shape.params.push_back(resolve(ref));
+      shape.inout.push_back(p.inout);
+    }
+    shape.ret = make(K::Unit);
+    if (!fn.ret.empty()) {
+      TypeRef ref = fn.ret;
+      put_types(ref, put);
+      shape.ret = resolve(ref);
+    }
+    --silent;
+    shape.effects = fn.has_effects ? fn.effects : kPure;
+    return shape;
+  }
+  static std::string a_value(const Type& t, bool inout) { return std::string(inout ? "an `inout` " : "a ") + t.str(); }
+
+  /// Does the type have the trait? It has when each function of the trait is a function of
+  /// the type (`def Circle.area(c: Circle) -> Float`) that takes and gives the same, and has
+  /// no effect the trait's does not name. `why` says what is missing.
+  bool has_trait(const Type& t, const std::string& trait, std::string& why) {
+    if (t.kind == K::Error || t.kind == K::Any) return true;
+    if (trait == "Ordered") {
+      if (t.integral() || t.kind == K::Float || t.kind == K::String || t.kind == K::Duration || t.kind == K::Angle) return true;
+      why = "two values of it are not compared with `<`";
+      return false;
+    }
+    if (trait == "Number") {
+      if (t.integral() || t.kind == K::Float) return true;
+      why = "it is not a number";
+      return false;
+    }
+    const auto found = traits.find(trait);
+    if (found == traits.end()) return true;  // no trait: said where the name is written
+    const std::string owner = owner_name(t);
+    for (const FuncDecl& fn : found->second->functions) {
+      if (owner.empty()) {
+        why = "it has no functions of its own";
+        return false;
+      }
+      const std::string name = owner + "." + fn.name;
+      const std::string shown = "`" + name + "`";
+      const Shape want = trait_shape(fn, t);
+      Shape has;
+      if (const auto sig = info.funcs.find(name); sig != info.funcs.end()) {
+        for (std::size_t i = 0; i < sig->second.params.size(); ++i) {
+          has.params.push_back(sig->second.params[i].second);
+          has.inout.push_back(sig->second.lends(i));
+        }
+        has.ret = sig->second.ret;
+        has.effects = sig->second.effects;
+      } else if (const auto pattern = generics.find(name); pattern != generics.end()) {
+        // A function of a type with type parameters (`def Box.area<T>(b: Box<T>)`): what it
+        // would take and give for these types, without making it.
+        const FuncDecl& p = *pattern->second;
+        if (std::any_of(p.params.begin(), p.params.end(), [](const Param& q) { return q.type.is_fn; })) {
+          why = shown + " takes a function, and the trait's `" + fn.name + "` does not";
+          return false;
+        }
+        if (p.params.size() == want.params.size()) {
+          std::map<std::string, Type> bound;
+          for (std::size_t i = 0; i < p.params.size(); ++i) bind(p, p.params[i].type, want.params[i], bound);
+          if (!p.ret.empty()) bind(p, p.ret, want.ret, bound);
+          ++silent;
+          for (const Param& q : p.params) {
+            TypeRef ref = q.type;
+            put_types(ref, bound);
+            has.params.push_back(resolve(ref));
+            has.inout.push_back(q.inout);
+          }
+          has.ret = make(K::Unit);
+          if (!p.ret.empty()) {
+            TypeRef ref = p.ret;
+            put_types(ref, bound);
+            has.ret = resolve(ref);
+          }
+          --silent;
+        } else {
+          has.params.resize(p.params.size());
+        }
+        has.effects = p.has_effects ? p.effects : kPure;
+      } else {
+        why = "it has no function `" + fn.name + "` (`def " + name + "(...)`)";
+        return false;
+      }
+      if (has.params.size() != want.params.size()) {
+        const auto values = [](std::size_t n) { return n == 0 ? std::string("nothing") : std::to_string(n) + (n == 1 ? " value" : " values"); };
+        why = shown + " takes " + values(has.params.size()) + ", and the trait's `" + fn.name + "` takes " + values(want.params.size());
+        return false;
+      }
+      for (std::size_t i = 0; i < want.params.size(); ++i) {
+        if (want.params[i].kind == K::Error) continue;
+        if (!(has.params[i] == want.params[i]) || has.inout[i] != want.inout[i]) {
+          why = shown + " takes " + a_value(has.params[i], has.inout[i]) + " as argument " + std::to_string(i + 1) + ", and the trait's `" +
+                fn.name + "` takes " + a_value(want.params[i], want.inout[i]);
+          return false;
+        }
+      }
+      if (want.ret.kind != K::Error && !(has.ret == want.ret)) {
+        const auto gives = [](const Type& r) { return r.kind == K::Unit ? std::string("nothing") : "a " + r.str(); };
+        why = shown + " gives " + gives(has.ret) + ", and the trait's `" + fn.name + "` gives " + gives(want.ret);
+        return false;
+      }
+      if ((has.effects & ~want.effects) != 0) {
+        why = shown + " has an effect that the trait's `" + fn.name + "` does not name";
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// `<T: Ordered, S: Shape>`: the type each name stands for has what the name asks of it.
+  bool meets_bounds(const std::string& who, const std::vector<std::string>& names, const std::vector<std::vector<std::string>>& asked,
+                    const std::map<std::string, Type>& bound, Span span) {
+    bool ok = true;
+    for (std::size_t i = 0; i < names.size() && i < asked.size(); ++i) {
+      const auto type = bound.find(names[i]);
+      if (type == bound.end()) continue;
+      for (const std::string& trait : asked[i]) {
+        std::string why;
+        if (has_trait(type->second, trait, why)) continue;
+        error(span, "E0324",
+              "`" + names[i] + "` of `" + who + "` asks for `" + trait + "`, and " + type->second.str() + " does not have it: " + why,
+              builtin_trait(trait) ? "" : "a type has a trait when it has each function of the trait as a function of its own");
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
+  /// The names after `:` in `<T: Ordered + Shape>` are traits.
+  void check_bounds(const std::vector<std::vector<std::string>>& asked, Span span) {
+    for (const std::vector<std::string>& list : asked) {
+      for (const std::string& trait : list) {
+        if (is_trait(trait)) continue;
+        error(span, "E0324", "`" + trait + "` is not a trait",
+              "the traits are `Ordered`, `Number` and those the program declares with `trait`; a `private` one is known in its own file only");
+      }
+    }
+  }
+
+  /// A trait's own declaration: each function once, each type a type (`Self` is the type that has the trait).
+  void check_trait(const TraitDecl& decl) {
+    std::set<std::string> seen;
+    for (const FuncDecl& fn : decl.functions) {
+      if (!seen.insert(fn.name).second) error(fn.span, "E0305", "the trait `" + decl.name + "` lists `" + fn.name + "` twice");
+      std::set<std::string> params;
+      for (const Param& p : fn.params) {
+        if (!params.insert(p.name).second) error(p.span, "E0305", "`" + p.name + "` is already a parameter of `" + fn.name + "`");
+        check_trait_type(p.type);
+      }
+      if (!fn.ret.empty()) check_trait_type(fn.ret);
+    }
+  }
+  void check_trait_type(const TypeRef& ref) {
+    if (ref.is_fn) {
+      error(ref.span, "E0323", "a function of a trait takes no function", "a function type stands only as the type of a parameter of a `def`");
+      return;
+    }
+    for (const TypeRef& inner : ref.args) check_trait_type(inner);
+    if (ref.elem) check_trait_type(*ref.elem);
+    if (ref.elem2) check_trait_type(*ref.elem2);
+    if (ref.name == "Self") {
+      if (ref.elem || ref.elem2 || !ref.args.empty()) error(ref.span, "E0300", "`Self` is the type that has the trait: it takes no types");
+      return;
+    }
+    if (!names_a_type(ref.name) && declaring_structs.count(ref.name) == 0 && declaring_enums.count(ref.name) == 0) {
+      error(ref.span, "E0300", "`" + ref.name + "` is not a type", "`Self` stands for the type that has the trait");
+    }
+  }
+
   /// A variable, a constant, a literal, or a field or an item of one: checking it changes nothing.
   static bool plain_read(const Expr& e) {
     switch (e.kind) {
@@ -1277,6 +1473,12 @@ struct Checker::Impl {
   void put_types(Expr& e, const std::map<std::string, Type>& bound) const {
     for (ExprPtr& a : e.args) {
       if (a) put_types(*a, bound);
+    }
+    // `T.fresh()`: a function of the type the name stands for, called with the type in front.
+    if (e.kind == Expr::Kind::Call && e.method == 1 && !e.args.empty() && e.args[0]->kind == Expr::Kind::Ident) {
+      if (const auto it = bound.find(e.args[0]->text); it != bound.end()) {
+        if (const std::string owner = owner_name(it->second); !owner.empty()) e.args[0]->text = owner;
+      }
     }
     if (e.block) put_types(*e.block, bound);
     if (e.lambda) {
@@ -1776,6 +1978,7 @@ struct Checker::Impl {
       name += sep + it->second.str();
       sep = ", ";
     }
+    if (!meets_bounds(pattern.name, pattern.type_params, pattern.type_bounds, bound, e.span)) return false;
     // Each function is what its parameter says, now that the types are known.
     for (std::size_t i = 0; i < e.args.size(); ++i) {
       if (!pattern.params[i].type.is_fn) continue;
@@ -3227,6 +3430,13 @@ struct Checker::Impl {
       return result_of(make(K::Unit), make(K::String));
     }
 
+    // --- the clocks: a reading is not a pure function, so it needs `io` as a file does ---------
+    if (fn == "clock_ns" || fn == "unix_ms") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      (void)arity(e, 0, 0);
+      return make(K::Int);
+    }
+
     // --- spaces ---------------------------------------------------------------------------
     std::string space;
     if (fn == "point") {
@@ -4590,6 +4800,26 @@ struct Checker::Impl {
         (item.kind == Item::Kind::Struct ? declaring_structs : declaring_enums).insert(name);
       }
     }
+    // Traits: a name of its own, never a type's.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Trait) continue;
+      const TraitDecl& decl = *item.trait;
+      if (builtin_trait(decl.name) || decl.name == "Self") {
+        error(decl.span, "E0305", "`" + decl.name + "` is a name of the language itself");
+      } else if (traits.count(decl.name) != 0 || names_a_type(decl.name) || declaring_structs.count(decl.name) != 0 ||
+                 declaring_enums.count(decl.name) != 0 || info.spaces.count(decl.name) != 0 || declaring_actors.count(decl.name) != 0 ||
+                 info.funcs.count(decl.name) != 0 || info.variants.count(decl.name) != 0 || generics.count(decl.name) != 0 ||
+                 const_decls.count(decl.name) != 0 || reserved_variant(decl.name)) {
+        error(decl.span, "E0305", "`" + decl.name + "` is already declared");
+      } else {
+        traits[decl.name] = &decl;
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Trait && traits.count(item.trait->name) != 0 && traits.at(item.trait->name) == item.trait.get()) {
+        check_trait(*item.trait);
+      }
+    }
     const auto stand_for_types = [this](const std::vector<std::string>& names, Span span) {
       for (const std::string& name : names) {
         if (names_a_type(name) || declaring_structs.count(name) != 0 || declaring_enums.count(name) != 0) {
@@ -4607,6 +4837,7 @@ struct Checker::Impl {
           declare_struct(decl, decl.name, nullptr);
         } else {
           stand_for_types(decl.type_params, decl.span);
+          check_bounds(decl.type_bounds, decl.span);
         }
       }
       if (item.kind == Item::Kind::Enum) {
@@ -4618,6 +4849,7 @@ struct Checker::Impl {
           declare_enum(decl, decl.name, nullptr);
         } else {
           stand_for_types(decl.type_params, decl.span);
+          check_bounds(decl.type_bounds, decl.span);
         }
       }
     }
@@ -4632,7 +4864,7 @@ struct Checker::Impl {
       const std::string& name = item.constant->name;
       if (const_decls.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 ||
           info.variants.count(name) != 0 || info.spaces.count(name) != 0 || info.actors.count(name) != 0 ||
-          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0 || is_pattern_type(name)) {
+          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0 || is_pattern_type(name) || traits.count(name) != 0) {
         error(item.constant->span, "E0305", "`" + name + "` is already declared");
         continue;
       }
@@ -4675,7 +4907,7 @@ struct Checker::Impl {
         const FuncDecl& fn = *item.func;
         if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0 || info.structs.count(fn.name) != 0 ||
             info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0 || const_decls.count(fn.name) != 0 ||
-            generics.count(fn.name) != 0 || is_pattern_type(fn.name)) {
+            generics.count(fn.name) != 0 || is_pattern_type(fn.name) || traits.count(fn.name) != 0) {
           // The first declaration stands; this one is not looked at further (its body
           // would be checked against the other's parameters).
           std::string where;
@@ -4701,6 +4933,7 @@ struct Checker::Impl {
             if (names_a_type(name)) error(fn.span, "E0305", "`" + name + "` is already the name of a type, so it cannot stand for one");
           }
           if (fn.name == "main") error(fn.span, "E0319", "`main` stands for itself: it takes no type parameters");
+          check_bounds(fn.type_bounds, fn.span);
           generics[fn.name] = &fn;
           continue;
         }

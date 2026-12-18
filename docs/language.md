@@ -15,6 +15,7 @@ here is what both back ends do.
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
+- [Traits](#traits)
 - [Functions handed to functions](#functions-handed-to-functions)
 - [Several files, constants, main](#several-files-constants-main)
 - [The library](#the-library)
@@ -196,7 +197,7 @@ A function's effects are part of its signature. There are four:
 | `approx_route` | anything that reads the conformal field or routes through the index: `~`, `cdist`, `pathdist`, `omega`, `hop`, `refine`, `take`, `nearest`, `within`, `arc` |
 | `quantum_stochastic` | a random draw: `measure`, `reset`, `expect`, `prob`, `channel`, `q_angle_sim`, `q_swap_kernel` |
 | `actor_io` | messages (`!`, `?`, `await`) and everything owned by an actor: `insert`, `update`, `remove`, `lookup`, `exact`, `embed`, `anchor`, `zoom`, `adapt`, `size`, ... |
-| `io` | files and the standard streams: `open`, `create`, `read`, `write`, `stdin`, `file_size`, ... |
+| `io` | files, the standard streams and the clocks: `open`, `create`, `read`, `write`, `stdin`, `file_size`, ..., `clock_ns`, `unix_ms` |
 
 A `def` without `with` is pure. A function may only do what its effects allow, including
 through the functions it calls; the checker reports the first thing that goes beyond
@@ -748,6 +749,138 @@ a struct or an enum with type parameters that is never used is read but not chec
 There are no bounds on a type parameter - what the body does with a `T` is checked for
 each type it is used with - and an actor takes no type parameters.
 
+## Traits
+
+A name that stands for a type may ask something of its type. A **trait** says what: it
+lists functions, with what each takes and gives, and `Self` stands for the type that has
+the trait.
+
+A type has a trait when it has each of those functions as a function of its own
+(`def Circle.area(c: Circle) -> Float`): the same parameters, the same `inout` marks, the
+same result, and no effect that the trait's function does not name. Nothing more is
+written - having the functions is having the trait. A struct, an enum, a struct or an
+enum with type parameters, and the types of the language that take functions (`Int`,
+`String`, ...) can all have one.
+
+`<T: Shape>` asks for the trait; `+` asks for several (`<T: Shape + Named>`). A function,
+a struct and an enum can ask. A use with a type that does not have the trait is an error
+at that use - the call, or the type as it is written - and says which function is
+missing or differs (E0324).
+
+Two traits belong to the language, for the operators: a type is `Ordered` when two of its
+values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`, `String`,
+`Duration`, `Angle`), and a `Number` when `+`, `-`, `*` and `/` on two of its values give
+one more (the whole numbers and `Float`).
+
+```conforma
+trait Shape {
+  def area(s: Self) -> Float;
+  def scaled(s: Self, by: Float) -> Self;
+}
+
+trait Named {
+  def name(x: Self) -> String;
+}
+
+struct Circle {
+  r: Float,
+}
+
+struct Square {
+  side: Float,
+}
+
+def Circle.area(c: Circle) -> Float {
+  return 3.0 * c.r * c.r;
+}
+
+def Circle.scaled(c: Circle, by: Float) -> Circle {
+  return Circle(c.r * by);
+}
+
+def Circle.name(c: Circle) -> String {
+  return "circle";
+}
+
+def Square.area(s: Square) -> Float {
+  return s.side * s.side;
+}
+
+def Square.scaled(s: Square, by: Float) -> Square {
+  return Square(s.side * by);
+}
+
+def Square.name(s: Square) -> String {
+  return "square";
+}
+
+def total<T: Shape>(xs: List<T>) -> Float {
+  var sum = 0.0;
+  for x in xs {
+    sum += x.area();
+  }
+  return sum;
+}
+
+def describe<T: Shape + Named>(x: T) -> String {
+  return x.name() + " of area " + str(x.scaled(2.0).area());
+}
+
+def largest_of<T: Ordered>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sum_of<T: Number>(xs: List<T>, zero: T) -> T {
+  var all = zero;
+  for x in xs {
+    all = all + x;
+  }
+  return all;
+}
+
+struct Sorted<T: Ordered> {
+  items: List<T>,
+}
+
+print(total([Circle(1.0), Circle(2.0)]), total([Square(2.0)]));
+print(describe(Circle(1.0)), describe(Square(1.5)));
+let ns: List<Int> = [3, 9, 4];
+print(largest_of(ns, 0), largest_of(["pear", "apple"], ""), sum_of(ns, 0), sum_of([1.5, 2.25], 0.0));
+let kept: Sorted<Int> = Sorted(ns);
+print(kept.items.len());
+```
+
+prints
+
+```
+15 4
+circle of area 12 square of area 9
+9 pear 16 3.75
+3
+```
+
+`total([1, 2])` is an error at that call: `T` of `total` asks for `Shape`, and Int does
+not have it: it has no function `area`. So is `Sorted<Circle>`, where it is written.
+
+A function of the type with the type in front is called through the name: with
+`trait Fresh { def fresh() -> Self; }`, a `def make<T: Fresh>(like: T) -> T` returns
+`T.fresh()`.
+
+A trait is read by the checker and leaves nothing in the program: for each set of types
+a function is still made once, and `x.area()` in it is a plain call of `Circle.area`.
+What a trait does not do yet: the body of a function with type parameters is checked for
+each set of types it is used with, as before, and not once against its traits - so a
+body may use more of a `T` than its traits name, and a function that is never called is
+not checked. A value is not kept "as a `Shape`": a list holds one type of shape.
+`private trait` is known in its own file; a trait of a file imported by name is written
+`shapes.Shape`.
+
 ## Functions handed to functions
 
 A parameter can take a function: `def keep<T>(xs: List<T>, test: Fn(T) -> Bool)`. The
@@ -1053,6 +1186,221 @@ prints
 ```
 DAM:071 LOCK:044 WEIR:018
 133 true
+```
+
+`std:map` works on maps. A map keeps its entries in the order their keys were first set,
+and these functions walk them in that order; one that gives a map back makes a new one.
+Where `std:list` has the plain name, the name here ends with what it works on
+(`keep_entries`, `collect_values`), so the two are imported side by side. What is built
+in is not here again: `has`, `get`, `keys`, `values`, `len`, `erase` and `clear` (see
+[maps](#maps-and-changing-a-value-where-it-is)).
+
+| Function | Gives |
+|---|---|
+| `get_or(m, key, otherwise)` | the value at `key`, or `otherwise` when the map has no such key |
+| `each_entry(m, f)` | nothing: calls `f(key, value)` with each entry |
+| `keep_entries(m, test)` | a map of the entries `test(key, value)` holds for |
+| `collect_values(m, f)` | a map with the same keys, each with what `f` gives for its value |
+| `fold_entries(m, start, step)` | one value: `step(step(start, k0, v0), k1, v1)` and so on |
+| `any_entry(m, test)` | whether `test(key, value)` holds for at least one entry |
+| `all_entries(m, test)` | whether it holds for every entry |
+| `count_entries(m, test)` | for how many entries it holds |
+| `find_key(m, test)` | the key of the first entry `test` holds for, as an `Option` |
+| `key_of(m, value)` | the key of the first entry whose value equals `value`, as an `Option` |
+| `merge(a, b)` | the entries of both, those of `a` first; where both have a key, the value of `b` |
+| `merge_with(a, b, both)` | the same, with `both(value in a, value in b)` where both have a key |
+| `invert(m)` | the values as keys and the keys as values; a value that comes twice keeps its last key |
+| `from_lists(ks, vs)` | a map from `ks[i]` to `vs[i]`, as far as the shorter list goes |
+| `group_by(xs, key)` | the items of a list under what `key` gives for each: a `Map<K, List<T>>` |
+| `count_by(xs, key)` | how many items of a list give each key: a `Map<K, Int>` |
+| `index_by(xs, key)` | the items of a list by their key, the later of two with one key: a `Map<K, T>` |
+
+```conforma
+import "std:list";
+import "std:map";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+let readings = [Reading("dam", 71), Reading("weir", 18), Reading("dam", 44), Reading("lock", 44)];
+let by_place = group_by(readings, fn(r) => r.place);
+let highest = collect_values(by_place, fn(rs) => unwrap_or(largest(collect(rs, fn(r) => r.level)), 0));
+print(highest, keep_entries(highest, fn(place, level) => level > 40), count_by(readings, fn(r) => r.level > 40));
+var limits: Map<String, Int> = map();
+limits["dam"] = 80;
+limits["sluice"] = 30;
+print(get_or(limits, "weir", 50), merge(highest, limits), find_key(highest, fn(place, level) => level < 20));
+print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, place, level) => sum + level));
+```
+
+prints
+
+```
+{dam: 71, weir: 18, lock: 44} {dam: 71, lock: 44} {true: 3, false: 1}
+50 {dam: 80, weir: 18, lock: 44, sluice: 30} Some(weir)
+{a: dam, b: weir} 133
+```
+
+`std:num` works on numbers. `Int` wraps when a result does not fit, as the integers of a
+fixed width do; the `checked_` functions and the `to_` conversions say so with `None`
+instead. A function with a type parameter is made for the number type it is used with -
+`Int`, `Float` or an integer of a fixed width - and wraps in that type. Built in and not
+here again: `abs`, `min`, `max`, `pow` (of Floats), `floor`, `ceil`, `round`; the
+smallest and the largest item of a list are `smallest` and `largest` of `std:list`.
+
+| Function | Gives |
+|---|---|
+| `clamp(x, lo, hi)` | `x` kept within `lo` and `hi`: `lo` if it is smaller, `hi` if it is larger |
+| `sign(x)` | -1, 0 or 1 |
+| `div_floor(a, b)` | the quotient rounded down (`/` rounds towards zero): `div_floor(-7, 2)` is -4 |
+| `mod_floor(a, b)` | the remainder that goes with it, 0 or of the sign of `b`: `mod_floor(-7, 2)` is 1 |
+| `gcd(a, b)` | the largest number that divides both; never negative, 0 of 0 and 0 |
+| `lcm(a, b)` | the smallest number above zero that both divide; 0 if one of them is 0 |
+| `ipow(base, exponent)` | `base` multiplied by itself `exponent` times, by squaring; an `exponent` below zero stops the program |
+| `sum(xs)` | all items of a list added up; 0 of an empty list |
+| `product(xs)` | all items of a list multiplied; 1 of an empty list |
+| `checked_add(a, b)` | `a + b` as an `Option<Int>`: `None` where the sum does not fit an `Int` |
+| `checked_sub(a, b)` | `a - b` in the same way |
+| `checked_mul(a, b)` | `a * b` in the same way |
+| `to_u8(n)` | an `Int` as a `U8`, as an `Option`: `None` where it is outside 0 .. 255 (`u8(n)` keeps the low bits instead) |
+| `to_u16(n)` | the same for `U16`: 0 .. 65535 |
+| `to_u32(n)` | the same for `U32`: 0 .. 4294967295 |
+| `to_u64(n)` | the same for `U64`: `None` below 0 |
+| `to_i8(n)` | the same for `I8`: -128 .. 127 |
+| `to_i16(n)` | the same for `I16`: -32768 .. 32767 |
+| `to_i32(n)` | the same for `I32`: -2147483648 .. 2147483647 |
+| `to_int(n)` | a `U64` as an `Int`, as an `Option`: `None` above the largest `Int` |
+| `truncated(x)` | the whole part of a `Float` as an `Int`; `None` where `int(x)` stops the program: outside `Int`, an infinity, not a number |
+
+```conforma
+import "std:num";
+
+let sizes: List<Int> = [4096, 1500, 9000, 64];
+print(sum(sizes), clamp(9000, 0, 4096), sign(-12), gcd(4096, 1500), lcm(4, 6), ipow(2, 40));
+print(div_floor(-7, 2), mod_floor(-7, 2), -7 / 2, -7 % 2);
+let big = 9223372036854775807;
+print(big + 1, checked_add(big, 1), checked_mul(1 << 31, 1 << 31), checked_mul(1 << 32, 1 << 31));
+print(to_u8(200), to_u8(300), u8(300), to_i32(-2147483649), truncated(-2.9), truncated(1e30));
+```
+
+prints
+
+```
+14660 4096 -1 4 12 1099511627776
+-4 1 -3 -1
+-9223372036854775808 None Some(4611686018427387904) None
+Some(200) None 44 None Some(-2) None
+```
+
+`std:time` works on time. Two clocks are built into the language; both take nothing, give
+an `Int` and need the `io` effect, because a reading is not a pure function:
+
+| Call | Gives |
+|---|---|
+| `clock_ns()` | nanoseconds on a clock that never goes back, counted from a start of its own: two readings say how long something took |
+| `unix_ms()` | the machine's time of day, in milliseconds since 1970-01-01T00:00:00Z; whoever sets the machine's clock can set it back |
+
+They are the machine's clocks in the interpreter and in a compiled program, and no seed
+replays them. The module adds the time since a reading, and the calendar, which needs no
+clock and no effect: arithmetic on a Unix time - seconds since 1970-01-01T00:00:00Z,
+negative before - in UTC, in the Gregorian calendar carried back before its start, every
+day 86400 seconds long (a Unix time has no leap seconds). A moment by the calendar is a
+`DateTime`, a struct of `year`, `month` (1 .. 12), `day`, `hour`, `minute` and `second`;
+year 0 is the year before year 1.
+
+| Function | Gives |
+|---|---|
+| `elapsed_ns(since)` | the nanoseconds since the reading `since` of `clock_ns()`; needs `io` |
+| `elapsed(since)` | the same as a `Duration` (`elapsed(start) > 2s`, `elapsed(start) / 1ms`); needs `io` |
+| `DateTime.now()` | the moment `unix_ms()` shows; needs `io` |
+| `DateTime.from_unix(seconds)` | the date and the time of day of a Unix time |
+| `t.unix()` | the Unix time of a `DateTime`: the reverse |
+| `t.iso()` | the ISO 8601 text `2000-02-29T12:00:00Z`; a year takes four digits, more if it needs them, and `-` in front before year 0 |
+| `iso_of_unix(seconds)` | that text of a Unix time |
+| `DateTime.parse_iso(s)` | the `DateTime` a text of exactly that form names, as an `Option`: `None` for another form and for a date or a time that does not exist |
+| `t.is_valid()` | whether every part is in its range and the day one its month has |
+| `t.weekday()` | the day of the week: 1 for Monday up to 7 for Sunday |
+| `is_leap_year(year)` | whether the year has 366 days |
+| `days_in_month(year, month)` | 28 .. 31; 0 for a month that is not 1 .. 12 |
+| `days_from_date(year, month, day)` | the days from 1970-01-01 to a date, negative before it |
+
+```conforma
+import "std:time";
+
+def main() with io {
+  let start = clock_ns();
+  let landing = DateTime(1969, 7, 20, 20, 17, 40);
+  print(landing.unix(), landing.iso(), landing.weekday(), iso_of_unix(0), iso_of_unix(-1));
+  print(DateTime.from_unix(951825600), iso_of_unix(946684799));
+  print(is_leap_year(1900), days_in_month(2000, 2), days_from_date(2000, 3, 1));
+  print(DateTime.parse_iso("2000-02-29T12:00:00Z") == Some(DateTime.from_unix(951825600)), DateTime.parse_iso("2001-02-29T12:00:00Z"));
+  print(elapsed_ns(start) >= 0, elapsed(start) < 3600s, DateTime.now().unix() <= unix_ms() / 1000);
+}
+```
+
+prints
+
+```
+-14182940 1969-07-20T20:17:40Z 7 1970-01-01T00:00:00Z 1969-12-31T23:59:59Z
+DateTime(year: 2000, month: 2, day: 29, hour: 12, minute: 0, second: 0) 1999-12-31T23:59:59Z
+false 29 11017
+true None
+true true true
+```
+
+`std:hash` hashes bytes. `fnv1a` is short and fast, for tables and for checks against
+accidents. `sha1` is the 160-bit hash that names a content - what a store keeps as the
+name of a source - and is no longer safe against someone who makes two contents with one
+hash on purpose. Both take their data whole or a piece at a time, so a file is hashed
+without being held.
+
+| Function | Gives |
+|---|---|
+| `fnv1a(data)` | the 64-bit FNV-1a hash of `Bytes`, a `U64` |
+| `fnv1a_more(h, data)` | the same continued from the hash `h` of what came before; `FNV1A_START` is the hash of no bytes |
+| `sha1(data)` | the SHA-1 hash of `Bytes`: 20 bytes |
+| `Sha1.start()` | a `Sha1`: a hash being worked out, of nothing yet |
+| `s.add(data)` | nothing: takes the next piece of the data into the caller's `Sha1`, which holds on to less than 64 bytes of it |
+| `s.finish()` | the hash of everything taken, 20 bytes; `s` is as it was, so more may be added |
+| `hex(data)` | `Bytes` as text, two digits `0` .. `9`, `a` .. `f` a byte |
+
+```conforma
+import "std:hash";
+
+def sha1_of_file(path: String) -> Result<String, String> with io {
+  let f = try open(path);
+  var s = Sha1.start();
+  while (true) {
+    let piece = try read(f, 4096);
+    if (len(piece) == 0) {
+      break;
+    }
+    s.add(piece);
+  }
+  try close(f);
+  return Ok(hex(s.finish()));
+}
+
+def main() -> Result<Unit, String> with io {
+  let path = "hash_example.txt";
+  let out = try create(path);
+  for i in 0 .. 2000 {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try close(out);
+  print(try sha1_of_file(path), try file_size(path));
+  print(hex(sha1(bytes("abc"))), fnv1a(bytes("abc")), fnv1a_more(fnv1a(bytes("a")), bytes("bc")));
+  return remove_file(path);
+}
+```
+
+prints
+
+```
+64ac91e567086f207f305f7ceece02e5c289758f 18890
+a9993e364706816aba3e25717850c26c9cd0d89d 16654208175385433931 16654208175385433931
 ```
 
 The names of a module are the program's names once it is imported with a plain
@@ -1694,6 +2042,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
 | E0323 | a function used as a value: kept in a variable or a field, given back, a function type outside a `def` parameter, a `fn` not handed to a function, a value handed in where a function belongs |
+| E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

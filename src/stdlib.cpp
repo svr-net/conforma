@@ -544,12 +544,760 @@ def parse_int(s: String) -> Option<Int> {
 }
 )conforma";
 
+const char kMap[] = R"conforma(// std:map - working on maps.
+//
+// A map keeps its entries in the order their keys were first set, and every function here
+// walks them in that order. A function that gives a map back makes a new one. The names
+// follow std:list, with what they work on at the end where a list has the plain name
+// (`keep_entries`, `collect_values`), so both modules can be imported side by side.
+//
+// The value at `key`, or `otherwise` when the map has no such key.
+def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {
+  if (has(m, key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+// Calls `f` with each key and its value.
+def each_entry<K, V>(m: Map<K, V>, f: Fn(K, V)) {
+  for k in keys(m) {
+    f(k, m[k]);
+  }
+}
+
+// The entries `test` holds for.
+def keep_entries<K, V>(m: Map<K, V>, test: Fn(K, V) -> Bool) -> Map<K, V> {
+  var out: Map<K, V> = map();
+  for k in keys(m) {
+    if (test(k, m[k])) {
+      out[k] = m[k];
+    }
+  }
+  return out;
+}
+
+// The same keys, each with what `f` gives for its value.
+def collect_values<K, V, U>(m: Map<K, V>, f: Fn(V) -> U) -> Map<K, U> {
+  var out: Map<K, U> = map();
+  for k in keys(m) {
+    out[k] = f(m[k]);
+  }
+  return out;
+}
+
+// One value worked out of all entries: `step(step(start, k0, v0), k1, v1) ...`.
+def fold_entries<K, V, A>(m: Map<K, V>, start: A, step: Fn(A, K, V) -> A) -> A {
+  var acc = start;
+  for k in keys(m) {
+    acc = step(acc, k, m[k]);
+  }
+  return acc;
+}
+
+// Whether `test` holds for at least one entry, for every entry; for how many.
+def any_entry<K, V>(m: Map<K, V>, test: Fn(K, V) -> Bool) -> Bool {
+  for k in keys(m) {
+    if (test(k, m[k])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+def all_entries<K, V>(m: Map<K, V>, test: Fn(K, V) -> Bool) -> Bool {
+  for k in keys(m) {
+    if (!test(k, m[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+def count_entries<K, V>(m: Map<K, V>, test: Fn(K, V) -> Bool) -> Int {
+  var n = 0;
+  for k in keys(m) {
+    if (test(k, m[k])) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+// The key of the first entry `test` holds for.
+def find_key<K, V>(m: Map<K, V>, test: Fn(K, V) -> Bool) -> Option<K> {
+  for k in keys(m) {
+    if (test(k, m[k])) {
+      return Some(k);
+    }
+  }
+  return None;
+}
+
+// The key of the first entry whose value equals `value`.
+def key_of<K, V>(m: Map<K, V>, value: V) -> Option<K> {
+  for k in keys(m) {
+    if (m[k] == value) {
+      return Some(k);
+    }
+  }
+  return None;
+}
+
+// The entries of `a` and of `b` in one map: those of `a` first, then the keys only `b`
+// has. Where both have a key, the value is that of `b`.
+def merge<K, V>(a: Map<K, V>, b: Map<K, V>) -> Map<K, V> {
+  var out = a;
+  for k in keys(b) {
+    out[k] = b[k];
+  }
+  return out;
+}
+
+// The same, but where both have a key the value is `both(value in a, value in b)`.
+def merge_with<K, V>(a: Map<K, V>, b: Map<K, V>, both: Fn(V, V) -> V) -> Map<K, V> {
+  var out = a;
+  for k in keys(b) {
+    if (has(a, k)) {
+      out[k] = both(a[k], b[k]);
+    } else {
+      out[k] = b[k];
+    }
+  }
+  return out;
+}
+
+// A map from two lists: `ks[i]` to `vs[i]`, as far as the shorter list goes. A key that
+// comes twice keeps its first place and its last value.
+def from_lists<K, V>(ks: List<K>, vs: List<V>) -> Map<K, V> {
+  var out: Map<K, V> = map();
+  for i in 0 .. min(len(ks), len(vs)) {
+    out[ks[i]] = vs[i];
+  }
+  return out;
+}
+
+// The values as keys and the keys as values. A value that comes twice keeps its last key.
+def invert<K, V>(m: Map<K, V>) -> Map<V, K> {
+  var out: Map<V, K> = map();
+  for k in keys(m) {
+    out[m[k]] = k;
+  }
+  return out;
+}
+
+// The items of a list under what `key` gives for each: every key with the list of its
+// items, in the order they came.
+def group_by<T, K>(xs: List<T>, key: Fn(T) -> K) -> Map<K, List<T>> {
+  var out: Map<K, List<T>> = map();
+  for x in xs {
+    let k = key(x);
+    if (!has(out, k)) {
+      out[k] = [];
+    }
+    out[k].append(x);
+  }
+  return out;
+}
+
+// How many items of a list give each key.
+def count_by<T, K>(xs: List<T>, key: Fn(T) -> K) -> Map<K, Int> {
+  var out: Map<K, Int> = map();
+  for x in xs {
+    let k = key(x);
+    if (has(out, k)) {
+      out[k] += 1;
+    } else {
+      out[k] = 1;
+    }
+  }
+  return out;
+}
+
+// The items of a list by what `key` gives for each. Of two items with one key the later
+// one stays.
+def index_by<T, K>(xs: List<T>, key: Fn(T) -> K) -> Map<K, T> {
+  var out: Map<K, T> = map();
+  for x in xs {
+    out[key(x)] = x;
+  }
+  return out;
+}
+)conforma";
+
+const char kNum[] = R"conforma(// std:num - working on numbers.
+//
+// `Int` wraps when a result does not fit, as the integers of a fixed width do; the
+// `checked_` functions and the `to_` conversions say so with `None` instead. A function
+// with a type parameter is made for the number type it is used with: `Int`, `Float`, or
+// an integer of a fixed width. Built in, and so not here: `abs`, `min`, `max`, `pow`
+// (of Floats), `floor`, `ceil`, `round`; `smallest` and `largest` of a list are in
+// std:list.
+//
+// `x` kept within `lo` and `hi`: `lo` if it is smaller, `hi` if it is larger.
+def clamp<T>(x: T, lo: T, hi: T) -> T {
+  if (x < lo) {
+    return lo;
+  }
+  if (hi < x) {
+    return hi;
+  }
+  return x;
+}
+
+// -1, 0 or 1: whether `x` is below zero, zero, or above it.
+def sign<T>(x: T) -> Int {
+  if (x < 0) {
+    return -1;
+  }
+  if (x > 0) {
+    return 1;
+  }
+  return 0;
+}
+
+// The quotient rounded down, and the remainder that goes with it: it is 0 or has the
+// sign of `b`. (`/` rounds towards zero and `%` has the sign of `a`.) So `div_floor(-7,
+// 2)` is -4 and `mod_floor(-7, 2)` is 1. `b` is not zero.
+def div_floor(a: Int, b: Int) -> Int {
+  let q = a / b;
+  if (a % b != 0 && (a < 0) != (b < 0)) {
+    return q - 1;
+  }
+  return q;
+}
+
+def mod_floor(a: Int, b: Int) -> Int {
+  let r = a % b;
+  if (r != 0 && (r < 0) != (b < 0)) {
+    return r + b;
+  }
+  return r;
+}
+
+// The largest whole number that divides both; never negative, and `gcd(0, 0)` is 0.
+def gcd<T>(a: T, b: T) -> T {
+  var x = a;
+  var y = b;
+  while (y != 0) {
+    let r = x % y;
+    x = y;
+    y = r;
+  }
+  if (x < 0) {
+    return 0 - x;
+  }
+  return x;
+}
+
+// The smallest number above zero that both divide; 0 if one of them is 0.
+def lcm<T>(a: T, b: T) -> T {
+  if (a == 0 || b == 0) {
+    return 0;
+  }
+  let m = a / gcd(a, b) * b;
+  if (m < 0) {
+    return 0 - m;
+  }
+  return m;
+}
+
+// `base` multiplied by itself `exponent` times, by squaring: about log2(exponent)
+// multiplications. `ipow(x, 0)` is 1. A negative `exponent` stops the program.
+def ipow<T>(base: T, exponent: Int) -> T {
+  assert(exponent >= 0, "ipow takes an exponent of 0 or more");
+  var result: T = 1;
+  var square = base;
+  var left = exponent;
+  while (left > 0) {
+    if (left % 2 == 1) {
+      result = result * square;
+    }
+    left = left / 2;
+    if (left > 0) {
+      square = square * square;
+    }
+  }
+  return result;
+}
+
+// All items added up, multiplied; 0 and 1 of an empty list.
+def sum<T>(xs: List<T>) -> T {
+  var total: T = 0;
+  for x in xs {
+    total = total + x;
+  }
+  return total;
+}
+
+def product<T>(xs: List<T>) -> T {
+  var total: T = 1;
+  for x in xs {
+    total = total * x;
+  }
+  return total;
+}
+
+// `a + b`, `a - b`, `a * b` where the result is an `Int`; `None` where it does not fit.
+def checked_add(a: Int, b: Int) -> Option<Int> {
+  let r = a + b;
+  if ((b >= 0) != (r >= a)) {
+    return None;
+  }
+  return Some(r);
+}
+
+def checked_sub(a: Int, b: Int) -> Option<Int> {
+  let r = a - b;
+  if ((b >= 0) != (r <= a)) {
+    return None;
+  }
+  return Some(r);
+}
+
+def checked_mul(a: Int, b: Int) -> Option<Int> {
+  if (a == 0 || b == 0) {
+    return Some(0);
+  }
+  let r = a * b;
+  // The lowest Int times -1 wraps to itself, and dividing it back by -1 does too.
+  if (r / b != a || (r < 0) != ((a < 0) != (b < 0))) {
+    return None;
+  }
+  return Some(r);
+}
+
+// An `Int` as an integer of a fixed width; `None` where it is outside that width.
+// (`u8(n)` and the others keep the low bits instead.)
+def to_u8(n: Int) -> Option<U8> {
+  if (n < 0 || n > 255) {
+    return None;
+  }
+  return Some(u8(n));
+}
+
+def to_u16(n: Int) -> Option<U16> {
+  if (n < 0 || n > 65535) {
+    return None;
+  }
+  return Some(u16(n));
+}
+
+def to_u32(n: Int) -> Option<U32> {
+  if (n < 0 || n > 4294967295) {
+    return None;
+  }
+  return Some(u32(n));
+}
+
+def to_u64(n: Int) -> Option<U64> {
+  if (n < 0) {
+    return None;
+  }
+  return Some(u64(n));
+}
+
+def to_i8(n: Int) -> Option<I8> {
+  if (n < -128 || n > 127) {
+    return None;
+  }
+  return Some(i8(n));
+}
+
+def to_i16(n: Int) -> Option<I16> {
+  if (n < -32768 || n > 32767) {
+    return None;
+  }
+  return Some(i16(n));
+}
+
+def to_i32(n: Int) -> Option<I32> {
+  if (n < -2147483648 || n > 2147483647) {
+    return None;
+  }
+  return Some(i32(n));
+}
+
+// A `U64` as an `Int`; `None` above the largest `Int`. Every other integer of a fixed
+// width fits: `int(x)`.
+def to_int(n: U64) -> Option<Int> {
+  if (n > 9223372036854775807) {
+    return None;
+  }
+  return Some(int(n));
+}
+
+// The whole part of a `Float` as an `Int`: 2.9 gives 2 and -2.9 gives -2, as `int(x)`
+// does. `None` for what `int(x)` stops the program on: a number outside `Int`, an
+// infinity, not-a-number.
+def truncated(x: Float) -> Option<Int> {
+  if (x != x || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
+    return None;
+  }
+  // So large that it is an even whole number: halved, converted and doubled, since `int`
+  // itself takes numbers below 9.2e18 only.
+  if (x >= 9.0e18 || x <= -9.0e18) {
+    return Some(int(x / 2.0) * 2);
+  }
+  return Some(int(x));
+}
+)conforma";
+
+const char kTime[] = R"conforma(// std:time - clocks and the calendar.
+//
+// Two clocks are built into the language, both read with the `io` effect. `clock_ns()`
+// counts nanoseconds from a start of its own and never goes back: it says how long
+// something took. `unix_ms()` is the time of day, in milliseconds since
+// 1970-01-01T00:00:00Z; whoever sets the machine's clock can set it back.
+//
+// The calendar needs no clock. It is arithmetic on a Unix time - seconds since
+// 1970-01-01T00:00:00Z, negative before - in UTC, in the Gregorian calendar carried back
+// before its start, every day 86400 seconds long (a Unix time has no leap seconds).
+//
+// How long ago the reading `since` of `clock_ns()` was taken: in nanoseconds, and as a
+// Duration (`elapsed(start) > 2s`, `elapsed(start) / 1ms`).
+def elapsed_ns(since: Int) -> Int with io {
+  return clock_ns() - since;
+}
+
+def elapsed(since: Int) -> Duration with io {
+  return (clock_ns() - since) * 1ns;
+}
+
+// A moment in UTC by the calendar: `month` 1 .. 12, `day` 1 .. 31, `hour` 0 .. 23,
+// `minute` and `second` 0 .. 59. Year 0 is the year before year 1, -1 the one before it.
+struct DateTime {
+  year: Int,
+  month: Int,
+  day: Int,
+  hour: Int,
+  minute: Int,
+  second: Int,
+}
+
+// `a / b` and `a % b` rounded down, for a `b` above zero: what a count of days or of
+// seconds before 1970 needs.
+private def floor_div(a: Int, b: Int) -> Int {
+  if (a % b < 0) {
+    return a / b - 1;
+  }
+  return a / b;
+}
+
+private def floor_mod(a: Int, b: Int) -> Int {
+  if (a % b < 0) {
+    return a % b + b;
+  }
+  return a % b;
+}
+
+// Whether a year has 366 days: every fourth year, but of the years that end a century
+// only every fourth.
+def is_leap_year(year: Int) -> Bool {
+  return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+// How many days a month has; 0 for a month that is not 1 .. 12.
+def days_in_month(year: Int, month: Int) -> Int {
+  if (month < 1 || month > 12) {
+    return 0;
+  }
+  if (month == 2) {
+    if (is_leap_year(year)) {
+      return 29;
+    }
+    return 28;
+  }
+  if (month == 4 || month == 6 || month == 9 || month == 11) {
+    return 30;
+  }
+  return 31;
+}
+
+// The days from 1970-01-01 to a date: 0 for that day, negative before it. A `day` past
+// the end of its month counts on into the next month.
+def days_from_date(year: Int, month: Int, day: Int) -> Int {
+  // Years are counted from March, so that a leap day is the last day of its year, and in
+  // spans of 400 years, each of which has 146097 days.
+  var y = year;
+  if (month <= 2) {
+    y -= 1;
+  }
+  let era = floor_div(y, 400);
+  let year_of_era = y - era * 400;
+  let day_of_year = (153 * floor_mod(month + 9, 12) + 2) / 5 + day - 1;
+  let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+  return era * 146097 + day_of_era - 719468;
+}
+
+// The date and the time of day of a Unix time.
+def DateTime.from_unix(seconds: Int) -> DateTime {
+  let days = floor_div(seconds, 86400);
+  let rest = floor_mod(seconds, 86400);
+  let z = days + 719468;
+  let era = floor_div(z, 146097);
+  let day_of_era = z - era * 146097;
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+  let shifted = (5 * day_of_year + 2) / 153;
+  let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+  var month = shifted + 3;
+  var year = year_of_era + era * 400;
+  if (month > 12) {
+    month -= 12;
+    year += 1;
+  }
+  return DateTime(year, month, day, rest / 3600, rest % 3600 / 60, rest % 60);
+}
+
+// The Unix time of a moment: the reverse of `DateTime.from_unix`.
+def DateTime.unix(t: DateTime) -> Int {
+  return days_from_date(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+}
+
+// Whether every part is in its range, and the day one that its month has.
+def DateTime.is_valid(t: DateTime) -> Bool {
+  return t.month >= 1 && t.month <= 12 && t.day >= 1 && t.day <= days_in_month(t.year, t.month) && t.hour >= 0 && t.hour <= 23 && t.minute >= 0 && t.minute <= 59 && t.second >= 0 && t.second <= 59;
+}
+
+// The day of the week: 1 for Monday up to 7 for Sunday.
+def DateTime.weekday(t: DateTime) -> Int {
+  // 1970-01-01 was a Thursday.
+  return floor_mod(days_from_date(t.year, t.month, t.day) + 3, 7) + 1;
+}
+
+// `n` in decimal digits, with zeros in front up to `width` digits.
+private def digits(n: Int, width: Int) -> String {
+  var out = str(n);
+  while (len(out) < width) {
+    out = "0" + out;
+  }
+  return out;
+}
+
+// The ISO 8601 text of a moment: `2000-02-29T12:00:00Z`. The year has four digits, more
+// if it needs them, and `-` in front if it is before year 0.
+def DateTime.iso(t: DateTime) -> String {
+  var year = digits(abs(t.year), 4);
+  if (t.year < 0) {
+    year = "-" + year;
+  }
+  return year + "-" + digits(t.month, 2) + "-" + digits(t.day, 2) + "T" + digits(t.hour, 2) + ":" + digits(t.minute, 2) + ":" + digits(t.second, 2) + "Z";
+}
+
+// The same of a Unix time.
+def iso_of_unix(seconds: Int) -> String {
+  return DateTime.from_unix(seconds).iso();
+}
+
+// The number the bytes `from` up to `to` of `data` write in decimal digits; `None` if
+// one of them is not a digit.
+private def number_at(data: Bytes, from: Int, to: Int) -> Option<Int> {
+  var n = 0;
+  for i in from .. to {
+    if (data[i] < 48 || data[i] > 57) {
+      return None;
+    }
+    n = n * 10 + int(data[i]) - 48;
+  }
+  return Some(n);
+}
+
+// The moment a text of exactly the form `2000-02-29T12:00:00Z` names: a year of four
+// digits, whole seconds, UTC. `None` for any other text, and for a date or a time that
+// does not exist (a 30th of February, an hour 24).
+def DateTime.parse_iso(s: String) -> Option<DateTime> {
+  let data = bytes(s);
+  if (len(data) != 20 || data[4] != 45 || data[7] != 45 || data[10] != 84 || data[13] != 58 || data[16] != 58 || data[19] != 90) {
+    return None;
+  }
+  let t = DateTime(try number_at(data, 0, 4), try number_at(data, 5, 7), try number_at(data, 8, 10), try number_at(data, 11, 13), try number_at(data, 14, 16), try number_at(data, 17, 19));
+  if (!t.is_valid()) {
+    return None;
+  }
+  return Some(t);
+}
+
+// The moment the machine's clock shows, in UTC.
+def DateTime.now() -> DateTime with io {
+  return DateTime.from_unix(unix_ms() / 1000);
+}
+)conforma";
+
+const char kHash[] = R"conforma(// std:hash - hashes of bytes.
+//
+// `fnv1a` is fast and short, for tables and checks against accidents; `sha1` is the 160-bit
+// hash that names a content (it is no longer safe against someone who makes two contents
+// with one hash on purpose). Both can take their data a piece at a time, so a file is
+// hashed without holding it.
+//
+// Where FNV-1a starts: the hash of no bytes.
+const FNV1A_START: U64 = 0xcbf29ce484222325;
+
+// The 64-bit FNV-1a hash of `data`, continued from the hash `h` of what came before.
+def fnv1a_more(h: U64, data: Bytes) -> U64 {
+  var out = h;
+  for b in data {
+    out = (out ^ u64(b)) * 0x100000001b3;
+  }
+  return out;
+}
+
+// The 64-bit FNV-1a hash of `data`.
+def fnv1a(data: Bytes) -> U64 {
+  return fnv1a_more(FNV1A_START, data);
+}
+
+// A SHA-1 hash being worked out: `Sha1.start()`, then `add` for each piece of the data in
+// order, then `finish`. `rest` holds the bytes taken that do not fill a block of 64 yet,
+// `taken` how many bytes were taken in all.
+struct Sha1 {
+  h0: U32,
+  h1: U32,
+  h2: U32,
+  h3: U32,
+  h4: U32,
+  rest: Bytes,
+  taken: Int,
+}
+
+private def rotl(x: U32, n: Int) -> U32 {
+  return x << n | x >> 32 - n;
+}
+
+// Works the 64 bytes of `data` that start at `at` into the state.
+private def sha1_block(inout s: Sha1, data: Bytes, at: Int) {
+  var w: List<U32> = [];
+  for i in 0 .. 16 {
+    let j = at + 4 * i;
+    w.append(u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]));
+  }
+  for i in 16 .. 80 {
+    w.append(rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1));
+  }
+  var a = s.h0;
+  var b = s.h1;
+  var c = s.h2;
+  var d = s.h3;
+  var e = s.h4;
+  for i in 0 .. 80 {
+    var f: U32 = b ^ c ^ d;
+    var k: U32 = 0x6ed9eba1;
+    if (i < 20) {
+      f = b & c | ~b & d;
+      k = 0x5a827999;
+    } else {
+      if (i >= 40 && i < 60) {
+        f = b & c | b & d | c & d;
+        k = 0x8f1bbcdc;
+      }
+      if (i >= 60) {
+        k = 0xca62c1d6;
+      }
+    }
+    let t = rotl(a, 5) + f + e + k + w[i];
+    e = d;
+    d = c;
+    c = rotl(b, 30);
+    b = a;
+    a = t;
+  }
+  s.h0 += a;
+  s.h1 += b;
+  s.h2 += c;
+  s.h3 += d;
+  s.h4 += e;
+}
+
+def Sha1.start() -> Sha1 {
+  return Sha1(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0, [], 0);
+}
+
+// Takes the next piece of the data. What it holds on to is less than one block.
+def Sha1.add(inout s: Sha1, data: Bytes) {
+  s.taken += len(data);
+  var at = 0;
+  if (len(s.rest) > 0) {
+    while (at < len(data) && len(s.rest) < 64) {
+      s.rest.append(data[at]);
+      at += 1;
+    }
+    if (len(s.rest) < 64) {
+      return;
+    }
+    let block = s.rest;
+    sha1_block(inout s, block, 0);
+    s.rest = [];
+  }
+  while (at + 64 <= len(data)) {
+    sha1_block(inout s, data, at);
+    at += 64;
+  }
+  while (at < len(data)) {
+    s.rest.append(data[at]);
+    at += 1;
+  }
+}
+
+// The hash of everything taken: 20 bytes. The state itself is not changed, so more may
+// be added to it afterwards.
+def Sha1.finish(s: Sha1) -> Bytes {
+  var last = s;
+  // The end of the data: a 1 bit, zeros up to 8 bytes before the end of a block, then
+  // the count of bits in those 8 bytes, high byte first.
+  var tail = s.rest;
+  tail.append(0x80);
+  while (len(tail) % 64 != 56) {
+    tail.append(0);
+  }
+  let bits = u64(s.taken) * 8;
+  for i in 0 .. 8 {
+    tail.append(u8(bits >> 56 - 8 * i));
+  }
+  var at = 0;
+  while (at < len(tail)) {
+    sha1_block(inout last, tail, at);
+    at += 64;
+  }
+  var out: Bytes = [];
+  for word in [last.h0, last.h1, last.h2, last.h3, last.h4] {
+    out.append(u8(word >> 24));
+    out.append(u8(word >> 16));
+    out.append(u8(word >> 8));
+    out.append(u8(word));
+  }
+  return out;
+}
+
+// The SHA-1 hash of `data`: 20 bytes.
+def sha1(data: Bytes) -> Bytes {
+  var s = Sha1.start();
+  s.add(data);
+  return s.finish();
+}
+
+// Bytes as text: two hexadecimal digits a byte, `0` .. `9` and `a` .. `f`.
+def hex(data: Bytes) -> String {
+  let digits = bytes("0123456789abcdef");
+  var out: Bytes = [];
+  for b in data {
+    out.append(digits[int(b >> 4)]);
+    out.append(digits[int(b & 15)]);
+  }
+  return text(out);
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
   static const std::vector<LibraryModule> modules = {
       {"std:list", kList},
       {"std:text", kText},
+      {"std:map", kMap},
+      {"std:num", kNum},
+      {"std:time", kTime},
+      {"std:hash", kHash},
   };
   return modules;
 }

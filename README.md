@@ -30,7 +30,7 @@ Three things are built in beyond that:
 
 The checker knows which of these a function touches. A function's signature says whether
 its answer is exact, approximate (`approx_route`), a random draw (`quantum_stochastic`),
-involves messages (`actor_io`) or files (`io`); points of different spaces cannot be
+involves messages (`actor_io`), or files or a clock (`io`); points of different spaces cannot be
 mixed; a measured qubit cannot be used again until it is reset.
 
 It is written in C++20 with no dependency beyond the standard library. The
@@ -211,7 +211,7 @@ interpreter and no program text.
 | interpreter and the engine's actors | `include/conforma/engine.hpp`, `src/engine.cpp` |
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
-| the library, written in Conforma: `std:list`, `std:text` | `src/stdlib.cpp` |
+| the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:num`, `std:time`, `std:hash` | `src/stdlib.cpp` |
 | spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
@@ -237,9 +237,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 230 of 230 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 44 of 44 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 77 programs: the same standard output, standard error and exit status |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 254 of 254 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 48 of 48 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 87 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -282,8 +282,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds. It does not emit machine code itself, and it has no WebAssembly target.
-- No traits, and no bounds on a type parameter: what a body does with a `T` is checked
-  for each type it is used with. Functions take type parameters
+- A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`), and a
+  use with a type that lacks one is an error at the call. The body is not yet checked
+  once against its traits: what it does with a `T` is still checked for each type it is
+  used with, and a value is not kept "as a `Shape`" (no dispatch at run time). Functions
+  take type parameters
   (`def largest<T>(xs: List<T>, least: T) -> T`), and so do structs and enums
   (`struct Pair<A, B>`, `enum Tree<T>`); a type has functions of its own
   (`def Tally.note(...)`, called `t.note("a")`); a function is handed to a function
@@ -297,8 +300,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - A module is a file. Its declarations join the program's names, or - imported by name,
   `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
   declaration is known in its own file only. There are no nested modules and no
-  packages with versions, and fields are not private. The library is two modules, lists
-  and strings; there is no module yet for maps, numbers, time or the network.
+  packages with versions, and fields are not private. The library is six modules: lists,
+  strings, maps, numbers, time (UTC only: no time zones and no leap seconds) and hashes
+  (FNV-1a and SHA-1); there is no module yet for the network.
 - `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a
   statement or as an expression. A case does not look inside the value a variant holds
   (no `Some(Circle(r))`), and has no condition of its own (no `if` after it).

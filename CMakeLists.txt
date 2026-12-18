@@ -67,6 +67,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_actor.cpp
   tests/test_language.cpp
   tests/test_engine.cpp
+  tests/test_library.cpp
 )
 
 function(conforma_configure target)

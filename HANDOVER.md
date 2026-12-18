@@ -93,7 +93,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 4. Merged so far:
+`main` is at the merge of pull request 6. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -101,37 +101,44 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 2 | a `fn` changes the `var`s around it; structs and enums with type parameters |
 | 3 | `private` declarations; `import "file" as name;` |
 | 4 | `match` on whole numbers, strings and Bools, `|` and ranges in a case, `match` as an expression; `tests/native.sh` runs its programs in parallel |
+| 5 | this file and `CLAUDE.md` |
+| 6 | traits and bounds on type parameters, checked at the use (step A below); the library modules `std:map`, `std:num`, `std:time`, `std:hash` and the clocks `clock_ns()` and `unix_ms()` |
 
-Measured on the tree of pull request 4, through `docker build`:
+Measured on the tree of pull request 6, through `docker build`:
 
-- `test`: 230 of 230 unit tests, 44 of 44 command-line checks.
-- `native`: 77 programs give the same standard output, standard error and exit status
+- `test`: 254 of 254 unit tests, 48 of 48 command-line checks.
+- `native`: 87 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- On GitHub, all six targets passed on that commit.
+- On GitHub, all six targets passed on that commit (a pull request is merged only then).
 
 Not verified, as `README.md` also says: the AVX2 kernel (`-DCONFORMA_SIMD=ON`), the
 WebAssembly flags of the library (`-DCONFORMA_WASM=ON`), and the items under "Not
 measured" in the README.
 
-### Three pieces that were in progress and may be lost
+### Two pieces that were in progress and may be lost
 
-When this file was written, three pieces were being built in the earlier session's own
+When this file was last edited, two pieces existed only in the earlier session's own
 machine, each on a local branch that was never pushed. If `CHANGELOG.md` on `main` does
 not mention them, they do not exist any more: build them again from these descriptions.
 
-1. **Library modules** `std:map`, `std:num`, `std:time` (and `std:hash` if it fits). A
-   module is Conforma text in `src/stdlib.cpp`, in the form `conforma fmt` prints; each
-   function has a unit test and the module a section in `docs/language.md` ("The
-   library"). `std:time` needs a clock from the runtime in both back ends.
-2. **Release binaries.** A docker target `dist` that builds a tarball for x86_64 Linux
+1. **Release binaries.** A docker target `dist` that builds a tarball for x86_64 Linux
    holding `conforma`, the runtime library and its headers, laid out so that `conforma
    build` works from wherever it is unpacked on a machine with a C++20 compiler; a check
    that unpacks it somewhere else and compiles and runs an example; `.github/release.sh`
-   uploads it to the release it makes.
-3. **WebAssembly target.** `conforma build --target wasm`, a docker target `wasm` with a
+   uploads it to the release it makes. It was written and its own checks passed on the
+   tree of pull request 3; it was next to be brought onto `main`.
+2. **WebAssembly target.** `conforma build --target wasm`, a docker target `wasm` with a
    pinned toolchain from a mirror that answers here, and a mode of `tests/native.sh`
    that runs each compiled program under Node.js and compares it with the interpreter.
    What cannot work there (threads of the actor pool, files) is said plainly in the docs.
+   It was partly written and never checked.
+
+What the library still lacks because the language lacks it (found while writing the
+modules): a function cannot be declared on a type of the language (`def Map.keep<K, V>`
+is E0321), so the map and list helpers are plain functions; there is no
+pair type and `for` does not walk a map; the built-in `abs` takes only Int and Float;
+`conforma fmt` drops a comment written between the fields of a struct; with a module
+imported by name, its plain functions are not reachable as `x.name()`.
 
 ## What comes next, in order
 
@@ -147,7 +154,9 @@ with, the checker makes a copy with the types put in (`largest<U8>`) and checks 
 function that is never called is not checked. Nothing is dispatched at run time, and that
 stays so.
 
-Proposed design, in two pull requests (a recommendation; the owner has not ruled on it):
+Designed in two pull requests (a recommendation; the owner has not ruled on it). **A is
+done** (`trait`, bounds on functions, structs and enums, `Ordered` and `Number`, E0324;
+see "Traits" in `docs/language.md`). **B is what remains.**
 
 **A. Traits and bounds checked at the use.**
 

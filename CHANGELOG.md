@@ -32,6 +32,36 @@ notes of a release are its section here (see `.github/release.sh`).
   Before, `match` took enums, `Option` and `Result` only.
 - `match` gives a value where one is used: `let kind = match (b) { 48 .. 58 => "digit",
   _ => "other", };`. Each case is an expression, and all cases give one type.
+- Traits: `trait Shape { def area(s: Self) -> Float; }` lists the functions a type has
+  to have, and a name that stands for a type asks for it - `def total<T: Shape>(...)`,
+  `struct Sorted<T: Ordered>`, several with `+`. A type has a trait when it has those
+  functions as functions of its own; nothing else is declared. `Ordered` and `Number`
+  are the traits of the operators. A use with a type that lacks the trait is an error at
+  the call or at the written type, naming the function that is missing or differs
+  (E0324). The body of such a function is still checked for each set of types.
+- `import "std:map";`: a module for maps, written in Conforma. A value or a default
+  (`get_or`), the entries a `fn` holds for (`keep_entries`), every value changed
+  (`collect_values`), `each_entry`, `fold_entries`, `any_entry`, `all_entries`,
+  `count_entries`, `find_key`, `key_of`, two maps in one (`merge`, `merge_with`), `invert`,
+  and maps made from lists: `from_lists`, `group_by`, `count_by`, `index_by`.
+- `import "std:num";`: a module for numbers, written in Conforma. `clamp`, `sign`, `gcd`,
+  `lcm`, `ipow` (a whole power), `sum` and `product` of a list, for `Int`, `Float` and the
+  integers of a fixed width; `div_floor` and `mod_floor`, which round down where `/` and
+  `%` round towards zero; and what says `None` where an `Int` would wrap or lose bits:
+  `checked_add`, `checked_sub`, `checked_mul`, the conversions `to_u8` ... `to_i32`,
+  `to_int` (of a `U64`) and `truncated` (of a `Float`).
+- Two clocks are built in, in the interpreter and in a compiled program: `clock_ns()`,
+  nanoseconds on a clock that never goes back, and `unix_ms()`, the time of day in
+  milliseconds since 1970-01-01T00:00:00Z. Both give an `Int` and need the `io` effect.
+- `import "std:time";`: a module for time, written in Conforma. `elapsed_ns` and `elapsed`
+  since a reading of `clock_ns()`, and the calendar in UTC, which needs no clock: the
+  struct `DateTime` with `DateTime.from_unix`, `unix`, `iso` (`2000-02-29T12:00:00Z`),
+  `DateTime.parse_iso`, `is_valid`, `weekday` and `DateTime.now`; `iso_of_unix`,
+  `is_leap_year`, `days_in_month`, `days_from_date`.
+- `import "std:hash";`: a module for hashes of `Bytes`, written in Conforma. `fnv1a` (64
+  bits, `fnv1a_more` continues it), `sha1` (20 bytes), and `Sha1.start()`, `add` and
+  `finish`, which take the data a piece at a time, so a file is hashed without being
+  held; `hex` writes bytes as text.
 
 ## 0.1.0
 

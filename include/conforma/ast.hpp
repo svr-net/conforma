@@ -115,6 +115,8 @@ struct TypeRef {
   int n = -1;                     ///< QReg<N>, CReg<N>
   std::shared_ptr<TypeRef> elem;  ///< List<T>, Future<T>, Option<T>; the T of Result<T, E>; the K of Map<K, V>
   std::shared_ptr<TypeRef> elem2; ///< the E of Result<T, E>; the V of Map<K, V>
+  /// `Pair<Int, String>`, `Tree<T>`: the types a struct or an enum with type parameters is used with.
+  std::vector<TypeRef> args;
   /// `Fn(Int, String) -> Bool`, the type of a parameter that takes a function: what the
   /// function takes (`elem` is what it gives; none = nothing).
   bool is_fn = false;
@@ -322,6 +324,10 @@ struct StateDecl {
 /// `struct Fact { subject: String, weight: Float }`.
 struct StructDecl {
   std::string name;
+  /// `struct Pair<A, B>`: the names that stand for types. Such a struct is a pattern; the
+  /// checker makes one ordinary struct from it (`Pair<Int, String>`) for each set of types
+  /// it is used with.
+  std::vector<std::string> type_params;
   std::vector<Param> fields;
   Span span;
 };
@@ -334,6 +340,7 @@ struct VariantDecl {
 };
 struct EnumDecl {
   std::string name;
+  std::vector<std::string> type_params;  ///< `enum Tree<T>`: as for a struct
   std::vector<VariantDecl> variants;
   Span span;
 };
@@ -512,6 +519,12 @@ struct ProgramInfo {
   std::map<std::string, EnumInfo> enums;
   /// Variant name -> its enum and its tag. The names of all variants are distinct.
   std::map<std::string, std::pair<std::string, int>> variants;
+  /// Structs and enums with type parameters (`struct Pair<A, B>`), by name: patterns. They
+  /// are in neither `structs` nor `enums`; those hold what was made from them
+  /// (`Pair<Int, String>`). An expression that builds from a pattern - `Pair(1, "a")`, or a
+  /// variant of such an enum, whose entry in `variants` names the pattern - builds the struct
+  /// or enum that the expression's type names.
+  std::set<std::string> patterns;
   std::map<const ast::Expr*, Type> expr_types;
   std::map<const ast::Expr*, unsigned> expr_effects;
   /// Type of the variable a `let`, `var` or `for` statement declares; of the place an assignment changes.

@@ -1,0 +1,23 @@
+Pair(first: 1, second: one)
+Pair(first: one, second: 1)
+Pair(first: 2, second: [])
+Named(name: origin, at: Pair(first: 0, second: 0)) 1
+[1, 2, 3, 5, 8, 9] 3
+[fig, pear, apple] 2
+Node(Node(Leaf, fig, Leaf), pear, Node(Leaf, apple, Leaf))
+false true
+4.5 2
+Stack(items: [4, 9]) 2
+Some(9) 1
+None
+[Pair(first: weir, second: 3), Pair(first: lock, second: 7), Pair(first: dam, second: 12)]
+dam 12
+22 3
+18 true Pair(first: dam, second: 12)
+1
+2
+Some(Pair(first: second, second: 2))
+1.5 2
+Some(More(x, 1))
+[Done, More(1, 2)] true
+exit 0

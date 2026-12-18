@@ -64,6 +64,11 @@ std::string TypeRef::str() const {
     for (std::size_t i = 0; i < fn_params.size(); ++i) out += (i == 0 ? "" : ", ") + fn_params[i].str();
     return out + ")" + (elem ? " -> " + elem->str() : "");
   }
+  if (!args.empty()) {
+    std::string out = name + "<";
+    for (std::size_t i = 0; i < args.size(); ++i) out += (i == 0 ? "" : ", ") + args[i].str();
+    return out + ">";
+  }
   if (!arg.empty()) return name + "<" + arg + ">";
   if (n >= 0) return name + "<" + std::to_string(n) + ">";
   if (elem && elem2) return name + "<" + elem->str() + ", " + elem2->str() + ">";
@@ -330,12 +335,30 @@ class Parser {
         type.elem = std::make_shared<TypeRef>(parse_type());
         expect(",", "between the two type arguments of `" + type.name + "`");
         type.elem2 = std::make_shared<TypeRef>(parse_type());
-      } else {
+      } else if (type.name == "Point" || type.name == "Hit" || type.name == "Route" || type.name == "Actor") {
         type.arg = expect_name("a name inside `<` `>`").text;
+      } else {  // Pair<Int, String>: a struct or an enum with type parameters, and the types it is used with
+        do {
+          type.args.push_back(parse_type());
+        } while (accept(","));
       }
       close_angle();
     }
     return type;
+  }
+
+  /// `<A, B>` after the name of a function, a struct or an enum: the names that stand for types.
+  std::vector<std::string> parse_type_params() {
+    std::vector<std::string> names;
+    do {
+      const Token param = expect_name("a name that stands for a type");
+      if (std::find(names.begin(), names.end(), param.text) != names.end()) {
+        fail(param, "E0305", "`" + param.text + "` stands for a type twice");
+      }
+      names.push_back(param.text);
+    } while (accept(","));
+    expect(">", "to close the names that stand for types");
+    return names;
   }
 
   std::unique_ptr<StructDecl> parse_struct() {
@@ -344,6 +367,7 @@ class Parser {
     const Token name = expect_name("a struct name");
     decl->name = name.text;
     decl->span = name.span;
+    if (accept("<")) decl->type_params = parse_type_params();
     expect("{", "to open the struct");
     while (!is_punct("}")) {
       if (at_end()) fail(peek(), "E0203", "the struct `" + decl->name + "` is not closed with `}`");
@@ -366,6 +390,7 @@ class Parser {
     const Token name = expect_name("an enum name");
     decl->name = name.text;
     decl->span = name.span;
+    if (accept("<")) decl->type_params = parse_type_params();
     expect("{", "to open the enum");
     while (!is_punct("}")) {
       if (at_end()) fail(peek(), "E0203", "the enum `" + decl->name + "` is not closed with `}`");
@@ -438,16 +463,7 @@ class Parser {
       take();
       fn.name += "." + take().text;
     }
-    if (is_def && accept("<")) {  // def first<T>(xs: List<T>): names that stand for types
-      do {
-        const Token param = expect_name("a name that stands for a type");
-        if (std::find(fn.type_params.begin(), fn.type_params.end(), param.text) != fn.type_params.end()) {
-          fail(param, "E0305", "`" + param.text + "` stands for a type twice");
-        }
-        fn.type_params.push_back(param.text);
-      } while (accept(","));
-      expect(">", "to close the names that stand for types");
-    }
+    if (is_def && accept("<")) fn.type_params = parse_type_params();  // def first<T>(xs: List<T>)
     if (!is_def && (fn.name == "activate" || fn.name == "passivate") && is_punct("{")) {
       fn.body = parse_block();
       return fn;
@@ -1219,14 +1235,14 @@ class Formatter {
           break;
         }
         case Item::Kind::Struct:
-          line("struct " + item.record->name + " {");
+          line("struct " + item.record->name + type_params(item.record->type_params) + " {");
           ++indent_;
           for (const Param& field : item.record->fields) line(field.name + ": " + field.type.str() + ",");
           --indent_;
           line("}");
           break;
         case Item::Kind::Enum:
-          line("enum " + item.choice->name + " {");
+          line("enum " + item.choice->name + type_params(item.choice->type_params) + " {");
           ++indent_;
           for (const VariantDecl& variant : item.choice->variants) {
             std::string text = variant.name;
@@ -1375,6 +1391,13 @@ class Formatter {
     --indent_;
   }
 
+  /// `<A, B>` after a name, or nothing.
+  static std::string type_params(const std::vector<std::string>& names) {
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i) out += (i == 0 ? "<" : ", ") + names[i];
+    return names.empty() ? out : out + ">";
+  }
+
   void block_body(const Block& block) {
     ++indent_;
     for (const auto& s : block.stmts) stmt(*s);
@@ -1385,8 +1408,7 @@ class Formatter {
   void func(const std::string& keyword, const FuncDecl& fn) {
     comments(fn.comments);
     std::string head = keyword + " " + fn.name;
-    for (std::size_t i = 0; i < fn.type_params.size(); ++i) head += (i == 0 ? "<" : ", ") + fn.type_params[i];
-    if (!fn.type_params.empty()) head += ">";
+    head += type_params(fn.type_params);
     const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
     if (keyword == "on" && fn.name == "failure") {
       head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";

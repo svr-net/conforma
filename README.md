@@ -237,9 +237,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 219 of 219 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 223 of 223 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 44 of 44 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 70 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 73 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -282,16 +282,18 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds. It does not emit machine code itself, and it has no WebAssembly target.
-- No generic types written by the user (the built-in `List`, `Map`, `Option` and
-  `Result` are generic) and no traits. Functions take type parameters
-  (`def largest<T>(xs: List<T>, least: T) -> T`); a type has functions of its own
+- No traits, and no bounds on a type parameter: what a body does with a `T` is checked
+  for each type it is used with. Functions take type parameters
+  (`def largest<T>(xs: List<T>, least: T) -> T`), and so do structs and enums
+  (`struct Pair<A, B>`, `enum Tree<T>`); a type has functions of its own
   (`def Tally.note(...)`, called `t.note("a")`); a function is handed to a function
   (`readings.keep(fn(r) => r.level < floor)`, a parameter of type `Fn(T) -> Bool`). All
-  three are settled before the program runs - the checker makes one ordinary function
-  per set of types and functions used - so nothing is dispatched or boxed at run time.
+  of it is settled before the program runs - the checker makes one ordinary function,
+  struct or enum per set of types and functions used - so nothing is dispatched or boxed
+  at run time.
   The other side of that: a function is not a value. It is not kept in a variable, a
-  field or a message, and a `fn` takes copies of the variables it reads, so it cannot
-  change them.
+  field or a message. (A `fn` does change the `var`s of the function around it: they are
+  lent to it for the length of the call.)
 - A module is a file whose declarations join the program: there are no private names
   and no qualified names. That holds for the library too: a program that imports
   `std:list` cannot declare a `sort` of its own. The library is two modules, lists and

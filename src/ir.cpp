@@ -559,15 +559,18 @@ class Lowerer {
     if (info_.actors.count(fn) != 0) return unary_op(OpCode::ActorRef, fn, expr(*e.args[0]), e.span);
 
     // --- structs, variants, Option, Result, maps ------------------------------------
-    if (info_.structs.count(fn) != 0) {
+    // What is built from a struct or an enum with type parameters is the struct or enum made
+    // for this use: the type of the expression names it (`Pair<Int, String>`, `Tree<Int>`).
+    if (info_.structs.count(fn) != 0 || info_.patterns.count(fn) != 0) {
       std::vector<Reg> parts;
       for (const ExprPtr& a : e.args) parts.push_back(expr(*a));
-      return make_record(record(fn), 0, std::move(parts), e.span);
+      return make_record(record(info_.patterns.count(fn) != 0 ? type_of(e).name : fn), 0, std::move(parts), e.span);
     }
     if (const auto found = info_.variants.find(fn); found != info_.variants.end()) {
       std::vector<Reg> parts;
       for (const ExprPtr& a : e.args) parts.push_back(expr(*a));
-      return make_record(record(found->second.first), found->second.second, std::move(parts), e.span);
+      const std::string owner = info_.patterns.count(found->second.first) != 0 ? type_of(e).name : found->second.first;
+      return make_record(record(owner), found->second.second, std::move(parts), e.span);
     }
     if (fn == "Some" || fn == "Ok" || fn == "Err") {
       std::vector<Reg> parts;
@@ -762,7 +765,7 @@ class Lowerer {
         }
         if (e.text == "None" && type_of(e).kind == Type::Kind::Option) return make_record(0, 0, {}, e.span);
         if (const auto found = info_.variants.find(e.text); found != info_.variants.end() && type_of(e).kind == Type::Kind::Enum) {
-          return make_record(record(found->second.first), found->second.second, {}, e.span);
+          return make_record(record(type_of(e).name), found->second.second, {}, e.span);  // the enum made for this use, if from a pattern
         }
         const Reg dst = fresh();
         Op& op = emit(OpCode::GetVar, e.span);

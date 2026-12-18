@@ -516,8 +516,10 @@ for types in the parameters, the result and the body.
 A call does not write the types: they are told from the arguments. The first argument
 whose parameter names a type decides it (a bare number comes last, so `largest(raw, 0)`
 on `Bytes` is a call with `U8`); the other arguments are then checked against it like
-those of any function. A call whose arguments leave a name open - an empty list alone, a
-function whose type parameter appears only in its result - is an error (E0322).
+those of any function. A name that no argument tells is told by the place the result
+goes to, when the result names it and that place has a type: `let xs: List<Int> =
+empty();` for a `def empty<T>() -> List<T>`. A call that leaves a name open either way -
+`first([])` alone, `let xs = empty();` - is an error (E0322).
 
 For each set of types a function is used with, the checker makes one ordinary function:
 a copy with the types put in, named after them (`largest<U8>`, `get_or<String, Int>`).
@@ -578,8 +580,104 @@ prints
 
 A function of a type takes type parameters in the same way (`def Tally.pick<T>(...)`),
 and `xs.sort()` is the call `sort(inout xs)`. A generic function that is never called is
-read but not checked. Types with parameters of their own (a `struct Pair<A, B>`) are not
-part of the language.
+read but not checked.
+
+## Structs and enums with type parameters
+
+A struct or an enum can leave types open as well: `struct Pair<A, B>` holds two values of
+any two types, `enum Tree<T>` is a tree of anything. Where one is written as a type, the
+types are written with it: `Pair<Int, String>`, `List<Tree<String>>`,
+`Tree<Pair<Int, Int>>`.
+
+A value is built as that of any struct or enum, without the types: `Pair(1, "one")`,
+`Node(Leaf, 3, Leaf)`. Which `Pair` or `Tree` it is, the place the value goes to says,
+when that place has a type - a declared variable, a parameter, a field, the result of the
+function. Otherwise the values say it, the first that names a type deciding it as for a
+function. So `let t: Tree<Int> = Leaf;` is an empty tree of integers and `let half:
+Pair<Float, Tree<Int>> = Pair(1, Leaf);` holds 1.0 and such a tree, while `let t = Leaf;`
+says nothing about `T` and is an error (E0322).
+
+For each set of types the checker makes one ordinary struct or enum, as it makes one
+function: a `Pair<Int, String>` is a struct of an Int and a String - laid out as that in a
+compiled program, with no boxed values - and a different type from a `Pair<String, Int>`.
+`print` shows a value as it is built. A function takes type parameters to work on all of
+them (`zip` below), and a function of the type is declared on the name alone: `def
+Tree.insert<T>(tree: Tree<T>, value: T)`, called `words.insert(w)`.
+
+```conforma
+struct Pair<A, B> {
+  first: A,
+  second: B
+}
+
+enum Tree<T> {
+  Leaf,
+  Node(Tree<T>, T, Tree<T>)
+}
+
+def Tree.insert<T>(tree: Tree<T>, value: T) -> Tree<T> {
+  match (tree) {
+    Leaf => {
+      return Node(Leaf, value, Leaf);
+    }
+    Node(left, here, right) => {
+      if (value < here) {
+        return Node(left.insert(value), here, right);
+      }
+      return Node(left, here, right.insert(value));
+    }
+  }
+}
+
+def Tree.walk<T>(tree: Tree<T>, inout out: List<T>) {
+  match (tree) {
+    Leaf => {
+    }
+    Node(left, here, right) => {
+      left.walk(inout out);
+      out.append(here);
+      right.walk(inout out);
+    }
+  }
+}
+
+def zip<A, B>(xs: List<A>, ys: List<B>) -> List<Pair<A, B>> {
+  var out: List<Pair<A, B>> = [];
+  var i = 0;
+  while (i < xs.len() && i < ys.len()) {
+    out.append(Pair(xs[i], ys[i]));
+    i += 1;
+  }
+  return out;
+}
+
+var words: Tree<String> = Leaf;
+for w in ["pear", "apple", "fig"] {
+  words = words.insert(w);
+}
+var sorted: List<String> = [];
+words.walk(inout sorted);
+let depths: List<Int> = [3, 7, 12];
+let table = zip(sorted, depths);
+let half: Pair<Float, Tree<Int>> = Pair(1, Leaf);
+print(sorted, words);
+print(table[1], table[1].second + 1, half, half.second == Leaf);
+```
+
+prints
+
+```
+[apple, fig, pear] Node(Node(Leaf, apple, Node(Leaf, fig, Leaf)), pear, Leaf)
+Pair(first: fig, second: 7) 8 Pair(first: 1, second: Leaf) true
+```
+
+The types one is used with are types that hold data, as a field's are (E0302). The rules
+of a struct and an enum hold for each one made: a struct that would hold its own type in
+every value is an error (E0314), and so is an enum that needs a larger type at every level
+(`More(Grow<List<T>>)`, E0322). A variant's name is still declared once in a program, and
+a struct or an enum with type parameters that is never used is read but not checked.
+There are no bounds on a type parameter - what the body does with a `T` is checked for
+each type it is used with - and an actor takes no type parameters.
 
 ## Functions handed to functions
 
@@ -597,16 +695,19 @@ What is handed in is one of three things:
   be what tells an open type (`collect(xs, fn(x) => x.str())` gives a `List<String>`);
 - a function parameter of the function around the call, handed on.
 
-A `fn` reads the variables of the function around it. It takes a copy of each when the
-call is made, so it cannot change them (E0307): what it works out is given back through
-the function it is handed to, as `fold` does below. It may do what the function around
-it may do, and a function made for an `io` function needs `io` from its caller like any
-other (E0401).
+A `fn` reads and changes the variables of the function around it. Of a variable it only
+reads it takes a copy when the call is made. A variable it changes - assigns to, appends
+to, hands on with `inout` - must be a `var` there (E0307), and is lent to the `fn` for
+the length of the call, the way an `inout` argument is: the call that hands the `fn` in
+stands on its own, and nothing else in that call uses the variable, neither another
+argument nor another `fn` (E0320). A `fn` may do what the function around it may do, and
+a function made for an `io` function needs `io` from its caller like any other (E0401).
 
 Functions are settled before the program runs. For each function handed in, the checker
 makes one copy of the function that takes it, with every call of the parameter turned
-into a direct call (`keep<Reading, is_high>`); the copies a `fn` took travel as ordinary
-arguments. Neither back end has a function value: the interpreter runs plain calls, and
+into a direct call (`keep<Reading, is_high>`); what a `fn` uses from the function around
+it travels as ordinary arguments, a copy of what it reads and, `inout`, the variable it
+changes. Neither back end has a function value: the interpreter runs plain calls, and
 the compiled program calls typed C++ functions the C++ compiler can put in line. The
 other side of that is what a function type is not: it stands only as the type of a
 parameter of a `def`. A function is not kept in a variable, a field, a list or a message,
@@ -644,6 +745,12 @@ def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
   return acc;
 }
 
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
 def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
   var i = 1;
   while (i < xs.len()) {
@@ -677,6 +784,15 @@ print(fold(readings, 0, fn(sum, r) => sum + r.level), fold(readings, "", fn(text
   }
   return text + "," + r.place;
 }));
+var above = 0;
+var places: List<String> = [];
+readings.each(fn(r) {
+  if (r.level > 40) {
+    above += 1;
+    places.append(r.place);
+  }
+});
+print(above, places);
 ```
 
 prints
@@ -685,6 +801,7 @@ prints
 [dam, lock] 1
 [weir:18, lock:44, dam:71]
 133 weir,lock,dam
+2 [lock, dam]
 ```
 
 A function with open types of its own is handed in through a `fn` that calls it:

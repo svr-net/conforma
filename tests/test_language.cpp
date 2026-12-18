@@ -1045,7 +1045,10 @@ TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_w
                 "let b = Box(1);\nlet s: String = b.pick(\"l\", \"h\");\nlet f: Float = Box.pick(b, 1.5, 2.5);");
   // The arguments must say what every name stands for.
   CHECK_REJECTS(decls + "let a = first([]);", "E0322");
-  CHECK_REJECTS("def empty<T>() -> List<T> { return []; }\nlet xs: List<Int> = empty();", "E0322");
+  CHECK_REJECTS("def empty<T>() -> List<T> { return []; }\nlet xs = empty();", "E0322");
+  // A name only the result uses is told by the place the result goes to; an argument that names it comes first.
+  CHECK_ACCEPTS("def empty<T>() -> List<T> { return []; }\nlet xs: List<Int> = empty();\ndef f() -> List<String> { return empty(); }");
+  CHECK_REJECTS("def one<T>(x: T) -> List<T> { return [x]; }\nlet xs: List<String> = one(1);", "E0302");
   // After the types are told, the call is checked like any other.
   CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet n = largest(xs, \"a\");", "E0302");
   CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet s: String = largest(xs, 0);", "E0302");
@@ -1069,6 +1072,81 @@ TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_w
   CHECK_REJECTS("def main<T>() { }", "E0319");
   // A function that would need a new type at every call of itself is stopped.
   CHECK_REJECTS("def deeper<T>(x: T, n: Int) -> Int { if (n == 0) { return 0; } return deeper([x], n - 1); }\nprint(deeper(1, 3));", "E0322");
+}
+
+TEST(checker, a_struct_or_an_enum_with_type_parameters_is_made_for_the_types_it_is_used_with) {
+  const std::string decls =
+      "struct Pair<A, B> { first: A, second: B }\n"
+      "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n"
+      "struct Fact { x: Int }\n";
+  // The values tell which one is built; so does the place the value goes to.
+  CHECK_ACCEPTS(decls + "let p = Pair(1, \"a\");\nlet q: Pair<String, Int> = Pair(p.second, p.first);\nlet r = Pair(first: 1.5, second: [p]);");
+  CHECK_ACCEPTS(decls + "let p: Pair<Float, List<Int>> = Pair(2, []);\nlet o: Pair<Option<Int>, U8> = Pair(None, 7);");
+  CHECK_ACCEPTS(decls + "let t: Tree<Int> = Leaf;\nlet u = Node(t, 1, Leaf);\nlet same: Bool = u == Node(Leaf, 1, Leaf) && Leaf == t;");
+  CHECK_ACCEPTS(decls + "var t: Tree<String> = Leaf;\nt = Node(Leaf, \"a\", t);\nlet xs: List<Tree<String>> = [Leaf, t];\nlet o: Option<Tree<Int>> = Some(Leaf);");
+  // Inside other types, as a field, an item and a map's value.
+  CHECK_ACCEPTS(decls + "struct Named { at: Pair<Int, Int>, kin: Tree<String> }\nlet n = Named(Pair(0, 0), Leaf);\n"
+                        "var m: Map<String, Pair<Int, Float>> = map();\nm[\"a\"] = Pair(1, 2);\nlet f: Float = m[\"a\"].second + n.at.first;");
+  CHECK_ACCEPTS(decls + "let deep: Pair<Pair<Int, Int>, Tree<Pair<String, Bool>>> = Pair(Pair(1, 2), Node(Leaf, Pair(\"a\", true), Leaf));");
+  // Functions with type parameters read the types out of one, and build one.
+  CHECK_ACCEPTS(decls + "def swap<A, B>(p: Pair<A, B>) -> Pair<B, A> { return Pair(p.second, p.first); }\n"
+                        "let s: Pair<String, Int> = swap(Pair(1, \"a\"));\nlet n: Int = swap(s).first;");
+  CHECK_ACCEPTS(decls + "def Tree.size<T>(t: Tree<T>) -> Int { match (t) { Leaf => { return 0; } Node(l, v, r) => { return l.size() + 1 + r.size(); } } }\n"
+                        "let t: Tree<Int> = Node(Leaf, 4, Leaf);\nlet n: Int = t.size() + Tree.size(t);");
+  CHECK_ACCEPTS(decls + "def Tree.empty<T>() -> Tree<T> { return Leaf; }\nlet t: Tree<Int> = Tree.empty();\n"
+                        "def Pair.put<A, B>(inout p: Pair<A, B>, b: B) { p.second = b; }\nvar p = Pair(1, \"a\");\np.put(\"b\");");
+  // A pattern that is never used is read, not checked.
+  CHECK_ACCEPTS("struct Unused<T> { x: Nope, y: T }");
+  // Nothing says which one.
+  CHECK_REJECTS(decls + "let t = Leaf;", "E0322");
+  CHECK_REJECTS(decls + "let p = Pair(None, 1);", "E0322");
+  CHECK_REJECTS(decls + "print(Leaf);", "E0322");
+  // The types it is used with: as many as it names, each one that a struct can hold.
+  CHECK_REJECTS(decls + "let p: Pair<Int> = Pair(1, 2);", "E0302");
+  CHECK_REJECTS(decls + "def f(t: Tree) { }", "E0302");
+  CHECK_REJECTS(decls + "let f: Fact<Int> = Fact(1);", "E0302");
+  CHECK_REJECTS(decls + "def f(p: Pair<Int, Qubit>) { }", "E0302");
+  CHECK_REJECTS(decls + "def f(p: Pair<Int, Nope>) { }", "E0300");
+  // Once the types are known, a value is checked like that of any struct or enum.
+  CHECK_REJECTS(decls + "let p: Pair<Int, String> = Pair(\"a\", 1);", "E0302");
+  CHECK_REJECTS(decls + "let t: Tree<String> = Node(Leaf, 1, Leaf);", "E0302");
+  CHECK_REJECTS(decls + "let a: Tree<Int> = Leaf;\nlet b: Tree<String> = a;", "E0302");
+  CHECK_REJECTS(decls + "let p = Pair(1);", "E0303");
+  CHECK_REJECTS(decls + "let n = Node;", "E0303");
+  CHECK_REJECTS(decls + "let t: Tree<Int> = Node(left: Leaf, 1, Leaf);", "E0303");
+  CHECK_REJECTS(decls + "let p = Pair(second: 1, first: 2);", "E0303");
+  CHECK_REJECTS(decls + "let p = Pair(1, 2);\nlet n = p.third;", "E0304");
+  CHECK_REJECTS(decls + "let t: Tree<Int> = Leaf;\nmatch (t) { Leaf => { } Branch(a) => { } }", "E0311");
+  CHECK_REJECTS(decls + "let t: Tree<Int> = Leaf;\nmatch (t) { Leaf => { } }", "E0311");
+  // Names: declared once, and a name that stands for a type is not the name of one.
+  CHECK_REJECTS(decls + "struct Pair<A> { only: A }", "E0305");
+  CHECK_REJECTS(decls + "enum Other { Leaf }", "E0305");
+  CHECK_REJECTS(decls + "def Pair(n: Int) -> Int { return n; }", "E0305");
+  CHECK_REJECTS(decls + "let Pair = 3;", "E0305");
+  CHECK_REJECTS("struct Two<A, A> { x: A }", "E0305");
+  CHECK_REJECTS("struct P<Int> { x: Int }", "E0305");
+  CHECK_REJECTS(decls + "enum E<Fact> { One(Fact) }", "E0305");
+  CHECK_REJECTS("struct Hollow<T> { }", "E0314");
+  // A value that would never end, and a type that would never be finished.
+  CHECK_REJECTS("struct Loop<T> { next: Loop<T>, v: T }\nlet x: Option<Loop<Int>> = None;", "E0314");
+  CHECK_ACCEPTS("struct Chain<T> { next: Option<Chain<T>>, v: T }\nlet x = Chain(None, 1);\nlet y = Chain(Some(x), 2);");
+  CHECK_REJECTS("enum Grow<T> { End, More(Grow<List<T>>) }\nlet g: Grow<Int> = End;", "E0322");
+  {
+    // One report for one mistake in a pattern, however many types it is used with.
+    const std::vector<std::string> found =
+        codes("struct Bad<T> { x: Nope, y: T }\nlet a: Option<Bad<Int>> = None;\nlet b: Option<Bad<String>> = None;");
+    CHECK_MSG(found.size() == 1 && found[0] == "E0300", "found: " << join(found));
+  }
+  {
+    // Between the chunks of a session, what was made stays made.
+    Checker checker;
+    std::vector<Diagnostic> diagnostics;
+    const auto first = parse(decls + "let p = Pair(1, \"a\");\nvar t: Tree<Int> = Leaf;", diagnostics);
+    CHECK(checker.check(*first, diagnostics));
+    const auto second = parse("t = Node(t, p.first, Leaf);\nlet q: Pair<Int, String> = p;\nprint(q, t);", diagnostics);
+    CHECK(checker.check(*second, diagnostics));
+    CHECK_MSG(diagnostics.empty(), "found " << diagnostics.size() << " report(s)");
+  }
 }
 
 TEST(checker, a_function_is_handed_to_a_function) {
@@ -1109,8 +1187,34 @@ TEST(checker, a_function_is_handed_to_a_function) {
   CHECK_REJECTS("struct Holder { f: Fn(Int) -> Int }", "E0323");
   CHECK_REJECTS("def make() -> Fn(Int) -> Int { return make(); }", "E0323");
   CHECK_REJECTS("def keeps(n: Int, f: Fn(Int) -> Int) -> Int { let g = f; return n; }\ndef one(n: Int) -> Int { return n; }\nprint(keeps(1, one));", "E0323");
-  // A `fn` takes copies: it cannot change a variable of the function around it.
-  CHECK_REJECTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });", "E0307");
+  // A `fn` changes a `var` of the function around it: the variable is lent to it for the call.
+  CHECK_ACCEPTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });\nvar seen: List<Int> = [];\neach(ints, fn(n) { seen.append(n); });");
+  CHECK_ACCEPTS(decls + "def bump(inout n: Int) { n += 1; }\nstruct Acc { n: Int }\ndef Acc.add(inout a: Acc, by: Int) { a.n += by; }\n"
+                        "var calls = 0;\nvar acc = Acc(0);\nlet doubled = collect(ints, fn(n) -> Int { bump(inout calls); acc.add(n); return n * 2; });");
+  // ... from a `fn` inside a `fn`, through a function that hands its function on, and where
+  // the function that takes it calls it in the middle of an expression.
+  CHECK_ACCEPTS(decls + "var total = 0;\neach(ints, fn(a) { each(ints, fn(b) { total += a * b; }); });");
+  CHECK_ACCEPTS(decls + "def again<T>(xs: List<T>, f: Fn(T)) { each(xs, f); each(xs, fn(x) { f(x); }); }\nvar total = 0;\nagain(ints, fn(n) { total += n; });");
+  CHECK_ACCEPTS(decls + "var calls = 0;\nlet n = twice(1, fn(n) -> Int { calls += 1; return n + calls; });");
+  // What is not a `var` there is not changed.
+  CHECK_REJECTS(decls + "let total = 0;\neach(ints, fn(n) { total += n; });", "E0307");
+  CHECK_REJECTS(decls + "def sum(xs: List<Int>, start: Int) -> Int { each(xs, fn(n) { start += n; }); return start; }", "E0307");
+  CHECK_REJECTS(decls + "for i in 0 .. 3 { each(ints, fn(n) { i += n; }); }", "E0307");
+  // The variable is lent as an `inout` argument is: the call stands on its own, and nothing
+  // else in it uses the variable - no other argument, and no other `fn`.
+  CHECK_REJECTS(decls + "var total = 0;\nprint(keep(ints, fn(n) { total += n; return true; }));", "E0320");
+  CHECK_REJECTS(decls + "var total = 0;\nlet n = total + len(keep(ints, fn(n) { total += n; return true; }));", "E0320");
+  CHECK_REJECTS(decls + "var xs: List<Int> = [1];\neach(xs, fn(n) { xs.append(n); });", "E0320");
+  CHECK_REJECTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\nvar n = 0;\nboth(fn(a) { n += a; }, fn(b) { print(n); });", "E0320");
+  {
+    const std::vector<std::string> found = codes(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\nvar n = 0;\nboth(fn(a) { n += a; }, fn(b) { n -= b; });");
+    CHECK_MSG(found.size() == 1 && found[0] == "E0320", "found: " << join(found));
+  }
+  // A function hands the function it holds to one parameter of a call; to two only when it changes nothing.
+  CHECK_ACCEPTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\ndef same(f: Fn(Int)) { both(f, f); }\nlet k = 2;\nsame(fn(a) { print(a + k); });");
+  CHECK_REJECTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\ndef same(f: Fn(Int)) { both(f, f); }\nvar n = 0;\nsame(fn(a) { n += a; });", "E0320");
+  // A name a block of the `fn` declares is its own from there to the end of that block only.
+  CHECK_ACCEPTS(decls + "var n = 0;\neach(ints, fn(x) { if (x > 1) { let n = x; print(n); } n += x; });");
   // The types of a `fn`'s parameters come from the values handed in with it, wherever they
   // stand, or are written.
   CHECK_ACCEPTS("def apply<T, U>(f: Fn(T) -> U, x: T) -> U { return f(x); }\nprint(apply(fn(n) => n + 1, 2));");
@@ -1173,6 +1277,52 @@ TEST(format, a_function_with_type_parameters_is_printed_as_it_is_written) {
   Checker again;
   CHECK(again.check(*program, diagnostics));
   CHECK_EQ(program->items.size(), written + 2);
+}
+
+TEST(format, a_struct_and_an_enum_with_type_parameters_are_printed_as_they_are_written) {
+  const std::string text =
+      "struct Pair<A, B> {\n  first: A,\n  second: B,\n}\n\n"
+      "enum Tree<T> {\n  Leaf,\n  Node(Tree<T>, T, Tree<T>),\n}\n\n"
+      "def Pair.swap<A, B>(pair: Pair<A, B>) -> Pair<B, A> {\n  return Pair(pair.second, pair.first);\n}\n\n"
+      "let p: Pair<Int, List<String>> = Pair(1, []);\nlet t: Tree<Pair<Int, Int>> = Node(Leaf, Pair(first: 1, second: 2), Leaf);\n"
+      "print(p.swap(), t, Pair(1.5, t) == Pair(1.5, t));\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("struct  Pair < A,B >{first:A;second:B}\nlet p:Pair< Int ,List<Pair<Int,Int>>> =Pair(1,[]);"),
+           std::string("struct Pair<A, B> {\n  first: A,\n  second: B,\n}\n\nlet p: Pair<Int, List<Pair<Int, Int>>> = Pair(1, []);\n"));
+  // The check leaves what builds a value as it was written, and the structs and enums it
+  // made are not written out: the program reads the same, and is checked again as it stands.
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(text, diagnostics);
+  Checker checker;
+  CHECK(checker.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(format(*program), text);
+  Checker again;
+  CHECK(again.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(format(*program), text);
+  {
+    // A function made for a struct that was itself made (`first<Pair<Int, String>>`, and the
+    // `fn` that reads `origin`) names that struct as a program writes it, so the program with
+    // those functions in it is checked again from the start.
+    const std::string more =
+        "struct Pair<A, B> {\n  first: A,\n  second: B,\n}\n\n"
+        "def first<T>(xs: List<T>) -> Option<T> {\n  if (len(xs) == 0) {\n    return None;\n  }\n  return Some(xs[0]);\n}\n\n"
+        "def each<T>(xs: List<T>, f: Fn(T)) {\n  for x in xs {\n    f(x);\n  }\n}\n\n"
+        "let ps = [Pair(1, \"a\")];\nlet origin = Pair(2, 0.5);\nlet ns: List<Int> = [1, 2];\nvar total = 0;\n"
+        "each(ns, fn(n) {\n  total += n + origin.first;\n});\nprint(first(ps), total);\n";
+    std::vector<Diagnostic> found;
+    const auto made = parse(more, found);
+    const std::size_t written = made->items.size();
+    Checker one;
+    CHECK(one.check(*made, found));
+    CHECK(made->items.size() > written);  // the functions made, not the structs
+    CHECK_EQ(format(*made), more);
+    Checker two;
+    CHECK(two.check(*made, found));
+    CHECK_MSG(found.empty(), "found: " << (found.empty() ? std::string() : found[0].code + " " + found[0].message));
+    CHECK_EQ(format(*made), more);
+  }
 }
 
 TEST(format, a_method_call_is_printed_as_it_is_written) {

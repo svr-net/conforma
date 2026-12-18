@@ -215,7 +215,7 @@ changed field by field, compared with `==`, and copied when it is assigned.
 An `enum` is a value that is one of its variants; a variant may hold values. `match`
 takes a value apart, and must have a case for every variant (or `_` for the rest): a
 variant added later is an error at every `match` that forgot it (E0311), not a surprise
-at run time. `match` also works on `Option` and `Result`.
+at run time. `match` works on `Option` and `Result` in the same way.
 
 ```conforma
 struct Fact {
@@ -256,6 +256,75 @@ prints
 ```
 Fact(subject: water, relation: 3, weight: 15) ice false
 13.5 3.142 Empty
+```
+
+`match` also takes whole numbers, strings and Bools, by the value written out. A case may
+take several values with `|` between them (several variants too, when the case names
+none of the values they hold), and a range of whole numbers, `48 .. 58`, whose end is not
+part of it - as in `for`. The cases are tried in order and the first that takes the
+value runs. A `match` on a number or a string ends with `_`, the case for every other
+value; on a Bool, `true` and `false` are enough.
+
+Where a value is used, `match` gives one: each case is then an expression with a `,`
+after it instead of a block, and all cases give one type.
+
+```conforma
+enum Token {
+  Number(Int),
+  Word(String),
+  Space,
+  Newline,
+  Other
+}
+
+def kind(b: U8) -> String {
+  return match (b) {
+    48 .. 58 => "digit",
+    65 .. 91 | 97 .. 123 => "letter",
+    9 | 10 | 32 => "space",
+    _ => "other",
+  };
+}
+
+def width(t: Token) -> Int {
+  return match (t) {
+    Number(n) => len(str(n)),
+    Word(w) => len(w),
+    Space | Newline => 1,
+    Other => 0,
+  };
+}
+
+def month(name: String) -> Option<Int> {
+  match (name) {
+    "january" | "jan" => {
+      return Some(1);
+    }
+    "february" | "feb" => {
+      return Some(2);
+    }
+    _ => {
+      return None;
+    }
+  }
+}
+
+let n = 7;
+let parity = match (n % 2 == 0) {
+  true => "even",
+  false => "odd",
+};
+print(kind(55), kind(104), kind(10), kind(200));
+print(width(Number(1024)), width(Word("ice")), width(Newline), month("feb"), month("mai"));
+print(str(n) + " is " + parity);
+```
+
+prints
+
+```
+digit letter space other
+4 3 1 Some(2) None
+7 is odd
 ```
 
 A field is of any type that holds data - numbers, strings, lists, maps, other structs
@@ -1614,7 +1683,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
-| E0311 | `match`: not an enum, a variant without a case, a case that is never reached |
+| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case, a case that is never reached or takes nothing |
 | E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |

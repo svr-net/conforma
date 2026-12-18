@@ -477,6 +477,72 @@ class Lowerer {
     return dst;
   }
 
+  /// A `match`: the cases are tried in order, and the first that takes the value runs. Of
+  /// a statement each case is a block; where the `match` gives a value (`gives`) each is an
+  /// expression, and its value lands in the register this returns.
+  Reg match(const Expr& on, const std::vector<MatchArm>& arms, Span span, bool gives) {
+    const Type subject_type = type_of(on);
+    Reg subject = expr(on);
+    // A case of a statement may assign the variable it looks into: it reads the value as it was.
+    if (!gives && on.kind == Expr::Kind::Ident && lookup(on.text) != nullptr) subject = move_to_fresh(subject, span);
+    const bool by_variant = subject_type.kind == Type::Kind::Enum || subject_type.kind == Type::Kind::Option ||
+                            subject_type.kind == Type::Kind::Result;
+    const Reg tag = by_variant ? tag_of(subject, span) : kNoReg;
+    const Reg result = gives ? fresh() : kNoReg;
+    std::vector<int> to_end;
+    for (const MatchArm& arm : arms) {
+      // Each way the case takes a value is tried in turn: the first that holds goes to the
+      // body, and when none does the next case is tried.
+      std::vector<int> to_body;
+      std::vector<int> to_next;
+      for (std::size_t i = 0; i < arm.alts.size() && !arm.takes_all(); ++i) {
+        const Pattern& p = arm.alts[i];
+        std::vector<int> fails;  // the jumps taken when this way does not hold
+        Reg is = kNoReg;
+        if (!p.variant.empty()) {
+          const Reg want = constant(static_cast<std::int64_t>(variant_tag(subject_type, p.variant)), p.span);
+          is = binary_op("==", tag, want, p.span);
+        } else if (p.upto) {  // a range: not below its start, and below its end
+          const Reg from = binary_op(">=", subject, expr(*p.value), p.span);
+          fails.push_back(here());
+          emit(OpCode::JumpIfNot, p.span).a = from;
+          is = binary_op("<", subject, expr(*p.upto), p.span);
+        } else {
+          is = binary_op("==", subject, expr(*p.value), p.span);
+        }
+        fails.push_back(here());
+        emit(OpCode::JumpIfNot, p.span).a = is;
+        if (i + 1 < arm.alts.size()) {
+          to_body.push_back(here());
+          emit(OpCode::Jump, p.span);
+          patch(fails, here());
+        } else {
+          to_next = std::move(fails);
+        }
+      }
+      patch(to_body, here());
+      push_scope();
+      for (std::size_t i = 0; i < arm.binds.size(); ++i) {
+        if (arm.binds[i] == "_") continue;
+        scopes_.back()[arm.binds[i]] = Slot{part(subject, static_cast<int>(i), arm.span), false, false};
+      }
+      if (gives) {
+        const Reg value = expr(*arm.value);
+        Op& op = emit(OpCode::Move, arm.span);
+        op.dst = result;
+        op.a = value;
+      } else {
+        for (const auto& inner : arm.body->stmts) stmt(*inner);
+      }
+      pop_scope(arm.span);
+      to_end.push_back(here());
+      emit(OpCode::Jump, arm.span);
+      patch(to_next, here());
+    }
+    patch(to_end, here());
+    return result;
+  }
+
   Reg short_circuit(const Expr& e) {
     // a && b: if (!a) result = false else result = b;   a || b: if (a) result = true else result = b
     const bool is_and = e.text == "&&";
@@ -887,6 +953,7 @@ class Lowerer {
       case Expr::Kind::Await: return unary_op(OpCode::Await, "", expr(*e.args[0]), e.span);
       case Expr::Kind::Measure: return unary_op(OpCode::QMeasure, "", expr(*e.args[0]), e.span);
       case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
+      case Expr::Kind::Match: return match(*e.args[0], e.arms, e.span, true);
       case Expr::Kind::DurationOf: {
         emit(OpCode::DurBegin, e.span);
         push_scope();
@@ -1013,35 +1080,9 @@ class Lowerer {
       }
       case Stmt::Kind::Break: leave_loop(true, s.span); break;
       case Stmt::Kind::Continue: leave_loop(false, s.span); break;
-      case Stmt::Kind::Match: {
-        const Type subject_type = type_of(*s.value);
-        Reg subject = expr(*s.value);
-        // A case may assign the variable it looks into: it reads the value as it was.
-        if (s.value->kind == Expr::Kind::Ident && lookup(s.value->text) != nullptr) subject = move_to_fresh(subject, s.span);
-        const Reg tag = tag_of(subject, s.span);
-        std::vector<int> to_end;
-        for (const MatchArm& arm : s.arms) {
-          int skip = -1;
-          if (arm.variant != "_") {
-            const Reg want = constant(static_cast<std::int64_t>(variant_tag(subject_type, arm.variant)), arm.span);
-            const Reg is = binary_op("==", tag, want, arm.span);
-            skip = here();
-            emit(OpCode::JumpIfNot, arm.span).a = is;
-          }
-          push_scope();
-          for (std::size_t i = 0; i < arm.binds.size(); ++i) {
-            if (arm.binds[i] == "_") continue;
-            scopes_.back()[arm.binds[i]] = Slot{part(subject, static_cast<int>(i), arm.span), false, false};
-          }
-          for (const auto& inner : arm.body->stmts) stmt(*inner);
-          pop_scope(arm.span);
-          to_end.push_back(here());
-          emit(OpCode::Jump, arm.span);
-          if (skip >= 0) fn_->ops[static_cast<std::size_t>(skip)].index = here();
-        }
-        patch(to_end, here());
+      case Stmt::Kind::Match:
+        (void)match(*s.value, s.arms, s.span, false);
         break;
-      }
       case Stmt::Kind::If: {
         const Reg cond = expr(*s.value);
         const int to_else = here();

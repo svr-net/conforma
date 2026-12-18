@@ -3,8 +3,8 @@
 // Grammar (informal; the formatter prints exactly this shape):
 //
 //   program  := item*
-//   item     := import | const | space | actor | def | gate | defcal | config | struct | enum | stmt
-//   import   := "import" STRING ";"
+//   item     := import | ["private"] (const | def | struct | enum) | space | actor | gate | defcal | config | stmt
+//   import   := "import" STRING ["as" NAME] ";"
 //   const    := "const" NAME [":" type] "=" expr ";"
 //   struct   := "struct" NAME "{" (NAME ":" type [","])* "}"
 //   enum     := "enum" NAME "{" (NAME ["(" type {"," type} ")"] [","])* "}"
@@ -22,7 +22,7 @@
 //   stmt     := "let" NAME [":" type] ["=" expr] ";"  |  "var" NAME [":" type] "=" expr ";"
 //             | place assign expr ";"  |  "if" "(" expr ")" block ["else" (block | if)]
 //             | "break" ";"  |  "continue" ";"
-//             | "match" "(" expr ")" "{" (pattern "=>" block [","])* "}"
+//             | "match" "(" expr ")" "{" (case "=>" block [","])* "}"
 //             | "while" "(" expr ")" block  |  "for" NAME "in" expr [".." expr] block
 //             | "return" [expr] ";"  |  "reset" operands ";"  |  "delay" postfix operands ";"
 //             | "barrier" operands ";"  |  "box" "[" "duration" ":" expr "]" block
@@ -32,7 +32,8 @@
 //             | expr ";"
 //   place    := NAME {"[" expr "]" | "." NAME}
 //   assign   := "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-//   pattern  := NAME ["(" NAME {"," NAME} ")"] | "_"
+//   case     := NAME "(" NAME {"," NAME} ")" | pattern {"|" pattern}
+//   pattern  := NAME | "_" | value [".." value];  value := ["-"] INT | STRING | "true" | "false"
 //   modifier := ("ctrl" | "negctrl") ["(" expr ")"] | "inv" | "pow" "(" expr ")"
 //   expr     := or;  or := and {"||" and};  and := cmp {"&&" cmp}
 //   cmp      := sim [("==" | "!=" | "<" | "<=" | ">" | ">=") sim];  sim := bitor ["~" bitor]
@@ -43,6 +44,7 @@
 //   postfix  := primary {"(" callargs ")" | "[" expr "]" | "." NAME | "?" NAME "(" args ")"}
 //   callargs := [NAME ":"] expr {"," [NAME ":"] expr}
 //   primary  := literal | NAME | "(" expr ")" | "[" args "]" | "durationof" "(" block ")"
+//             | "match" "(" expr ")" "{" (case "=>" expr ",")* "}"
 //
 // A statement is a gate application when it starts with a modifier, with
 // NAME NAME, or with NAME "(" ... ")" NAME: none of these can start an
@@ -741,29 +743,7 @@ class Parser {
       stmt->value = parse_expr();
       expect(")", "to close the value of `match`");
       expect("{", "to open the cases of `match`");
-      while (!is_punct("}")) {
-        if (at_end()) fail(peek(), "E0203", "this `match` is not closed with `}`");
-        MatchArm arm;
-        arm.comments = peek().comments;
-        arm.span = peek().span;
-        if (peek().kind != Token::Kind::Ident || (is_keyword(peek().text))) {
-          fail(peek(), "E0201", "expected a variant name or `_` to start a case, found " + describe(peek()));
-        }
-        arm.variant = take().text;
-        if (accept("(")) {
-          arm.has_binds = true;
-          while (!is_punct(")")) {
-            arm.binds.push_back(expect_name("a name for the value the variant holds").text);
-            if (!accept(",")) break;
-          }
-          expect(")", "to close the names of the case");
-        }
-        expect("=>", "after the case");
-        arm.body = std::make_unique<Block>(parse_block());
-        accept(",");
-        stmt->arms.push_back(std::move(arm));
-      }
-      take();  // }
+      stmt->arms = parse_arms(false);
     } else if (accept_word("reset")) {
       stmt->kind = Stmt::Kind::Reset;
       stmt->operands = parse_operands();
@@ -973,6 +953,92 @@ class Parser {
   }
 
   /// The arguments of a call, after its `(`; the `)` is taken.
+  /// A value a case is written with: a whole number (with `-` in front or not), a string,
+  /// `true` or `false`.
+  ExprPtr parse_case_value() {
+    const Token& t = peek();
+    if (t.kind == Token::Kind::Punct && t.text == "-" && peek(1).kind == Token::Kind::Int) {
+      auto negative = make(Expr::Kind::Unary, t.span);
+      negative->text = "-";
+      take();
+      negative->args.push_back(parse_primary());
+      return negative;
+    }
+    const bool truth = t.kind == Token::Kind::Ident && (t.text == "true" || t.text == "false");
+    if (t.kind == Token::Kind::Int || t.kind == Token::Kind::String || truth) return parse_primary();
+    fail(t, "E0201", "expected a variant name, a value or `_` to start a case, found " + describe(t),
+         t.kind == Token::Kind::Float ? "a Float has no cases: compare it with `<` and `>=`" : "");
+  }
+
+  /// What a case takes: `Circle`, `_`, `3`, `"red"`, `true`, `0 .. 10`.
+  Pattern parse_pattern() {
+    Pattern p;
+    const Token& t = peek();
+    p.span = t.span;
+    if (t.kind == Token::Kind::Ident && t.text != "true" && t.text != "false") {
+      if (is_keyword(t.text)) fail(t, "E0201", "expected a variant name, a value or `_` to start a case, found " + describe(t));
+      p.variant = take().text;
+      return p;
+    }
+    p.value = parse_case_value();
+    if (accept("..")) p.upto = parse_case_value();
+    return p;
+  }
+
+  /// The cases of a `match`, after its `{`. In a statement each case has a block; where the
+  /// `match` gives a value (`gives`) each has an expression, and a `,` after it.
+  std::vector<MatchArm> parse_arms(bool gives) {
+    std::vector<MatchArm> arms;
+    while (!is_punct("}")) {
+      if (at_end()) fail(peek(), "E0203", "this `match` is not closed with `}`");
+      MatchArm arm;
+      arm.comments = peek().comments;
+      arm.span = peek().span;
+      for (;;) {
+        Pattern p = parse_pattern();
+        if (!p.variant.empty() && accept("(")) {
+          arm.has_binds = true;
+          while (!is_punct(")")) {
+            arm.binds.push_back(expect_name("a name for the value the variant holds").text);
+            if (!accept(",")) break;
+          }
+          expect(")", "to close the names of the case");
+        }
+        arm.alts.push_back(std::move(p));
+        if (!accept("|")) break;
+        if (arm.has_binds) {
+          fail(peek(), "E0311", "a case that takes several variants names no values",
+               "write a case of its own for a variant whose values are used");
+        }
+      }
+      if (arm.has_binds && arm.alts.size() > 1) {
+        fail(peek(), "E0311", "a case that takes several variants names no values",
+             "write a case of its own for a variant whose values are used");
+      }
+      expect("=>", "after the case");
+      if (gives) {
+        if (is_punct("{")) {
+          fail(peek(), "E0210", "a case of a `match` that gives a value holds an expression, not a block",
+               "write the value after `=>`, or write the `match` as a statement and assign in each case");
+        }
+        arm.value = parse_expr();
+        if (!accept(",") && !is_punct("}")) {
+          fail(peek(), "E0201", "expected `,` after the value of a case, found " + describe(peek()));
+        }
+      } else {
+        if (!is_punct("{")) {
+          fail(peek(), "E0201", "a case of a `match` statement holds a block: `=> { ... }`, found " + describe(peek()),
+               "a `match` whose cases are values stands where a value is used: `let x = match (v) { ... };`");
+        }
+        arm.body = std::make_unique<Block>(parse_block());
+        accept(",");
+      }
+      arms.push_back(std::move(arm));
+    }
+    take();  // }
+    return arms;
+  }
+
   void parse_call_args(Expr& call) {
     bool named = false;
     while (!is_punct(")")) {
@@ -1098,6 +1164,16 @@ class Parser {
           } else {
             e->lambda->body = parse_block();
           }
+          return e;
+        }
+        if (t.text == "match") {  // match (n) { 0 => "none", _ => "some" }: the value of the case that takes n
+          auto e = make(Expr::Kind::Match, t.span);
+          take();
+          expect("(", "after `match`");
+          e->args.push_back(parse_expr());
+          expect(")", "to close the value of `match`");
+          expect("{", "to open the cases of `match`");
+          e->arms = parse_arms(true);
           return e;
         }
         if (is_keyword(t.text)) {
@@ -1349,8 +1425,46 @@ class Formatter {
       case Expr::Kind::Ask:
         return child(*e.args[0], kPostfixLevel, false) + " ? " + e.text + "(" + list(e.args, 1) + ")";
       case Expr::Kind::DurationOf: return "durationof({ " + flat(*e.block) + " })";
+      case Expr::Kind::Match: {
+        // The cases on lines of their own, one step in; see line().
+        std::string out = "match (" + expr(*e.args[0]) + ") {\n";
+        for (const MatchArm& arm : e.arms) {
+          for (const std::string& c : arm.comments) out += "  " + c + "\n";
+          out += "  " + stepped_in(case_head(arm) + " => " + expr(*arm.value)) + ",\n";
+        }
+        return out + "}";
+      }
     }
     return "";
+  }
+
+  /// A case as it is written, up to its `=>`: `Circle(r)`, `Red | Green`, `0 .. 10 | 99`, `_`.
+  static std::string case_head(const MatchArm& arm) {
+    std::string head;
+    for (const Pattern& p : arm.alts) {
+      head += head.empty() ? "" : " | ";
+      if (!p.variant.empty()) {
+        head += plain_name(p.variant);
+      } else {
+        head += expr(*p.value) + (p.upto ? " .. " + expr(*p.upto) : "");
+      }
+    }
+    if (arm.has_binds) {
+      head += "(";
+      for (std::size_t i = 0; i < arm.binds.size(); ++i) head += (i > 0 ? ", " : "") + arm.binds[i];
+      head += ")";
+    }
+    return head;
+  }
+
+  /// Text of several lines, its later lines one step further in.
+  static std::string stepped_in(const std::string& text) {
+    std::string out;
+    for (const char c : text) {
+      out += c;
+      if (c == '\n') out += "  ";
+    }
+    return out;
   }
 
   /// The statements of a block on one line: a block inside an expression.
@@ -1498,13 +1612,7 @@ class Formatter {
         ++indent_;
         for (const MatchArm& arm : s.arms) {
           comments(arm.comments);
-          std::string head = plain_name(arm.variant);
-          if (arm.has_binds) {
-            head += "(";
-            for (std::size_t i = 0; i < arm.binds.size(); ++i) head += (i > 0 ? ", " : "") + arm.binds[i];
-            head += ")";
-          }
-          line(head + " => {");
+          line(case_head(arm) + " => {");
           block_body(*arm.body);
           line("}");
         }
@@ -1943,6 +2051,15 @@ class Namer {
           pop();
         }
         return;
+      case Expr::Kind::Match:  // which variant a case names is the checker's to say: the value's type tells
+        expr(*e.args[0]);
+        for (MatchArm& arm : e.arms) {
+          push();
+          for (const std::string& bind : arm.binds) variable(bind);
+          if (arm.value) expr(*arm.value);
+          pop();
+        }
+        return;
       default: break;
     }
     for (ExprPtr& a : e.args) {
@@ -2253,6 +2370,7 @@ std::string format(const ast::Expr& expr) { return Formatter::expr(expr); }
 namespace {
 
 std::unique_ptr<Block> copy_block(const Block& from);
+MatchArm copy_arm(const MatchArm& from);
 
 ExprPtr copy_expr(const Expr& from) {
   auto to = std::make_unique<Expr>();
@@ -2268,6 +2386,26 @@ ExprPtr copy_expr(const Expr& from) {
   if (from.block) to->block = copy_block(*from.block);
   if (from.lambda) to->lambda = copy(*from.lambda);
   if (from.written) to->written = copy_expr(*from.written);
+  for (const MatchArm& arm : from.arms) to->arms.push_back(copy_arm(arm));
+  return to;
+}
+
+MatchArm copy_arm(const MatchArm& from) {
+  MatchArm to;
+  for (const Pattern& p : from.alts) {
+    Pattern q;
+    q.variant = p.variant;
+    if (p.value) q.value = copy_expr(*p.value);
+    if (p.upto) q.upto = copy_expr(*p.upto);
+    q.span = p.span;
+    to.alts.push_back(std::move(q));
+  }
+  to.binds = from.binds;
+  to.has_binds = from.has_binds;
+  if (from.body) to.body = copy_block(*from.body);
+  if (from.value) to.value = copy_expr(*from.value);
+  to.span = from.span;
+  to.comments = from.comments;
   return to;
 }
 
@@ -2281,16 +2419,7 @@ std::unique_ptr<Stmt> copy_stmt(const Stmt& from) {
   if (from.value2) to->value2 = copy_expr(*from.value2);
   if (from.target) to->target = copy_expr(*from.target);
   to->op = from.op;
-  for (const MatchArm& arm : from.arms) {
-    MatchArm a;
-    a.variant = arm.variant;
-    a.binds = arm.binds;
-    a.has_binds = arm.has_binds;
-    if (arm.body) a.body = copy_block(*arm.body);
-    a.span = arm.span;
-    a.comments = arm.comments;
-    to->arms.push_back(std::move(a));
-  }
+  for (const MatchArm& arm : from.arms) to->arms.push_back(copy_arm(arm));
   for (const ExprPtr& a : from.args) to->args.push_back(a ? copy_expr(*a) : nullptr);
   for (const ExprPtr& a : from.operands) to->operands.push_back(a ? copy_expr(*a) : nullptr);
   for (const Modifier& mod : from.mods) {

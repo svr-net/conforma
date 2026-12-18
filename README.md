@@ -237,9 +237,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 226 of 226 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 230 of 230 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 44 of 44 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 75 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 77 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -299,8 +299,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   declaration is known in its own file only. There are no nested modules and no
   packages with versions, and fields are not private. The library is two modules, lists
   and strings; there is no module yet for maps, numbers, time or the network.
-- `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,
-  and it is a statement, not an expression.
+- `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a
+  statement or as an expression. A case does not look inside the value a variant holds
+  (no `Some(Circle(r))`), and has no condition of its own (no `if` after it).
 - One process. Actors are addressed by identity, but there is no network transport and
   no cluster.
 - Actor state does not survive the process: snapshots live in memory. (The runtime has

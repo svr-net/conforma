@@ -53,15 +53,21 @@ std::vector<Diagnostic> refusals(const ast::Program& program) {
   return out;
 }
 
-std::string_view compiler_options() {
+std::string_view compile_options() {
   // -fwasm-exceptions: a run-time error and a `try` inside an expression leave through C++
   //   exceptions; WebAssembly's own are the ones that cost nothing until one is thrown.
+  // The two -Wno: clang's remarks on the form of generated code.
+  return "-fwasm-exceptions -Wno-unused-value -Wno-parentheses-equality";
+}
+
+std::string_view link_options() {
+  // -O1: no pass of Emscripten's optimiser over the linked module. Measured on the programs
+  //   of bench/: the build takes less than half the time, the module is an eighth larger.
   // NODERAWFS: paths, files and the three standard streams are the machine's, byte for byte.
   // WASM_ASYNC_COMPILATION=0: the module is read and started in one step, from its file.
   // MODULARIZE: the module starts when the loader (the end of program.js) says so.
   // TOTAL_STACK: the stack of a native program's main thread, 8 MiB (native::enter measures it).
-  // The two -Wno: clang's remarks on the form of generated code.
-  return "-fwasm-exceptions -Wno-unused-value -Wno-parentheses-equality "
+  return "-O1 -fwasm-exceptions "
          "-sENVIRONMENT=node -sNODERAWFS=1 -sWASM_ASYNC_COMPILATION=0 "
          "-sMODULARIZE=1 -sEXPORT_NAME=conformaProgram "
          "-sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=8388608";

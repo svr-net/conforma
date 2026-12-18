@@ -443,20 +443,25 @@ int cmd_build(const Args& args) {
     const char* env = std::getenv(wasm ? "EMXX" : "CXX");
     cxx = env != nullptr && *env != '\0' ? env : wasm ? "em++" : "c++";
   }
-  std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " " +
-                        shell_quote(library);
+  std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " ";
+  const std::string object_path = output + ".wasm.o";     // WebAssembly: the program, compiled
   const std::string loader_path = output + ".loader.js";  // WebAssembly: becomes the end of program.js
   if (wasm) {
+    // Two steps: the program is compiled with all optimisations, then linked with the runtime.
     if (!write_file(loader_path, std::string(conforma::wasm::loader()))) return 2;
-    command += " " + std::string(conforma::wasm::compiler_options()) + " --extern-post-js " + shell_quote(loader_path) + " -o " +
-               shell_quote(output + ".js");
+    command += std::string(conforma::wasm::compile_options()) + " -c -o " + shell_quote(object_path) + " && " + shell_quote(cxx) +
+               " " + shell_quote(object_path) + " " + shell_quote(library) + " " + std::string(conforma::wasm::link_options()) +
+               " --extern-post-js " + shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
   } else {
-    command += " -pthread -o " + shell_quote(output);
+    command += shell_quote(library) + " -pthread -o " + shell_quote(output);
   }
   const int status = std::system(command.c_str());
   std::error_code ec;
   if (!args.keep_cpp) fs::remove(cpp_path, ec);
-  if (wasm) fs::remove(loader_path, ec);
+  if (wasm) {
+    fs::remove(object_path, ec);
+    fs::remove(loader_path, ec);
+  }
   if (status != 0) {
     std::fprintf(stderr, "conforma: the C++ compiler failed: %s\n", command.c_str());
     return 1;

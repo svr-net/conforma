@@ -43,12 +43,18 @@ TEST(wasm, a_program_on_one_thread_is_not_refused) {
 }
 
 TEST(wasm, the_compiler_is_given_exceptions_files_and_a_loader) {
-  const std::string options(wasm::compiler_options());
-  CHECK(options.find("-fwasm-exceptions") != std::string::npos);
-  CHECK(options.find("-sNODERAWFS=1") != std::string::npos);
-  CHECK(options.find("-pthread") == std::string::npos);  // one thread: no mutex, no lock, nothing shared
+  // Exceptions are a matter of both steps: how the program is compiled, and which library is linked.
+  const std::string compile(wasm::compile_options());
+  const std::string link(wasm::link_options());
+  CHECK(compile.find("-fwasm-exceptions") != std::string::npos);
+  CHECK(link.find("-fwasm-exceptions") != std::string::npos);
+  CHECK(link.find("-sNODERAWFS=1") != std::string::npos);
+  CHECK(compile.find(" -s") == std::string::npos);  // what the module is given is said to the link
+  // One thread: no mutex, no lock, nothing shared.
+  CHECK(compile.find("-pthread") == std::string::npos);
+  CHECK(link.find("-pthread") == std::string::npos);
   const std::string loader(wasm::loader());
   CHECK(loader.find("conformaProgram(program)") != std::string::npos);
-  CHECK(options.find("-sEXPORT_NAME=conformaProgram") != std::string::npos);
+  CHECK(link.find("-sEXPORT_NAME=conformaProgram") != std::string::npos);
   CHECK(loader.find("process.argv.slice(2)") != std::string::npos);
 }

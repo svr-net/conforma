@@ -26,10 +26,15 @@ namespace conforma::wasm {
 /// the place (E0801). Empty for a program the target can run.
 std::vector<Diagnostic> refusals(const ast::Program& program);
 
-/// The options em++ compiles and links a program with, after `-std=c++20 -O2`: C++
-/// exceptions as WebAssembly's own, the files and streams of Node.js, a stack as large
-/// as a native program's main thread, memory that grows.
-std::string_view compiler_options();
+/// The options em++ compiles a program with, after `-std=c++20 -O2`: C++ exceptions as
+/// WebAssembly's own.
+std::string_view compile_options();
+
+/// The options em++ links the compiled program and the runtime with: the files and
+/// streams of Node.js, a stack as large as a native program's main thread, memory that
+/// grows. The link is Emscripten's quick one (`-O1`): the program and the runtime are
+/// optimised when they are compiled, and its slower pass over the whole module is left out.
+std::string_view link_options();
 
 /// The end of program.js: starts the module on a thread whose stack holds calls nested
 /// as deep as the module's own stack allows, hands it the arguments and passes on its

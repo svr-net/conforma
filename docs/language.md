@@ -1679,7 +1679,10 @@ node program.js first second
 With `--target wasm` the same translation unit is compiled by Emscripten's `em++`
 (`--cxx`, `$EMXX` or `em++`) and linked with the runtime compiled for WebAssembly,
 `lib/wasm/libconforma.a` beside the native library (`docker build --target wasm` shows
-the two commands that make it). The result is two files: `program.wasm`, the module, and
+the two commands that make it). The program is compiled with `-O2`, as the runtime is;
+the link is Emscripten's quick one (`-O1`), without its pass over the whole module, which
+would make the module an eighth smaller and the build more than twice as long (measured
+on the programs of `bench/`). The result is two files: `program.wasm`, the module, and
 `program.js`, which loads and starts it. `node program.js` takes the program's arguments
 and `--seed N` as the executable does, reads standard input, writes standard output and
 standard error, and ends with the status `main` returns. Files are the files of the

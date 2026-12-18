@@ -63,13 +63,26 @@ std::string render(const Diagnostic& diagnostic, std::string_view source, std::s
   return out;
 }
 
+namespace {
+
+/// The library module a span lies in, if it lies in one.
+const LibraryModule* library_file(const Span& span) {
+  if (span.file < kLibraryFile) return nullptr;
+  const auto k = static_cast<std::size_t>(span.file - kLibraryFile);
+  return k < library_modules().size() ? &library_modules()[k] : nullptr;
+}
+
+}  // namespace
+
 std::string render(const Diagnostic& diagnostic, const SourceSet& sources) {
+  if (const LibraryModule* module = library_file(diagnostic.span)) return render(diagnostic, module->text, module->name);
   const std::size_t file = static_cast<std::size_t>(diagnostic.span.file < 0 ? 0 : diagnostic.span.file);
   if (file >= sources.files.size()) return render(diagnostic, {}, "<program>");
   return render(diagnostic, sources.files[file].text, sources.files[file].name);
 }
 
 std::string to_json(const Diagnostic& diagnostic, const SourceSet& sources) {
+  if (const LibraryModule* module = library_file(diagnostic.span)) return to_json(diagnostic, module->name);
   const std::size_t file = static_cast<std::size_t>(diagnostic.span.file < 0 ? 0 : diagnostic.span.file);
   return to_json(diagnostic, file < sources.files.size() ? std::string_view(sources.files[file].name) : std::string_view("<program>"));
 }
@@ -266,8 +279,73 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
         }
         if (source[end] == '\\' && end + 1 < source.size()) {
           const char esc = source[end + 1];
-          text += esc == 'n' ? '\n' : esc == 't' ? '\t' : esc;
-          end += 2;
+          const auto hex = [&source](std::size_t at) {
+            if (at >= source.size()) return -1;
+            const char h = source[at];
+            return h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+          };
+          std::size_t used = 2;
+          bool known = true;
+          switch (esc) {
+            case 'n': text += '\n'; break;
+            case 't': text += '\t'; break;
+            case 'r': text += '\r'; break;
+            case '0': text += '\0'; break;
+            case '\\':
+            case '"': text += esc; break;
+            case 'x': {  // \xHH: one byte, as it is
+              const int hi = hex(end + 2);
+              const int lo = hex(end + 3);
+              known = hi >= 0 && lo >= 0;
+              if (known) {
+                text += static_cast<char>(hi * 16 + lo);
+                used = 4;
+              }
+              break;
+            }
+            case 'u': {  // \u{H...}: a character by its number, written as UTF-8
+              std::size_t at = end + 2;
+              unsigned long code = 0;
+              int digits = 0;
+              known = false;
+              if (at < source.size() && source[at] == '{') {
+                ++at;
+                while (digits < 7 && hex(at) >= 0) {
+                  code = code * 16 + static_cast<unsigned long>(hex(at));
+                  ++at;
+                  ++digits;
+                }
+                known = digits >= 1 && digits <= 6 && at < source.size() && source[at] == '}' && code <= 0x10FFFF &&
+                        !(code >= 0xD800 && code <= 0xDFFF);
+              }
+              if (known) {
+                if (code < 0x80) {
+                  text += static_cast<char>(code);
+                } else if (code < 0x800) {
+                  text += static_cast<char>(0xC0 | (code >> 6));
+                  text += static_cast<char>(0x80 | (code & 0x3F));
+                } else if (code < 0x10000) {
+                  text += static_cast<char>(0xE0 | (code >> 12));
+                  text += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+                  text += static_cast<char>(0x80 | (code & 0x3F));
+                } else {
+                  text += static_cast<char>(0xF0 | (code >> 18));
+                  text += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+                  text += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+                  text += static_cast<char>(0x80 | (code & 0x3F));
+                }
+                used = at + 1 - end;
+              }
+              break;
+            }
+            default: known = false;
+          }
+          if (!known) {
+            error(line, col + static_cast<int>(end - i), 2, "E0105", std::string("`\\") + esc + "` is not an escape a string knows",
+                  "a string knows \\n \\t \\r \\0 \\\\ \\\", \\xHH for one byte and \\u{1F600} for a character by its number");
+            text += esc;
+          }
+          end += used;
           continue;
         }
         text += source[end];

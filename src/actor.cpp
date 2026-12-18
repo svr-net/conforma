@@ -1286,9 +1286,11 @@ void ActorSystem::register_virtual_actor(std::string type, ActorFactory factory,
   entry->name = std::move(type);
   entry->factory = std::move(factory);
   entry->options = std::move(options);
-  entry->older = impl_->types.load(std::memory_order_relaxed);
+  // (Acquire, also when the exchange fails: the entries behind this one are read below,
+  // and each was filled in by the thread that put it there.)
+  entry->older = impl_->types.load(std::memory_order_acquire);
   while (!impl_->types.compare_exchange_weak(entry->older, entry, std::memory_order_release,
-                                             std::memory_order_relaxed)) {
+                                             std::memory_order_acquire)) {
   }
   // Another thread may have registered the same name at the same moment.
   // The entry that entered the list first is the type; this one stays in the

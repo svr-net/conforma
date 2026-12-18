@@ -2839,6 +2839,7 @@ struct Engine::Impl {
   Checker checker;
   Shared shared;
   std::map<std::string, RuntimeValue> globals;
+  std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
   std::unique_ptr<ActorSystem> system;
   std::atomic<bool> closing{false};
 
@@ -3170,6 +3171,7 @@ Engine::~Engine() = default;
 bool Engine::check(std::string_view source, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   const std::unique_ptr<ast::Program> program = parse(source, found);
+  if (!has_errors(found)) join_library(*program, found);
   const bool ok = !has_errors(found) && check(*program, found);
   for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
   return ok;
@@ -3183,12 +3185,23 @@ bool Engine::check(const ast::Program& program, std::vector<Diagnostic>& diagnos
 bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   std::unique_ptr<ast::Program> program = parse(source, found);
+  std::vector<std::string> joined;
+  if (!has_errors(found)) join_library(*program, found, impl_->library, &joined);
   if (has_errors(found)) {
     for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
     return false;
   }
   for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
-  return run(std::move(program), diagnostics);
+  const std::size_t before = diagnostics.size();
+  const bool ok = run(std::move(program), diagnostics);
+  // The chunk's declarations are the session's once it has passed the check - whatever
+  // happened when it ran (a run-time error is E0900) - and so are the modules it brought.
+  bool checked = true;
+  for (std::size_t i = before; i < diagnostics.size(); ++i) {
+    checked = checked && (diagnostics[i].severity != Diagnostic::Severity::Error || diagnostics[i].code == "E0900");
+  }
+  if (checked) impl_->library.insert(impl_->library.end(), joined.begin(), joined.end());
+  return ok;
 }
 
 bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics) {

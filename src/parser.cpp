@@ -1119,18 +1119,46 @@ int precedence(const Expr& e) noexcept {
   return 10;
 }
 
+/// Whether bytes are UTF-8 text: what a string literal may hold as it is.
+bool is_utf8(std::string_view text) {
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    const std::size_t more = c < 0x80 ? 0 : (c >> 5) == 0x6 ? 1 : (c >> 4) == 0xE ? 2 : (c >> 3) == 0x1E ? 3 : 4;
+    if (more == 4 || (more > 0 && i + more >= text.size())) return false;
+    for (std::size_t k = 1; k <= more; ++k) {
+      if ((static_cast<unsigned char>(text[i + k]) >> 6) != 0x2) return false;
+    }
+    i += more + 1;
+  }
+  return true;
+}
+
+/// A string literal that reads back as exactly these bytes. Text stays text; a control
+/// character, and every byte above 0x7f of a string that is not UTF-8, is written `\xHH`.
 std::string quote(std::string_view text) {
+  static const char kHex[] = "0123456789abcdef";
+  const bool plain = is_utf8(text);
   std::string out = "\"";
-  for (const char c : text) {
+  for (const char raw : text) {
+    const auto c = static_cast<unsigned char>(raw);
     if (c == '"' || c == '\\') {
       out += '\\';
-      out += c;
+      out += raw;
     } else if (c == '\n') {
       out += "\\n";
     } else if (c == '\t') {
       out += "\\t";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == 0) {
+      out += "\\0";
+    } else if (c < 0x20 || c == 0x7f || (c >= 0x80 && !plain)) {
+      out += "\\x";
+      out += kHex[c >> 4];
+      out += kHex[c & 15];
     } else {
-      out += c;
+      out += raw;
     }
   }
   return out + "\"";
@@ -1554,7 +1582,64 @@ void join(ast::Program& into, ast::Program&& file, bool imported, std::vector<Di
   if (!imported) into.trailing_comments = std::move(file.trailing_comments);
 }
 
+bool names_library(std::string_view path) { return path.rfind("std:", 0) == 0; }
+
+int library_index(std::string_view name) {
+  const std::vector<LibraryModule>& modules = library_modules();
+  for (std::size_t k = 0; k < modules.size(); ++k) {
+    if (modules[k].name == name) return static_cast<int>(k);
+  }
+  return -1;
+}
+
+/// The library modules these programs import, and those the modules import in turn: each
+/// once, in the order first met, parsed. A module the library does not have is reported.
+std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Program*> todo, const std::vector<std::string>& taken,
+                                                       std::vector<std::string>* joined, std::vector<Diagnostic>& diagnostics) {
+  std::vector<std::unique_ptr<ast::Program>> out;
+  std::vector<int> met;
+  for (std::size_t next = 0; next < todo.size(); ++next) {
+    for (const Item& item : todo[next]->items) {
+      if (item.kind != Item::Kind::Import || !names_library(item.import->path)) continue;
+      const std::string& name = item.import->path;
+      const int k = library_index(name);
+      if (k < 0) {
+        Diagnostic d;
+        d.code = "E0213";
+        d.message = "the library has no module `" + name + "`";
+        d.span = item.import->span;
+        d.hint = "it has:";
+        for (const LibraryModule& m : library_modules()) d.hint += " " + std::string(m.name);
+        diagnostics.push_back(std::move(d));
+        continue;
+      }
+      if (std::find(met.begin(), met.end(), k) != met.end() || std::find(taken.begin(), taken.end(), name) != taken.end()) continue;
+      met.push_back(k);
+      out.push_back(parse(library_modules()[static_cast<std::size_t>(k)].text, diagnostics, kLibraryFile + k));
+      todo.push_back(out.back().get());
+      if (joined != nullptr) joined->push_back(name);
+    }
+  }
+  return out;
+}
+
 }  // namespace
+
+void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, const std::vector<std::string>& taken,
+                  std::vector<std::string>* joined) {
+  std::vector<std::unique_ptr<ast::Program>> library = library_for({&program}, taken, joined, diagnostics);
+  std::vector<Item> items;
+  for (auto& module : library) {
+    for (Item& item : module->items) {
+      if (item.kind != Item::Kind::Import) items.push_back(std::move(item));
+    }
+  }
+  for (Item& item : program.items) {
+    if (item.kind == Item::Kind::Import && names_library(item.import->path)) continue;  // joined, here or before, or reported
+    items.push_back(std::move(item));
+  }
+  program.items = std::move(items);
+}
 
 std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
                                            std::vector<Diagnostic>& diagnostics, const std::string& name) {
@@ -1596,14 +1681,20 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
         failed(item.import->span, "an import names a file");
         continue;
       }
+      if (names_library(wanted)) continue;  // a module of the library: see library_for
       const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(now.path) + wanted);
       bool known = false;
       for (const Pending& p : pending) known = known || tidy_path(p.path) == target;
       if (!known) pending.push_back({target, item.import->span});
     }
   }
-  // The imported files first, the starting file last: its statements run after everything is declared.
+  // The library's modules and the imported files first, the starting file last: its
+  // statements run after everything is declared.
+  std::vector<const ast::Program*> files;
+  for (const auto& file : parsed) files.push_back(file.get());
+  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics);
   auto program = std::make_unique<ast::Program>();
+  for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
   for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
   join(*program, std::move(*parsed[0]), false, diagnostics);
   return program;
@@ -1615,6 +1706,10 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
   for (std::size_t i = 0; i < sources.files.size(); ++i) {
     parsed.push_back(parse(sources.files[i].text, diagnostics, static_cast<int>(i)));
   }
+  std::vector<const ast::Program*> files;
+  for (const auto& file : parsed) files.push_back(file.get());
+  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics);
+  for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
   for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
   if (!parsed.empty()) join(*program, std::move(*parsed[0]), false, diagnostics);
   return program;

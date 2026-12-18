@@ -1452,6 +1452,152 @@ TEST(engine, a_program_of_several_files_runs_as_one) {
   }
 }
 
+// --- the library --------------------------------------------------------------------------
+// Modules written in Conforma and held in the compiler: `import "std:list";`.
+
+TEST(library, every_module_is_in_canonical_form_and_holds_declarations_only) {
+  CHECK(library_modules().size() >= 2);
+  for (const LibraryModule& m : library_modules()) {
+    std::vector<Diagnostic> diagnostics;
+    const auto program = parse(m.text, diagnostics);
+    CHECK_MSG(diagnostics.empty(), std::string(m.name) << " does not parse");
+    CHECK_MSG(format(*program) == m.text, std::string(m.name) << " is not in canonical form");
+    for (const ast::Item& item : program->items) {
+      CHECK_MSG(item.kind != ast::Item::Kind::Stmt && item.kind != ast::Item::Kind::Config, std::string(m.name) << " holds a statement");
+    }
+    // Imported alone, it checks: its functions without type parameters are checked whole.
+    std::vector<Diagnostic> found;
+    CHECK_MSG(Engine::check("import \"" + std::string(m.name) + "\";\n", found), std::string(m.name) << " does not check");
+  }
+}
+
+TEST(library, a_program_imports_the_modules_it_uses) {
+  const Outcome out = run_ok(
+      "import \"std:list\";\nimport \"std:text\";\n"
+      "var words = split(\"pear,fig,apple\", \",\");\n"
+      "words.sort();\n"
+      "print(words, join(words.collect(fn(w) => upper(w)), \"+\"), words.find(fn(w) => starts_with(w, \"f\")));\n"
+      "let ints: List<Int> = [5, 3, 9];\n"
+      "print(ints.sorted(), ints.fold(0, fn(sum, n) => sum + n), ints.largest(), parse_int(\"42\"), lines(\"a\\r\\nb\\n\"));\n");
+  CHECK_EQ(out.text(), std::string("[apple, fig, pear] APPLE+FIG+PEAR Some(fig)\n[3, 5, 9] 17 Some(9) Some(42) [a, b]\n"));
+  // A name the library does not have; a program that does not import a module keeps its names.
+  std::vector<Diagnostic> found;
+  CHECK(!Engine::check("import \"std:nothing\";\n", found));
+  CHECK_EQ(found.size(), 1u);
+  if (!found.empty()) CHECK_EQ(found[0].code, std::string("E0213"));
+  found.clear();
+  CHECK(Engine::check("def sort(n: Int) -> Int { return n; }\nprint(sort(1), join(2));\ndef join(n: Int) -> Int { return n; }\n", found));
+  // With the module, the name is taken.
+  found.clear();
+  CHECK(!Engine::check("import \"std:text\";\ndef join(n: Int) -> Int { return n; }\n", found));
+  CHECK_EQ(found.size(), 1u);
+  if (!found.empty()) {
+    CHECK_EQ(found[0].code, std::string("E0305"));
+    CHECK_MSG(found[0].message.find("std:text") != std::string::npos, found[0].message);
+  }
+}
+
+TEST(library, a_sort_keeps_the_order_of_equal_items) {
+  // 5000 items sorted by a key with many repeats: within a key the items keep the order
+  // they came in.
+  const Outcome out = run_ok(
+      "import \"std:list\";\n"
+      "struct Row { key: Int, at: Int }\n"
+      "var rows: List<Row> = [];\nvar seed = 7;\n"
+      "for i in 0 .. 5000 {\n  seed = (seed * 1103515245 + 12345) % 2147483648;\n  rows.append(Row(seed % 50, i));\n}\n"
+      "rows.sort_by(fn(a, b) => a.key < b.key);\n"
+      "var ordered = true;\n"
+      "for i in 1 .. len(rows) {\n"
+      "  if (rows[i - 1].key > rows[i].key || (rows[i - 1].key == rows[i].key && rows[i - 1].at > rows[i].at)) {\n    ordered = false;\n  }\n}\n"
+      "print(len(rows), ordered, rows[0].key, rows[4999].key);\n");
+  CHECK_EQ(out.last(), std::string("5000 true 0 49"));
+}
+
+TEST(library, a_session_brings_a_module_once) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  std::vector<Diagnostic> diagnostics;
+  {
+    Engine engine(options);
+    CHECK(engine.run("import \"std:list\";\nlet a: List<Int> = [2, 1, 3];\nprint(a.sorted());", diagnostics));
+    // Asked for again, it is there already; what the first chunk made is used again.
+    CHECK(engine.run("import \"std:list\";\nprint(a.sorted(), a.reversed(), range(0, 3));", diagnostics));
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+    // A chunk that fails the check leaves nothing behind, the module it asked for included.
+    CHECK(!engine.run("import \"std:text\";\nprint(upper(1));", diagnostics));
+    diagnostics.clear();
+    CHECK(engine.run("import \"std:text\";\nprint(upper(\"ok\"));", diagnostics));
+    CHECK(diagnostics.empty());
+  }
+  CHECK_EQ(sink.lines.size(), 3u);
+  if (sink.lines.size() == 3) {
+    CHECK_EQ(sink.lines[0], std::string("[1, 2, 3]"));
+    CHECK_EQ(sink.lines[1], std::string("[1, 2, 3] [3, 1, 2] [0, 1, 2]"));
+    CHECK_EQ(sink.lines[2], std::string("OK"));
+  }
+}
+
+TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_it) {
+  const std::map<std::string, std::string> disk = {
+      {"main.conforma", "import \"std:list\";\nimport \"lib/rows.conforma\";\ndef main() -> Int {\n  print(top([4, 9, 2]), shout(\"a b\"));\n  return 0;\n}\n"},
+      {"lib/rows.conforma", "import \"std:list\";\nimport \"std:text\";\ndef top(xs: List<Int>) -> Option<Int> { return xs.largest(); }\n"
+                            "def shout(s: String) -> String { return join(split(upper(s), \" \"), \"!\"); }\n"},
+      {"bad.conforma", "import \"std:list\";\nstruct P { n: Int }\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n"},
+  };
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    auto program = load_program("main.conforma", read, sources, diagnostics);
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+    CHECK_EQ(sources.files.size(), 2u);  // the program's own files: a module is not one of them
+    // What a compiled program does at start-up: the same declarations from the files it carries.
+    std::vector<Diagnostic> again;
+    const auto reparsed = parse_sources(sources, again);
+    CHECK(again.empty());
+    CHECK_EQ(reparsed->items.size(), program->items.size());
+    Sink sink;
+    EngineOptions options;
+    options.out = sink.fn();
+    {
+      Engine engine(options);
+      CHECK(engine.run(std::move(program), diagnostics));
+    }
+    CHECK_EQ(sink.lines.size(), 1u);
+    if (!sink.lines.empty()) CHECK_EQ(sink.lines[0], std::string("Some(9) A!B"));
+  }
+  {
+    // `sort` compares with `<`, and a struct has none: the mistake is at the line of the
+    // module that compares, shown with the module's own text and the name of what was made.
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("bad.conforma", read, sources, diagnostics);
+    CHECK(diagnostics.empty());
+    CHECK(!Engine::check(*program, diagnostics));
+    CHECK(!diagnostics.empty());
+    if (!diagnostics.empty()) {
+      const std::string shown = render(diagnostics[0], sources);
+      CHECK_MSG(shown.find("std:list:") == 0, "rendered as: " << shown);
+      CHECK_MSG(shown.find("a < b") != std::string::npos, "rendered as: " << shown);
+      CHECK_MSG(to_json(diagnostics[0], sources).find("\"file\":\"std:list\"") != std::string::npos, "as JSON: " << to_json(diagnostics[0], sources));
+    }
+    // A note follows it: the call in the program's own file that asked for the function.
+    CHECK_EQ(diagnostics.size(), 2u);
+    if (diagnostics.size() == 2) {
+      CHECK(diagnostics[1].severity == Diagnostic::Severity::Note);
+      CHECK_EQ(diagnostics[1].span.file, 0);
+      CHECK_EQ(diagnostics[1].span.line, 5);
+      CHECK_MSG(diagnostics[1].message.find("sort<P>") != std::string::npos, diagnostics[1].message);
+    }
+  }
+}
+
 TEST(engine, an_inout_argument_is_changed_where_it_is) {
   const Outcome out = run_ok(
       "struct Tally { count: Int, names: List<String> }\n"

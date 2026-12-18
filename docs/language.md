@@ -17,6 +17,7 @@ here is what both back ends do.
 - [Functions with type parameters](#functions-with-type-parameters)
 - [Functions handed to functions](#functions-handed-to-functions)
 - [Several files, constants, main](#several-files-constants-main)
+- [The library](#the-library)
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
 - [Compiling ahead of time](#compiling-ahead-of-time)
@@ -83,6 +84,11 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `CBit`, `CReg<N>` | the result of measuring a qubit, a register |
 | `Actor<A>` | a reference to an actor of the declared type `A` |
 | `Future<T>` | the pending reply of an ask |
+
+In a string, `\n` `\t` `\r` `\0` are a line end, a tab, a carriage return and a zero
+byte; `\\` and `\"` a backslash and a quote; `\xHH` is one byte given by two hexadecimal
+digits, and `\u{20AC}` a character given by its number, stored as UTF-8. Any other
+character after a backslash is an error (E0105). A string holds bytes: `len` counts them.
 
 A list literal whose items are all numbers is a `Vec`, and its items are `Float`, unless
 the place it goes to says otherwise: `var xs: List<Int> = [1, 2];`, or an argument of a
@@ -517,8 +523,9 @@ For each set of types a function is used with, the checker makes one ordinary fu
 a copy with the types put in, named after them (`largest<U8>`, `get_or<String, Int>`).
 That copy is checked like a function written by hand, so the body may do whatever the
 types it is used with can do - compare with `<`, add, index - and a use with a type that
-cannot is an error at the line of the body, naming the copy. Both back ends then run or
-compile ordinary functions: a compiled `largest<U8>` works on bytes, not on boxed values.
+cannot is an error at the line of the body, naming the copy, with a note at the call
+that asked for it. Both back ends then run or compile ordinary functions: a compiled
+`largest<U8>` works on bytes, not on boxed values.
 
 ```conforma
 def largest<T>(xs: List<T>, least: T) -> T {
@@ -731,6 +738,101 @@ prints
 ```
 0 1 2
 ```
+
+## The library
+
+The language comes with modules written in Conforma itself. `import "std:list";` joins
+one to a program, from a file or from a single piece of text, exactly as a file of the
+program's own would be joined: its functions are checked with the program, run by the
+interpreter and compiled by `conforma build` like any others. A program that imports
+nothing holds nothing of it; `conforma lib` lists the modules and `conforma lib std:list`
+prints the source of one.
+
+`std:list` works on lists. Every function has type parameters, so it is made for the
+types - and the functions - a program uses it with, and a call costs what the loop
+written by hand costs.
+
+| Function | Gives |
+|---|---|
+| `each(xs, f)` | nothing: calls `f` with each item, first to last |
+| `collect(xs, f)` | a list of what `f` gives for each item |
+| `keep(xs, test)` | a list of the items `test` holds for |
+| `fold(xs, start, step)` | one value: `step(step(start, xs[0]), xs[1])` and so on |
+| `any(xs, test)`, `all(xs, test)`, `count(xs, test)` | whether `test` holds for one item, for every item; for how many |
+| `find(xs, test)`, `find_index(xs, test)` | the first item `test` holds for, as an `Option`; where it stands |
+| `contains(xs, item)`, `index_of(xs, item)` | whether an item equal to `item` is there; where the first stands |
+| `first(xs)`, `last(xs)`, `largest(xs)`, `smallest(xs)` | an `Option`: `None` of an empty list; the last two compare with `<` |
+| `concat(a, b)`, `reversed(xs)`, `range(from, to)` | new lists; `range` the integers from `from` up to, not including, `to` |
+| `reverse(inout xs)` | nothing: turns the caller's list around |
+| `sort(inout xs)`, `sort_by(inout xs, less)` | nothing: sorts the caller's list, by `<` or by `less(a, b)`. A merge sort: n log n comparisons, and items that compare the same keep their order |
+| `sorted(xs)`, `sorted_by(xs, less)` | the same as new lists |
+| `is_sorted(xs)` | whether no item is smaller than the one before |
+| `lower_bound(xs, item)`, `binary_search(xs, item)` | in a sorted list, by halving: where the first item not smaller than `item` stands; where an equal one stands, as an `Option` |
+| `dedup(xs)` | the list without items that repeat the one before: of a sorted list, each value once |
+
+`std:text` works on strings. Positions and lengths count bytes, as `len` and `slice` do;
+`upper`, `lower` and `trim` know the ASCII letters and spaces and leave other bytes alone.
+
+| Function | Gives |
+|---|---|
+| `starts_with(s, head)`, `ends_with(s, tail)` | a `Bool` |
+| `find_text(s, part)`, `find_from(s, part, from)`, `contains_text(s, part)` | where `part` first stands, as an `Option`; the same from a position on; whether it does |
+| `split(s, sep)` | the parts between each `sep`: `"a,,b"` gives `a`, an empty string and `b` |
+| `lines(s)` | the lines of a text, without their ends; a carriage return before a line end goes too |
+| `join(parts, sep)` | the parts with `sep` between them |
+| `replace(s, from, to)`, `repeat(s, times)` | new strings |
+| `trim(s)`, `trim_start(s)`, `trim_end(s)` | `s` without the spaces, tabs and line ends at its ends |
+| `upper(s)`, `lower(s)` | `s` with its ASCII letters in the other case |
+| `pad_left(s, width, fill)`, `pad_right(s, width, fill)` | `s` filled up to `width` bytes with the byte `fill` |
+| `parse_int(s)` | the `Int` a string of digits writes, with a sign if it has one; `None` for anything else, a number outside `Int` included |
+| `is_space(b)`, `is_digit(b)`, `is_letter(b)` | a `Bool` for one byte |
+
+```conforma
+import "std:list";
+import "std:text";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def reading_of(line: String) -> Option<Reading> {
+  let parts = split(line, "=");
+  if (len(parts) != 2) {
+    return None;
+  }
+  let level = parse_int(trim(parts[1]));
+  if (is_none(level)) {
+    return None;
+  }
+  return Some(Reading(trim(parts[0]), unwrap(level)));
+}
+
+var readings: List<Reading> = [];
+for line in lines("dam = 71\nweir = 18\n\nlock = 44\nsluice = high\n") {
+  let r = reading_of(line);
+  if (is_some(r)) {
+    readings.append(unwrap(r));
+  }
+}
+readings.sort_by(fn(a, b) => a.level > b.level);
+print(join(readings.collect(fn(r) => upper(r.place) + ":" + pad_left(r.level.str(), 3, "0")), " "));
+print(readings.collect(fn(r) => r.level).fold(0, fn(sum, n) => sum + n), readings.find(fn(r) => r.level < 20).is_some());
+```
+
+prints
+
+```
+DAM:071 LOCK:044 WEIR:018
+133 true
+```
+
+The names of a module are the program's names once it is imported: a program that
+imports `std:list` does not declare a `sort` of its own (E0305), and one that does not
+import it is free to. A mistake that shows only inside a module - sorting a list of
+structs with `sort`, which compares with `<` - is reported at the module's line, under
+the module's name, and a note points to the call in the program that asked for the
+function (`sort<Row>` is made for this call).
 
 ## Files and streams
 
@@ -1346,9 +1448,9 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 
 | Codes | Meaning |
 |---|---|
-| E0101 - E0104 | characters, numbers and strings the lexer cannot read |
+| E0101 - E0105 | characters, numbers and strings the lexer cannot read; an escape a string does not know |
 | E0201 - E0211 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned |
-| E0212, E0213 | an imported file with statements; an import that cannot be read |
+| E0212, E0213 | an imported file with statements; an import that cannot be read, or a module the library does not have |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: not an enum, a variant without a case, a case that is never reached |
@@ -1383,6 +1485,7 @@ conforma fmt <file> [--write | --check]         the canonical form
 conforma explain <file> [--ir] [--json]         run and print the trace
 conforma export-qasm <file> [-o out.qasm]       run and write the executed circuit as OpenQASM 3
 conforma repl [--seed N]                        one statement or declaration at a time
+conforma lib [module]                           the modules of the library, or the source of one
 conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 ```
 

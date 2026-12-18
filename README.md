@@ -12,6 +12,7 @@ The language is built around what a data engine keeps running into:
 | a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)) |
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
 | untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; `pack` and `unpack` store a record as bytes with no names and no text to parse |
+| the same loops written again in every program | functions with type parameters, functions handed to functions, and a library written in Conforma itself (`import "std:list";`): sorting, searching, folding, splitting. All of it is settled before the program runs, into direct calls of typed functions |
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
 | speed | ahead-of-time compilation to native code: 19x to 338x the interpreter on eight programs of `bench/`, between 0.73x and 1.65x the time of the same program written by hand in C++ ([measured](#measured)) |
@@ -178,6 +179,7 @@ conforma fmt <file> [--write | --check]         the canonical form
 conforma explain <file> [--ir] [--json]         run and print the trace
 conforma export-qasm <file> [-o out.qasm]       run and write the executed circuit as OpenQASM 3
 conforma repl [--seed N]                        one statement or declaration at a time
+conforma lib [module]                           the modules of the library, or the source of one
 conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 ```
 
@@ -204,6 +206,7 @@ interpreter and no program text.
 | interpreter and the engine's actors | `include/conforma/engine.hpp`, `src/engine.cpp` |
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
+| the library, written in Conforma: `std:list`, `std:text` | `src/stdlib.cpp` |
 | spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
@@ -229,9 +232,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 211 of 211 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 36 of 36 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 68 programs: the same standard output, standard error and exit status |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 219 of 219 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 44 of 44 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 70 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -285,7 +288,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   field or a message, and a `fn` takes copies of the variables it reads, so it cannot
   change them.
 - A module is a file whose declarations join the program: there are no private names
-  and no qualified names.
+  and no qualified names. That holds for the library too: a program that imports
+  `std:list` cannot declare a `sort` of its own. The library is two modules, lists and
+  strings; there is no module yet for maps, numbers, time or the network.
 - `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,
   and it is a statement, not an expression.
 - One process. Actors are addressed by identity, but there is no network transport and

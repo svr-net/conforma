@@ -106,6 +106,28 @@ status=$?
 has "error: nothing to do" "$tmp/out.txt" "run: the Err of main is reported"
 [ "$status" -eq 1 ] && echo "ok    run: an Err of main exits with 1" || fail "run: an Err of main exited with $status"
 
+# The library: its modules are listed, printed in canonical form, and imported by name.
+"$bin" lib > "$tmp/lib.txt" 2>&1 || fail "lib"
+has "std:list - working on lists." "$tmp/lib.txt" "lib: the modules"
+for module in $(sed 's/ .*//' "$tmp/lib.txt"); do
+  "$bin" lib "$module" > "$tmp/module.conforma" 2> /dev/null && "$bin" fmt --check "$tmp/module.conforma" > /dev/null 2>&1 \
+    && echo "ok    lib $module is in canonical form" || fail "lib $module is not in canonical form"
+done
+"$bin" lib std:nothing > /dev/null 2>&1 && fail "lib printed a module the library does not have"
+printf 'import "std:list";\nimport "std:text";\n\ndef main() -> Int {\n  var words = split("pear fig apple", " ");\n  words.sort();\n  print(join(words, ","), words.collect(fn(w) => len(w)));\n  return 0;\n}\n' > "$tmp/uses.conforma"
+"$bin" run "$tmp/uses.conforma" > "$tmp/out.txt" 2>&1 || fail "run of a program that imports the library"
+has "apple,fig,pear \[5, 3, 4\]" "$tmp/out.txt" "run: a program that imports the library"
+"$bin" fmt --check "$tmp/uses.conforma" > /dev/null 2>&1 && echo "ok    fmt keeps an import of the library" || fail "fmt changed an import of the library"
+# A mistake that shows inside a module: the module's own line, and the call that asked.
+printf 'import "std:list";\n\nstruct P {\n  n: Int,\n}\n\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n' > "$tmp/wrong.conforma"
+if "$bin" check "$tmp/wrong.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted a sort of structs"; fi
+has "^std:list:[0-9]*:[0-9]*: error\[E0302\]" "$tmp/out.txt" "check: a mistake inside a module names the module"
+has "wrong.conforma:9:3: note\[E0302\]: \`sort<P>\` is made for this call" "$tmp/out.txt" "check: and the call that asked for it"
+# An escape a string does not know is an error, not the character without its backslash.
+printf 'print("a\\qb");\n' > "$tmp/escape.conforma"
+if "$bin" check "$tmp/escape.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted an unknown escape"; fi
+has "error\[E0105\]" "$tmp/out.txt" "check: an unknown escape in a string"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

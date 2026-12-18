@@ -211,6 +211,48 @@ TEST(lexer, errors_are_diagnostics_not_exceptions) {
   CHECK_REJECTS("let y = 1 # 2;", "E0101");
 }
 
+TEST(checker, of_two_functions_of_one_name_the_first_stands) {
+  // The second is refused and not looked at further: its body is not checked against the
+  // parameters of the first, whatever the two take.
+  CHECK_EQ(join(codes("def f(parts: List<String>, sep: String) -> String { return sep; }\ndef f(n: Int) -> Int { return n; }\nprint(f([\"a\"], \"-\"));")), "E0305");
+  CHECK_EQ(join(codes("def f(n: Int) -> Int { return n; }\ndef f(a: List<String>, b: String, c: Int) -> String { return b; }\nprint(f(1));")), "E0305");
+  CHECK_EQ(join(codes("def f<T>(x: T) -> T { return x; }\ndef f(n: Int) -> Int { return n + 1; }\nprint(f(1));")), "E0305");
+  CHECK_EQ(join(codes("def f(n: Int) -> Int { return n + 1; }\ndef f<T>(x: T) -> T { return x; }\nprint(f(1));")), "E0305");
+  CHECK_EQ(join(codes("def main() -> Int { return 0; }\ndef main(args: List<String>, more: Int) -> String { return more; }")), "E0305");
+}
+
+TEST(lexer, a_string_writes_any_byte) {
+  std::vector<Diagnostic> diagnostics;
+  // \n \t \r \0 \\ \" as one byte each; \xHH one byte as it is; \u{...} a character as UTF-8.
+  const std::vector<Token> tokens = lex(R"("a\n\t\r\0\\\"z" "\x41\xff\x00" "\u{e9}\u{20AC}\u{1F600}\u{41}")", diagnostics);
+  CHECK(diagnostics.empty());
+  CHECK(tokens.size() >= 3);
+  if (tokens.size() >= 3) {
+    CHECK_EQ(tokens[0].text, std::string("a\n\t\r\0\\\"z", 8));
+    CHECK_EQ(tokens[1].text, std::string("A\xff\0", 3));
+    CHECK_EQ(tokens[2].text, std::string("\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80" "A"));
+  }
+  // Anything else after a backslash is a mistake, not the character without it.
+  CHECK_REJECTS(R"(let s = "a\qb";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\x4";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\xzz";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\u{}";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\u{110000}";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\u{D800}";)", "E0105");
+  CHECK_REJECTS(R"(let s = "\u0041";)", "E0105");
+  CHECK_ACCEPTS(R"(let s = "tab\there, line\r\n, zero\0, byte\x7f, euro\u{20ac}";)");
+}
+
+TEST(format, a_string_is_written_so_that_it_reads_back_the_same) {
+  // Text stays text; a control character is written \xHH; the bytes of a string that is
+  // not UTF-8 are written \xHH, so the file stays text.
+  const std::string text = R"(let a = "caf\u{e9} \x80";)";
+  CHECK_EQ(formatted(R"(let a = "tab\t cr\r nl\n nul\0 esc\x1b del\x7f q\" b\\";)" "\n"), R"(let a = "tab\t cr\r nl\n nul\0 esc\x1b del\x7f q\" b\\";)" "\n");
+  CHECK_EQ(formatted(R"(let a = "caf\u{e9} \u{20AC}";)" "\n"), "let a = \"caf\xc3\xa9 \xe2\x82\xac\";\n");
+  CHECK_EQ(formatted(text + "\n"), R"(let a = "caf\xc3\xa9 \x80";)" "\n");
+  CHECK_EQ(formatted(R"(let a = "\x41\x42";)" "\n"), "let a = \"AB\";\n");
+}
+
 // --- parser and formatter ------------------------------------------------------------
 
 TEST(parser, formatting_is_stable_and_reparses) {

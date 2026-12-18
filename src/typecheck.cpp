@@ -234,6 +234,10 @@ struct Checker::Impl {
   std::map<std::string, std::map<std::string, FnValue>> fn_bindings;  ///< by the name of the function made
   std::map<std::string, FnValue> fn_now;                              ///< those of the function being checked
   std::map<std::string, std::set<std::string>> taken_by;              ///< the variables each `fn` took with it
+  /// For each function made: the made function whose body asked for it ("" for the
+  /// program's own code), and where.
+  std::map<std::string, std::pair<std::string, Span>> made_for;
+  std::string instance_name;  ///< the made function whose body is being checked
   int lambdas_made = 0;
   std::set<std::string> consts_in_work;
   /// One entry per loop being checked: the qubit states at each `break` and `continue` inside it.
@@ -259,6 +263,28 @@ struct Checker::Impl {
     d.span = span;
     d.hint = std::move(hint);
     diags->push_back(std::move(d));
+    // A mistake inside a function made from a pattern: the place in the program's own code
+    // that asked for it, however many made functions lie between.
+    if (instance_note.empty() || instance_name.empty()) return;
+    std::string root = instance_name;
+    for (int depth = 0; depth < 64; ++depth) {
+      const auto up = made_for.find(root);
+      if (up == made_for.end() || up->second.first.empty()) break;
+      root = up->second.first;
+    }
+    const auto asked = made_for.find(root);
+    if (asked == made_for.end() || root.rfind("fn#", 0) == 0) return;  // a `fn` of the program's own: the mistake is at its line
+    Diagnostic note;
+    note.severity = Diagnostic::Severity::Note;
+    note.code = diags->back().code;
+    note.message = "`" + (root.size() > 80 ? root.substr(0, 60) + "..." : root) + "` is made for this call";
+    for (std::size_t at = note.message.find("fn#"); at != std::string::npos; at = note.message.find("fn#", at + 2)) {
+      std::size_t end = at + 3;
+      while (end < note.message.size() && note.message[end] >= '0' && note.message[end] <= '9') ++end;
+      note.message.erase(at + 2, end - at - 2);
+    }
+    note.span = asked->second.second;
+    diags->push_back(std::move(note));
   }
 
   // --- scopes -------------------------------------------------------------------
@@ -1280,6 +1306,7 @@ struct Checker::Impl {
     made->effects = allowed;
     made->has_effects = true;
     out.target = made->name;
+    made_for[made->name] = {instance_name, a.span};
     if (!inner.empty()) fn_bindings[made->name] = std::move(inner);
     const std::string saved_note = instance_note;
     instance_note = note_for(*made);
@@ -1496,6 +1523,7 @@ struct Checker::Impl {
         });
         fn_bindings[name] = std::move(inner);
       }
+      made_for[name] = {instance_name, e.span};
       const std::string saved_note = instance_note;
       instance_note = note_for(*made);
       info.funcs[name] = signature(*made, kPure);
@@ -3939,7 +3967,18 @@ struct Checker::Impl {
         if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0 || info.structs.count(fn.name) != 0 ||
             info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0 || const_decls.count(fn.name) != 0 ||
             generics.count(fn.name) != 0) {
-          error(fn.span, "E0305", "`" + fn.name + "` is already declared");
+          // The first declaration stands; this one is not looked at further (its body
+          // would be checked against the other's parameters).
+          std::string where;
+          const auto first = info.func_decls.find(fn.name);
+          const FuncDecl* other = first != info.func_decls.end() ? first->second : generics.count(fn.name) != 0 ? generics.at(fn.name) : nullptr;
+          if (other != nullptr && other->span.file >= kLibraryFile &&
+              static_cast<std::size_t>(other->span.file - kLibraryFile) < library_modules().size()) {
+            where = std::string(library_modules()[static_cast<std::size_t>(other->span.file - kLibraryFile)].name);
+          }
+          error(fn.span, "E0305", "`" + fn.name + "` is already declared" + (where.empty() ? "" : " by `" + where + "`"),
+                where.empty() ? "" : "a program that imports a module of the library takes its names; give this function another");
+          continue;
         }
         if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");
         if (const std::size_t dot = fn.name.find('.'); dot != std::string::npos && !owns_functions(fn.name.substr(0, dot))) {
@@ -3966,7 +4005,10 @@ struct Checker::Impl {
     }
     // A program with `main` starts there.
     for (const Item& item : program.items) {
-      if (item.kind != Item::Kind::Func || item.func->name != "main") continue;
+      if (item.kind != Item::Kind::Func || item.func->name != "main" || info.func_decls.count("main") == 0 ||
+          info.func_decls.at("main") != item.func.get()) {
+        continue;
+      }
       const FuncSig& sig = info.funcs.at("main");
       const bool takes_args = sig.params.size() == 1 && sig.params[0].second.kind == K::List && sig.params[0].second.elem &&
                               sig.params[0].second.elem->kind == K::String;
@@ -3991,9 +4033,13 @@ struct Checker::Impl {
       switch (item.kind) {
         case Item::Kind::Gate: check_gate_decl(*item.gate); break;
         case Item::Kind::Defcal: check_defcal(*item.defcal); break;
-        case Item::Kind::Func:
+        case Item::Kind::Func: {
+          // Of two functions of one name the first stands (E0305); the other has no place.
+          const auto kept = info.func_decls.find(item.func->name);
+          if (kept == info.func_decls.end() || kept->second != item.func.get()) break;
           check_function(*item.func, info.funcs[item.func->name], "def", "the function `" + item.func->name + "`", nullptr);
           break;
+        }
         case Item::Kind::Actor: {
           const ActorInfo& actor = info.actors[item.actor->name];
           self_actor = item.actor->name;
@@ -4034,8 +4080,10 @@ struct Checker::Impl {
       made.clear();
       for (std::unique_ptr<FuncDecl>& fn : batch) {
         instance_note = note_for(*fn);
+        instance_name = fn->name;
         check_function(*fn, info.funcs[fn->name], "def", fn->name.rfind("fn#", 0) == 0 ? instance_note : "the function `" + fn->name + "`", nullptr);
         instance_note.clear();
+        instance_name.clear();
         Item item;
         item.kind = Item::Kind::Func;
         item.func = std::move(fn);

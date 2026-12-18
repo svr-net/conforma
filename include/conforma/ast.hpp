@@ -44,6 +44,17 @@ struct SourceSet {
   std::vector<SourceFile> files;
 };
 
+/// The library that comes with the language: modules written in Conforma and held in the
+/// compiler. `import "std:list";` joins one to a program.
+struct LibraryModule {
+  std::string_view name;  ///< "std:list"
+  std::string_view text;  ///< its source, in canonical form
+};
+const std::vector<LibraryModule>& library_modules();
+/// The place of library module `k` among the files of any program: a span of its code
+/// carries `kLibraryFile + k`, and a diagnostic there shows the module's own text.
+inline constexpr int kLibraryFile = 1 << 20;
+
 struct Diagnostic {
   enum class Severity { Error, Warning, Note };
   Severity severity = Severity::Error;
@@ -396,8 +407,16 @@ using FileReader = std::function<bool(const std::string& path, std::string& text
 std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
                                            std::vector<Diagnostic>& diagnostics, const std::string& name = {});
 /// The same from files already read (a compiled program carries its sources): parses
-/// `sources.files` in order and joins them. Imports are not followed.
+/// `sources.files` in order and joins them. Imports of files are not followed; the
+/// library modules the files import join them.
 std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vector<Diagnostic>& diagnostics);
+/// A chunk of text is a program without files. The library modules it imports
+/// (`import "std:list";`) join it in front of its own declarations and those imports are
+/// taken out; an import of a file stays, for the checker to refuse. A module named in
+/// `taken` is part of the session already and is not joined again; the names of those
+/// joined now are added to `joined`.
+void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, const std::vector<std::string>& taken = {},
+                  std::vector<std::string>* joined = nullptr);
 
 /// Canonical source text of a program (the `fmt` command). Comments are
 /// kept; a comment at the end of a line moves in front of the next statement.

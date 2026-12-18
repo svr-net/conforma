@@ -48,13 +48,15 @@ const char* const kUsage =
     "        [--keep-cpp]                          binary or $CONFORMA_HOME; COMPILER defaults to $CXX or c++)\n"
     "  emit-cpp <file> [-o out.cpp]              the C++ translation unit `build` compiles\n"
     "  repl [--seed N]                           read and run one statement or declaration at a time\n"
+    "  lib [module]                              the modules of the library (`import \"std:list\";`), or the\n"
+    "                                            source of one\n"
     "  bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]\n"
     "                                            EC-HNSW recall@k, hops and latency against the exact scan\n"
     "  version\n"
     "\n"
     "  <file> may be - for standard input. A program may `import` other files: paths are taken from\n"
-    "  the directory of the file that holds the import. The exit status of `run` and of a built program\n"
-    "  is what its `main` returns, or 1 after an error.\n";
+    "  the directory of the file that holds the import; `std:name` is a module of the library. The exit\n"
+    "  status of `run` and of a built program is what its `main` returns, or 1 after an error.\n";
 
 struct Args {
   std::string command;
@@ -515,6 +517,28 @@ int cmd_bench(const Args& args) {
   return 0;
 }
 
+/// `lib`: what the library holds; `lib std:list` (or `lib list`): the source of a module.
+int cmd_lib(const Args& args) {
+  const std::vector<conforma::LibraryModule>& modules = conforma::library_modules();
+  if (args.file.empty()) {
+    for (const conforma::LibraryModule& m : modules) {
+      // A module's first line says what it is: `// std:list - working on lists.`
+      std::string_view first = m.text.substr(0, m.text.find('\n'));
+      if (first.rfind("// ", 0) == 0) first.remove_prefix(3);
+      std::printf("%.*s\n", static_cast<int>(first.size()), first.data());
+    }
+    return 0;
+  }
+  for (const conforma::LibraryModule& m : modules) {
+    if (m.name == args.file || m.name == "std:" + args.file) {
+      std::fwrite(m.text.data(), 1, m.text.size(), stdout);
+      return 0;
+    }
+  }
+  std::fprintf(stderr, "conforma: the library has no module %s\n", args.file.c_str());
+  return 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -547,6 +571,7 @@ int main(int argc, char** argv) {
     if (command == "build") return cmd_build(args);
     if (command == "emit-cpp") return cmd_emit_cpp(args);
     if (command == "repl") return cmd_repl(args);
+    if (command == "lib") return cmd_lib(args);
     if (command == "bench") return cmd_bench(args);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "conforma: %s\n", e.what());

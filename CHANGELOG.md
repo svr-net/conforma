@@ -23,6 +23,9 @@ notes of a release are its section here (see `.github/release.sh`).
   what a bound allows, `Integer` gives what `Number` gives, and `Number` what `Ordered`
   gives.
 - A whole number from 0 to 127 is a value of a `T: Number`, so `var all: T = 0;` works.
+- A field of a struct may be `private`: it is read, changed and built only in the file
+  that declares the struct (E0326 elsewhere), so a module keeps what holds its values
+  together and offers functions that keep it so.
 - A case of a `match` may look inside the values a variant holds, at any depth:
   `Some(Circle(r))`, `Add(Num(0), x)`, `Ok(1 .. 10)`, `Err("")`, `Some(Some(true))`. A
   name inside the parentheses is the variant of that name where the value there has one

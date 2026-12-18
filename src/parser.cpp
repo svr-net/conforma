@@ -486,6 +486,10 @@ class Parser {
     while (!is_punct("}")) {
       if (at_end()) fail(peek(), "E0203", "the struct `" + decl->name + "` is not closed with `}`");
       Param field;
+      if (is_word("private") && is_name(1)) {
+        (void)take();
+        field.is_private = true;
+      }
       const Token fname = expect_name("a field name");
       field.name = fname.text;
       field.span = fname.span;
@@ -1456,7 +1460,9 @@ class Formatter {
           line(std::string(item.record->is_private ? "private " : "") + "struct " + plain_name(item.record->name) +
                type_params(item.record->type_params, item.record->type_bounds) + " {");
           ++indent_;
-          for (const Param& field : item.record->fields) line(field.name + ": " + plain_name(field.type.str()) + ",");
+          for (const Param& field : item.record->fields) {
+            line(std::string(field.is_private ? "private " : "") + field.name + ": " + plain_name(field.type.str()) + ",");
+          }
           --indent_;
           line("}");
           break;

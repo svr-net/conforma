@@ -321,6 +321,9 @@ struct Param {
   TypeRef type;
   Span span;
   bool inout = false;  ///< `inout name: Type`: the function changes the caller's own value
+  /// A field of a struct written `private`: read, changed and built only in the file that
+  /// declares the struct.
+  bool is_private = false;
 };
 
 struct KeyValue {

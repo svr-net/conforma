@@ -125,4 +125,24 @@ std::string format_double(double value, int digits = 6);
 /// Escapes a string for inclusion inside a JSON string literal (no quotes added).
 std::string json_escape(std::string_view text);
 
+/// A declaration that is not known in every file of a program - a `private` one, or one of
+/// a module that is only imported by name (`import "shapes.conforma" as shapes;`) - has a
+/// name of its own in the program: the name as written, `$`, and the number of its file
+/// (`area$2`). No program can write such a name. This gives the name as it was written,
+/// for a message, a printed value or a printed program: every `$` and the digits after it
+/// are taken out (`Pair$2<Int, Fact$2>` -> `Pair<Int, Fact>`).
+inline std::string plain_name(std::string_view name) {
+  std::string out;
+  out.reserve(name.size());
+  for (std::size_t i = 0; i < name.size(); ++i) {
+    if (name[i] != '$') {
+      out += name[i];
+      continue;
+    }
+    while (i + 1 < name.size() && name[i + 1] >= '0' && name[i + 1] <= '9') ++i;
+  }
+  return out;
+}
+
+
 }  // namespace conforma

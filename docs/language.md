@@ -826,6 +826,48 @@ def main() -> Int {
 }
 ```
 
+Two things keep a name out of the way of the other files.
+
+`private` in front of a `def`, a `const`, a `struct` or an `enum` makes it known in its
+own file only. Another file may declare the same name, and each file means its own. The
+variants of a `private enum` go with it; a `private def Tally.note(...)` is a function of
+the type that only its own file calls.
+
+`import "path.conforma" as name;` reaches the file's declarations by that name -
+`name.area(...)`, `name.LIMIT`, `name.Circle(r: 1.5)`, the type `name.Circle` - in the
+file that holds the import. When every import of a file is written this way, its `def`s,
+`const`s, `struct`s and `enum`s are not among the names every file knows, so they clash
+with no other file's. (A file that some import names without `as` is known everywhere, as
+before, and `name.` reaches it too.)
+
+A value needs no name in front. The functions of its type are called on it
+(`c.grown()`), and the cases of a `match` name the variants as they are declared: the
+value's type says which enum it is. What a file does not offer - a `private` name, or a
+name it does not declare - is E0300 at the place that asks for it. Actors, spaces and
+gates are the program's: each has one name in every file, and `private` does not stand in
+front of one (E0214).
+
+```conforma
+import "std:list" as list;
+
+private def sort(n: Int) -> Int {
+  return n * 2;
+}
+
+def main() -> Int {
+  var ns: List<Int> = [3, 1, 2];
+  list.sort(inout ns);
+  print(sort(4), ns, list.keep(ns, fn(n) => n > 1));
+  return 0;
+}
+```
+
+prints
+
+```
+8 [1, 2, 3] [2, 3]
+```
+
 `const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
 an angle or a duration that never changes. Its value is built from literals, other
 constants, operators and number conversions (E0318), and it is known in every function,
@@ -944,9 +986,10 @@ DAM:071 LOCK:044 WEIR:018
 133 true
 ```
 
-The names of a module are the program's names once it is imported: a program that
-imports `std:list` does not declare a `sort` of its own (E0305), and one that does not
-import it is free to. A mistake that shows only inside a module - sorting a list of
+The names of a module are the program's names once it is imported with a plain
+`import "std:list";`: such a program does not declare a `sort` of its own (E0305) unless
+that one is `private`. Imported by name - `import "std:list" as list;` - the module
+keeps its names to itself and the program calls `list.sort(inout xs)`. A mistake that shows only inside a module - sorting a list of
 structs with `sort`, which compares with `<` - is reported at the module's line, under
 the module's name, and a note points to the call in the program that asked for the
 function (`sort<Row>` is made for this call).
@@ -1568,6 +1611,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0101 - E0105 | characters, numbers and strings the lexer cannot read; an escape a string does not know |
 | E0201 - E0211 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned |
 | E0212, E0213 | an imported file with statements; an import that cannot be read, or a module the library does not have |
+| E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: not an enum, a variant without a case, a case that is never reached |

@@ -1,0 +1,46 @@
+// A file and a module of the library reached by name, and names of this file's own:
+// `sort` is declared three times in this program - here, in lib/shapes.conforma and in
+// std:list - and `Circle` twice.
+import "lib/shapes.conforma" as shapes;
+import "std:list" as list;
+
+private def sort(n: Int) -> Int {
+  return n * 2;
+}
+
+private struct Circle {
+  name: String,
+}
+
+def describe(s: shapes.Shape) -> String {
+  match (s) {
+    Round(c) => {
+      return "round";
+    }
+    Square(a) => {
+      return "square";
+    }
+    Nothing => {
+      return "nothing";
+    }
+  }
+}
+
+def main() -> Int {
+  let c = shapes.Circle(r: 1.5);
+  let big: shapes.Circle = c.grown();
+  let s = shapes.Round(big);
+  print(shapes.area(s), shapes.area(shapes.Square(2.0)), shapes.area(shapes.Nothing));
+  print(describe(s), describe(shapes.Nothing), big, s);
+  print(sort(4), shapes.sort([1, 2]), shapes.LIMIT, c.shown());
+  var ns: List<Int> = [3, 1, 5, 2];
+  list.sort(inout ns);
+  print(ns, list.keep(ns, fn(n) => n > 1), list.keep(ns, shapes.is_big));
+  let mine = Circle(name: "ring");
+  let t: shapes.Tagged<Int> = shapes.tagged("n", 7);
+  print(mine, t, shapes.tagged("c", big).value.r);
+  let data = pack(big);
+  let back: Result<shapes.Circle, String> = unpack(data);
+  print(len(data), back);
+  return 0;
+}

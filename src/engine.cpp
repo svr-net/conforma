@@ -2840,6 +2840,7 @@ struct Engine::Impl {
   Shared shared;
   std::map<std::string, RuntimeValue> globals;
   std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
+  std::shared_ptr<const ModuleNames> names;  ///< and the names of the session that not every file knows
   std::unique_ptr<ActorSystem> system;
   std::atomic<bool> closing{false};
 
@@ -3186,7 +3187,8 @@ bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) 
   std::vector<Diagnostic> found;
   std::unique_ptr<ast::Program> program = parse(source, found);
   std::vector<std::string> joined;
-  if (!has_errors(found)) join_library(*program, found, impl_->library, &joined);
+  if (!has_errors(found)) join_library(*program, found, impl_->library, &joined, impl_->names);
+  const std::shared_ptr<const ModuleNames> names = program->names;
   if (has_errors(found)) {
     for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
     return false;
@@ -3201,6 +3203,7 @@ bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) 
     checked = checked && (diagnostics[i].severity != Diagnostic::Severity::Error || diagnostics[i].code == "E0900");
   }
   if (checked) impl_->library.insert(impl_->library.end(), joined.begin(), joined.end());
+  if (checked && names) impl_->names = names;
   return ok;
 }
 

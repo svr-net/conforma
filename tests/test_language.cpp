@@ -1413,6 +1413,143 @@ TEST(parser, a_program_of_several_files_is_one_program) {
   CHECK(diagnostics.empty());
 }
 
+TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
+  // Three files, each with a `helper` of its own; two with a `sort`.
+  const std::map<std::string, std::string> disk = {
+      {"main.conforma",
+       "import \"shapes.conforma\" as shapes;\nimport \"util.conforma\";\n"
+       "private def helper(n: Int) -> Int { return n + 1; }\n"
+       "def sort(n: Int) -> Int { return n; }\n"
+       "def main() -> Int {\n  let c: shapes.Circle = shapes.Circle(r: 2.0);\n  let s = shapes.Round(c);\n"
+       "  match (s) {\n    Round(inner) => { print(inner.grown().r); }\n    Empty => { }\n  }\n"
+       "  return helper(1) + util_helper() + sort(shapes.LIMIT) + shapes.sort(1);\n}\n"},
+      {"shapes.conforma",
+       "const LIMIT = 3;\nstruct Circle { r: Float }\nenum Shape { Round(Circle), Empty }\n"
+       "private def helper(x: Float) -> Float { return x * 2.0; }\n"
+       "def Circle.grown(c: Circle) -> Circle { return Circle(r: helper(c.r)); }\n"
+       "def sort(n: Int) -> Int { return n + LIMIT; }\n"},
+      {"util.conforma", "private def helper() -> Int { return 10; }\ndef util_helper() -> Int { return helper(); }\n"},
+      // What another file keeps to itself, asked for plainly, by name, and as a type.
+      {"kept.conforma",
+       "private def hidden() -> Int { return 1; }\nprivate struct Inner { n: Int }\nstruct Open { n: Int }\n"
+       "private def Open.secret(o: Open) -> Int { return o.n; }\ndef shown() -> Int { return hidden(); }\n"},
+      {"plain.conforma", "import \"kept.conforma\";\ndef main() -> Int { return hidden(); }\n"},
+      {"named.conforma", "import \"kept.conforma\" as kept;\ndef main() -> Int { return kept.hidden(); }\n"},
+      {"type.conforma", "import \"kept.conforma\" as kept;\ndef main() { let i: kept.Inner = kept.Inner(1); }\n"},
+      {"method.conforma", "import \"kept.conforma\" as kept;\ndef main() -> Int { return kept.Open(n: 1).secret(); }\n"},
+      {"unnamed.conforma", "import \"kept.conforma\" as kept;\ndef main() -> Int { return shown(); }\n"},
+      {"fine.conforma", "import \"kept.conforma\" as kept;\ndef main() -> Int { let o: kept.Open = kept.Open(n: 2); return kept.shown() + o.n; }\n"},
+      // The name a file is reached by is that file's, in the file that holds the import.
+      {"variable.conforma", "import \"kept.conforma\" as kept;\ndef main() { let kept = 1; }\n"},
+      {"twice.conforma", "import \"kept.conforma\" as m;\nimport \"util.conforma\" as m;\ndef main() { }\n"},
+      {"taken.conforma", "import \"kept.conforma\" as shown2;\ndef shown2() { }\ndef main() { }\n"},
+      // A file imported plainly somewhere is known everywhere, and by its name where it has one.
+      {"both.conforma", "import \"kept.conforma\" as kept;\nimport \"again.conforma\";\ndef main() -> Int { return kept.shown() + shown() + again(); }\n"},
+      {"again.conforma", "import \"kept.conforma\";\ndef again() -> Int { return shown(); }\n"},
+  };
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+  const auto found_in = [&read](const std::string& start) {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program(start, read, sources, diagnostics);
+    Checker checker;
+    (void)checker.check(*program, diagnostics);
+    std::vector<std::string> out;
+    for (const Diagnostic& d : diagnostics) {
+      if (d.severity == Diagnostic::Severity::Error) out.push_back(d.code);
+      // No message shows the name a declaration has inside the program (`hidden$1`).
+      CHECK_MSG(d.message.find('$') == std::string::npos && d.hint.find('$') == std::string::npos, "shown: " << d.message);
+    }
+    return out;
+  };
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("main.conforma", read, sources, diagnostics);
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+    Checker checker;
+    CHECK(checker.check(*program, diagnostics));
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+    // One function per declaration: the program's `sort` and the one of shapes.conforma
+    // (file 1), and a `helper` for each of the three files.
+    const ProgramInfo& info = checker.info();
+    CHECK_EQ(info.funcs.count("sort"), 1u);
+    CHECK_EQ(info.funcs.count("sort$1"), 1u);
+    CHECK_EQ(info.funcs.count("helper"), 0u);
+    CHECK_EQ(info.funcs.count("helper$0"), 1u);
+    CHECK_EQ(info.funcs.count("helper$1"), 1u);
+    CHECK_EQ(info.funcs.count("helper$2"), 1u);
+    CHECK_EQ(info.funcs.count("util_helper"), 1u);
+    CHECK_EQ(info.funcs.count("Circle$1.grown"), 1u);
+    CHECK_EQ(info.structs.count("Circle$1"), 1u);
+    CHECK_EQ(info.structs.count("Circle"), 0u);
+    CHECK_EQ(plain_name("Pair$2<Int, Fact$12>.first$0"), std::string("Pair<Int, Fact>.first"));
+    // A compiled program reads its files again at start-up: the same names come out.
+    std::vector<Diagnostic> again;
+    const auto reparsed = parse_sources(sources, again);
+    CHECK(again.empty());
+    CHECK_EQ(format(*reparsed), format(*program));
+    Checker second;
+    CHECK(second.check(*reparsed, again));
+    CHECK_EQ(second.info().funcs.count("sort$1"), 1u);
+  }
+  CHECK_EQ(join(found_in("plain.conforma")), std::string("E0300"));
+  CHECK_EQ(join(found_in("named.conforma")), std::string("E0300"));
+  CHECK_EQ(join(found_in("type.conforma")), std::string("E0300 E0300"));
+  CHECK_EQ(join(found_in("method.conforma")), std::string("E0300"));
+  CHECK_EQ(join(found_in("unnamed.conforma")), std::string("E0300"));
+  CHECK_EQ(join(found_in("fine.conforma")), std::string("no errors"));
+  CHECK_EQ(join(found_in("variable.conforma")), std::string("E0305"));
+  CHECK_EQ(join(found_in("twice.conforma")), std::string("E0305"));
+  CHECK_EQ(join(found_in("taken.conforma")), std::string("E0305"));
+  CHECK_EQ(join(found_in("both.conforma")), std::string("no errors"));
+
+  // In one piece of text: a name of the text's own, and the library reached by name.
+  CHECK_ACCEPTS("private def helper() -> Int { return 1; }\nlet helper = helper();\nprint(helper);");
+  CHECK_ACCEPTS("private enum Light { Red, Green }\nprivate def Light.next(l: Light) -> Light {\n"
+                "  match (l) {\n    Red => { return Green; }\n    Green => { return Red; }\n  }\n}\nprint(Red.next(), Light.next(Green));");
+  CHECK_ACCEPTS("import \"std:list\" as list;\ndef sort(n: Int) -> Int { return n; }\nvar xs: List<Int> = [2, 1];\n"
+                "list.sort(inout xs);\nprint(sort(1), xs, list.keep(xs, fn(x) => x > 1));");
+  CHECK_ACCEPTS("import \"std:list\";\nprivate def sort(n: Int) -> Int { return n; }\nvar xs: List<Int> = [2, 1];\nprint(sort(1), xs.keep(fn(x) => x > 1));");
+  CHECK_REJECTS("import \"std:list\";\ndef sort(n: Int) -> Int { return n; }", "E0305");
+  CHECK_REJECTS("import \"std:list\" as list;\nvar xs: List<Int> = [2, 1];\nsort(inout xs);", "E0300");
+  CHECK_REJECTS("import \"std:list\" as list;\nlet n = list.nothing(1);", "E0300");
+  CHECK_REJECTS("import \"std:nothing\" as n;", "E0213");
+  CHECK_REJECTS("private actor A { }", "E0214");
+  CHECK_REJECTS("private space S { dim: 3 }", "E0214");
+  CHECK_REJECTS("private def main() { }", "E0214");
+  CHECK_REJECTS("private const K = 1;\nlet K = 2;", "E0305");
+}
+
+TEST(format, private_declarations_and_named_imports_are_printed_as_they_are_written) {
+  const std::string text =
+      "import \"lib/shapes.conforma\" as shapes;\nimport \"std:list\" as list;\n\nprivate const SCALE = 2.0;\n\n"
+      "private struct Mark {\n  at: shapes.Circle,\n}\n\nprivate enum Light {\n  Red,\n  Green,\n}\n\n"
+      "// Doubles.\nprivate def twice(x: Float) -> Float {\n  return x * SCALE;\n}\n\n"
+      "private def Mark.radius(m: Mark) -> Float {\n  return m.at.r;\n}\n\n"
+      "def main() {\n  let m = Mark(at: shapes.Circle(r: twice(1.0)));\n  let held: List<shapes.Tagged<Int>> = [shapes.tagged(\"n\", 1)];\n"
+      "  print(m.radius(), shapes.LIMIT, shapes.area(shapes.Nothing), len(held));\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("private   def f( ) { }\n"), std::string("private def f() {\n}\n"));
+  CHECK_EQ(formatted("import \"a.conforma\"   as  a ;\n"), std::string("import \"a.conforma\" as a;\n"));
+  // Checked, a piece of text is still printed as it is written, and stands when checked again.
+  const std::string chunk =
+      "private def helper(n: Int) -> Int {\n  return n + 1;\n}\n\nprivate struct Mark {\n  n: Int,\n}\n\n"
+      "private def Mark.next(m: Mark) -> Mark {\n  return Mark(n: helper(m.n));\n}\n\nprint(Mark(n: 1).next());\n";
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(chunk, diagnostics);
+  join_library(*program, diagnostics);
+  Checker checker;
+  CHECK(checker.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(format(*program), chunk);
+}
+
 TEST(checker, an_inout_argument_lends_a_variable_to_a_function) {
   const std::string fill = "def fill(inout xs: List<Int>, n: Int) -> Int { for i in 0 .. n { append(xs, i); } return len(xs); }\n";
   const std::string bump = "def bump(inout n: Int) -> Int { n += 1; return n; }\n";

@@ -155,12 +155,12 @@ void write_layout(const Type& t, const ProgramInfo& info, std::set<std::string>&
     case K::Enum: {
       if (!seen.insert(t.name).second) {
         out += '^';
-        out += t.name;
+        out += plain_name(t.name);
         out += ';';
         return;
       }
       out += t.kind == K::Struct ? 'S' : 'E';
-      out += t.name;
+      out += plain_name(t.name);  // as written: the layout does not depend on which file declares the type
       out += '{';
       if (t.kind == K::Struct) {
         for (const auto& field : info.structs.at(t.name).fields) {
@@ -171,7 +171,7 @@ void write_layout(const Type& t, const ProgramInfo& info, std::set<std::string>&
         }
       } else {
         for (const VariantInfo& variant : info.enums.at(t.name).variants) {
-          out += variant.name;
+          out += plain_name(variant.name);
           out += ':';
           for (const Type& part : variant.fields) write_layout(part, info, seen, out);
           out += ';';

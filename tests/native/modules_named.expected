@@ -1,0 +1,7 @@
+27 4 0
+round nothing Circle(r: 3) Round(Circle(r: 3))
+8 5 3 101.5
+[1, 2, 3, 5] [2, 3, 5] [5]
+Circle(name: ring) Tagged(tag: n, value: 7) 3
+8 Ok(Circle(r: 3))
+exit 0

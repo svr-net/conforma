@@ -1,0 +1,62 @@
+// A file reached by name: `import "lib/shapes.conforma" as shapes;`. Its names are not
+// among those every file knows, and what is `private` here is known here only.
+const LIMIT = 3;
+
+struct Circle {
+  r: Float,
+}
+
+enum Shape {
+  Round(Circle),
+  Square(Float),
+  Nothing,
+}
+
+struct Tagged<T> {
+  tag: String,
+  value: T,
+}
+
+private const SCALE = 2.0;
+
+private def twice(x: Float) -> Float {
+  return x * SCALE;
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Round(c) => {
+      return 3.0 * c.r * c.r;
+    }
+    Square(a) => {
+      return a * a;
+    }
+    Nothing => {
+      return 0.0;
+    }
+  }
+}
+
+def Circle.grown(c: Circle) -> Circle {
+  return Circle(r: twice(c.r));
+}
+
+private def Circle.secret(c: Circle) -> Float {
+  return c.r + 100.0;
+}
+
+def Circle.shown(c: Circle) -> Float {
+  return c.secret();
+}
+
+def sort(xs: List<Int>) -> Int {
+  return len(xs) + LIMIT;
+}
+
+def is_big(n: Int) -> Bool {
+  return n > LIMIT;
+}
+
+def tagged<T>(tag: String, value: T) -> Tagged<T> {
+  return Tagged(tag, value);
+}

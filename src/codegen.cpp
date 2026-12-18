@@ -150,14 +150,15 @@ std::string spelled(const std::string& name) {
 /// The C++ name of a struct or an enum. One made from a struct or an enum with type
 /// parameters (`Pair<Int, String>`) is spelled out.
 std::string type_name(const std::string& name) {
-  return name.find('<') == std::string::npos ? "T_" + name : "Tg_" + spelled(name);
+  return name.find_first_of("<$") == std::string::npos ? "T_" + name : "Tg_" + spelled(name);
 }
 
 /// The C++ name of what a variant holds. A variant's name is declared once in a program;
 /// the variants of an enum made from one with type parameters carry the enum's types.
 std::string variant_name(const std::string& owner, const std::string& variant) {
   const std::size_t types = owner.find('<');
-  return types == std::string::npos ? "V_" + variant : "Vg_" + spelled(variant + owner.substr(types));
+  if (types == std::string::npos && variant.find('$') == std::string::npos) return "V_" + variant;
+  return "Vg_" + spelled(variant + (types == std::string::npos ? std::string() : owner.substr(types)));
 }
 
 /// The C++ type that holds a value of the Conforma type `t`. The engine's own
@@ -233,7 +234,8 @@ std::string fn_name(const std::string& name) {
   // Made by the checker - from a function with type parameters or one that takes
   // functions (`first<Int>`, `Tally.pick<List<U8>>`, `keep<Int, fn#2>`), or from a `fn`
   // written in place (`fn#2`).
-  if (name.find_first_of("<#") != std::string::npos) return "fg_" + spelled(name);
+  // A function that is not known in every file carries its file (`area$2`).
+  if (name.find_first_of("<#$") != std::string::npos) return "fg_" + spelled(name);
   const std::size_t dot = name.find('.');
   if (dot == std::string::npos) return "fn_" + name;
   return "fm_" + std::to_string(dot) + name.substr(0, dot) + "_" + name.substr(dot + 1);
@@ -625,7 +627,7 @@ class Generator {
           }
           line("if (r.tag == " + std::to_string(tag) + ") return " + self + "{" + variant_name(name, v.name) + "{" + parts + "}};");
         }
-        line("throw std::runtime_error(" + quote("this value is not a variant of `" + name + "`") + ");");
+        line("throw std::runtime_error(" + quote("this value is not a variant of `" + plain_name(name) + "`") + ");");
       }
       --indent_;
       line("}");
@@ -1842,7 +1844,7 @@ class Generator {
       if (sig.ret.kind == K::Unit) {
         line("return cf::Unit{};");
       } else {
-        line("cf::fail(" + quote("`" + fn.name + "` ended without a result") + ", " + span(fn.span) + ");");
+        line("cf::fail(" + quote("`" + plain_name(fn.name) + "` ended without a result") + ", " + span(fn.span) + ");");
       }
     });
     if (needs_leave_) {

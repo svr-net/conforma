@@ -237,9 +237,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 223 of 223 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 226 of 226 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 44 of 44 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 73 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 75 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -294,10 +294,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   The other side of that: a function is not a value. It is not kept in a variable, a
   field or a message. (A `fn` does change the `var`s of the function around it: they are
   lent to it for the length of the call.)
-- A module is a file whose declarations join the program: there are no private names
-  and no qualified names. That holds for the library too: a program that imports
-  `std:list` cannot declare a `sort` of its own. The library is two modules, lists and
-  strings; there is no module yet for maps, numbers, time or the network.
+- A module is a file. Its declarations join the program's names, or - imported by name,
+  `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
+  declaration is known in its own file only. There are no nested modules and no
+  packages with versions, and fields are not private. The library is two modules, lists
+  and strings; there is no module yet for maps, numbers, time or the network.
 - `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,
   and it is a statement, not an expression.
 - One process. Actors are addressed by identity, but there is no network transport and

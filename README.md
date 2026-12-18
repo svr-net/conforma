@@ -284,8 +284,8 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 259 of 259 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 52 of 52 pass |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 261 of 261 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 54 of 54 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 91 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 91 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
@@ -333,11 +333,10 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   that builds (Emscripten's for `--target wasm`). It does not emit machine code or
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
   of threads (`threads: N`) is refused, and there is no loader for a browser.
-- A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`), and a
-  use with a type that lacks one is an error at the call. The body is not yet checked
-  once against its traits: what it does with a `T` is still checked for each type it is
-  used with, and a value is not kept "as a `Shape`" (no dispatch at run time). Functions
-  take type parameters
+- A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`): the
+  body is checked once, where it is written, against what they ask for, and a use with a
+  type that lacks one is an error at the call. A value is not kept "as a `Shape`" (no
+  dispatch at run time). Functions take type parameters
   (`def largest<T>(xs: List<T>, least: T) -> T`), and so do structs and enums
   (`struct Pair<A, B>`, `enum Tree<T>`); a type has functions of its own
   (`def Tally.note(...)`, called `t.note("a")`); a function is handed to a function

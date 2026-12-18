@@ -243,6 +243,14 @@ struct Checker::Impl {
   std::map<std::string, const EnumDecl*> generic_enums;
   /// The program's traits: what a name that stands for a type may ask of its type.
   std::map<std::string, const TraitDecl*> traits;
+  /// While the body of a pattern is checked where it is written (see check_pattern): each name
+  /// that stands for a type, with the traits it asks for. In that check's own copy of the
+  /// checker each is a struct with no fields, so a value of it is copied, compared with `==`,
+  /// printed and kept in a collection, and does what its traits name and nothing else.
+  std::map<std::string, std::vector<std::string>> standins;
+  /// Set while that check runs: what it reports is not reported again from a function made
+  /// from the pattern (see error).
+  bool once = false;
   struct MadeType {
     std::string pattern;
     std::vector<Type> args;
@@ -285,10 +293,12 @@ struct Checker::Impl {
   // --- diagnostics --------------------------------------------------------------
   void error(Span span, std::string code, std::string message, std::string hint = {}) {
     if (silent > 0) return;
+    const std::string key = std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col) + ":" + code;
     if (!instance_note.empty()) {
-      const std::string key = std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col) + ":" + code;
       if (!instance_reports.insert(key).second) return;
       if (message.find(instance_note) == std::string::npos) message += " (in " + instance_note + ")";
+    } else if (once) {
+      instance_reports.insert(key);
     }
     // A `fn` written in place has a number in its made name; a reader sees `fn`.
     for (std::size_t at = message.find("fn#"); at != std::string::npos; at = message.find("fn#", at + 2)) {
@@ -478,7 +488,9 @@ struct Checker::Impl {
         return make(K::Error);
       }
       Type key = resolve(*ref.elem);
-      if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error) {
+      // A name that stands for a type may be a key: a use with a type that is not one is told where
+      // the map's type is made for it.
+      if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error && standin_of(key) == nullptr) {
         error(ref.elem->span, "E0302", "a map's key is an integer, a String or a Bool, not " + key.str());
       }
       Type held = resolve(*ref.elem2);
@@ -1174,7 +1186,24 @@ struct Checker::Impl {
   // --- traits -------------------------------------------------------------------------
   /// The traits of the language itself: `Ordered` (two values are compared with `<`, `<=`,
   /// `>`, `>=`) and `Number` (`+`, `-`, `*`, `/` on two values give one more).
-  static bool builtin_trait(const std::string& name) { return name == "Ordered" || name == "Number"; }
+  static bool builtin_trait(const std::string& name) { return name == "Ordered" || name == "Number" || name == "Integer"; }
+  /// The traits a name that stands for a type asks for, when the type is such a name.
+  const std::vector<std::string>* standin_of(const Type& t) const {
+    if (t.kind != K::Struct) return nullptr;
+    const auto found = standins.find(t.name);
+    return found == standins.end() ? nullptr : &found->second;
+  }
+  /// Does a name that stands for a type have the trait of the language `trait`? `Integer`
+  /// gives `Number`, and `Number` gives `Ordered`: every type that has the one has the other.
+  bool standin_has(const Type& t, const std::string& trait) const {
+    const std::vector<std::string>* asked = standin_of(t);
+    if (asked == nullptr) return false;
+    for (const std::string& a : *asked) {
+      if (a == trait || (a == "Integer" && (trait == "Number" || trait == "Ordered")) || (a == "Number" && trait == "Ordered")) return true;
+    }
+    return false;
+  }
+  bool numeric_standin(const Type& t) const { return standin_has(t, "Number"); }
   bool is_trait(const std::string& name) const { return builtin_trait(name) || traits.count(name) != 0; }
 
   /// What a function takes and gives, laid out to be compared.
@@ -1212,6 +1241,17 @@ struct Checker::Impl {
   /// no effect the trait's does not name. `why` says what is missing.
   bool has_trait(const Type& t, const std::string& trait, std::string& why) {
     if (t.kind == K::Error || t.kind == K::Any) return true;
+    if (standin_of(t) != nullptr) {
+      // A name that stands for a type has what it asks for (and a trait whose functions those
+      // give it), nothing more.
+      if (builtin_trait(trait) ? standin_has(t, trait) : has_trait_functions(t, trait, why)) return true;
+      why = "`" + t.name + "` does not ask for it";
+      return false;
+    }
+    if (builtin_trait(trait)) return has_builtin_trait(t, trait, why);
+    return has_trait_functions(t, trait, why);
+  }
+  bool has_builtin_trait(const Type& t, const std::string& trait, std::string& why) const {
     if (trait == "Ordered") {
       if (t.integral() || t.kind == K::Float || t.kind == K::String || t.kind == K::Duration || t.kind == K::Angle) return true;
       why = "two values of it are not compared with `<`";
@@ -1222,6 +1262,15 @@ struct Checker::Impl {
       why = "it is not a number";
       return false;
     }
+    if (trait == "Integer") {
+      if (t.integral()) return true;
+      why = "it is not a whole number";
+      return false;
+    }
+    return true;
+  }
+  /// Does the type have each function of the trait `trait`, declared by the program?
+  bool has_trait_functions(const Type& t, const std::string& trait, std::string& why) {
     const auto found = traits.find(trait);
     if (found == traits.end()) return true;  // no trait: said where the name is written
     const std::string owner = owner_name(t);
@@ -1313,7 +1362,9 @@ struct Checker::Impl {
         if (has_trait(type->second, trait, why)) continue;
         error(span, "E0324",
               "`" + names[i] + "` of `" + who + "` asks for `" + trait + "`, and " + type->second.str() + " does not have it: " + why,
-              builtin_trait(trait) ? "" : "a type has a trait when it has each function of the trait as a function of its own");
+              standin_of(type->second) != nullptr ? "ask for it where `" + type->second.name + "` is named: `<" + type->second.name + ": " + trait + ">`"
+              : builtin_trait(trait)              ? ""
+                                                  : "a type has a trait when it has each function of the trait as a function of its own");
         ok = false;
       }
     }
@@ -1326,7 +1377,7 @@ struct Checker::Impl {
       for (const std::string& trait : list) {
         if (is_trait(trait)) continue;
         error(span, "E0324", "`" + trait + "` is not a trait",
-              "the traits are `Ordered`, `Number` and those the program declares with `trait`; a `private` one is known in its own file only");
+              "the traits are `Ordered`, `Number`, `Integer` and those the program declares with `trait`; a `private` one is known in its own file only");
       }
     }
   }
@@ -1677,37 +1728,51 @@ struct Checker::Impl {
   }
   /// The names a block reads or assigns that it does not declare itself, in the order they
   /// are met: what a `fn` takes with it from the function around it. (`own` is a copy for
-  /// each block: what a block declares ends with it.)
-  static void outside_names(const Expr& e, const std::set<std::string>& own, std::vector<std::string>& used) {
-    if (e.kind == Expr::Kind::Ident && own.count(e.text) == 0 && std::find(used.begin(), used.end(), e.text) == used.end()) {
+  /// each block: what a block declares ends with it.) With `calls`, also the names called
+  /// as `f(x)`: one of them is a variable that holds a function, or a function.
+  static void outside_names(const Expr& e, const std::set<std::string>& own, std::vector<std::string>& used, bool calls = false) {
+    const bool named = e.kind == Expr::Kind::Ident || (calls && e.kind == Expr::Kind::Call && e.method == 0);
+    if (named && own.count(e.text) == 0 && std::find(used.begin(), used.end(), e.text) == used.end()) {
       used.push_back(e.text);
     }
     for (const ExprPtr& a : e.args) {
-      if (a) outside_names(*a, own, used);
+      if (a) outside_names(*a, own, used, calls);
     }
-    if (e.block) outside_names(*e.block, own, used);
+    if (e.block) outside_names(*e.block, own, used, calls);
     if (e.lambda) {
       std::set<std::string> inner = own;
       for (const Param& p : e.lambda->params) inner.insert(p.name);
-      outside_names(e.lambda->body, std::move(inner), used);
+      outside_names(e.lambda->body, std::move(inner), used, calls);
     }
     for (const MatchArm& arm : e.arms) {
       if (!arm.value) continue;
       std::set<std::string> inner = own;
       for (const std::string& name : arm.binds) inner.insert(name);
-      outside_names(*arm.value, inner, used);
+      outside_names(*arm.value, inner, used, calls);
     }
   }
-  static void outside_names(const Block& block, std::set<std::string> own, std::vector<std::string>& used) {
+  /// What a `fn` takes with it: the names `outside_names` finds, and the variables of the
+  /// function around it that hold a function and that it calls (`f(x)` reads `f`).
+  void taken_names(const Block& body, const std::set<std::string>& own, std::vector<std::string>& used) {
+    outside_names(body, own, used);
+    std::vector<std::string> called;
+    outside_names(body, own, called, true);
+    for (const std::string& name : called) {
+      if (std::find(used.begin(), used.end(), name) != used.end()) continue;
+      const Var* var = find(name);
+      if (var != nullptr && var->type.kind == K::Fn) used.push_back(name);
+    }
+  }
+  static void outside_names(const Block& block, std::set<std::string> own, std::vector<std::string>& used, bool calls = false) {
     for (const auto& held : block.stmts) {
       const Stmt& s = *held;
-      if (s.value) outside_names(*s.value, own, used);
-      if (s.value2) outside_names(*s.value2, own, used);
-      if (s.target) outside_names(*s.target, own, used);
-      for (const ExprPtr& a : s.args) outside_names(*a, own, used);
-      for (const ExprPtr& a : s.operands) outside_names(*a, own, used);
+      if (s.value) outside_names(*s.value, own, used, calls);
+      if (s.value2) outside_names(*s.value2, own, used, calls);
+      if (s.target) outside_names(*s.target, own, used, calls);
+      for (const ExprPtr& a : s.args) outside_names(*a, own, used, calls);
+      for (const ExprPtr& a : s.operands) outside_names(*a, own, used, calls);
       for (const Modifier& m : s.mods) {
-        if (m.arg) outside_names(*m.arg, own, used);
+        if (m.arg) outside_names(*m.arg, own, used, calls);
       }
       if (s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var) {
         own.insert(s.name);
@@ -1719,16 +1784,16 @@ struct Checker::Impl {
         if (!arm.body) continue;
         std::set<std::string> inner = own;
         for (const std::string& name : arm.binds) inner.insert(name);
-        outside_names(*arm.body, std::move(inner), used);
+        outside_names(*arm.body, std::move(inner), used, calls);
       }
       if (s.body && (s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn)) {
         std::set<std::string> inner = own;
         inner.insert(s.name);
-        outside_names(*s.body, std::move(inner), used);
+        outside_names(*s.body, std::move(inner), used, calls);
       } else if (s.body) {
-        outside_names(*s.body, own, used);
+        outside_names(*s.body, own, used, calls);
       }
-      if (s.orelse) outside_names(*s.orelse, own, used);
+      if (s.orelse) outside_names(*s.orelse, own, used, calls);
     }
   }
 
@@ -1889,7 +1954,7 @@ struct Checker::Impl {
       made->params.push_back(std::move(p));
     }
     std::vector<std::string> used;
-    outside_names(lam.body, own, used);
+    taken_names(lam.body, own, used);
     std::set<std::string> changed;
     outside_changes(lam.body, own, changed);
     // A function the function around it was handed, handed on inside the `fn`: it goes
@@ -2342,7 +2407,7 @@ struct Checker::Impl {
       made->params.push_back(std::move(p));
     }
     std::vector<std::string> used;
-    outside_names(lam.body, own, used);
+    taken_names(lam.body, own, used);
     std::set<std::string> changed;
     outside_changes(lam.body, own, changed);
     // A function the function around it was handed, used inside the `fn`: it goes along with
@@ -2631,6 +2696,17 @@ struct Checker::Impl {
   bool adapt_literal(const Expr& e, const Type& want) {
     bool negative = false;
     std::uint64_t magnitude = 0;
+    if (numeric_standin(want) && int_literal(e, negative, magnitude)) {
+      // A whole number where a name that stands for a number type is wanted: it fits each of
+      // them (an I8 ends at 127; a U8 has no number below 0).
+      if ((negative && magnitude != 0) || magnitude > 127) {
+        error(e.span, "E0102", "the value " + format(e) + " does not fit every type `" + want.name + "` may stand for",
+              "a whole number from 0 to 127 fits each type that has `Number`, an I8 and a U8 too; take another as an argument");
+      }
+      info.expr_types[&e] = want;
+      if (e.kind == Expr::Kind::Unary) info.expr_types[e.args[0].get()] = want;
+      return true;
+    }
     if (!want.fixed() || !int_literal(e, negative, magnitude)) return false;
     const int bits = want.bits();
     bool ok = false;
@@ -2686,7 +2762,7 @@ struct Checker::Impl {
       }
       return false;
     }
-    if (want.fixed() && literal_only(e)) return true;
+    if ((want.fixed() || numeric_standin(want)) && literal_only(e)) return true;
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
     if (!built_pattern(e).empty()) return true;
@@ -2840,7 +2916,7 @@ struct Checker::Impl {
       wanted = want;
     }
     if (adapt_literal(e, want)) return want;
-    if (want.fixed() && literal_only(e)) return flow_literals(e, want);
+    if ((want.fixed() || numeric_standin(want)) && literal_only(e)) return flow_literals(e, want);
     if (e.kind == Expr::Kind::Ident && e.text == "None" && want.kind == K::Option && find("None") == nullptr) {
       return remember(e, want);
     }
@@ -3029,6 +3105,7 @@ struct Checker::Impl {
     if (a.kind == K::Error || b.kind == K::Error) return make(K::Error);
     const bool ordering = op == "<" || op == "<=" || op == ">" || op == ">=";
     if (a.kind == K::Any || b.kind == K::Any) return ordering ? make(K::Bool) : make(K::Any);
+    if (standin_of(a) != nullptr || standin_of(b) != nullptr) return standin_operator(op, a, b, span);
     const bool shift = op == "<<" || op == ">>";
     const bool bits = op == "&" || op == "|" || op == "^";
     if (shift) {
@@ -3075,6 +3152,29 @@ struct Checker::Impl {
     if (op == "/" && a.kind == b.kind && (a.kind == K::Angle || a.kind == K::Duration)) return make(K::Float);
     error(span, "E0302", "`" + op + "` is not defined for " + a.str() + " and " + b.str());
     return make(K::Error);
+  }
+
+  /// `a op b` where a side is a name that stands for a type: what its traits give it. Ordering
+  /// needs `Ordered`, `+ - * /` need `Number`, `%`, the bit operators and the shifts need
+  /// `Integer`; both sides are of that one type (the count of a shift is a whole number).
+  Type standin_operator(const std::string& op, const Type& a, const Type& b, Span span) {
+    const bool ordering = op == "<" || op == "<=" || op == ">" || op == ">=";
+    const bool shift = op == "<<" || op == ">>";
+    const Type& t = standin_of(a) != nullptr ? a : b;
+    if (shift ? !(a == t && b.integral()) : !(a == b)) {
+      error(span, "E0302", "`" + op + "` needs two values of one type, found " + a.str() + " and " + b.str(),
+            "`" + t.name + "` stands for a type of its own, which a value of another type does not mix with");
+      return ordering ? make(K::Bool) : make(K::Error);
+    }
+    const std::string trait = ordering ? "Ordered" : (op == "+" || op == "-" || op == "*" || op == "/") ? "Number" : "Integer";
+    if (!standin_has(t, trait)) {
+      error(span, "E0302",
+            "`" + op + "` " + (ordering ? "orders" : "works on") + " values of a type that has `" + trait + "`, and `" + t.name +
+                "` does not ask for it",
+            "ask for it where `" + t.name + "` is named: `<" + t.name + ": " + trait + ">`");
+      return ordering ? make(K::Bool) : make(K::Error);
+    }
+    return ordering ? make(K::Bool) : a;
   }
 
   /// The variants of an enum, an Option or a Result, by tag. False for any other type.
@@ -3379,6 +3479,10 @@ struct Checker::Impl {
       }
       case Expr::Kind::Field: {
         const Type base = check_place(*e.args[0], what);
+        if (standin_of(base) != nullptr) {
+          error(e.span, "E0304", "`" + base.name + "` stands for a type and has no fields: `" + e.text + "` is not known of it");
+          return remember(e, make(K::Error));
+        }
         if (base.kind == K::Struct) {
           const auto st = info.structs.find(base.name);
           if (st != info.structs.end()) {
@@ -3610,6 +3714,12 @@ struct Checker::Impl {
     }
 
     // --- structs, variants, Option and Result -----------------------------------------------
+    if ((standins.count(fn) != 0 || standins.count(fn + "$") != 0) && info.funcs.count(fn) == 0 && generics.count(fn) == 0) {
+      for (const ExprPtr& a : e.args) check_expr(*a);
+      error(e.span, "E0302", "`" + fn + "` stands for a type: a value of it is not built here",
+            "take one as an argument, or ask for a trait with a function that gives one (`def zero() -> Self;`, then `" + fn + ".zero()`)");
+      return make(K::Error);
+    }
     if (const auto st = info.structs.find(fn); st != info.structs.end()) return construct_struct(e, fn, st->second);
     if (const auto found = info.variants.find(fn); found != info.variants.end()) {
       return build_variant(e, found->second.first, found->second.second);
@@ -4242,6 +4352,19 @@ struct Checker::Impl {
     if (e.method == 2 && !e.args.empty()) {
       const Type first = info.expr_types[&arg(0)];
       const std::string owner = owner_name(first);
+      if (standin_of(first) != nullptr) {
+        // A name that stands for a type has the functions of the traits it asks for.
+        std::string with;
+        for (const auto& [name, trait] : traits) {
+          for (const FuncDecl& f : trait->functions) {
+            if (f.name == fn && with.empty()) with = name;
+          }
+        }
+        error(e.span, "E0300", "`" + first.name + "` has no function `" + fn + "`: it has the functions of the traits it asks for",
+              with.empty() ? "a trait that lists `" + fn + "` gives it: `trait Has { def " + fn + "(x: Self); }`"
+                           : "ask for a trait that has it, where `" + first.name + "` is named: `<" + first.name + ": " + with + ">`");
+        return make(K::Error);
+      }
       error(e.span, "E0300",
             (owner.empty() ? "" : "`" + owner + "` has no function `" + fn + "`, and ") + "there is no function named `" + fn + "`",
             owner.empty() ? "`x." + fn + "(...)` calls `" + fn + "(x, ...)`"
@@ -4436,6 +4559,15 @@ struct Checker::Impl {
           }
         }
         const Type t = check_expr(*e.args[0]);
+        if (standin_of(t) != nullptr && e.text != "!") {
+          const std::string trait = e.text == "~" ? "Integer" : "Number";
+          if (!standin_has(t, trait)) {
+            error(e.span, "E0302", "`" + e.text + "` works on a value of a type that has `" + trait + "`, and `" + t.name + "` does not ask for it",
+                  "ask for it where `" + t.name + "` is named: `<" + t.name + ": " + trait + ">`");
+            return make(K::Error);
+          }
+          return t;
+        }
         if (e.text == "!") {
           if (!fits(t, make(K::Bool))) error(e.span, "E0302", "`!` needs a Bool, found " + t.str());
           return make(K::Bool);
@@ -4486,6 +4618,11 @@ struct Checker::Impl {
         if (const std::string named = function_name(e); !named.empty() && is_function(named)) return function_value(e, nullptr);
         const Type base = check_expr(*e.args[0]);
         const std::string& f = e.text;
+        if (standin_of(base) != nullptr) {
+          error(e.span, "E0304", "`" + base.name + "` stands for a type and has no fields: `" + f + "` is not known of it",
+                "a function of a trait it asks for reaches inside it: `x." + f + "()`");
+          return make(K::Error);
+        }
         if (base.kind == K::Struct) {
           const auto st = info.structs.find(base.name);
           if (st != info.structs.end()) {
@@ -5285,6 +5422,92 @@ struct Checker::Impl {
     return type;
   }
 
+  // --- a pattern, checked once where it is written ---------------------------------------------
+  /// The body of a pattern - a function with type parameters, or one that takes functions -
+  /// checked once, for whatever it is used with. Each name that stands for a type is a type
+  /// of its own that has what its traits name and nothing more; a parameter that takes a
+  /// function holds one. The check works on a copy of the checker: the copy of the body, and
+  /// the functions and types made for it, go with that copy, and only what it reports stays.
+  /// A function made from the pattern for real types is still checked where it is made, so
+  /// what no trait can say (`==` on a type that holds a function) is told at the use.
+  void check_pattern(const FuncDecl& pattern) {
+    // What every expression checked so far is: not needed by the copy, and large.
+    std::map<const Expr*, Type> seen = std::move(info.expr_types);
+    info.expr_types.clear();
+    Impl work = *this;
+    info.expr_types = std::move(seen);
+    work.check_pattern_here(pattern);
+    // A mistake told here is not told again from a function made from the pattern.
+    instance_reports.insert(work.instance_reports.begin(), work.instance_reports.end());
+  }
+  void check_pattern_here(const FuncDecl& pattern) {
+    std::vector<std::unique_ptr<FuncDecl>> made;  // made by this check: dropped with it
+    std::vector<std::unique_ptr<FuncDecl>> kept;
+    fresh = &made;
+    once = true;
+    instance_note.clear();
+    instance_name.clear();
+    // Each name's type is named `T$`: no program writes such a name, a reader sees `T` (see
+    // plain_name), and it is never taken for the `T` of another pattern the body calls.
+    std::map<std::string, Type> stand;
+    for (std::size_t i = 0; i < pattern.type_params.size(); ++i) {
+      const std::string name = pattern.type_params[i] + "$";
+      standins[name] = i < pattern.type_bounds.size() ? pattern.type_bounds[i] : std::vector<std::string>();
+      info.structs[name] = StructInfo{};
+      stand[pattern.type_params[i]] = make(K::Struct, name);
+    }
+    // The functions of the traits each name asks for: `T.area` as the trait says, with `T` for `Self`.
+    for (std::size_t i = 0; i < pattern.type_params.size(); ++i) {
+      const std::string name = pattern.type_params[i] + "$";
+      const std::map<std::string, Type> self = {{"Self", make(K::Struct, name)}};
+      for (const std::string& trait : standins.at(name)) {
+        const auto found = traits.find(trait);
+        if (found == traits.end()) continue;
+        for (const FuncDecl& fn : found->second->functions) {
+          std::unique_ptr<FuncDecl> f = copy(fn);
+          f->name = name + "." + fn.name;
+          if (info.funcs.count(f->name) != 0) continue;  // two traits with one function: the first says it
+          for (Param& p : f->params) put_types(p.type, self);
+          put_types(f->ret, self);
+          ++silent;
+          info.funcs[f->name] = signature(*f, kPure);
+          --silent;
+          info.func_decls[f->name] = f.get();
+          kept.push_back(std::move(f));
+        }
+      }
+    }
+    std::unique_ptr<FuncDecl> body = copy(pattern);
+    body->type_params.clear();
+    body->type_bounds.clear();
+    for (Param& p : body->params) {
+      put_types(p.type, stand);
+      // A function handed in may do what it does: the pattern takes that on where it is used.
+      if (p.type.is_fn) p.type.fn_effects = kPure;
+    }
+    put_types(body->ret, stand);
+    put_types(body->body, stand);
+    const FuncSig sig = signature(*body, kPure);
+    check_function(*body, sig, "def", "the function `" + pattern.name + "`", nullptr);
+    // The `fn`s written in the body. A function made from another pattern (or from this one,
+    // where it calls itself) is checked where that pattern is written, not here.
+    while (!made.empty()) {
+      std::vector<std::unique_ptr<FuncDecl>> batch = std::move(made);
+      made.clear();
+      for (std::unique_ptr<FuncDecl>& fn : batch) {
+        if (fn->name.rfind("fn#", 0) == 0) {
+          instance_note = note_for(*fn);
+          instance_name = fn->name;
+          check_function(*fn, info.funcs[fn->name], "def", instance_note, nullptr);
+          instance_note.clear();
+          instance_name.clear();
+        }
+        kept.push_back(std::move(fn));
+      }
+    }
+    fresh = nullptr;
+  }
+
   // --- the whole program ------------------------------------------------------------------
   void run(const Program& program) {
     if (scopes.empty()) scopes.emplace_back();
@@ -5514,6 +5737,12 @@ struct Checker::Impl {
         error(other.stmt->span, "E0319", "a program with `main` starts there: nothing is written outside the declarations",
               "move this statement into `main` or into a function it calls");
       }
+    }
+    // The patterns, each once where it is written.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Generic) continue;
+      const auto kept = generics.find(item.func->name);
+      if (kept != generics.end() && kept->second == item.func.get()) check_pattern(*item.func);
     }
     // Bodies, and the top level in order.
     for (const Item& item : program.items) {

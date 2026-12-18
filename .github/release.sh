@@ -12,9 +12,16 @@
 # (conforma-<version>-linux-x86_64.tar.gz and its .sha256). They go only to a release whose tag is on this commit,
 # because this commit is what they were built from.
 #
+# A new release that is to carry files is made as a draft, the files are attached to the draft, and then it is
+# published: once published, a release of a repository with immutable releases takes no more files (GitHub answers
+# "Cannot upload assets to an immutable release", which is how 0.2.0 was published without its files). The tag is
+# made when the draft is published.
+#
 # Running it again changes nothing that is already there: a version that has a release is not released again; a
-# release that lacks one of the files gets it; one that holds it is left alone. A file of the same name with other
-# contents, or one whose upload did not end, stops the script: nothing is replaced or deleted here.
+# draft left by a run that stopped gets what it lacks and is published; a published release that lacks one of the
+# files gets it unless it is immutable, which is said and left as it is; a file it holds is left alone. A file of
+# the same name with other contents, one whose upload did not end, or a draft made from another commit, stops the
+# script: nothing is replaced or deleted here.
 # tests/release.sh runs this script against a stand-in for gh.
 #
 # To release: change the version in include/conforma/common.hpp and in CMakeLists.txt, and write a section
@@ -92,26 +99,67 @@ if ask "git/ref/tags/v$version" .object.sha; then
 else
   tagged=$head at=$head where="this commit $head"
 fi
-# What the release has: the address its files are sent to, then a line "name state checksum" for each file.
-if ask "releases/tags/v$version" '.upload_url, (.assets[] | "\(.name) \(.state) \(.digest // "none")")'; then
-  if [ $# -eq 0 ]; then echo "v$version: released already"; exit 0; fi
-  if [ "$tagged" != "$head" ]; then
-    echo "v$version: released already, from commit $tagged: the files built from this commit are not attached"
-    exit 0
+# What the release has: a line "draft immutable id commit", the address its files are sent to, then a line "name
+# state checksum" for each file. A published release is found by its tag; a draft has no tag yet, so it is looked
+# for among the newest releases.
+fields='"\(.draft) \(.immutable // false) \(.id) \(.target_commitish)", .upload_url, (.assets[] | "\(.name) \(.state) \(.digest // "none")")'
+found=false
+if ask "releases/tags/v$version" "$fields"; then
+  found=true
+elif ask "releases?per_page=100" "[.[] | select(.draft and .tag_name == \"v$version\")][0].id // empty" && [ -n "$out" ]; then
+  ask "releases/$out" "$fields" && found=true
+fi
+publish=false  # true: the release is a draft, published once it holds the files
+if $found; then
+  line=$(printf '%s\n' "$out" | sed -n 1p)
+  upload=$(printf '%s\n' "$out" | sed -n 2p)
+  assets=$(printf '%s\n' "$out" | sed 1,2d)
+  read -r draft immutable id target << EOF
+$line
+EOF
+  if [ "$draft" = true ]; then
+    # A draft's tag is made on its commit when it is published, or is the tag there is.
+    if [ -n "$at" ]; then made=$target; else made=$tagged; fi
+    if [ "$made" != "$head" ]; then
+      echo "v$version: a draft of it, from commit $made, is not published: publish or delete it on GitHub, then run this again"
+      exit 1
+    fi
+    echo "v$version: a draft on this commit, not published yet"
+    publish=true
+  else
+    if [ $# -eq 0 ]; then echo "v$version: released already"; exit 0; fi
+    if [ "$tagged" != "$head" ]; then
+      echo "v$version: released already, from commit $tagged: the files built from this commit are not attached"
+      exit 0
+    fi
+    echo "v$version: released already, from this commit"
+    if [ "$immutable" = true ]; then
+      for file in "$@"; do
+        look "$file"
+        if [ -z "$held" ]; then
+          echo "v$version: published without $name, and a published release here is immutable: it takes no more files, the next version carries them"
+          exit 0
+        fi
+      done
+    fi
   fi
-  echo "v$version: released already, from this commit"
-  upload=$(printf '%s\n' "$out" | sed -n 1p)
-  assets=$(printf '%s\n' "$out" | sed 1d)
 else
+  # Files go to a draft, which is published once it holds them; a release without files is published at once.
+  if [ $# -gt 0 ] && [ "$tagged" = "$head" ]; then publish=true; fi
   if $plan; then
     echo "v$version: would be released on $where once this is on the default branch and green, with these notes:"
     cat "$notes"
     upload=""
+  elif $publish; then
+    out=$(gh api -X POST "repos/{owner}/{repo}/releases" -f tag_name="v$version" ${at:+-f target_commitish="$at"} \
+      -f name="Conforma $version" -F body=@"$notes" -F draft=true --jq '.id, .upload_url')
+    id=$(printf '%s\n' "$out" | sed -n 1p)
+    upload=$(printf '%s\n' "$out" | sed -n 2p)
+    echo "v$version: a draft on $where, published once it holds the files"
   else
     out=$(gh api -X POST "repos/{owner}/{repo}/releases" -f tag_name="v$version" ${at:+-f target_commitish="$at"} \
-      -f name="Conforma $version" -F body=@"$notes" -f make_latest=true --jq '.html_url, .upload_url')
-    echo "v$version: released on $where: $(printf '%s\n' "$out" | sed -n 1p)"
-    upload=$(printf '%s\n' "$out" | sed -n 2p)
+      -f name="Conforma $version" -F body=@"$notes" -f make_latest=true --jq .html_url)
+    echo "v$version: released on $where: $out"
   fi
   if [ $# -eq 0 ]; then exit 0; fi
   if [ "$tagged" != "$head" ]; then
@@ -125,3 +173,11 @@ for file in "$@"; do look "$file"; done  # every file, before the first is sent
 # The checksums go last: a release never shows a checksum without the file it is of.
 for file in "$@"; do case "$file" in *.sha256) ;; *) send "$file" ;; esac; done
 for file in "$@"; do case "$file" in *.sha256) send "$file" ;; esac; done
+if $publish; then
+  if $plan; then
+    if $found; then echo "v$version: the draft would then be published"; fi
+  else
+    url=$(gh api -X PATCH "repos/{owner}/{repo}/releases/$id" -F draft=false -f make_latest=true --jq .html_url)
+    echo "v$version: released on $where: $url"
+  fi
+fi

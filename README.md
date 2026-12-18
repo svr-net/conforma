@@ -142,8 +142,8 @@ search hits, noise, and effects - plus three programs the checker rejects.
 
 ## Install
 
-A release carries a build for Linux x86_64 beside the source (release 0.1.0 is the source
-alone): `conforma-<version>-linux-x86_64.tar.gz` and its checksum,
+A release carries a build for Linux x86_64 beside the source (releases 0.1.0 and 0.2.0
+are the source alone; 0.2.1 is the first with the build): `conforma-<version>-linux-x86_64.tar.gz` and its checksum,
 `conforma-<version>-linux-x86_64.tar.gz.sha256`. Download both from the page of the
 release, then, in the directory they are in:
 
@@ -212,7 +212,9 @@ Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct`,
 and `wasm` as its checks (`.github/workflows/ci.yml`). A version is released when its
 number changes on `main` and those checks pass: the tag `v<version>` and a release whose
 notes are that version's section of [CHANGELOG.md](CHANGELOG.md), and which carries the
-tarball and the checksum that `dist` made in the same run (`.github/release.sh`).
+tarball and the checksum that `dist` made in the same run (`.github/release.sh`). The
+release is made as a draft, given the two files and then published, because a published
+release of this repository takes no more files.
 
 ## The command line
 
@@ -286,7 +288,7 @@ move by some per cent from run to run):
 | command-line checks (`tests/cli.sh`) | 52 of 52 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 91 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 91 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
-| release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 23 of 23 checks of the release script |
+| release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best

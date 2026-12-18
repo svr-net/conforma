@@ -5,6 +5,22 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.2.1
+
+The language and the library of 0.2.0, released again to carry the build for Linux
+x86_64: release 0.2.0 was published without it. This repository's releases are immutable
+once published, and the release script sent the files after publishing, which GitHub
+refused ("Cannot upload assets to an immutable release").
+
+**Compiling and installing**
+
+- `.github/release.sh` makes a new release as a draft, attaches the tarball and its
+  checksum to the draft, and then publishes it; the tag is made when it is published. A
+  draft left by a run that stopped is found on the next run, gets what it lacks and is
+  published; a draft made from another commit stops the script. A published release that
+  is immutable and lacks a file is said and left as it is, and the release job ends
+  without an error.
+
 ## 0.2.0
 
 Functions kept as values, traits, generic structs and enums, `match` on values, private

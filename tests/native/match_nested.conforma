@@ -1,0 +1,105 @@
+// A case looks inside the value a variant holds: a variant there, a value, a range, `_`
+// or a name, at any depth.
+enum Shape {
+  Circle(Float),
+  Square(Float),
+  Dot,
+}
+
+enum Expr {
+  Num(Int),
+  Neg(Expr),
+  Add(Expr, Expr),
+  Mul(Expr, Expr),
+}
+
+def describe(o: Option<Shape>) -> String {
+  return match (o) {
+    Some(Circle(r)) if r > 2.0 => "a big circle",
+    Some(Circle(_)) => "a circle",
+    Some(Square(a)) => "a square of side " + str(a),
+    Some(Dot) => "a dot",
+    None => "nothing",
+  };
+}
+
+// Simplifies one step at the top: 0 + x, x * 1, x * 0, - - x.
+def simplify(e: Expr) -> Expr {
+  return match (e) {
+    Add(Num(0), x) => x,
+    Add(x, Num(0)) => x,
+    Mul(x, Num(1)) => x,
+    Mul(_, Num(0)) => Num(0),
+    Neg(Neg(x)) => x,
+    _ => e,
+  };
+}
+
+def show(e: Expr) -> String {
+  return match (e) {
+    Num(n) if n < 0 => "(" + str(n) + ")",
+    Num(n) => str(n),
+    Neg(x) => "-" + show(x),
+    Add(a, b) => "(" + show(a) + " + " + show(b) + ")",
+    Mul(a, b) => show(a) + " * " + show(b),
+  };
+}
+
+def grade(r: Result<Int, String>) -> String {
+  var out = "";
+  match (r) {
+    Ok(0) => {
+      out = "zero";
+    }
+    Ok(1 .. 10) => {
+      out = "small";
+    }
+    Ok(n) => {
+      out = "large " + str(n);
+    }
+    Err("") => {
+      out = "an error with no message";
+    }
+    Err(message) => {
+      out = "error: " + message;
+    }
+  }
+  return out;
+}
+
+def both(a: Option<Bool>, b: Option<Bool>) -> String {
+  let pair: Option<Option<Bool>> = match (a) {
+    Some(true) => Some(b),
+    Some(false) => Some(None),
+    None => None,
+  };
+  return match (pair) {
+    Some(Some(true)) => "yes and yes",
+    Some(Some(false)) => "yes and no",
+    Some(None) => "one of them no",
+    None => "nothing",
+  };
+}
+
+def main() {
+  print(describe(Some(Circle(3.0))), "/", describe(Some(Circle(1.0))), "/", describe(Some(Square(2.0))));
+  print(describe(Some(Dot)), "/", describe(None));
+  let e = Add(Num(0), Mul(Neg(Neg(Num(7))), Num(1)));
+  print(show(e), "->", show(simplify(e)));
+  print(show(simplify(Mul(Num(5), Num(0)))), show(simplify(Neg(Neg(Num(-2))))), show(simplify(Add(Num(4), Num(0)))));
+  print(grade(Ok(0)), "/", grade(Ok(4)), "/", grade(Ok(40)), "/", grade(Err("")), "/", grade(Err("no file")));
+  print(both(Some(true), Some(true)), "/", both(Some(true), Some(false)), "/", both(Some(false), None), "/", both(None, None));
+  var total = 0;
+  let items: List<Option<Int>> = [Some(1), None, Some(5), Some(0), Some(12)];
+  for item in items {
+    match (item) {
+      Some(0) | None => {
+        continue;
+      }
+      Some(n) => {
+        total = total + n;
+      }
+    }
+  }
+  print("total", total);
+}

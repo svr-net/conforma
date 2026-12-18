@@ -380,14 +380,6 @@ class Lowerer {
     return dst;
   }
 
-  /// The tag of the variant `name` of an enum, an Option (None, Some) or a Result (Ok, Err).
-  int variant_tag(const Type& t, const std::string& name) const {
-    if (t.kind == Type::Kind::Option) return name == "Some" ? 1 : 0;
-    if (t.kind == Type::Kind::Result) return name == "Err" ? 1 : 0;
-    const auto found = info_.variants.find(name);
-    return found != info_.variants.end() ? found->second.second : 0;
-  }
-
   int field_index(const Type& record_type, const std::string& field) const {
     const auto st = info_.structs.find(record_type.name);
     if (st == info_.structs.end()) return 0;
@@ -479,6 +471,46 @@ class Lowerer {
     return dst;
   }
 
+  /// The tag of a variant, by its name: `Some` and `Err` are 1, `None` and `Ok` 0 (the
+  /// language keeps those names for Option and Result); an enum's variant has its own.
+  int variant_tag(const std::string& name) const {
+    if (name == "Some" || name == "Err") return 1;
+    if (name == "None" || name == "Ok") return 0;
+    const auto found = info_.variants.find(name);
+    return found != info_.variants.end() ? found->second.second : 0;
+  }
+
+  /// Tests `value` against `p`: each test jumps away when it fails (`fails`), and the names
+  /// get their values (`names`). Inside a variant, each value it holds is read only once the
+  /// variant has been found to be the one. `tag`: the value's tag, when it is read already.
+  void test_pattern(Reg value, const Pattern& p, Reg tag, std::vector<int>& fails, std::vector<std::pair<std::string, Reg>>& names) {
+    if (p.variant == "_") return;
+    if (p.variant.empty() && !p.name.empty()) {
+      names.emplace_back(p.name, value);
+      return;
+    }
+    Reg is = kNoReg;
+    if (!p.variant.empty()) {
+      if (tag == kNoReg) tag = tag_of(value, p.span);
+      const Reg want = constant(static_cast<std::int64_t>(variant_tag(p.variant)), p.span);
+      is = binary_op("==", tag, want, p.span);
+    } else if (p.upto) {  // a range: not below its start, and below its end
+      const Reg from = binary_op(">=", value, expr(*p.value), p.span);
+      fails.push_back(here());
+      emit(OpCode::JumpIfNot, p.span).a = from;
+      is = binary_op("<", value, expr(*p.upto), p.span);
+    } else {
+      is = binary_op("==", value, expr(*p.value), p.span);
+    }
+    fails.push_back(here());
+    emit(OpCode::JumpIfNot, p.span).a = is;
+    for (std::size_t k = 0; k < p.held.size(); ++k) {
+      const Pattern& inner = p.held[k];
+      if (inner.variant == "_") continue;
+      test_pattern(part(value, static_cast<int>(k), inner.span), inner, kNoReg, fails, names);
+    }
+  }
+
   /// A `match`: the cases are tried in order, and the first that takes the value runs. Of
   /// a statement each case is a block; where the `match` gives a value (`gives`) each is an
   /// expression, and its value lands in the register this returns.
@@ -497,26 +529,13 @@ class Lowerer {
       // body, and when none does the next case is tried.
       std::vector<int> to_body;
       std::vector<int> to_next;
+      std::vector<std::pair<std::string, Reg>> names;
       for (std::size_t i = 0; i < arm.alts.size() && !arm.takes_all(); ++i) {
-        const Pattern& p = arm.alts[i];
         std::vector<int> fails;  // the jumps taken when this way does not hold
-        Reg is = kNoReg;
-        if (!p.variant.empty()) {
-          const Reg want = constant(static_cast<std::int64_t>(variant_tag(subject_type, p.variant)), p.span);
-          is = binary_op("==", tag, want, p.span);
-        } else if (p.upto) {  // a range: not below its start, and below its end
-          const Reg from = binary_op(">=", subject, expr(*p.value), p.span);
-          fails.push_back(here());
-          emit(OpCode::JumpIfNot, p.span).a = from;
-          is = binary_op("<", subject, expr(*p.upto), p.span);
-        } else {
-          is = binary_op("==", subject, expr(*p.value), p.span);
-        }
-        fails.push_back(here());
-        emit(OpCode::JumpIfNot, p.span).a = is;
+        test_pattern(subject, arm.alts[i], tag, fails, names);
         if (i + 1 < arm.alts.size()) {
           to_body.push_back(here());
-          emit(OpCode::Jump, p.span);
+          emit(OpCode::Jump, arm.alts[i].span);
           patch(fails, here());
         } else {
           to_next = std::move(fails);
@@ -524,10 +543,7 @@ class Lowerer {
       }
       patch(to_body, here());
       push_scope();
-      for (std::size_t i = 0; i < arm.binds.size(); ++i) {
-        if (arm.binds[i] == "_") continue;
-        scopes_.back()[arm.binds[i]] = Slot{part(subject, static_cast<int>(i), arm.span), false, false};
-      }
+      for (const auto& [name, reg] : names) scopes_.back()[name] = Slot{reg, false, false};
       if (arm.guard) {  // read once the names are bound; when it does not hold, the next case is tried
         const Reg holds = expr(*arm.guard);
         to_next.push_back(here());

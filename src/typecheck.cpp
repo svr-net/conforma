@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <set>
 
 #include "conforma/ast.hpp"
@@ -1750,7 +1751,7 @@ struct Checker::Impl {
     }
     for (const MatchArm& arm : e.arms) {
       std::set<std::string> inner = own;
-      for (const std::string& name : arm.binds) inner.insert(name);
+      for (const std::string& name : arm.names()) inner.insert(name);
       if (arm.guard) outside_names(*arm.guard, inner, used, calls);
       if (arm.value) outside_names(*arm.value, inner, used, calls);
     }
@@ -1786,7 +1787,7 @@ struct Checker::Impl {
       }
       for (const MatchArm& arm : s.arms) {
         std::set<std::string> inner = own;
-        for (const std::string& name : arm.binds) inner.insert(name);
+        for (const std::string& name : arm.names()) inner.insert(name);
         if (arm.guard) outside_names(*arm.guard, inner, used, calls);
         if (arm.body) outside_names(*arm.body, std::move(inner), used, calls);
       }
@@ -1864,7 +1865,7 @@ struct Checker::Impl {
     }
     for (const MatchArm& arm : e.arms) {
       std::set<std::string> inner = own;
-      for (const std::string& name : arm.binds) inner.insert(name);
+      for (const std::string& name : arm.names()) inner.insert(name);
       if (arm.guard) outside_changes(*arm.guard, inner, changed);
       if (arm.value) outside_changes(*arm.value, inner, changed);
     }
@@ -1885,7 +1886,7 @@ struct Checker::Impl {
       }
       for (const MatchArm& arm : s.arms) {
         std::set<std::string> inner = own;
-        for (const std::string& name : arm.binds) inner.insert(name);
+        for (const std::string& name : arm.names()) inner.insert(name);
         if (arm.guard) outside_changes(*arm.guard, inner, changed);
         if (arm.body) outside_changes(*arm.body, std::move(inner), changed);
       }
@@ -3232,6 +3233,268 @@ struct Checker::Impl {
     return true;
   }
 
+  // --- what the cases of a `match` cover -------------------------------------------
+  //
+  // A case that looks inside its variant (`Some(Circle(r))`) takes only some of the values
+  // of that variant. Which of them the cases take together is read from a table: a row per
+  // case, a column per value the variant holds, each place a pattern as `Cover` sees it. A
+  // row is of use when some value fits it and no row above it; the variant is covered when
+  // a row of `_` is of no use.
+
+  /// A pattern as coverage sees it: any value; a variant (or `true`, `false`) with what it
+  /// holds; or a value written out or a range, which take some of a number or a String.
+  struct Cover {
+    enum class Kind { Any, Variant, Value } kind = Kind::Any;
+    std::string name;  ///< the variant; the value or the range, as text
+    std::vector<Cover> held;
+  };
+  using Row = std::vector<Cover>;
+
+  /// The variants a value of `t` is one of, each with what it holds; a Bool is `true` or
+  /// `false`. Empty where the values have no such list (numbers, Strings, structs, ...).
+  std::vector<VariantInfo> signature(const Type& t) const {
+    std::vector<VariantInfo> out;
+    if (t.kind == K::Bool) return {VariantInfo{"true", {}}, VariantInfo{"false", {}}};
+    if (!variants_of(t, out)) out.clear();
+    return out;
+  }
+
+  /// The pattern `p`, at a place of type `t`, as coverage sees it (after check_inner).
+  Cover cover_of(const Pattern& p, const Type& t) const {
+    Cover c;
+    if (p.takes_any()) return c;
+    if (!p.variant.empty()) {
+      c.kind = Cover::Kind::Variant;
+      c.name = p.variant;
+      for (const VariantInfo& v : signature(t)) {
+        if (v.name != p.variant) continue;
+        for (std::size_t k = 0; k < v.fields.size(); ++k) {
+          c.held.push_back(p.has_held && k < p.held.size() ? cover_of(p.held[k], v.fields[k]) : Cover{});
+        }
+      }
+      return c;
+    }
+    if (t.kind == K::Bool && p.value && !p.upto) {
+      c.kind = Cover::Kind::Variant;
+      c.name = format(*p.value);
+      return c;
+    }
+    c.kind = Cover::Kind::Value;
+    std::string from;
+    bool negative = false;
+    std::uint64_t size = 0;
+    c.name = p.value && case_number(*p.value, from, negative, size) ? from : (p.value ? format(*p.value) : std::string());
+    if (p.upto) {
+      std::string to;
+      c.name += " .. " + (case_number(*p.upto, to, negative, size) ? to : format(*p.upto));
+    }
+    return c;
+  }
+
+  /// The rows that go on when the first place is the variant `v` (with `count` values): what
+  /// it holds takes the first place's room. A row whose first place is `_` takes `_` for each.
+  static std::vector<Row> specialize(const std::vector<Row>& rows, const std::string& v, std::size_t count) {
+    std::vector<Row> out;
+    for (const Row& row : rows) {
+      const Cover& first = row[0];
+      if (first.kind == Cover::Kind::Variant && first.name != v) continue;
+      if (first.kind == Cover::Kind::Value) continue;
+      Row next = first.kind == Cover::Kind::Any ? Row(count) : first.held;
+      next.resize(count);
+      next.insert(next.end(), row.begin() + 1, row.end());
+      out.push_back(std::move(next));
+    }
+    return out;
+  }
+
+  /// The rows whose first place takes any value, without that place.
+  static std::vector<Row> rest_of(const std::vector<Row>& rows) {
+    std::vector<Row> out;
+    for (const Row& row : rows) {
+      if (row[0].kind == Cover::Kind::Any) out.emplace_back(row.begin() + 1, row.end());
+    }
+    return out;
+  }
+
+  /// Whether some value of the places `types` fits `row` and none of `rows`.
+  bool of_use(const std::vector<Row>& rows, const Row& row, const std::vector<Type>& types) const {
+    if (row.empty()) return rows.empty();
+    const std::vector<Type> rest(types.begin() + 1, types.end());
+    const Cover& first = row[0];
+    if (first.kind == Cover::Kind::Value) {
+      std::vector<Row> same;
+      for (const Row& r : rows) {
+        if (r[0].kind == Cover::Kind::Any || (r[0].kind == Cover::Kind::Value && r[0].name == first.name)) {
+          same.emplace_back(r.begin() + 1, r.end());
+        }
+      }
+      return of_use(same, Row(row.begin() + 1, row.end()), rest);
+    }
+    const std::vector<VariantInfo> sig = signature(types[0]);
+    const auto expand = [&](const VariantInfo& v, const std::vector<Cover>& held) {
+      std::vector<Type> inner = v.fields;
+      inner.insert(inner.end(), rest.begin(), rest.end());
+      Row next = held;
+      next.resize(v.fields.size());
+      next.insert(next.end(), row.begin() + 1, row.end());
+      return of_use(specialize(rows, v.name, v.fields.size()), next, inner);
+    };
+    if (first.kind == Cover::Kind::Variant) {
+      for (const VariantInfo& v : sig) {
+        if (v.name == first.name) return expand(v, first.held);
+      }
+      return false;
+    }
+    std::set<std::string> heads;
+    for (const Row& r : rows) {
+      if (r[0].kind == Cover::Kind::Variant) heads.insert(r[0].name);
+    }
+    if (!sig.empty() && heads.size() == sig.size()) {
+      for (const VariantInfo& v : sig) {
+        if (expand(v, {})) return true;
+      }
+      return false;
+    }
+    return of_use(rest_of(rows), Row(row.begin() + 1, row.end()), rest);
+  }
+
+  /// A value of the places `types` that no row takes, written as a case would be; nothing
+  /// when the rows take every value.
+  std::optional<std::vector<std::string>> not_taken(const std::vector<Row>& rows, const std::vector<Type>& types) const {
+    if (types.empty()) return rows.empty() ? std::optional<std::vector<std::string>>(std::vector<std::string>{}) : std::nullopt;
+    const std::vector<Type> rest(types.begin() + 1, types.end());
+    const std::vector<VariantInfo> sig = signature(types[0]);
+    std::set<std::string> heads;
+    for (const Row& r : rows) {
+      if (r[0].kind == Cover::Kind::Variant) heads.insert(r[0].name);
+    }
+    const auto written = [](const VariantInfo& v, const std::vector<std::string>& held) {
+      std::string out = plain_name(v.name);
+      if (v.fields.empty()) return out;
+      out += "(";
+      for (std::size_t k = 0; k < v.fields.size(); ++k) out += (k > 0 ? ", " : "") + (k < held.size() ? held[k] : std::string("_"));
+      return out + ")";
+    };
+    if (!sig.empty() && heads.size() == sig.size()) {
+      for (const VariantInfo& v : sig) {
+        std::vector<Type> inner = v.fields;
+        inner.insert(inner.end(), rest.begin(), rest.end());
+        auto found = not_taken(specialize(rows, v.name, v.fields.size()), inner);
+        if (!found) continue;
+        std::vector<std::string> out{written(v, std::vector<std::string>(found->begin(), found->begin() + static_cast<std::ptrdiff_t>(v.fields.size())))};
+        out.insert(out.end(), found->begin() + static_cast<std::ptrdiff_t>(v.fields.size()), found->end());
+        return out;
+      }
+      return std::nullopt;
+    }
+    auto found = not_taken(rest_of(rows), rest);
+    if (!found) return std::nullopt;
+    std::string first = "_";
+    for (const VariantInfo& v : sig) {
+      if (heads.count(v.name) == 0) {
+        first = written(v, {});
+        break;
+      }
+    }
+    found->insert(found->begin(), first);
+    return found;
+  }
+
+  /// A pattern inside the parentheses of a case, at a place of type `t`: a name (made the
+  /// variant of that name where `t` has one), `_`, a variant with what it holds, a value or a
+  /// range. `names` gets each name with its type.
+  void check_inner(Pattern& p, const Type& t, std::vector<std::pair<std::string, Type>>& names) {
+    if (p.variant == "_" || t.kind == K::Error) {
+      if (t.kind == K::Error) unknown_names(p, names);
+      return;
+    }
+    std::vector<VariantInfo> variants;
+    const bool has_variants = variants_of(t, variants);
+    if (p.variant.empty() && !p.name.empty()) {
+      for (const VariantInfo& v : variants) {
+        if (v.name == p.name || plain_name(v.name) == p.name) {
+          p.variant = v.name;
+          p.name.clear();
+          break;
+        }
+      }
+      if (!p.name.empty()) {
+        names.emplace_back(p.name, t);
+        return;
+      }
+    }
+    if (!p.variant.empty()) {
+      const VariantInfo* found = nullptr;
+      for (const VariantInfo& v : variants) {
+        if (v.name != p.variant && plain_name(v.name) != p.variant) continue;
+        p.variant = v.name;
+        found = &v;
+      }
+      if (found == nullptr) {
+        std::string all;
+        for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + plain_name(v.name);
+        error(p.span, "E0311",
+              has_variants ? "`" + plain_name(p.variant) + "` is not a variant of " + t.str()
+                           : "the value here is " + t.str() + ", which has no variants: this place takes a name, `_` or a value",
+              has_variants ? "its variants: " + all : "");
+        unknown_names(p, names);
+        return;
+      }
+      if (!p.has_held) return;
+      if (p.held.size() != found->fields.size()) {
+        error(p.span, "E0311",
+              "`" + plain_name(p.variant) + "` holds " + std::to_string(found->fields.size()) + " value(s), but this case names " +
+                  std::to_string(p.held.size()),
+              "name each one, or write `_` for a value the case does not use");
+      }
+      for (std::size_t k = 0; k < p.held.size(); ++k) {
+        if (k < found->fields.size()) {
+          check_inner(p.held[k], found->fields[k], names);
+        } else {
+          unknown_names(p.held[k], names);
+        }
+      }
+      return;
+    }
+    // A value written out, or a range of whole numbers.
+    const bool whole = t.kind == K::Int || t.fixed();
+    if (!whole && t.kind != K::String && t.kind != K::Bool) {
+      error(p.span, "E0311", "the value here is " + t.str() + ": a case takes it with a name or `_`, not a value written out",
+            t.kind == K::Float ? "a Float has no cases: compare it with `<` and `>=` in a condition after `if`" : "");
+      return;
+    }
+    const auto fits_here = [&](const Expr& value) {
+      const Type got = flow(value, t);
+      if (fits(got, t)) return true;
+      error(value.span, "E0311", "the value here is " + t.str() + ", but the case has " + got.str());
+      return false;
+    };
+    if (!fits_here(*p.value) || !p.upto) return;
+    if (!whole) {
+      error(p.span, "E0311", "a range is of whole numbers, and the value here is " + t.str());
+      return;
+    }
+    if (!fits_here(*p.upto)) return;
+    std::string from, to;
+    bool from_negative = false, to_negative = false;
+    std::uint64_t from_size = 0, to_size = 0;
+    (void)case_number(*p.value, from, from_negative, from_size);
+    (void)case_number(*p.upto, to, to_negative, to_size);
+    const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
+    if (!rises) {
+      error(p.span, "E0311", "the range " + format(*p.value) + " .. " + format(*p.upto) + " holds no value",
+            "a range runs up to its end, which is not part of it");
+    }
+  }
+
+  /// The names inside a pattern whose place has no known type: each is known, of no type, so
+  /// that the case says nothing more about them.
+  void unknown_names(const Pattern& p, std::vector<std::pair<std::string, Type>>& names) const {
+    std::vector<std::string> all;
+    p.names(all);
+    for (const std::string& name : all) names.emplace_back(name, make(K::Error));
+  }
+
   /// The cases of a `match`: of a statement (each case is a block), or of one that gives a
   /// value (`gives`: each case is an expression; `want`, when there is one, is the type the
   /// value is to be). Gives the type of the value; nothing for a statement.
@@ -3250,8 +3513,9 @@ struct Checker::Impl {
     }
     std::set<std::string> seen;  // the variants, or the values, that have a case
     bool wildcard = false;
-    std::vector<std::vector<Type>> held(arms.size());  // what the variant of a case with names holds
-    std::vector<char> known(arms.size(), 0);
+    std::vector<std::vector<std::pair<std::string, Type>>> named(arms.size());  // the names of each case, with their types
+    // Of each variant, the cases (without `if`) that take only some of its values: a row each.
+    std::map<std::string, std::vector<Row>> partly;
     const auto fits_case = [&](const Expr& value) {
       const Type got = flow(value, subject);
       if (fits(got, subject)) return true;
@@ -3264,8 +3528,9 @@ struct Checker::Impl {
       for (const Pattern& p : arm.alts) {
         if (p.variant == "_") {
           if (!arm.guard) wildcard = true;  // `_ if ...` takes a value only when its condition holds
-          if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
+          if (p.has_held) error(arm.span, "E0311", "`_` names no values");
           if (arm.alts.size() > 1) error(p.span, "E0311", "`_` takes every value: nothing stands beside it in a case");
+          unknown_names(p, named[i]);
           continue;
         }
         if (!p.variant.empty()) {
@@ -3273,6 +3538,7 @@ struct Checker::Impl {
             error(p.span, "E0311",
                   "the `match` is on " + subject.str() + ": a case is a value written out or `_`, found `" + p.variant + "`",
                   "a value that has a name is compared with `==`");
+            unknown_names(p, named[i]);
             continue;
           }
           const VariantInfo* found = nullptr;
@@ -3289,19 +3555,44 @@ struct Checker::Impl {
               for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
               error(p.span, "E0311", "`" + p.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
             }
-          } else if (arm.guard ? seen.count(p.variant) != 0 : !seen.insert(p.variant).second) {
-            // A case with a condition takes its variant only when the condition holds, so it
-            // stands before the case without one; after that case it is never reached.
-            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already",
-                  arm.guard ? "a case with `if` stands before the case of its variant that has none" : "");
-          } else if (arm.alts.size() == 1) {
-            known[i] = 1;
-            held[i] = found->fields;
-            if (arm.binds.size() != found->fields.size()) {
+            unknown_names(p, named[i]);
+            continue;
+          }
+          // What the variant holds: each place's pattern is checked against the value there.
+          Pattern& written = const_cast<Pattern&>(p);
+          if (p.has_held) {
+            if (p.held.size() != found->fields.size()) {
               error(arm.span, "E0311",
                     "`" + p.variant + "` holds " + std::to_string(found->fields.size()) + " value(s), but this case names " +
-                        std::to_string(arm.binds.size()),
+                        std::to_string(p.held.size()),
                     "name each one, or write `_` for a value the case does not use");
+            }
+            for (std::size_t k = 0; k < p.held.size(); ++k) {
+              if (k < found->fields.size()) {
+                check_inner(written.held[k], found->fields[k], named[i]);
+              } else {
+                unknown_names(p.held[k], named[i]);
+              }
+            }
+          }
+          const Cover cover = cover_of(p, subject);
+          bool whole_variant = true;  // every place takes any value
+          for (const Cover& c : cover.held) whole_variant = whole_variant && c.kind == Cover::Kind::Any;
+          std::vector<Row>& rows = partly[p.variant];
+          if (seen.count(p.variant) != 0) {
+            // A case with a condition, or one that looks inside its variant, takes the variant
+            // only in part, so it stands before the case that takes all of it.
+            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already",
+                  arm.guard        ? "a case with `if` stands before the case of its variant that has none"
+                  : !whole_variant ? "a case that looks inside its variant stands before the case that takes all of it"
+                                   : "");
+          } else if (!of_use(rows, cover.held, found->fields)) {
+            error(p.span, "E0311", "this case is never reached: the cases before it take every value it takes");
+          } else if (!arm.guard) {
+            if (whole_variant) {
+              seen.insert(p.variant);
+            } else {
+              rows.push_back(cover.held);
             }
           }
           continue;
@@ -3349,11 +3640,10 @@ struct Checker::Impl {
       const MatchArm& arm = arms[i];
       scopes = before;
       scopes.emplace_back();
-      for (std::size_t b = 0; b < arm.binds.size(); ++b) {
-        if (arm.binds[b] == "_") continue;
+      for (const auto& [name, type] : named[i]) {
         Var var;
-        var.type = known[i] != 0 && b < held[i].size() ? held[i][b] : make(K::Error);
-        declare(arm.binds[b], std::move(var), arm.span);
+        var.type = type;
+        declare(name, std::move(var), arm.span);
       }
       if (arm.guard) {  // read with the names of the case; it decides, it changes nothing
         const Type cond = check_expr(*arm.guard);
@@ -3412,7 +3702,18 @@ struct Checker::Impl {
       std::string missing;
       if (by_variant) {
         for (const VariantInfo& v : variants) {
-          if (seen.count(v.name) == 0) missing += (missing.empty() ? "" : ", ") + v.name;
+          if (seen.count(v.name) != 0) continue;
+          // Cases that look inside the variant may take all of it together.
+          const auto rows = partly.find(v.name);
+          if (rows == partly.end() || rows->second.empty()) {
+            missing += (missing.empty() ? "" : ", ") + v.name;
+            continue;
+          }
+          const auto left = not_taken(rows->second, v.fields);
+          if (!left) continue;
+          std::string one = plain_name(v.name) + "(";
+          for (std::size_t k = 0; k < left->size(); ++k) one += (k > 0 ? ", " : "") + (*left)[k];
+          missing += (missing.empty() ? "" : ", ") + one + ")";
         }
       } else if (subject.kind == K::Bool) {
         for (const char* value : {"true", "false"}) {

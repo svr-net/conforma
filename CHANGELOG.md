@@ -23,6 +23,12 @@ notes of a release are its section here (see `.github/release.sh`).
   what a bound allows, `Integer` gives what `Number` gives, and `Number` what `Ordered`
   gives.
 - A whole number from 0 to 127 is a value of a `T: Number`, so `var all: T = 0;` works.
+- A case of a `match` may look inside the values a variant holds, at any depth:
+  `Some(Circle(r))`, `Add(Num(0), x)`, `Ok(1 .. 10)`, `Err("")`, `Some(Some(true))`. A
+  name inside the parentheses is the variant of that name where the value there has one
+  (`Some(Dot)`), and names the value otherwise. The checker reads the cases of a variant
+  together: it names a value no case takes (`no case for: Some(Dot)`), and refuses a case
+  that the cases before it take entirely (E0311).
 - A case of a `match` may have a condition after its names: `Circle(r) if r > 2.0 => ...`
   takes a circle only when its radius is over 2; otherwise the next case is tried. A
   case with a condition does not count as covering its variant or value, so the case

@@ -241,7 +241,30 @@ const RecordV& to_record(const RuntimeValue& v, const char* what) {
 
 std::string no_entry(const RuntimeValue& key) { return "the map has no entry for the key " + key.to_string(); }
 
-std::size_t slice_bounds(const std::vector<RuntimeValue>& a, std::size_t size, std::size_t& from) {
+/// The arguments of a built-in function: each one is read where it is - a register, a
+/// variable, an item inside a variable - and none is copied to be passed.
+class Args {
+ public:
+  Args() = default;
+  /// The values of `values`, read in place; `values` must outlive this.
+  explicit Args(const std::vector<RuntimeValue>& values) {
+    items_.reserve(values.size());
+    for (const RuntimeValue& value : values) items_.push_back(&value);
+  }
+  void reserve(std::size_t n) { items_.reserve(n); }
+  void add(const RuntimeValue& value) { items_.push_back(&value); }
+  const RuntimeValue& at(std::size_t i) const {
+    if (i >= items_.size()) throw std::runtime_error("a built-in function was called with too few arguments");
+    return *items_[i];
+  }
+  const RuntimeValue& operator[](std::size_t i) const { return *items_[i]; }
+  std::size_t size() const noexcept { return items_.size(); }
+
+ private:
+  std::vector<const RuntimeValue*> items_;
+};
+
+std::size_t slice_bounds(const Args& a, std::size_t size, std::size_t& from) {
   const std::int64_t lo = to_int(a.at(1));
   const std::int64_t hi = to_int(a.at(2));
   if (lo < 0 || hi < lo || static_cast<std::uint64_t>(hi) > size) {
@@ -1664,7 +1687,7 @@ class Vm {
   }
 
   // --- built-in functions ---------------------------------------------------------------
-  RuntimeValue builtin(const std::string& fn, const std::vector<RuntimeValue>& a, Span span) {
+  RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
     // math
     if (fn == "sqrt") return std::sqrt(num(0));
@@ -2255,11 +2278,19 @@ class Vm {
         break;
       }
       case OpCode::Call: {
-        if (op.name == "len" && op.args.size() == 1) {  // read in place: no copy of the list
-          dst() = length(regs[reg(op.args[0])]);
-          break;
+        // Every argument is read where it is: a register, or (seen) a place in a variable.
+        // Nothing is copied to make the call.
+        Args args;
+        args.reserve(op.args.size());
+        for (std::size_t i = 0; i < op.args.size(); ++i) {
+          if (i < op.seen.size() && op.seen[i] >= 0) {
+            const ir::Place& place = module.places[static_cast<std::size_t>(op.seen[i])];
+            args.add(place_walk(place, place.steps.size(), regs));
+          } else {
+            args.add(regs[reg(op.args[i])]);
+          }
         }
-        RuntimeValue value = builtin(op.name, values(op.args, regs), op.span);
+        RuntimeValue value = builtin(op.name, args, op.span);
         dst() = std::move(value);
         break;
       }
@@ -2281,27 +2312,33 @@ class Vm {
           throw RuntimeError("calls are nested more than " + std::to_string(kMaxCallDepth) + " deep (a recursion without an end?)",
                              op.span);
         }
-        if (op.lent.empty()) {
+        if (op.lent.empty() && op.seen.empty()) {
           RuntimeValue value = run(*it->second.module, *it->second.fn, values(op.args, regs));
           dst() = std::move(value);
           break;
         }
-        // `inout` arguments: each value is moved out of its place into the function and moved
-        // back when the function ends, also when it ends in an error. Nothing is copied.
+        // Arguments that sit in a variable: each value is moved out of its place into the
+        // function and moved back when the function ends, also when it ends in an error.
+        // Nothing is copied. An `inout` parameter comes back changed; any other comes back as
+        // it went, since a function cannot change a parameter that is not `inout`.
+        const auto from = [&op](std::size_t i) {
+          if (i < op.lent.size() && op.lent[i] >= 0) return op.lent[i];
+          return i < op.seen.size() ? op.seen[i] : -1;
+        };
         std::vector<RuntimeValue> args(op.args.size());
         for (std::size_t i = 0; i < op.args.size(); ++i) {
-          if (op.lent[i] < 0) args[i] = regs[reg(op.args[i])];
+          if (from(i) < 0) args[i] = regs[reg(op.args[i])];
         }
         std::vector<RuntimeValue> back(op.args.size());
         std::size_t taken = 0;
         const auto put_back = [&]() {
           for (std::size_t i = 0; i < taken; ++i) {
-            if (op.lent[i] >= 0 && i < back.size()) place_store(module.places[static_cast<std::size_t>(op.lent[i])], std::move(back[i]), regs);
+            if (from(i) >= 0 && i < back.size()) place_store(module.places[static_cast<std::size_t>(from(i))], std::move(back[i]), regs);
           }
         };
         try {
           for (; taken < op.args.size(); ++taken) {
-            if (op.lent[taken] >= 0) args[taken] = place_take(module.places[static_cast<std::size_t>(op.lent[taken])], regs);
+            if (from(taken) >= 0) args[taken] = place_take(module.places[static_cast<std::size_t>(from(taken))], regs);
           }
         } catch (...) {
           back.swap(args);  // a later place does not exist: the earlier ones get their values back
@@ -2385,6 +2422,11 @@ class Vm {
         const std::vector<RuntimeValue> args = values(op.args, regs);
         RuntimeValue value = place_mutate(op.name, place_walk(place, place.steps.size(), regs), args);
         dst() = std::move(value);
+        break;
+      }
+      case OpCode::Probe: {
+        const ir::Place& place = module.places[static_cast<std::size_t>(op.index)];
+        (void)place_walk(place, place.steps.size(), regs);
         break;
       }
       case OpCode::Jump:
@@ -2529,7 +2571,7 @@ class NativeCtx final : public native::Ctx {
   }
 
   RuntimeValue builtin(const char* name, std::vector<RuntimeValue> args, Span where) override {
-    return guard(where, [&] { return vm_.builtin(name, args, where); });
+    return guard(where, [&] { return vm_.builtin(name, Args(args), where); });
   }
   RuntimeValue binary(const char* op, const RuntimeValue& a, const RuntimeValue& b, Span where) override {
     return guard(where, [&] { return vm_.binary(op, a, b); });
@@ -2544,7 +2586,8 @@ class NativeCtx final : public native::Ctx {
     return guard(where, [&] { return Vm::field(base, name); });
   }
   void print(std::string line) override {
-    guard(Span{}, [&] { (void)vm_.builtin("print", {RuntimeValue(std::move(line))}, Span{}); });
+    const std::vector<RuntimeValue> one{RuntimeValue(std::move(line))};
+    guard(Span{}, [&] { (void)vm_.builtin("print", Args(one), Span{}); });
   }
 
   RuntimeValue route(const char* source, const char* space, std::vector<RuntimeValue> args, Span where) override {

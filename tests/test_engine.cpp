@@ -2,6 +2,7 @@
 // plugin registry and the C ABI, and every example with its expected output.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1533,4 +1534,107 @@ TEST(engine, an_inout_argument_is_changed_where_it_is) {
   expect_runtime_error("def f(inout n: Int) { n += 1; }\nvar m: Map<String, Int> = map();\nf(inout m[\"k\"]);", 3, "no entry for the key k");
   expect_runtime_error("def f(inout n: Int) { n += 1; }\nvar xs: List<Int> = [1];\nf(inout xs[4]);", 3, "index 4 is outside 0 .. 1");
   expect_runtime_error("def f(inout xs: List<Int>, n: Int) { xs[n] = 1; }\nvar xs: List<Int> = [1];\nf(inout xs, 2);", 1, "index 2 is outside 0 .. 1");
+}
+
+// --- values read where they are ---------------------------------------------------------
+
+TEST(engine, a_collection_is_read_where_it_sits) {
+  // Lists, maps, texts and records are not copied to be read or to be passed: a built-in
+  // reads them in the variable, and a function gets the value itself for the length of the
+  // call. What a program sees is the same as if every argument were a copy.
+  const Outcome out = run_ok(
+      "struct Grid { rows: List<List<Int>>, name: String }\n"
+      "def total(xs: List<Int>) -> Int { var s = 0; for x in xs { s += x; } return s; }\n"
+      "def same(xs: List<Int>) -> List<Int> { return xs; }\n"
+      "def both(a: List<Int>, b: List<Int>) -> Int { return len(a) + total(b); }\n"
+      "def deep(xs: List<Int>, n: Int) -> Int { if (n == 0) { return total(xs); } return deep(xs, n - 1) + len(xs); }\n"
+      "def changed(xs: List<Int>) -> List<Int> { var ys = xs; append(ys, 0); return ys; }\n"
+      "def pick(m: Map<String, List<Int>>, k: String) -> Int { return total(m[k]) + len(m); }\n"
+      "def widest(g: Grid) -> Int { var w = 0; for r in g.rows { w = max(w, len(r)); } return w + len(g.name); }\n"
+      "var m: Map<String, List<Int>> = map();\n"
+      "m[\"a\"] = [1, 2, 3];\n"
+      "var g = Grid([[1, 2], [3, 4, 5]], \"grid\");\n"
+      "var xs: List<Int> = [4, 5, 6];\n"
+      "print(len(m), len(m[\"a\"]), has(m, \"a\"), has(m, \"z\"), keys(m), m[\"a\"][1]);\n"
+      "print(len(g.rows), len(g.rows[1]), g.rows[1][2], total(g.rows[1]), len(g.name), g.name);\n"
+      "print(total(xs), same(xs), both(xs, xs), deep(xs, 40), changed(xs), xs);\n"
+      "print(total(m[\"a\"]), pick(m, \"a\"), m, widest(g), g);\n"
+      "def inside() -> Int {\n"
+      "  var rows: List<List<Int>> = [[1], [2, 3]];\n"
+      "  var names: Map<String, String> = map();\n"
+      "  names[\"k\"] = \"value\";\n"
+      "  let t = total(rows[1]) + len(rows[0]) + len(names[\"k\"]) + rows[1][0];\n"
+      "  return t + total(rows[1]) + len(rows);\n"
+      "}\n"
+      "print(inside());\n");
+  const std::vector<std::string> expected = {
+      "1 3 true false [a] 2",
+      "2 3 5 12 4 grid",
+      "15 [4, 5, 6] 18 135 [4, 5, 6, 0] [4, 5, 6]",
+      "6 7 {a: [1, 2, 3]} 7 Grid(rows: [[1, 2], [3, 4, 5]], name: grid)",
+      "20",
+  };
+  CHECK_EQ(out.lines.size(), expected.size());
+  for (std::size_t i = 0; i < expected.size() && i < out.lines.size(); ++i) CHECK_EQ(out.lines[i], expected[i]);
+
+  // Actor state is read where it is, too.
+  const Outcome actors = run_ok(
+      "def total(xs: List<Int>) -> Int { var s = 0; for x in xs { s += x; } return s; }\n"
+      "actor Shelf {\n"
+      "  state items: List<Int> = [];\n"
+      "  state by: Map<String, List<Int>> = map();\n"
+      "  on Add(n: Int) -> Int {\n"
+      "    append(items, n);\n"
+      "    by[str(n % 2)] = items;\n"
+      "    return total(items) + len(items) + len(by) + total(by[str(n % 2)]) + items[0];\n"
+      "  }\n"
+      "  on Has(k: String) -> Bool { return has(by, k); }\n"
+      "  on Items() -> List<Int> { return items; }\n"
+      "}\n"
+      "let s = Shelf(\"one\");\n"
+      "print(await s ? Add(3), await s ? Add(4), await s ? Has(\"1\"), await s ? Has(\"7\"), await s ? Items());\n");
+  CHECK_EQ(actors.text(), std::string("11 21 true false [3, 4]\n"));
+
+  // An error on the way to an argument is reported in the argument's turn, at its line.
+  expect_runtime_error("var m: Map<String, List<Int>> = map();\nvar z = 0;\nprint(len(m[\"zz\"]),\n  1 / z);", 3,
+                       "no entry for the key zz");
+  expect_runtime_error("def f(xs: List<Int>, n: Int) -> Int { return n; }\nvar rows: List<List<Int>> = [[1]];\nvar z = 0;\n"
+                       "print(f(rows[3],\n  1 / z));",
+                       4, "index 3 is outside 0 .. 1");
+  expect_runtime_error("def f(n: Int, xs: List<Int>) -> Int { return n; }\nvar rows: List<List<Int>> = [[1]];\nvar z = 0;\n"
+                       "print(f(1 / z,\n  rows[3]));",
+                       4, "division by zero");
+  // A function that fails gives the value it was handed back whole.
+  const Outcome kept = run(
+      "def third(xs: List<Int>) -> Int { return xs[2]; }\n"
+      "def outer(xs: List<Int>) -> Int { return third(xs); }\n"
+      "var xs: List<Int> = [1, 2];\n"
+      "print(outer(xs));\n");
+  CHECK(!kept.ok);
+  const Outcome after = run_ok(
+      "def last(xs: List<Int>) -> Result<Int, String> { if (len(xs) == 0) { return Err(\"empty\"); } return Ok(xs[len(xs) - 1]); }\n"
+      "var xs: List<Int> = [];\n"
+      "print(is_err(last(xs)), xs);\n"
+      "append(xs, 9);\n"
+      "print(unwrap(last(xs)), xs);\n");
+  CHECK_EQ(after.text(), std::string("true []\n9 [9]\n"));
+}
+
+TEST(engine, reading_a_large_map_does_not_copy_it) {
+  // 60,000 look-ups in a map of 60,000 entries, at the top level and inside a function. Were
+  // the map copied for each one (as an earlier interpreter did) this would be billions of
+  // entry copies, minutes of work; read in place it is 120,000 look-ups.
+  const auto start = std::chrono::steady_clock::now();
+  const Outcome out = run_ok(
+      "def hits(m: Map<Int, Int>, n: Int) -> Int { var h = 0; for i in 0 .. n { if (has(m, i * 2)) { h += 1; } } return h; }\n"
+      "def size(m: Map<Int, Int>) -> Int { return len(m); }\n"
+      "var m: Map<Int, Int> = map();\n"
+      "for i in 0 .. 60000 { m[i] = i; }\n"
+      "var top = 0;\n"
+      "var sizes = 0;\n"
+      "for i in 0 .. 60000 { if (has(m, i * 3)) { top += 1; } top += m[i] % 2; sizes += len(m) - size(m); }\n"
+      "print(top, hits(m, 60000), sizes, len(m));\n");
+  CHECK_EQ(out.text(), std::string("50000 30000 0 60000\n"));
+  const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  CHECK_MSG(seconds < 60.0, "took " << seconds << " s");
 }

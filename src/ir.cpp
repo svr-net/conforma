@@ -51,6 +51,7 @@ const char* to_string(OpCode code) noexcept {
     case OpCode::Load: return "load";
     case OpCode::Store: return "store";
     case OpCode::Mutate: return "mutate";
+    case OpCode::Probe: return "probe";
   }
   return "?";
 }
@@ -171,6 +172,76 @@ class Lowerer {
       if (found != it->end()) return &found->second;
     }
     return nullptr;
+  }
+
+  // --- values read where they are ------------------------------------------------------
+  // A list, a map, a text or a record can be large. Where one sits in a variable - the
+  // variable itself, or an item, an entry or a field inside it - the code below reads it
+  // there instead of copying it into a register to read the copy.
+
+  /// True when `e` names a variable: a local, a parameter, a top-level variable or actor
+  /// state (not a constant, `pi`, `self`, a variant or None, which are values of their own).
+  bool is_variable(const Expr& e) {
+    if (e.kind != Expr::Kind::Ident) return false;
+    if (lookup(e.text) != nullptr) return true;
+    if (const auto found = info_.consts.find(e.text); found != info_.consts.end() && found->second.init != nullptr) return false;
+    if (e.text == "pi" || (e.text == "self" && kind_ == Kind::Handler)) return false;
+    const Type::Kind kind = type_of(e).kind;
+    if (kind == Type::Kind::Space) return false;
+    if (e.text == "None" && kind == Type::Kind::Option) return false;
+    if (info_.variants.count(e.text) != 0 && kind == Type::Kind::Enum) return false;
+    return true;
+  }
+
+  /// A variable, or an item of a list, an entry of a map or a field of a struct inside one.
+  bool sits_in_a_variable(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Ident: return is_variable(e);
+      case Expr::Kind::Index: {
+        const Type::Kind base = type_of(*e.args[0]).kind;
+        return (base == Type::Kind::List || base == Type::Kind::Map) && sits_in_a_variable(*e.args[0]);
+      }
+      case Expr::Kind::Field: return type_of(*e.args[0]).kind == Type::Kind::Struct && sits_in_a_variable(*e.args[0]);
+      default: return false;
+    }
+  }
+
+  static const std::string& root_name(const Expr& e) {
+    const Expr* at = &e;
+    while (at->kind != Expr::Kind::Ident) at = at->args[0].get();
+    return at->text;
+  }
+
+  static bool can_be_large(const Type& t) {
+    switch (t.kind) {
+      case Type::Kind::List:
+      case Type::Kind::Vec:
+      case Type::Kind::Map:
+      case Type::Kind::String:
+      case Type::Kind::Struct:
+      case Type::Kind::Enum:
+      case Type::Kind::Option:
+      case Type::Kind::Result: return true;
+      default: return false;
+    }
+  }
+
+  /// True when the argument `a` of a call is handed over where it sits, uncopied.
+  bool passes_in_place(const Expr& a) {
+    return info_.widen.count(&a) == 0 && can_be_large(type_of(a)) && sits_in_a_variable(a);
+  }
+
+  /// The place of an argument that is read where it sits. A step into a list or a map can
+  /// fail (no such item, no such entry), and so can a variable that never got its value:
+  /// those are checked here, in the argument's turn, so that errors come in the order the
+  /// arguments are written. The call itself then walks a place that is known to be there.
+  int place_checked(const Expr& a) {
+    const int index = place(a);
+    const Place& p = module_.places[static_cast<std::size_t>(index)];
+    bool can_fail = p.root == kNoReg;
+    for (const Place::Step& step : p.steps) can_fail = can_fail || step.kind != Place::Step::Kind::Field;
+    if (can_fail) emit(OpCode::Probe, a.span).index = index;
+    return index;
   }
 
   Type type_of(const Expr& e) const {
@@ -439,11 +510,19 @@ class Lowerer {
       // Arguments left to right; of an `inout` one, the indexes and keys on the way to its place.
       std::vector<Reg> args;
       std::vector<int> lent;
+      std::vector<int> seen;
+      std::vector<std::string> handed;  // variables this call already holds (a second use of one is copied)
       for (std::size_t i = 0; i < e.args.size(); ++i) {
         const Expr& a = *e.args[i];
         if (a.kind == Expr::Kind::InOut) {
           if (lent.empty()) lent.assign(e.args.size(), -1);
           lent[i] = place(*a.args[0]);
+          handed.push_back(root_name(*a.args[0]));
+          args.push_back(kNoReg);
+        } else if (passes_in_place(a) && std::find(handed.begin(), handed.end(), root_name(a)) == handed.end()) {
+          if (seen.empty()) seen.assign(e.args.size(), -1);
+          seen[i] = place_checked(a);
+          handed.push_back(root_name(a));
           args.push_back(kNoReg);
         } else {
           args.push_back(expr(a));
@@ -455,6 +534,7 @@ class Lowerer {
       op.name = fn;
       op.args = std::move(args);
       op.lent = std::move(lent);
+      op.seen = std::move(seen);
       return dst;
     }
     if (info_.actors.count(fn) != 0) return unary_op(OpCode::ActorRef, fn, expr(*e.args[0]), e.span);
@@ -567,12 +647,25 @@ class Lowerer {
 
     // --- everything else is a built-in call; a space argument travels as its name ---
     std::vector<Reg> args;
-    for (const ExprPtr& a : e.args) args.push_back(space_or_value(*a));
+    std::vector<int> seen;
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      const Expr& a = *e.args[i];
+      // A local variable is a register already; anything else that sits in a variable is read there.
+      const bool is_local = a.kind == Expr::Kind::Ident && lookup(a.text) != nullptr;
+      if (!is_local && passes_in_place(a)) {
+        if (seen.empty()) seen.assign(e.args.size(), -1);
+        seen[i] = place_checked(a);
+        args.push_back(kNoReg);
+      } else {
+        args.push_back(space_or_value(a));
+      }
+    }
     const Reg dst = fresh();
     Op& op = emit(OpCode::Call, e.span);
     op.dst = dst;
     op.name = fn;
     op.args = std::move(args);
+    op.seen = std::move(seen);
     if (fn == "keys" || fn == "values") {
       // A list of bytes and a list of numbers have their own compact forms.
       const Type t = type_of(e);
@@ -681,6 +774,12 @@ class Lowerer {
       }
       case Expr::Kind::Call: return call(e);
       case Expr::Kind::Index: {
+        // An item of something that sits in a variable is read there: only the item is copied.
+        // (A local variable is a register, which Index reads in place already.)
+        const Expr& base = *e.args[0];
+        if (!(base.kind == Expr::Kind::Ident && lookup(base.text) != nullptr) && sits_in_a_variable(base)) {
+          return load(place(e), e.span);
+        }
         const Reg a = expr(*e.args[0]);
         const Reg b = expr(*e.args[1]);
         const Reg dst = fresh();
@@ -692,7 +791,13 @@ class Lowerer {
       }
       case Expr::Kind::Field: {
         const Type base = type_of(*e.args[0]);
-        if (base.kind == Type::Kind::Struct) return part(expr(*e.args[0]), field_index(base, e.text), e.span);
+        if (base.kind == Type::Kind::Struct) {
+          const Expr& of = *e.args[0];
+          if (!(of.kind == Expr::Kind::Ident && lookup(of.text) != nullptr) && sits_in_a_variable(of)) {
+            return load(place(e), e.span);  // only the field is copied, not the struct it is in
+          }
+          return part(expr(of), field_index(base, e.text), e.span);
+        }
         return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
       }
       case Expr::Kind::InOut: return expr(*e.args[0]);  // only as an argument of a call: see call()
@@ -1183,12 +1288,25 @@ void print_function(const Function& fn, const Module& module, const std::string&
         line += " " + op.name + " " + print_place(module.places[static_cast<std::size_t>(op.index)]) +
                 (op.args.empty() ? "" : " (" + reg_list(op.args) + ")");
         break;
+      case OpCode::Probe: line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]); break;
+      case OpCode::Call:
       case OpCode::CallFn: {
+        if (op.code == OpCode::Call && op.args.empty()) {
+          line += " " + quoted(op.name);
+          break;
+        }
         line += " " + quoted(op.name) + " (";
         for (std::size_t i = 0; i < op.args.size(); ++i) {
           const bool is_lent = i < op.lent.size() && op.lent[i] >= 0;
-          line += (i == 0 ? "" : ", ") +
-                  (is_lent ? "inout " + print_place(module.places[static_cast<std::size_t>(op.lent[i])]) : reg_name(op.args[i]));
+          const bool is_seen = i < op.seen.size() && op.seen[i] >= 0;
+          line += i == 0 ? "" : ", ";
+          if (is_lent) {
+            line += "inout " + print_place(module.places[static_cast<std::size_t>(op.lent[i])]);
+          } else if (is_seen) {
+            line += "at " + print_place(module.places[static_cast<std::size_t>(op.seen[i])]);
+          } else {
+            line += reg_name(op.args[i]);
+          }
         }
         line += ")";
         break;

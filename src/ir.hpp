@@ -45,9 +45,10 @@ enum class OpCode {
   List,       ///< dst = [args]; index 1 = a Vec of numbers, 0 = a list
   Index,      ///< dst = a[b]
   Field,      ///< dst = a.name
-  Call,       ///< dst = built-in `name`(args)
+  Call,       ///< dst = built-in `name`(args); an argument that sits in a variable is read there (seen)
   Append,     ///< `x = push(x, a);` in place: x is the register dst, or the variable `name` when dst is kNoReg
-  CallFn,     ///< dst = user function `name`(args); an `inout` argument is moved out of its place and back (lent)
+  CallFn,     ///< dst = user function `name`(args); an `inout` argument is moved out of its place and back (lent),
+              ///< and so is a list, map, text or record that sits in a variable (seen): nothing is copied
   ActorRef,   ///< dst = actor type `name`, key a
   Tell,       ///< a ! name(args)
   Ask,        ///< dst = a ? name(args)   (a future)
@@ -72,6 +73,7 @@ enum class OpCode {
   Load,       ///< dst = the value at places[index]
   Store,      ///< the value at places[index] = a
   Mutate,     ///< dst = `name` applied to places[index] where it is, with args: append, pop, clear, erase
+  Probe,      ///< walk to places[index] and read nothing: a missing item or entry is reported here, in its turn
 };
 const char* to_string(OpCode code) noexcept;
 
@@ -87,6 +89,11 @@ struct Op {
   /// CallFn with `inout` arguments: for each argument the place it is lent from (-1: passed by
   /// value, read from args). Empty when no argument is lent.
   std::vector<int> lent;
+  /// Call and CallFn: for each argument the place it is read at instead of being copied into a
+  /// register first (-1: it is the register in args). Empty when there is none. A built-in reads
+  /// the value where it is. A function gets the value itself for the length of the call - moved
+  /// in and moved back, unchanged, since it cannot change a parameter that is not `inout`.
+  std::vector<int> seen;
   Span span;
 };
 

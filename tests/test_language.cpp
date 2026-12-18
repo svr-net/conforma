@@ -536,6 +536,25 @@ TEST(ir, routes_lower_to_plans) {
   CHECK(listing.find("main") != std::string::npos);
 }
 
+TEST(ir, a_value_that_sits_in_a_variable_is_read_there) {
+  const auto lowered = lower_source("def total(xs: List<Int>) -> Int { return len(xs); }\n"
+                                    "def twice(xs: List<Int>) -> Int { return total(xs) + total(xs); }\n"
+                                    "var m: Map<String, List<Int>> = map();\n"
+                                    "let n = len(m) + len(m[\"a\"]) + total(m[\"a\"]) + m[\"a\"][0];\n");
+  const std::string listing = ir::print(lowered->module);
+  // The built-in reads the variable, and the entry inside it, where they are.
+  CHECK_MSG(listing.find("call \"len\" (at $m)") != std::string::npos, listing);
+  CHECK_MSG(listing.find("call \"len\" (at $m{") != std::string::npos, listing);
+  // The function gets the entry itself; that the entry exists is checked first, in its turn.
+  CHECK_MSG(listing.find("probe $m{") != std::string::npos, listing);
+  CHECK_MSG(listing.find("callfn \"total\" (at $m{") != std::string::npos, listing);
+  // An item is loaded from its place; the map is never copied whole into a register.
+  CHECK_MSG(listing.find("load $m{") != std::string::npos, listing);
+  CHECK_MSG(listing.find("getvar \"m\"") == std::string::npos, listing);
+  // A parameter is handed on the same way.
+  CHECK_MSG(listing.find("callfn \"total\" (at r0)") != std::string::npos, listing);
+}
+
 TEST(ir, functions_actors_and_quantum_templates) {
   const auto lowered = lower_source("def twice(n: Int) -> Int { return n * 2; }\n"
                                     "actor A { state total: Int = 1; on Add(n: Int) -> Int { total = total + n; return total; } }\n"

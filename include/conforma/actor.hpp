@@ -10,7 +10,7 @@
 //    and is rebuilt from that snapshot by the next message.
 //  * Each actor processes one message at a time. Nothing outside the actor
 //    can touch its state: all interaction is `tell` (fire-and-forget) or
-//    `ask` (reply through std::promise / std::future).
+//    `ask` (the answer comes back through a Reply).
 //  * Supervision: a handler that throws triggers the actor type's policy
 //    (restart / stop / escalate to a supervisor actor), bounded by
 //    max_restarts.
@@ -27,24 +27,27 @@
 //
 // Concurrency (details in docs/concurrency.md)
 // ---------------------------------------------
-//  Lock-free: the per-actor mailbox (multi-producer push by compare-exchange,
-//  single-consumer take-all), the run queue of the pool (bounded
-//  multi-producer multi-consumer ring with per-slot sequence numbers), and
-//  worker parking (std::atomic wait/notify). Mutex-protected: the actor
-//  directory (shared_mutex), the in-memory snapshot store, the write-ahead
-//  logs and the list of root failures. `ask` replies travel through
-//  std::promise/std::future, which the standard library implements with its
-//  own internal locking.
+//  The runtime holds no mutex, no condition variable and no lock of the
+//  standard library. Everything shared is an atomic that is changed by
+//  compare-exchange:
+//   * the per-actor mailbox (many producers push, the one consumer takes all);
+//   * the run queue of the pool (bounded ring with a sequence number per slot);
+//   * the actor directory and the in-memory snapshot store (hash tries that
+//     only grow: a lookup reads atomics, an insert is one compare-exchange);
+//   * the registered actor types, the in-memory write-ahead log and the list
+//     of root failures (lists that only grow, pushed by compare-exchange);
+//   * the reply of an `ask` (a state word; see Reply in value.hpp).
+//  A thread with nothing to do sleeps on a 32-bit word until another thread
+//  changes it (Signal in common.hpp). The one place where a thread spins for
+//  another is the slot of one actor's snapshot, held while a pointer is copied.
 #pragma once
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <functional>
-#include <future>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -155,16 +158,21 @@ class ISnapshotStore {
   virtual void erase(const ActorId& id) = 0;
 };
 
+/// Snapshots in memory. Any number of threads may save, load and erase at the
+/// same time; no call waits for a call about another actor.
 class InMemorySnapshotStore final : public ISnapshotStore {
  public:
+  InMemorySnapshotStore();
+  ~InMemorySnapshotStore() override;
   void save(const ActorId& id, std::string bytes) override;
   std::optional<std::string> load(const ActorId& id) override;
   void erase(const ActorId& id) override;
+  /// How many actors have a snapshot now.
   std::size_t size() const;
 
  private:
-  mutable std::mutex mu_;
-  std::map<ActorId, std::string> data_;
+  struct Slots;
+  std::unique_ptr<Slots> slots_;
 };
 
 /// One binary file per actor inside `directory` (created if missing).
@@ -196,28 +204,38 @@ class IWal {
   virtual void append(const WalRecord& record) = 0;
 };
 
+/// Records in memory, in the order they were appended.
 class InMemoryWal final : public IWal {
  public:
+  InMemoryWal() = default;
+  ~InMemoryWal() override;
+  InMemoryWal(const InMemoryWal&) = delete;
+  InMemoryWal& operator=(const InMemoryWal&) = delete;
   void append(const WalRecord& record) override;
   std::vector<WalRecord> records() const;
 
  private:
-  mutable std::mutex mu_;
-  std::vector<WalRecord> records_;
+  struct Node;
+  std::atomic<Node*> newest_{nullptr};
 };
 
 /// Appends one text line per record. Structured payloads are not written
 /// (only the type and the argument values are), so `read` returns records
-/// without payloads.
+/// without payloads. The file is opened once for appending and every record
+/// is one write, which the operating system places at the end of the file as
+/// a whole: lines of different threads do not mix.
 class FileWal final : public IWal {
  public:
   explicit FileWal(std::string path);
+  ~FileWal() override;
+  FileWal(const FileWal&) = delete;
+  FileWal& operator=(const FileWal&) = delete;
   void append(const WalRecord& record) override;
   static std::vector<WalRecord> read(const std::string& path);
 
  private:
-  std::mutex mu_;
   std::string path_;
+  int fd_ = -1;
 };
 
 // --- system ---------------------------------------------------------------------
@@ -276,9 +294,9 @@ class ActorSystem {
   /// Fire-and-forget send. With a bounded mailbox the sender waits for room
   /// (threaded: up to send_timeout; deterministic: by running other actors).
   SendStatus tell(const ActorId& to, ActorMessage message);
-  /// Sends and returns the future of the reply. A send that is refused
-  /// yields a future holding the corresponding exception.
-  std::future<RuntimeValue> ask(const ActorId& to, ActorMessage message);
+  /// Sends and returns the reply to come. A send that is refused yields a
+  /// reply that already holds the corresponding exception.
+  Reply ask(const ActorId& to, ActorMessage message);
   /// Waits for a reply. Rethrows the handler's exception; throws AskTimeout
   /// on timeout or (deterministic) when the reply cannot arrive.
   ///
@@ -294,14 +312,14 @@ class ActorSystem {
   ///    (deterministic) run, and a reply that depends on other work can time out.
   /// A cycle of asks (A waits for B while B waits for A) cannot be resolved
   /// by any schedule and ends in AskTimeout.
-  RuntimeValue await(std::future<RuntimeValue>& reply);
-  RuntimeValue await(std::future<RuntimeValue>& reply, std::chrono::nanoseconds timeout);
-  RuntimeValue await(std::future<RuntimeValue>& reply, const ActorId& from);
+  RuntimeValue await(Reply& reply);
+  RuntimeValue await(Reply& reply, std::chrono::nanoseconds timeout);
+  RuntimeValue await(Reply& reply, const ActorId& from);
   RuntimeValue ask_sync(const ActorId& to, ActorMessage message);
 
-  /// Requests passivation; the future yields true if an activation was
+  /// Requests passivation; the reply is true if an activation was
   /// passivated, false if there was none or the actor is pinned.
-  std::future<RuntimeValue> passivate(const ActorId& id);
+  Reply passivate(const ActorId& id);
   /// Requests passivation of every actor idle for at least its idle_timeout.
   /// Returns the number of requests issued.
   std::size_t sweep_idle();
@@ -339,7 +357,7 @@ class ActorSystem {
  private:
   friend class ActorContext;
   struct Impl;
-  RuntimeValue await_from(std::future<RuntimeValue>& reply, const ActorId* from, std::chrono::nanoseconds timeout);
+  RuntimeValue await_from(Reply& reply, const ActorId* from, std::chrono::nanoseconds timeout);
   SystemConfig config_;
   std::unique_ptr<Impl> impl_;
 };
@@ -353,9 +371,7 @@ class ActorContext {
   /// it survives passivation.
   Rng& rng() noexcept { return *rng_; }
   SendStatus tell(const ActorId& to, ActorMessage message) { return system_->tell(to, std::move(message)); }
-  std::future<RuntimeValue> ask(const ActorId& to, ActorMessage message) {
-    return system_->ask(to, std::move(message));
-  }
+  Reply ask(const ActorId& to, ActorMessage message) { return system_->ask(to, std::move(message)); }
   RuntimeValue ask_sync(const ActorId& to, ActorMessage message) { return system_->ask_sync(to, std::move(message)); }
   /// Saves a snapshot of the running actor now ("last good state").
   void checkpoint();

@@ -6,10 +6,12 @@
 // Messages therefore never give two actors access to the same mutable state.
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <compare>
 #include <concepts>
 #include <cstdint>
-#include <future>
+#include <exception>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -89,13 +91,38 @@ struct BitsV {
   std::uint64_t to_uint() const noexcept;
   friend bool operator==(const BitsV&, const BitsV&) = default;
 };
+struct ReplyCell;  // defined below, once RuntimeValue is complete
+/// The reading end of one reply: the value an `ask` will be answered with,
+/// or the error it failed with. Copies share the same reply, and it is taken
+/// once. No lock stands behind it: the cell is a state word changed by
+/// compare-exchange, and a thread that waits sleeps on that word.
+class Reply {
+ public:
+  Reply() = default;
+  explicit Reply(std::shared_ptr<ReplyCell> cell) noexcept : cell_(std::move(cell)) {}
+  /// A reply that already holds `value` / that already failed with `error`.
+  static Reply of(RuntimeValue value);
+  static Reply failed(std::exception_ptr error);
+
+  /// False for an empty handle and after `get`.
+  bool valid() const noexcept;
+  /// True once the value or the error is there.
+  bool ready() const noexcept;
+  /// Waits until the reply is ready; false when `at_most` passed first.
+  bool wait_for(std::chrono::nanoseconds at_most) const noexcept;
+  /// Waits, then hands out the value or throws the error. Once per reply.
+  RuntimeValue get();
+
+  friend bool operator==(const Reply& a, const Reply& b) noexcept { return a.cell_.get() == b.cell_.get(); }
+
+ private:
+  std::shared_ptr<ReplyCell> cell_;
+};
 /// Pending reply of an `ask`. Not serialisable and not sendable.
 struct FutureV {
-  std::shared_ptr<std::future<RuntimeValue>> future;
+  Reply reply;
   ActorId from;  ///< the actor that will answer (lets a waiting handler run exactly that actor)
-  // Compared through the raw pointers: comparing the shared_ptrs would make the
-  // compiler look into std::future<RuntimeValue> while RuntimeValue is incomplete.
-  friend bool operator==(const FutureV& a, const FutureV& b) { return a.future.get() == b.future.get(); }
+  friend bool operator==(const FutureV& a, const FutureV& b) noexcept { return a.reply == b.reply; }
 };
 struct OpaqueV {
   std::shared_ptr<const MessagePayload> payload;
@@ -170,6 +197,19 @@ struct RuntimeValue {
 
  private:
   [[noreturn]] void throw_type_error() const;
+};
+
+/// The slot behind a Reply. Whoever answers writes it once: the first of
+/// `set_value` / `set_error` wins (by compare-exchange on the state word) and
+/// the others return false.
+struct ReplyCell {
+  std::atomic<std::uint32_t> state{0};
+  RuntimeValue value;
+  std::exception_ptr error;
+
+  bool set_value(RuntimeValue v) noexcept;
+  bool set_error(std::exception_ptr e) noexcept;
+  bool answered() const noexcept;
 };
 
 /// The shared descriptors of the two built-in enums.

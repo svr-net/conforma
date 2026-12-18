@@ -1,6 +1,7 @@
 // Virtual actor runtime: lazy activation, tell / ask, passivation and
 // snapshot reactivation, supervision, backpressure, the write-ahead log,
 // deterministic replay and the threaded pool.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -117,7 +118,7 @@ TEST(actor, tell_and_ask) {
   system.register_virtual_actor("counter", counter_factory());
   const ActorId id{"counter", "a"};
   for (int i = 1; i <= 4; ++i) CHECK(system.tell(id, msg("add", {int_value(i)})) == SendStatus::Accepted);
-  std::future<RuntimeValue> reply = system.ask(id, msg("add", {int_value(10)}));
+  Reply reply = system.ask(id, msg("add", {int_value(10)}));
   CHECK_EQ(system.await(reply).as<std::int64_t>(), std::int64_t{20});
   CHECK_EQ(get(system, id), std::int64_t{20});
   CHECK_EQ(system.stats(id).handled, std::uint64_t{6});
@@ -127,7 +128,7 @@ TEST(actor, ask_propagates_the_handler_exception) {
   ActorSystem system(det());
   system.register_virtual_actor("counter", counter_factory());
   const ActorId id{"counter", "a"};
-  std::future<RuntimeValue> reply = system.ask(id, msg("boom"));
+  Reply reply = system.ask(id, msg("boom"));
   std::string what;
   try {
     (void)system.await(reply);
@@ -144,7 +145,7 @@ TEST(actor, unknown_type_is_refused) {
   log.attach(system);
   const ActorId id{"nothing", "x"};
   CHECK(system.tell(id, msg("add")) == SendStatus::UnknownType);
-  std::future<RuntimeValue> reply = system.ask(id, msg("get"));
+  Reply reply = system.ask(id, msg("get"));
   bool refused = false;
   try {
     (void)system.await(reply);
@@ -170,17 +171,17 @@ TEST(actor, explicit_passivation_and_snapshot_reactivation) {
   system.run_until_idle();
   CHECK_EQ(store->size(), std::size_t{0});
 
-  std::future<RuntimeValue> passivated = system.passivate(id);
+  Reply passivated = system.passivate(id);
   CHECK(system.await(passivated).as<bool>());
   CHECK(!system.is_active(id));
   CHECK(system.stats(id).state == ActorState::Passive);
   CHECK_EQ(store->size(), std::size_t{1});
 
   // Nothing to passivate now.
-  std::future<RuntimeValue> again = system.passivate(id);
+  Reply again = system.passivate(id);
   CHECK(!system.await(again).as<bool>());
   // An id that was never used.
-  std::future<RuntimeValue> never = system.passivate(ActorId{"counter", "never"});
+  Reply never = system.passivate(ActorId{"counter", "never"});
   CHECK(!system.await(never).as<bool>());
 
   // The next message rebuilds the actor from its snapshot.
@@ -233,7 +234,7 @@ TEST(actor, pinned_actor_is_never_passivated) {
   system.run_until_idle();
   system.advance_time(10s);
   CHECK_EQ(system.sweep_idle(), std::size_t{0});
-  std::future<RuntimeValue> reply = system.passivate(id);
+  Reply reply = system.passivate(id);
   CHECK(!system.await(reply).as<bool>());
   CHECK(system.is_active(id));
 }
@@ -282,7 +283,7 @@ TEST(actor, stopped_after_max_restarts) {
   CHECK_EQ(system.stats(id).restarts, std::uint64_t{2});
   CHECK_EQ(system.stats(id).failures, std::uint64_t{3});
   CHECK(system.tell(id, msg("add", {int_value(1)})) == SendStatus::Stopped);
-  std::future<RuntimeValue> reply = system.ask(id, msg("get"));
+  Reply reply = system.ask(id, msg("get"));
   bool stopped = false;
   try {
     (void)system.await(reply);
@@ -301,7 +302,7 @@ TEST(actor, stop_policy_rejects_queued_messages) {
   system.register_virtual_actor("counter", counter_factory(), options);
   const ActorId id{"counter", "a"};
   system.tell(id, msg("boom"));
-  std::future<RuntimeValue> queued = system.ask(id, msg("get"));  // accepted before the failure
+  Reply queued = system.ask(id, msg("get"));  // accepted before the failure
   bool stopped = false;
   try {
     (void)system.await(queued);
@@ -492,7 +493,7 @@ TEST(actor, a_cycle_of_asks_is_reported_in_deterministic_mode) {
   const ActorId a{"relay", "a"};
   const ActorId b{"relay", "b"};
   // a asks b to ping a, while a is still inside its handler.
-  std::future<RuntimeValue> reply = system.ask(a, msg("ping", {RuntimeValue(b)}));
+  Reply reply = system.ask(a, msg("ping", {RuntimeValue(b)}));
   bool timed_out = false;
   try {
     (void)system.await(reply);
@@ -564,7 +565,7 @@ TEST(actor, bounded_mailbox_backpressure_and_ask_timeout_in_the_pool) {
 
   CHECK(system.tell(id, msg("block")) == SendStatus::Accepted);
   CHECK(wait_for([&gate] { return gate.entered.load(); }));  // taken off the mailbox, handler running
-  std::future<RuntimeValue> queued = system.ask(id, msg("next"));  // fills the one slot
+  Reply queued = system.ask(id, msg("next"));  // fills the one slot
   CHECK(system.tell(id, msg("overflow")) == SendStatus::MailboxFull);
 
   bool timed_out = false;
@@ -628,7 +629,7 @@ TEST(actor, file_snapshot_store_and_file_wal) {
     system.tell(odd, msg("add", {int_value(41)}));
     system.tell(odd, msg("add", {int_value(1)}));
     system.run_until_idle();
-    std::future<RuntimeValue> done = system.passivate(odd);
+    Reply done = system.passivate(odd);
     CHECK(system.await(done).as<bool>());
     CHECK(std::filesystem::exists(store->path_for(odd)));
     CHECK(store->load(odd).has_value());
@@ -665,7 +666,7 @@ TEST(actor, the_actor_random_stream_survives_passivation) {
     std::vector<std::int64_t>& out = passivate ? passivated : plain;
     out.push_back(system.ask_sync(id, msg("rand")).as<std::int64_t>());
     if (passivate) {
-      std::future<RuntimeValue> done = system.passivate(id);
+      Reply done = system.passivate(id);
       CHECK(system.await(done).as<bool>());
     }
     out.push_back(system.ask_sync(id, msg("rand")).as<std::int64_t>());
@@ -687,7 +688,7 @@ TEST(actor, shutdown_passivates_and_fails_pending_asks) {
   const ActorId id{"counter", "a"};
   system.tell(id, msg("add", {int_value(2)}));
   system.run_until_idle();
-  std::future<RuntimeValue> pending = system.ask(id, msg("get"));  // never processed
+  Reply pending = system.ask(id, msg("get"));  // never processed
   system.shutdown();
   bool failed = false;
   try {
@@ -812,7 +813,7 @@ class Waiter final : public Actor {
  public:
   RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
     if (m.type != "loose") return UnitV{};
-    std::future<RuntimeValue> reply = ctx.ask(m.args.at(0).as<ActorId>(), ActorMessage{"get", {}, nullptr});
+    Reply reply = ctx.ask(m.args.at(0).as<ActorId>(), ActorMessage{"get", {}, nullptr});
     return ctx.system().await(reply);
   }
 };
@@ -821,7 +822,7 @@ class Waiter final : public Actor {
 /// a middle actor, 1 from a leaf.
 void ask_the_whole_tree(ActorSystem& system) {
   system.register_virtual_actor("adder", [](const ActorId&) { return std::make_unique<Adder>(); });
-  std::vector<std::pair<std::int64_t, std::future<RuntimeValue>>> replies;
+  std::vector<std::pair<std::int64_t, Reply>> replies;
   for (int round = 0; round < 3; ++round) {
     replies.emplace_back(4, system.ask(ActorId{"adder", "r"}, msg("total")));
     replies.emplace_back(2, system.ask(ActorId{"adder", "r0"}, msg("total")));
@@ -892,4 +893,245 @@ TEST(actor, a_cycle_of_asks_times_out_in_the_pool) {
   }
   CHECK(failed);
   CHECK(std::chrono::steady_clock::now() - started < 4s);
+}
+
+// --- no locks: replies, the directory, the stores and the logs under threads ------
+
+TEST(actor, a_reply_is_answered_once_and_taken_once) {
+  Reply empty;
+  CHECK(!empty.valid());
+  CHECK(!empty.ready());
+  CHECK(!empty.wait_for(1ms));
+
+  auto cell = std::make_shared<ReplyCell>();
+  Reply reply(cell);
+  Reply same = reply;  // a copy shares the reply
+  CHECK(reply == same);
+  CHECK(reply.valid());
+  CHECK(!reply.ready());
+  CHECK(!cell->answered());
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(!reply.wait_for(30ms));  // nobody answers: the wait ends by itself
+  CHECK(std::chrono::steady_clock::now() - t0 >= 20ms);
+
+  CHECK(cell->set_value(int_value(7)));
+  CHECK(!cell->set_value(int_value(8)));  // the first answer stands
+  CHECK(!cell->set_error(std::make_exception_ptr(ActorError("late"))));
+  CHECK(cell->answered());
+  CHECK(reply.ready());
+  CHECK(reply.wait_for(0ns));
+  CHECK_EQ(reply.get().as<std::int64_t>(), std::int64_t{7});
+  CHECK(!reply.valid());
+  CHECK(!same.valid());
+  bool again = false;
+  try {
+    (void)same.get();
+  } catch (const std::runtime_error&) {
+    again = true;
+  }
+  CHECK(again);
+
+  Reply failed = Reply::failed(std::make_exception_ptr(MailboxFull("full")));
+  CHECK(failed.ready());
+  bool threw = false;
+  try {
+    (void)failed.get();
+  } catch (const MailboxFull&) {
+    threw = true;
+  }
+  CHECK(threw);
+  CHECK_EQ(Reply::of(int_value(3)).get().as<std::int64_t>(), std::int64_t{3});
+}
+
+TEST(actor, a_thread_asleep_on_a_reply_is_woken_by_the_answer) {
+  for (int round = 0; round < 200; ++round) {
+    auto cell = std::make_shared<ReplyCell>();
+    std::atomic<int> got{0};
+    std::vector<std::thread> waiters;
+    for (int w = 0; w < 3; ++w) {
+      waiters.emplace_back([cell, &got] {
+        Reply reply(cell);
+        if (reply.wait_for(std::chrono::seconds(20))) got.fetch_add(1);
+      });
+    }
+    // Some rounds answer while the waiters still spin, others once they sleep.
+    if (round % 4 == 0) std::this_thread::sleep_for(1ms);
+    std::atomic<int> winners{0};
+    std::vector<std::thread> answerers;
+    for (int a = 0; a < 2; ++a) {
+      answerers.emplace_back([cell, a, &winners] {
+        if (cell->set_value(int_value(a))) winners.fetch_add(1);
+      });
+    }
+    for (std::thread& t : answerers) t.join();
+    for (std::thread& t : waiters) t.join();
+    CHECK_EQ(winners.load(), 1);
+    CHECK_EQ(got.load(), 3);
+    const std::int64_t value = Reply(cell).get().as<std::int64_t>();
+    CHECK(value == 0 || value == 1);
+  }
+}
+
+TEST(actor, the_directory_takes_new_actors_from_many_threads_at_once) {
+  // Eight threads send one message to each of the same 3,001 ids, each thread
+  // in an order of its own, so an id is created by several threads at the same
+  // moment. Each id must end up as exactly one actor that has handled all eight.
+  const int threads = 8;
+  const int ids = 3001;  // a prime: every step 2t+1 below visits each id once
+  ActorSystem system(pool(4));
+  system.register_virtual_actor("counter", counter_factory());
+  std::vector<std::thread> senders;
+  std::atomic<int> refused{0};
+  for (int t = 0; t < threads; ++t) {
+    senders.emplace_back([&system, &refused, t] {
+      for (int i = 0; i < ids; ++i) {
+        const int k = (i * (2 * t + 1) + 37 * t) % ids;
+        if (system.tell(ActorId{"counter", "k" + std::to_string(k)}, msg("add", {int_value(1)})) !=
+            SendStatus::Accepted) {
+          refused.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (std::thread& t : senders) t.join();
+  system.run_until_idle();
+  CHECK_EQ(refused.load(), 0);
+  const std::vector<ActorId> known = system.known_actors();
+  CHECK_EQ(known.size(), static_cast<std::size_t>(ids));
+  CHECK(std::is_sorted(known.begin(), known.end()));
+  CHECK(std::adjacent_find(known.begin(), known.end()) == known.end());
+  std::int64_t sum = 0;
+  bool each_once = true;
+  for (int i = 0; i < ids; ++i) {
+    const ActorId id{"counter", "k" + std::to_string(i)};
+    const std::int64_t value = get(system, id);
+    sum += value;
+    each_once = each_once && value == threads && system.stats(id).activations == 1;
+  }
+  CHECK(each_once);
+  CHECK_EQ(sum, static_cast<std::int64_t>(threads) * ids);
+  CHECK(system.stats(ActorId{"counter", "never"}).state == ActorState::Idle);
+  CHECK(!system.is_active(ActorId{"nothing", "k1"}));
+}
+
+TEST(actor, one_type_name_is_registered_once_even_by_threads_at_the_same_moment) {
+  for (int round = 0; round < 50; ++round) {
+    ActorSystem system(det());
+    std::atomic<int> registered{0};
+    std::atomic<int> turned_down{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 6; ++t) {
+      threads.emplace_back([&] {
+        try {
+          system.register_virtual_actor("counter", counter_factory());
+          registered.fetch_add(1);
+        } catch (const ActorError&) {
+          turned_down.fetch_add(1);
+        }
+      });
+    }
+    for (std::thread& t : threads) t.join();
+    CHECK_EQ(registered.load(), 1);
+    CHECK_EQ(turned_down.load(), 5);
+    CHECK(system.has_type("counter"));
+    CHECK(!system.has_type("count"));
+    CHECK_EQ(get(system, ActorId{"counter", "a"}), std::int64_t{0});
+  }
+}
+
+TEST(actor, the_snapshot_store_serves_many_threads) {
+  InMemorySnapshotStore store;
+  const int threads = 6;
+  const int rounds = 4000;
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < threads; ++t) {
+    workers.emplace_back([&store, &wrong, t] {
+      // Each thread owns the ids "own/<t>/..." and shares "shared/0..7" with the others.
+      for (int i = 0; i < rounds; ++i) {
+        const ActorId own{"own", std::to_string(t) + "/" + std::to_string(i % 50)};
+        const std::string text = "t" + std::to_string(t) + "-" + std::to_string(i);
+        store.save(own, text);
+        const auto back = store.load(own);
+        if (!back || *back != text) wrong.fetch_add(1);
+        const ActorId shared{"shared", std::to_string(i % 8)};
+        store.save(shared, std::string(static_cast<std::size_t>(64 + i % 7), static_cast<char>('a' + t)));
+        if (const auto seen = store.load(shared)) {
+          // Whole values only: one writer's letter, repeated.
+          const bool whole = !seen->empty() && seen->find_first_not_of(seen->front()) == std::string::npos;
+          if (!whole) wrong.fetch_add(1);
+        }
+        if (i % 5 == 0) store.erase(shared);
+      }
+    });
+  }
+  for (std::thread& w : workers) w.join();
+  CHECK_EQ(wrong.load(), 0);
+  for (int k = 0; k < 8; ++k) store.erase(ActorId{"shared", std::to_string(k)});
+  CHECK_EQ(store.size(), static_cast<std::size_t>(threads) * 50);
+  CHECK(!store.load(ActorId{"shared", "3"}).has_value());
+  CHECK(!store.load(ActorId{"own", "9/0"}).has_value());
+  store.erase(ActorId{"own", "0/0"});
+  store.erase(ActorId{"own", "0/0"});  // erasing twice counts once
+  CHECK_EQ(store.size(), static_cast<std::size_t>(threads) * 50 - 1);
+}
+
+TEST(actor, the_logs_keep_every_record_of_many_threads) {
+  const int threads = 6;
+  const int each = 2000;
+  const auto path = (std::filesystem::temp_directory_path() / "conforma_wal_threads.log").string();
+  std::filesystem::remove(path);
+  InMemoryWal memory;
+  {
+    FileWal file(path);
+    std::vector<std::thread> writers;
+    for (int t = 0; t < threads; ++t) {
+      writers.emplace_back([&memory, &file, t] {
+        for (int i = 0; i < each; ++i) {
+          WalRecord record;
+          record.seq = static_cast<std::uint64_t>(i);
+          record.target = ActorId{"writer", std::to_string(t)};
+          record.message = msg("line", {int_value(i), RuntimeValue(std::string(40, static_cast<char>('a' + t)))});
+          memory.append(record);
+          file.append(record);
+        }
+      });
+    }
+    for (std::thread& w : writers) w.join();
+  }
+  // Every record is there, whole, and each writer's records are in its own order.
+  for (const std::vector<WalRecord>& records : {memory.records(), FileWal::read(path)}) {
+    CHECK_EQ(records.size(), static_cast<std::size_t>(threads) * each);
+    std::vector<std::int64_t> next(static_cast<std::size_t>(threads), 0);
+    bool ordered = true;
+    bool whole = true;
+    for (const WalRecord& record : records) {
+      const auto t = static_cast<std::size_t>(std::stoi(record.target.key));
+      ordered = ordered && record.message.args.at(0).as<std::int64_t>() == next[t];
+      ++next[t];
+      whole = whole && record.message.type == "line" &&
+              record.message.args.at(1).as<std::string>() == std::string(40, static_cast<char>('a' + t));
+    }
+    CHECK(ordered);
+    CHECK(whole);
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(actor, root_failures_are_listed_in_the_order_they_happened) {
+  ActorSystem system(det());
+  ActorOptions options;
+  options.on_failure = SupervisorDirective::Escalate;  // no supervisor: every failure reaches the root
+  system.register_virtual_actor("counter", counter_factory(), options);
+  for (const char* key : {"c", "a", "b"}) {
+    system.tell(ActorId{"counter", key}, msg("boom"));
+    system.run_until_idle();
+  }
+  const std::vector<RootFailure> failures = system.root_failures();
+  CHECK_EQ(failures.size(), std::size_t{3});
+  if (failures.size() == 3) {
+    CHECK_EQ(failures[0].actor.key, std::string("c"));
+    CHECK_EQ(failures[1].actor.key, std::string("a"));
+    CHECK_EQ(failures[2].actor.key, std::string("b"));
+  }
 }

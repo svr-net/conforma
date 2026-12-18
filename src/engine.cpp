@@ -2027,7 +2027,7 @@ class Vm {
     if (fn == "passivate") {
       flush();
       const ActorId id = to_actor(a.at(0));
-      std::future<RuntimeValue> done = sys_.passivate(id);
+      Reply done = sys_.passivate(id);
       return sys_.await(done, id);
     }
     if (fn == "is_active") return sys_.is_active(to_actor(a.at(0)));
@@ -2113,17 +2113,17 @@ class Vm {
     FutureV future;
     future.from = to_actor(target);
     if (shared_.trace) trace_event(sys_, "message", client_, "ask " + future.from.str() + " " + name);
-    future.future = std::make_shared<std::future<RuntimeValue>>(sys_.ask(future.from, msg(name, std::move(args))));
+    future.reply = sys_.ask(future.from, msg(name, std::move(args)));
     return future;
   }
 
   RuntimeValue await_reply(const RuntimeValue& pending, Span span) {
     flush();
-    const FutureV future = pending.as<FutureV>();
-    if (!future.future || !future.future->valid()) throw std::runtime_error("this reply was already awaited");
+    FutureV future = pending.as<FutureV>();  // shares the reply with `pending`
+    if (!future.reply.valid()) throw std::runtime_error("this reply was already awaited");
     RuntimeValue value;
     try {
-      value = sys_.await(*future.future, future.from);
+      value = sys_.await(future.reply, future.from);
     } catch (const std::exception& e) {
       throw RuntimeError("the ask to " + future.from.str() + " failed: " + e.what(), span);
     }

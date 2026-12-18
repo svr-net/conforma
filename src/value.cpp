@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <stdexcept>
+#include <thread>
 
 #include "conforma/common.hpp"
 
@@ -392,6 +393,121 @@ ValueList deserialize_list(std::string_view in) {
   ValueList list;
   for (std::uint32_t i = 0; i < size; ++i) list.push_back(deserialize(in));
   return list;
+}
+
+// ---------------------------------------------------------------------------
+// Reply
+// ---------------------------------------------------------------------------
+// The low byte of the state word is the phase of the reply; kParked says that
+// a thread sleeps on the word and wants to be woken when the phase changes.
+namespace {
+
+constexpr std::uint32_t kEmpty = 0;    ///< nobody has answered
+constexpr std::uint32_t kWriting = 1;  ///< one answerer has won and is storing its answer
+constexpr std::uint32_t kValue = 2;    ///< the value is there
+constexpr std::uint32_t kError = 3;    ///< the error is there
+constexpr std::uint32_t kTaken = 4;    ///< `get` has handed the answer out
+constexpr std::uint32_t kPhase = 0xFF;
+constexpr std::uint32_t kParked = 0x100;
+
+/// Empty -> writing: true for exactly one answerer.
+bool claim(std::atomic<std::uint32_t>& state) noexcept {
+  std::uint32_t s = state.load(std::memory_order_acquire);
+  for (;;) {
+    if ((s & kPhase) != kEmpty) return false;
+    if (state.compare_exchange_weak(s, (s & kParked) | kWriting, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+      return true;
+    }
+  }
+}
+
+/// Writing -> value / error, and wakes whoever sleeps on the word.
+void publish(std::atomic<std::uint32_t>& state, std::uint32_t phase) noexcept {
+  const std::uint32_t before = state.exchange(phase, std::memory_order_acq_rel);
+  if ((before & kParked) != 0) unpark_all(state);
+}
+
+bool is_ready(std::uint32_t s) noexcept { return (s & kPhase) >= kValue; }
+
+}  // namespace
+
+bool ReplyCell::set_value(RuntimeValue v) noexcept {
+  if (!claim(state)) return false;
+  value = std::move(v);
+  publish(state, kValue);
+  return true;
+}
+
+bool ReplyCell::set_error(std::exception_ptr e) noexcept {
+  if (!claim(state)) return false;
+  error = std::move(e);
+  publish(state, kError);
+  return true;
+}
+
+bool ReplyCell::answered() const noexcept { return (state.load(std::memory_order_acquire) & kPhase) != kEmpty; }
+
+Reply Reply::of(RuntimeValue value) {
+  auto cell = std::make_shared<ReplyCell>();
+  (void)cell->set_value(std::move(value));
+  return Reply(std::move(cell));
+}
+
+Reply Reply::failed(std::exception_ptr error) {
+  auto cell = std::make_shared<ReplyCell>();
+  (void)cell->set_error(std::move(error));
+  return Reply(std::move(cell));
+}
+
+bool Reply::valid() const noexcept {
+  return cell_ != nullptr && (cell_->state.load(std::memory_order_acquire) & kPhase) != kTaken;
+}
+
+bool Reply::ready() const noexcept { return cell_ != nullptr && is_ready(cell_->state.load(std::memory_order_acquire)); }
+
+bool Reply::wait_for(std::chrono::nanoseconds at_most) const noexcept {
+  if (cell_ == nullptr) return false;
+  std::atomic<std::uint32_t>& state = cell_->state;
+  if (is_ready(state.load(std::memory_order_acquire))) return true;
+  if (at_most.count() <= 0) return false;
+  // Most replies arrive within microseconds: look again a few times before sleeping.
+  for (int i = 0; i < 96; ++i) {
+    if (i < 64) {
+      spin_pause();
+    } else {
+      std::this_thread::yield();
+    }
+    if (is_ready(state.load(std::memory_order_acquire))) return true;
+  }
+  const bool bounded = at_most != kForever;
+  const auto start = std::chrono::steady_clock::now();
+  for (;;) {
+    std::uint32_t s = state.load(std::memory_order_acquire);
+    if (is_ready(s)) return true;
+    std::chrono::nanoseconds left = kForever;
+    if (bounded) {
+      left = at_most - std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
+      if (left.count() <= 0) return false;
+    }
+    if ((s & kParked) == 0) {
+      // Announce the sleeper first: the answerer wakes only a word that carries the mark.
+      if (!state.compare_exchange_weak(s, s | kParked, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+      s |= kParked;
+    }
+    park(state, s, left);
+  }
+}
+
+RuntimeValue Reply::get() {
+  if (cell_ == nullptr) throw std::runtime_error("this reply is empty");
+  (void)wait_for(kForever);
+  switch (cell_->state.exchange(kTaken, std::memory_order_acq_rel) & kPhase) {
+    case kValue: return std::move(cell_->value);
+    case kError: std::rethrow_exception(cell_->error);
+    default: break;
+  }
+  throw std::runtime_error("this reply was already taken");
 }
 
 }  // namespace conforma

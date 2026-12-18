@@ -14,16 +14,19 @@
 //    still set (the consumer will find the message) or wins the flag itself.
 #include "conforma/actor.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <shared_mutex>
 #include <thread>
 
 namespace conforma {
@@ -154,32 +157,247 @@ std::vector<std::string_view> split_tabs(std::string_view line) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// A directory that only grows
+// ---------------------------------------------------------------------------
+/// Hash of an actor id, computed without building a string.
+std::uint64_t hash_of(const ActorId& id) noexcept {
+  std::uint64_t h = 0xCBF29CE484222325ull;  // FNV-1a
+  for (const char c : id.type) {
+    h ^= static_cast<unsigned char>(c);
+    h *= 0x100000001B3ull;
+  }
+  h ^= 0xFFu;  // a byte no text holds, so ("ab", "c") and ("a", "bc") differ
+  h *= 0x100000001B3ull;
+  for (const char c : id.key) {
+    h ^= static_cast<unsigned char>(c);
+    h *= 0x100000001B3ull;
+  }
+  // The trie reads the hash six bits at a time from the bottom: mix all of it.
+  h ^= h >> 33;
+  h *= 0xFF51AFD7ED558CCDull;
+  h ^= h >> 33;
+  h *= 0xC4CEB9FE1A85EC53ull;
+  h ^= h >> 33;
+  return h;
+}
+
+/// A map from ActorId to T (T has a member `id`) as a hash trie with 64 ways
+/// per level. Items are added and never removed or moved, so an item found
+/// once stays where it is for the life of the trie, and no reader ever waits:
+///  * a lookup reads atomics and nothing else;
+///  * an insert is one compare-exchange on an empty slot;
+///  * when two hashes meet in one slot, a new branch takes the slot (one
+///    compare-exchange) with the leaf that was there one level down;
+///  * ids whose whole hashes are equal form a chain that grows at its end.
+/// Two different hashes part ways within eleven levels, since eleven levels
+/// read all 64 bits.
+template <class T>
+class IdTrie {
+ public:
+  IdTrie() = default;
+  IdTrie(const IdTrie&) = delete;
+  IdTrie& operator=(const IdTrie&) = delete;
+  ~IdTrie() { free_below(root_); }
+
+  T* find(const ActorId& id) const noexcept {
+    const std::uint64_t hash = hash_of(id);
+    const Branch* branch = &root_;
+    for (unsigned shift = 0;; shift += kBits) {
+      const std::uintptr_t v = branch->slot[way(hash, shift)].load(std::memory_order_acquire);
+      if (v == 0) return nullptr;
+      if (is_branch(v)) {
+        branch = as_branch(v);
+        continue;
+      }
+      Leaf* leaf = as_leaf(v);
+      if (leaf->hash != hash) return nullptr;
+      for (; leaf != nullptr; leaf = leaf->same.load(std::memory_order_acquire)) {
+        if (leaf->item.id == id) return &leaf->item;
+      }
+      return nullptr;
+    }
+  }
+
+  /// The item of `id`. When there is none yet, a new one is added after
+  /// `init` has filled it in; of several threads that add the same id at the
+  /// same moment one wins, and the others get the winner's item.
+  template <class Init>
+  T* find_or_add(const ActorId& id, Init&& init) {
+    const std::uint64_t hash = hash_of(id);
+    std::unique_ptr<Leaf> fresh;  // not yet visible to anyone
+    const auto mine = [&] {
+      if (!fresh) {
+        fresh = std::make_unique<Leaf>();
+        fresh->hash = hash;
+        fresh->item.id = id;
+        init(fresh->item);
+      }
+      return fresh.get();
+    };
+    Branch* branch = &root_;
+    unsigned shift = 0;
+    for (;;) {
+      std::atomic<std::uintptr_t>& slot = branch->slot[way(hash, shift)];
+      std::uintptr_t v = slot.load(std::memory_order_acquire);
+      if (v == 0) {
+        if (slot.compare_exchange_strong(v, reinterpret_cast<std::uintptr_t>(mine()), std::memory_order_release,
+                                         std::memory_order_relaxed)) {
+          return &added(fresh)->item;
+        }
+        continue;  // somebody was faster: look at the slot again
+      }
+      if (is_branch(v)) {
+        branch = as_branch(v);
+        shift += kBits;
+        continue;
+      }
+      Leaf* leaf = as_leaf(v);
+      if (leaf->hash == hash) {
+        for (;;) {
+          if (leaf->item.id == id) return &leaf->item;
+          Leaf* next = leaf->same.load(std::memory_order_acquire);
+          if (next == nullptr &&
+              leaf->same.compare_exchange_strong(next, mine(), std::memory_order_release, std::memory_order_acquire)) {
+            return &added(fresh)->item;
+          }
+          leaf = next;
+        }
+      }
+      // Another hash lives in this slot: both go one level down.
+      auto deeper = std::make_unique<Branch>();
+      deeper->slot[way(leaf->hash, shift + kBits)].store(v, std::memory_order_relaxed);
+      if (slot.compare_exchange_strong(v, reinterpret_cast<std::uintptr_t>(deeper.get()) | 1u,
+                                       std::memory_order_release, std::memory_order_relaxed)) {
+        branch = deeper.release();
+        shift += kBits;
+      }
+    }
+  }
+
+  /// Every item, in no particular order. Items added meanwhile may be missed.
+  template <class Fn>
+  void each(Fn&& fn) const {
+    walk(root_, fn);
+  }
+
+  std::size_t size() const noexcept { return size_.load(std::memory_order_acquire); }
+
+ private:
+  static constexpr unsigned kBits = 6;
+  struct Leaf {
+    std::uint64_t hash = 0;
+    std::atomic<Leaf*> same{nullptr};  ///< the next id with the same hash
+    T item;
+  };
+  struct Branch {
+    std::atomic<std::uintptr_t> slot[1u << kBits] = {};  ///< 0, a Leaf*, or a Branch* with bit 0 set
+  };
+
+  /// Which of the 64 ways `hash` takes at the level that starts at bit `shift`.
+  static std::size_t way(std::uint64_t hash, unsigned shift) noexcept {
+    return shift < 64 ? (hash >> shift) & ((1u << kBits) - 1) : 0;
+  }
+  static bool is_branch(std::uintptr_t v) noexcept { return (v & 1u) != 0; }
+  static Branch* as_branch(std::uintptr_t v) noexcept { return reinterpret_cast<Branch*>(v & ~std::uintptr_t{1}); }
+  static Leaf* as_leaf(std::uintptr_t v) noexcept { return reinterpret_cast<Leaf*>(v); }
+
+  Leaf* added(std::unique_ptr<Leaf>& fresh) noexcept {
+    size_.fetch_add(1, std::memory_order_release);
+    return fresh.release();
+  }
+
+  template <class Fn>
+  static void walk(const Branch& branch, Fn& fn) {
+    for (const std::atomic<std::uintptr_t>& slot : branch.slot) {
+      const std::uintptr_t v = slot.load(std::memory_order_acquire);
+      if (v == 0) continue;
+      if (is_branch(v)) {
+        walk(*as_branch(v), fn);
+        continue;
+      }
+      for (Leaf* leaf = as_leaf(v); leaf != nullptr; leaf = leaf->same.load(std::memory_order_acquire)) fn(leaf->item);
+    }
+  }
+
+  static void free_below(Branch& branch) noexcept {
+    for (std::atomic<std::uintptr_t>& slot : branch.slot) {
+      const std::uintptr_t v = slot.load(std::memory_order_acquire);
+      if (v == 0) continue;
+      if (is_branch(v)) {
+        Branch* below = as_branch(v);
+        free_below(*below);
+        delete below;
+        continue;
+      }
+      for (Leaf* leaf = as_leaf(v); leaf != nullptr;) {
+        Leaf* next = leaf->same.load(std::memory_order_acquire);
+        delete leaf;
+        leaf = next;
+      }
+    }
+  }
+
+  Branch root_;
+  std::atomic<std::size_t> size_{0};
+};
+
+/// The snapshot of one actor. The pointer is read and replaced while `word`
+/// is held, which is as long as it takes to copy or swap one shared_ptr; the
+/// bytes themselves are copied and freed outside.
+struct SnapshotSlot {
+  ActorId id;
+  SpinWord word;
+  std::shared_ptr<const std::string> bytes;
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
 // Snapshot stores
 // ---------------------------------------------------------------------------
+struct InMemorySnapshotStore::Slots {
+  IdTrie<SnapshotSlot> trie;
+  std::atomic<std::size_t> held{0};
+};
+
+InMemorySnapshotStore::InMemorySnapshotStore() : slots_(std::make_unique<Slots>()) {}
+InMemorySnapshotStore::~InMemorySnapshotStore() = default;
+
 void InMemorySnapshotStore::save(const ActorId& id, std::string bytes) {
-  const std::lock_guard<std::mutex> lock(mu_);
-  data_[id] = std::move(bytes);
+  std::shared_ptr<const std::string> swapped = std::make_shared<const std::string>(std::move(bytes));
+  SnapshotSlot* slot = slots_->trie.find_or_add(id, [](SnapshotSlot&) {});
+  {
+    const SpinHold hold(slot->word);
+    swapped.swap(slot->bytes);
+  }
+  if (swapped == nullptr) slots_->held.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::optional<std::string> InMemorySnapshotStore::load(const ActorId& id) {
-  const std::lock_guard<std::mutex> lock(mu_);
-  const auto it = data_.find(id);
-  if (it == data_.end()) return std::nullopt;
-  return it->second;
+  SnapshotSlot* slot = slots_->trie.find(id);
+  if (slot == nullptr) return std::nullopt;
+  std::shared_ptr<const std::string> bytes;
+  {
+    const SpinHold hold(slot->word);
+    bytes = slot->bytes;
+  }
+  if (bytes == nullptr) return std::nullopt;
+  return *bytes;
 }
 
 void InMemorySnapshotStore::erase(const ActorId& id) {
-  const std::lock_guard<std::mutex> lock(mu_);
-  data_.erase(id);
+  SnapshotSlot* slot = slots_->trie.find(id);
+  if (slot == nullptr) return;
+  std::shared_ptr<const std::string> gone;
+  {
+    const SpinHold hold(slot->word);
+    gone.swap(slot->bytes);
+  }
+  if (gone != nullptr) slots_->held.fetch_sub(1, std::memory_order_relaxed);
 }
 
-std::size_t InMemorySnapshotStore::size() const {
-  const std::lock_guard<std::mutex> lock(mu_);
-  return data_.size();
-}
+std::size_t InMemorySnapshotStore::size() const { return slots_->held.load(std::memory_order_relaxed); }
 
 FileSnapshotStore::FileSnapshotStore(std::string directory) : directory_(std::move(directory)) {
   std::error_code ec;
@@ -221,19 +439,42 @@ void FileSnapshotStore::erase(const ActorId& id) {
 // ---------------------------------------------------------------------------
 // Write-ahead logs
 // ---------------------------------------------------------------------------
+// In memory: a list that only grows at its head, by compare-exchange.
+struct InMemoryWal::Node {
+  WalRecord record;
+  Node* older = nullptr;
+};
+
+InMemoryWal::~InMemoryWal() {
+  for (Node* node = newest_.load(std::memory_order_acquire); node != nullptr;) {
+    Node* older = node->older;
+    delete node;
+    node = older;
+  }
+}
+
 void InMemoryWal::append(const WalRecord& record) {
-  const std::lock_guard<std::mutex> lock(mu_);
-  records_.push_back(record);
+  Node* node = new Node{record, newest_.load(std::memory_order_relaxed)};
+  while (!newest_.compare_exchange_weak(node->older, node, std::memory_order_release, std::memory_order_relaxed)) {
+  }
 }
 
 std::vector<WalRecord> InMemoryWal::records() const {
-  const std::lock_guard<std::mutex> lock(mu_);
-  return records_;
+  std::vector<WalRecord> out;
+  for (const Node* node = newest_.load(std::memory_order_acquire); node != nullptr; node = node->older) {
+    out.push_back(node->record);
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
 }
 
 FileWal::FileWal(std::string path) : path_(std::move(path)) {
-  std::ofstream out(path_, std::ios::app);
-  if (!out) throw ActorError("cannot open the write-ahead log " + path_);
+  fd_ = ::open(path_.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  if (fd_ < 0) throw ActorError("cannot open the write-ahead log " + path_);
+}
+
+FileWal::~FileWal() {
+  if (fd_ >= 0) (void)::close(fd_);
 }
 
 // One line per record: seq, ask flag, actor type, actor key, message type and
@@ -249,10 +490,19 @@ void FileWal::append(const WalRecord& record) {
   std::string line = std::to_string(record.seq) + "\t" + (record.is_ask ? "1" : "0") + "\t" +
                      escape_field(record.target.type) + "\t" + escape_field(record.target.key) + "\t" +
                      escape_field(record.message.type) + "\t" + args + "\n";
-  const std::lock_guard<std::mutex> lock(mu_);
-  std::ofstream out(path_, std::ios::app);
-  if (!out) throw ActorError("cannot append to the write-ahead log " + path_);
-  out << line;
+  // One write per record: with O_APPEND the system puts the whole line at
+  // the end of the file, whatever other threads append at the same moment.
+  const char* at = line.data();
+  std::size_t left = line.size();
+  while (left > 0) {
+    const ssize_t n = ::write(fd_, at, left);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      throw ActorError("cannot append to the write-ahead log " + path_);
+    }
+    at += n;
+    left -= static_cast<std::size_t>(n);
+  }
 }
 
 std::vector<WalRecord> FileWal::read(const std::string& path) {
@@ -307,12 +557,22 @@ struct Envelope {
   };
   Kind kind = Kind::User;
   ActorMessage message;
-  std::optional<std::promise<RuntimeValue>> reply;
+  std::shared_ptr<ReplyCell> reply;  ///< set for an `ask` and for a passivation that is waited for
   ActorId subject;
   std::string detail;
   SupervisorDirective directive = SupervisorDirective::Restart;
   std::uint32_t hops = 0;  ///< how many supervisors have escalated this failure
   Envelope* next = nullptr;
+
+  Envelope() = default;
+  Envelope(const Envelope&) = delete;
+  Envelope& operator=(const Envelope&) = delete;
+  /// A message that goes away unhandled fails its ask instead of leaving the asker waiting.
+  ~Envelope() {
+    if (reply && !reply->answered()) {
+      (void)reply->set_error(std::make_exception_ptr(ActorStopped("the message was dropped before it was handled")));
+    }
+  }
 };
 
 /// Multi-producer single-consumer lane: producers push with compare-exchange,
@@ -346,7 +606,7 @@ struct Lane {
   bool has_pushed() const noexcept { return head.load(std::memory_order_acquire) != nullptr; }
   ~Lane() {
     drain();
-    for (Envelope* e : local) delete e;  // a pending promise reports broken_promise
+    for (Envelope* e : local) delete e;  // an ask still waiting fails (see ~Envelope)
   }
 };
 
@@ -354,6 +614,12 @@ struct TypeEntry {
   std::string name;
   ActorFactory factory;
   ActorOptions options;
+  TypeEntry* older = nullptr;  ///< the list of registered types, newest first
+};
+
+struct FailureNode {
+  RootFailure failure;
+  FailureNode* older = nullptr;
 };
 
 struct Cell {
@@ -453,14 +719,16 @@ struct ActorSystem::Impl {
   std::shared_ptr<ISnapshotStore> snapshots;
   std::shared_ptr<IWal> wal;
 
-  mutable std::shared_mutex dir_mu;
-  std::map<std::string, std::unique_ptr<TypeEntry>, std::less<>> types;
-  std::map<ActorId, std::unique_ptr<Cell>> cells;
+  // The directory: both parts only grow, so what a lookup returns stays valid
+  // for the life of the system and no lookup waits for anything.
+  std::atomic<TypeEntry*> types{nullptr};  ///< registered types, newest first
+  IdTrie<Cell> cells;
 
   std::unique_ptr<RunQueue> ring;
   std::vector<std::thread> workers;
   std::thread sweeper;
-  std::atomic<std::uint32_t> wake{0};
+  Signal wake;  ///< moved when a cell enters the run queue: idle workers sleep on it
+  Signal idle;  ///< moved when the last pending message is done: run_until_idle sleeps on it
   std::atomic<bool> stopping{false};
   std::atomic<bool> shut{false};
   std::atomic<std::uint64_t> pending{0};
@@ -469,35 +737,61 @@ struct ActorSystem::Impl {
   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   std::function<void(const SystemEvent&)> hook;
 
-  mutable std::mutex fail_mu;
-  std::vector<RootFailure> root_failures;
+  std::atomic<FailureNode*> failures{nullptr};  ///< failures that reached the root, newest first
 
   // Deterministic mode only (single thread).
   std::vector<Cell*> runnable;
   Rng sched_rng;
   int handler_depth = 0;  ///< deterministic mode: handlers currently on the stack
 
-  // --- directory -------------------------------------------------------------
-  Cell* find(const ActorId& id) const {
-    const std::shared_lock<std::shared_mutex> lock(dir_mu);
-    const auto it = cells.find(id);
-    return it == cells.end() ? nullptr : it->second.get();
+  Impl() = default;
+  Impl(const Impl&) = delete;
+  Impl& operator=(const Impl&) = delete;
+  ~Impl() {
+    for (TypeEntry* entry = types.load(std::memory_order_acquire); entry != nullptr;) {
+      TypeEntry* older = entry->older;
+      delete entry;
+      entry = older;
+    }
+    for (FailureNode* node = failures.load(std::memory_order_acquire); node != nullptr;) {
+      FailureNode* older = node->older;
+      delete node;
+      node = older;
+    }
   }
 
+  // --- directory -------------------------------------------------------------
+  /// The type registered under `name`. Of two entries with one name (two
+  /// threads registered it at the same moment) the older one is the type.
+  const TypeEntry* find_type(std::string_view name) const noexcept {
+    const TypeEntry* found = nullptr;
+    for (const TypeEntry* entry = types.load(std::memory_order_acquire); entry != nullptr; entry = entry->older) {
+      if (entry->name == name) found = entry;
+    }
+    return found;
+  }
+
+  Cell* find(const ActorId& id) const noexcept { return cells.find(id); }
+
   Cell* find_or_create(const ActorId& id) {
-    if (Cell* cell = find(id)) return cell;
-    const std::unique_lock<std::shared_mutex> lock(dir_mu);
-    const auto it = cells.find(id);
-    if (it != cells.end()) return it->second.get();
-    const auto type = types.find(id.type);
-    if (type == types.end()) return nullptr;
-    auto cell = std::make_unique<Cell>();
-    cell->id = id;
-    cell->type = type->second.get();
-    cell->rng.reseed(Rng::mix(self->config_.seed, Rng::hash(id.str())));
-    Cell* raw = cell.get();
-    cells.emplace(id, std::move(cell));
-    return raw;
+    if (Cell* cell = cells.find(id)) return cell;
+    const TypeEntry* type = find_type(id.type);
+    if (type == nullptr) return nullptr;
+    return cells.find_or_add(id, [&](Cell& cell) {
+      cell.type = type;
+      cell.rng.reseed(Rng::mix(self->config_.seed, Rng::hash(id.str())));
+    });
+  }
+
+  /// Every known cell that `keep` accepts, in the order of the ids.
+  template <class Keep>
+  std::vector<Cell*> cells_in_order(Keep&& keep) const {
+    std::vector<Cell*> out;
+    cells.each([&](Cell& cell) {
+      if (keep(cell)) out.push_back(&cell);
+    });
+    std::sort(out.begin(), out.end(), [](const Cell* a, const Cell* b) { return a->id < b->id; });
+    return out;
   }
 
   // --- small helpers -----------------------------------------------------------
@@ -520,12 +814,13 @@ struct ActorSystem::Impl {
   }
 
   void root_failure(const ActorId& actor, const std::string& error) {
-    const std::lock_guard<std::mutex> lock(fail_mu);
-    root_failures.push_back(RootFailure{actor, error});
+    auto* node = new FailureNode{RootFailure{actor, error}, failures.load(std::memory_order_relaxed)};
+    while (!failures.compare_exchange_weak(node->older, node, std::memory_order_release, std::memory_order_relaxed)) {
+    }
   }
 
   void done_one() {
-    if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) pending.notify_all();
+    if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) idle.raise_all();
   }
 
   // --- scheduling ----------------------------------------------------------------
@@ -539,8 +834,7 @@ struct ActorSystem::Impl {
       if (stopping.load(std::memory_order_acquire)) return;
       if (tl_pool_of != this || !help_one()) std::this_thread::yield();
     }
-    wake.fetch_add(1, std::memory_order_release);
-    wake.notify_one();
+    wake.raise_one();
   }
 
   void schedule(Cell* cell) {
@@ -650,10 +944,10 @@ struct ActorSystem::Impl {
   void worker_loop() {
     tl_pool_of = this;
     for (;;) {
-      const std::uint32_t seen = wake.load(std::memory_order_acquire);
+      const std::uint32_t seen = wake.seen();
       if (help_one()) continue;
       if (stopping.load(std::memory_order_acquire)) break;
-      wake.wait(seen, std::memory_order_acquire);
+      wake.wait(seen);
     }
     tl_pool_of = nullptr;
   }
@@ -852,13 +1146,13 @@ struct ActorSystem::Impl {
   // --- message processing ----------------------------------------------------------
   void handle_user(Cell& cell, Envelope& env) {
     if (cell.state.load(std::memory_order_acquire) == ActorState::Stopped) {
-      if (env.reply) env.reply->set_exception(refusal(SendStatus::Stopped, cell.id));
+      if (env.reply) (void)env.reply->set_error(refusal(SendStatus::Stopped, cell.id));
       emit(SystemEvent::Kind::DeadLetter, cell.id, env.message.type);
       return;
     }
     std::string error;
     if (!activate(cell, error)) {
-      if (env.reply) env.reply->set_exception(std::make_exception_ptr(ActorError(error)));
+      if (env.reply) (void)env.reply->set_error(std::make_exception_ptr(ActorError(error)));
       fail(cell, error);
       return;
     }
@@ -867,7 +1161,7 @@ struct ActorSystem::Impl {
       record.seq = seq.fetch_add(1, std::memory_order_relaxed) + 1;
       record.target = cell.id;
       record.message = env.message;
-      record.is_ask = env.reply.has_value();
+      record.is_ask = env.reply != nullptr;
       wal->append(record);
     }
     ActorContext ctx(self, &cell.id, &cell.rng, &cell);
@@ -875,14 +1169,14 @@ struct ActorSystem::Impl {
       RuntimeValue value = cell.actor->receive(ctx, env.message);
       cell.handled.fetch_add(1, std::memory_order_relaxed);
       cell.last_active_ns.store(now_ns(), std::memory_order_relaxed);
-      if (env.reply) env.reply->set_value(std::move(value));
+      if (env.reply) (void)env.reply->set_value(std::move(value));
       return;
     } catch (const std::exception& e) {
       error = e.what();
-      if (env.reply) env.reply->set_exception(std::current_exception());
+      if (env.reply) (void)env.reply->set_error(std::current_exception());
     } catch (...) {
       error = "unknown exception";
-      if (env.reply) env.reply->set_exception(std::current_exception());
+      if (env.reply) (void)env.reply->set_error(std::current_exception());
     }
     cell.last_active_ns.store(now_ns(), std::memory_order_relaxed);
     fail(cell, error);
@@ -904,7 +1198,7 @@ struct ActorSystem::Impl {
           }
           if (wanted) done = passivate_now(cell);
         }
-        if (env.reply) env.reply->set_value(RuntimeValue(done));
+        if (env.reply) (void)env.reply->set_value(RuntimeValue(done));
         break;
       }
       case Envelope::Kind::ChildFailure: {
@@ -987,21 +1281,24 @@ ActorSystem::~ActorSystem() { shutdown(); }
 
 void ActorSystem::register_virtual_actor(std::string type, ActorFactory factory, ActorOptions options) {
   if (!factory) throw ActorError("the actor type " + type + " needs a factory");
-  const std::unique_lock<std::shared_mutex> lock(impl_->dir_mu);
-  if (impl_->types.find(type) != impl_->types.end()) {
-    throw ActorError("the actor type " + type + " is already registered");
-  }
-  auto entry = std::make_unique<TypeEntry>();
-  entry->name = type;
+  if (impl_->find_type(type) != nullptr) throw ActorError("the actor type " + type + " is already registered");
+  auto* entry = new TypeEntry;
+  entry->name = std::move(type);
   entry->factory = std::move(factory);
   entry->options = std::move(options);
-  impl_->types.emplace(std::move(type), std::move(entry));
+  entry->older = impl_->types.load(std::memory_order_relaxed);
+  while (!impl_->types.compare_exchange_weak(entry->older, entry, std::memory_order_release,
+                                             std::memory_order_relaxed)) {
+  }
+  // Another thread may have registered the same name at the same moment.
+  // The entry that entered the list first is the type; this one stays in the
+  // list unused (find_type never returns it).
+  for (const TypeEntry* older = entry->older; older != nullptr; older = older->older) {
+    if (older->name == entry->name) throw ActorError("the actor type " + entry->name + " is already registered");
+  }
 }
 
-bool ActorSystem::has_type(const std::string& type) const {
-  const std::shared_lock<std::shared_mutex> lock(impl_->dir_mu);
-  return impl_->types.find(type) != impl_->types.end();
-}
+bool ActorSystem::has_type(const std::string& type) const { return impl_->find_type(type) != nullptr; }
 
 SendStatus ActorSystem::tell(const ActorId& to, ActorMessage message) {
   auto* env = new Envelope;
@@ -1015,38 +1312,35 @@ SendStatus ActorSystem::tell(const ActorId& to, ActorMessage message) {
   return status;
 }
 
-std::future<RuntimeValue> ActorSystem::ask(const ActorId& to, ActorMessage message) {
+Reply ActorSystem::ask(const ActorId& to, ActorMessage message) {
   auto* env = new Envelope;
   env->kind = Envelope::Kind::User;
   env->message = std::move(message);
-  env->reply.emplace();
-  std::future<RuntimeValue> future = env->reply->get_future();
+  env->reply = std::make_shared<ReplyCell>();
+  Reply reply(env->reply);
   const SendStatus status = impl_->submit(to, env);
   if (status != SendStatus::Accepted) {
     impl_->emit(SystemEvent::Kind::DeadLetter, to, std::string(to_string(status)) + ": " + env->message.type);
-    env->reply->set_exception(Impl::refusal(status, to));
+    (void)env->reply->set_error(Impl::refusal(status, to));
     delete env;
   }
-  return future;
+  return reply;
 }
 
-RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply) { return await(reply, config_.ask_timeout); }
+RuntimeValue ActorSystem::await(Reply& reply) { return await(reply, config_.ask_timeout); }
 
-RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply, std::chrono::nanoseconds timeout) {
+RuntimeValue ActorSystem::await(Reply& reply, std::chrono::nanoseconds timeout) {
   return await_from(reply, nullptr, timeout);
 }
 
-RuntimeValue ActorSystem::await(std::future<RuntimeValue>& reply, const ActorId& from) {
+RuntimeValue ActorSystem::await(Reply& reply, const ActorId& from) {
   return await_from(reply, &from, config_.ask_timeout);
 }
 
-RuntimeValue ActorSystem::await_from(std::future<RuntimeValue>& reply, const ActorId* from,
-                                     std::chrono::nanoseconds timeout) {
+RuntimeValue ActorSystem::await_from(Reply& reply, const ActorId* from, std::chrono::nanoseconds timeout) {
   if (!reply.valid()) throw ActorError("await on a reply that was already taken");
-  const std::function<bool()> ready = [&reply] {
-    return reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-  };
-  if (ready()) return reply.get();
+  if (reply.ready()) return reply.get();
+  const std::function<bool()> ready = [&reply] { return reply.ready(); };
   Cell* target = from != nullptr ? impl_->find(*from) : nullptr;
   if (config_.deterministic) {
     // The waiting thread is the scheduler (see Impl::step_for).
@@ -1076,45 +1370,37 @@ RuntimeValue ActorSystem::await_from(std::future<RuntimeValue>& reply, const Act
     }
     return reply.get();
   }
-  if (reply.wait_for(timeout) != std::future_status::ready) throw AskTimeout("no reply within the ask timeout");
+  // Outside the pool: this thread sleeps on the reply's own word until it is answered.
+  if (!reply.wait_for(timeout)) throw AskTimeout("no reply within the ask timeout");
   return reply.get();
 }
 
 RuntimeValue ActorSystem::ask_sync(const ActorId& to, ActorMessage message) {
-  std::future<RuntimeValue> reply = ask(to, std::move(message));
+  Reply reply = ask(to, std::move(message));
   return await(reply, to);
 }
 
-std::future<RuntimeValue> ActorSystem::passivate(const ActorId& id) {
+Reply ActorSystem::passivate(const ActorId& id) {
   Cell* cell = impl_->stopping.load(std::memory_order_acquire) ? nullptr : impl_->find(id);
-  if (cell == nullptr) {
-    std::promise<RuntimeValue> none;
-    none.set_value(RuntimeValue(false));
-    return none.get_future();
-  }
+  if (cell == nullptr) return Reply::of(RuntimeValue(false));
   auto* env = new Envelope;
   env->kind = Envelope::Kind::Passivate;
-  env->reply.emplace();
-  std::future<RuntimeValue> future = env->reply->get_future();
+  env->reply = std::make_shared<ReplyCell>();
+  Reply reply(env->reply);
   impl_->push_system(cell, env);
-  return future;
+  return reply;
 }
 
 std::size_t ActorSystem::sweep_idle() {
   if (impl_->stopping.load(std::memory_order_acquire)) return 0;
-  std::vector<Cell*> idle;
   const std::int64_t now = impl_->now_ns();
-  {
-    const std::shared_lock<std::shared_mutex> lock(impl_->dir_mu);
-    for (const auto& [id, cell] : impl_->cells) {
-      const ActorOptions& options = cell->type->options;
-      if (options.idle_timeout.count() <= 0 || options.pinned) continue;
-      if (cell->state.load(std::memory_order_acquire) != ActorState::Active) continue;
-      if (cell->user_count.load(std::memory_order_acquire) != 0) continue;
-      if (now - cell->last_active_ns.load(std::memory_order_relaxed) < options.idle_timeout.count()) continue;
-      idle.push_back(cell.get());
-    }
-  }
+  const std::vector<Cell*> idle = impl_->cells_in_order([now](const Cell& cell) {
+    const ActorOptions& options = cell.type->options;
+    if (options.idle_timeout.count() <= 0 || options.pinned) return false;
+    if (cell.state.load(std::memory_order_acquire) != ActorState::Active) return false;
+    if (cell.user_count.load(std::memory_order_acquire) != 0) return false;
+    return now - cell.last_active_ns.load(std::memory_order_relaxed) >= options.idle_timeout.count();
+  });
   for (Cell* cell : idle) {
     auto* env = new Envelope;
     env->kind = Envelope::Kind::IdlePassivate;
@@ -1136,9 +1422,9 @@ void ActorSystem::run_until_idle() {
     return;
   }
   for (;;) {
-    const std::uint64_t waiting = impl_->pending.load(std::memory_order_acquire);
-    if (waiting == 0 || impl_->stopping.load(std::memory_order_acquire)) return;
-    impl_->pending.wait(waiting, std::memory_order_acquire);
+    const std::uint32_t seen = impl_->idle.seen();
+    if (impl_->pending.load(std::memory_order_acquire) == 0 || impl_->stopping.load(std::memory_order_acquire)) return;
+    impl_->idle.wait(seen);
   }
 }
 
@@ -1168,15 +1454,20 @@ ActorStats ActorSystem::stats(const ActorId& id) const {
 
 std::vector<ActorId> ActorSystem::known_actors() const {
   std::vector<ActorId> ids;
-  const std::shared_lock<std::shared_mutex> lock(impl_->dir_mu);
   ids.reserve(impl_->cells.size());
-  for (const auto& [id, cell] : impl_->cells) ids.push_back(id);
+  impl_->cells.each([&ids](const Cell& cell) { ids.push_back(cell.id); });
+  std::sort(ids.begin(), ids.end());
   return ids;
 }
 
 std::vector<RootFailure> ActorSystem::root_failures() const {
-  const std::lock_guard<std::mutex> lock(impl_->fail_mu);
-  return impl_->root_failures;
+  std::vector<RootFailure> out;
+  for (const FailureNode* node = impl_->failures.load(std::memory_order_acquire); node != nullptr;
+       node = node->older) {
+    out.push_back(node->failure);
+  }
+  std::reverse(out.begin(), out.end());  // in the order they happened
+  return out;
 }
 
 void ActorSystem::set_event_hook(std::function<void(const SystemEvent&)> hook) { impl_->hook = std::move(hook); }
@@ -1186,7 +1477,7 @@ std::uint64_t ActorSystem::next_seq() noexcept { return impl_->seq.fetch_add(1, 
 void ActorSystem::replay(const std::vector<WalRecord>& records) {
   for (const WalRecord& record : records) {
     if (record.is_ask) {
-      std::future<RuntimeValue> reply = ask(record.target, record.message);
+      Reply reply = ask(record.target, record.message);
       try {
         (void)await(reply);
       } catch (const std::exception&) {
@@ -1202,8 +1493,7 @@ void ActorSystem::replay(const std::vector<WalRecord>& records) {
 void ActorSystem::shutdown() {
   if (impl_->shut.exchange(true, std::memory_order_acq_rel)) return;
   impl_->stopping.store(true, std::memory_order_release);
-  impl_->wake.fetch_add(1, std::memory_order_release);
-  impl_->wake.notify_all();
+  impl_->wake.raise_all();
   for (std::thread& worker : impl_->workers) {
     if (worker.joinable()) worker.join();
   }
@@ -1211,11 +1501,11 @@ void ActorSystem::shutdown() {
 
   // Single-threaded from here on.
   const std::exception_ptr down = std::make_exception_ptr(ActorStopped("the actor system was shut down"));
-  for (auto& [id, cell] : impl_->cells) {
+  for (Cell* cell : impl_->cells_in_order([](const Cell&) { return true; })) {
     for (Lane* lane : {&cell->sys, &cell->user}) {
       lane->drain();
       for (Envelope* env : lane->local) {
-        if (env->reply) env->reply->set_exception(down);
+        if (env->reply) (void)env->reply->set_error(down);
         delete env;
       }
       lane->local.clear();
@@ -1223,7 +1513,7 @@ void ActorSystem::shutdown() {
     cell->user_count.store(0, std::memory_order_release);
     if (cell->actor) {
       try {
-        ActorContext ctx(this, &cell->id, &cell->rng, cell.get());
+        ActorContext ctx(this, &cell->id, &cell->rng, cell);
         cell->actor->on_passivate(ctx);
         impl_->snapshots->save(cell->id, cell->actor->snapshot());
         cell->passivations.fetch_add(1, std::memory_order_relaxed);
@@ -1237,7 +1527,7 @@ void ActorSystem::shutdown() {
   }
   impl_->runnable.clear();
   impl_->pending.store(0, std::memory_order_release);
-  impl_->pending.notify_all();
+  impl_->idle.raise_all();
 }
 
 void ActorContext::checkpoint() {

@@ -1,14 +1,13 @@
 // Conforma - interop: the plugin registry and the C ABI.
 //
 // Concurrency: the registry is the one piece of process-wide mutable state in
-// the library. It is guarded by a mutex and holds only immutable entries
-// (a registered plugin is never replaced or removed), so what a lookup
-// returns stays valid without the lock. Plugin functions themselves are
+// the library. A registered plugin is never replaced or removed, so each kind
+// of plugin is a list that only grows, at its head, by compare-exchange: a
+// lookup reads atomics and waits for nobody. Plugin functions themselves are
 // called from the actor that owns the space or the machine.
 #include "conforma/interop.hpp"
 
-#include <map>
-#include <mutex>
+#include <atomic>
 #include <stdexcept>
 #include <vector>
 
@@ -18,11 +17,56 @@
 namespace conforma::interop {
 namespace {
 
+/// Names given once. Of two threads that register one name at the same
+/// moment, the one whose entry entered the list first has the name; the
+/// other is told so and its entry stays in the list unused.
+template <class T>
+class Shelf {
+ public:
+  Shelf() = default;
+  Shelf(const Shelf&) = delete;
+  Shelf& operator=(const Shelf&) = delete;
+  ~Shelf() {
+    for (Entry* entry = newest_.load(std::memory_order_acquire); entry != nullptr;) {
+      Entry* older = entry->older;
+      delete entry;
+      entry = older;
+    }
+  }
+
+  bool add(const std::string& name, T item) {
+    if (find(name) != nullptr) return false;
+    auto* entry = new Entry{name, std::move(item), newest_.load(std::memory_order_relaxed)};
+    while (!newest_.compare_exchange_weak(entry->older, entry, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+    for (const Entry* older = entry->older; older != nullptr; older = older->older) {
+      if (older->name == name) return false;
+    }
+    return true;
+  }
+
+  /// The item registered under `name` (the oldest entry of that name), or null.
+  const T* find(const std::string& name) const noexcept {
+    const T* found = nullptr;
+    for (const Entry* entry = newest_.load(std::memory_order_acquire); entry != nullptr; entry = entry->older) {
+      if (entry->name == name) found = &entry->item;
+    }
+    return found;
+  }
+
+ private:
+  struct Entry {
+    std::string name;
+    T item;
+    Entry* older = nullptr;
+  };
+  std::atomic<Entry*> newest_{nullptr};
+};
+
 struct Registry {
-  std::mutex mu;
-  std::map<std::string, std::shared_ptr<const IDistanceMetric>> metrics;
-  std::map<std::string, EmbeddingFn> embeddings;
-  std::map<std::string, BackendFactory> backends;
+  Shelf<std::shared_ptr<const IDistanceMetric>> metrics;
+  Shelf<EmbeddingFn> embeddings;
+  Shelf<BackendFactory> backends;
 };
 
 Registry& registry() {
@@ -115,51 +159,34 @@ class PluginBackend final : public quantum::IQuantumBackend {
 
 bool register_metric(const std::string& name, MetricFn fn, bool is_metric) {
   if (!valid_name(name) || !fn || name == "midpoint" || name == "path") return false;
-  Registry& r = registry();
-  const std::lock_guard<std::mutex> lock(r.mu);
-  return r.metrics.emplace(name, std::make_shared<PluginMetric>(name, std::move(fn), is_metric)).second;
+  return registry().metrics.add(name, std::make_shared<PluginMetric>(name, std::move(fn), is_metric));
 }
 
 bool register_embedding(const std::string& name, EmbeddingFn fn) {
   if (!valid_name(name) || !fn || name == "hash") return false;
-  Registry& r = registry();
-  const std::lock_guard<std::mutex> lock(r.mu);
-  return r.embeddings.emplace(name, std::move(fn)).second;
+  return registry().embeddings.add(name, std::move(fn));
 }
 
 bool register_backend(const std::string& name, BackendFactory factory) {
   if (!valid_name(name) || !factory || name == "statevector" || name == "density") return false;
-  Registry& r = registry();
-  const std::lock_guard<std::mutex> lock(r.mu);
-  return r.backends.emplace(name, std::move(factory)).second;
+  return registry().backends.add(name, std::move(factory));
 }
 
 std::shared_ptr<const IDistanceMetric> find_metric(const std::string& name) {
-  Registry& r = registry();
-  const std::lock_guard<std::mutex> lock(r.mu);
-  const auto it = r.metrics.find(name);
-  return it != r.metrics.end() ? it->second : nullptr;
+  const auto* metric = registry().metrics.find(name);
+  return metric != nullptr ? *metric : nullptr;
 }
 
 std::optional<EmbeddingFn> find_embedding(const std::string& name) {
   if (name == "hash") return EmbeddingFn(&hash_embedding);
-  Registry& r = registry();
-  const std::lock_guard<std::mutex> lock(r.mu);
-  const auto it = r.embeddings.find(name);
-  if (it == r.embeddings.end()) return std::nullopt;
-  return it->second;
+  const EmbeddingFn* embedding = registry().embeddings.find(name);
+  if (embedding == nullptr) return std::nullopt;
+  return *embedding;
 }
 
 std::unique_ptr<quantum::IQuantumBackend> make_backend(const std::string& name) {
-  BackendFactory factory;
-  {
-    Registry& r = registry();
-    const std::lock_guard<std::mutex> lock(r.mu);
-    const auto it = r.backends.find(name);
-    if (it == r.backends.end()) return nullptr;
-    factory = it->second;
-  }
-  return factory();
+  const BackendFactory* factory = registry().backends.find(name);
+  return factory != nullptr ? (*factory)() : nullptr;
 }
 
 Vec hash_embedding(std::string_view text, std::size_t dim) {
@@ -189,7 +216,7 @@ Vec hash_embedding(std::string_view text, std::size_t dim) {
 // No exception crosses these functions.
 
 struct conforma_engine {
-  std::mutex mu;  ///< the Console actor appends from its own thread
+  conforma::SpinWord word;  ///< held while a printed line is appended or the output is copied (the Console actor has its own thread)
   std::string output;
   std::string output_view;
   std::string diagnostics;
@@ -262,7 +289,7 @@ conforma_engine* conforma_engine_new(uint64_t seed, unsigned threads) {
     options.seed = seed;
     options.threads = threads;
     options.out = [raw](std::string_view line) {
-      const std::lock_guard<std::mutex> lock(raw->mu);
+      const conforma::SpinHold hold(raw->word);
       raw->output.append(line);
       raw->output.push_back('\n');
     };
@@ -292,7 +319,7 @@ int conforma_engine_run(conforma_engine* engine, const char* source) {
 
 const char* conforma_engine_output(conforma_engine* engine) {
   if (engine == nullptr) return "";
-  const std::lock_guard<std::mutex> lock(engine->mu);
+  const conforma::SpinHold hold(engine->word);
   engine->output_view = engine->output;
   return engine->output_view.c_str();
 }

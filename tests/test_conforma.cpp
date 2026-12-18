@@ -11,7 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <mutex>
+
+#include "conforma/common.hpp"
 
 namespace t {
 
@@ -21,7 +22,7 @@ void reset_failures();
 
 namespace {
 std::atomic<int> g_failures_in_test{0};
-std::mutex g_print_mutex;  // serialises failure output from worker threads
+conforma::SpinWord g_print_word;  // serialises failure output from worker threads
 std::string g_examples_dir =
 #ifdef CONFORMA_EXAMPLES_DIR
     CONFORMA_EXAMPLES_DIR;
@@ -37,7 +38,7 @@ std::vector<Case>& registry() {
 
 void fail(const char* file, int line, const std::string& message) {
   g_failures_in_test.fetch_add(1);
-  const std::lock_guard<std::mutex> lock(g_print_mutex);
+  const conforma::SpinHold hold(g_print_word);
   std::printf("    %s:%d: %s\n", file, line, message.c_str());
 }
 

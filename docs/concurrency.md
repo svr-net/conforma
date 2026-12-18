@@ -42,26 +42,47 @@ whole of its mutual exclusion. Which of two independent senders is served first 
 reproducible. What one client does in sequence still is: `tests/cli.sh` runs an example
 with `--threads 2` and compares its output with the replay run.
 
-## What is lock-free and what takes a lock
+## No locks
 
-Lock-free (compare-exchange and atomic wait/notify):
+The library holds no mutex, no condition variable and no `std::promise` / `std::future`.
+Threads coordinate through atomics alone: a thing is claimed by compare-exchange, a short
+wait spins, and a thread with nothing to do sleeps on a 32-bit word until another thread
+changes it.
 
-- an actor's mailbox: many producers push by compare-exchange, the one consumer takes the
-  whole list;
-- the pool's run queue: a bounded ring for many producers and many consumers, with a
-  sequence number per slot;
-- parking and waking of workers.
+| Shared thing | How it is shared |
+|---|---|
+| an actor's mailbox | many producers push by compare-exchange; the one consumer takes the whole list |
+| the pool's run queue | a bounded ring for many producers and many consumers, a sequence number per slot |
+| the actor directory | a hash trie that only grows (64 ways per level): a lookup reads atomics, a new actor is one compare-exchange on an empty slot, two hashes that meet in a slot move one level down by one more |
+| the registered actor types, the plugin registry | lists that only grow at their head by compare-exchange; of two registrations of one name at the same moment the first entry in the list has the name and the other is refused |
+| the reply of an `ask` (`Reply`) | one state word: empty, being written, value, error, taken. The first answer wins by compare-exchange; `get` takes by exchange |
+| the in-memory write-ahead log, the list of root failures | lists that only grow at their head by compare-exchange |
+| the file write-ahead log | a file opened once with `O_APPEND`; a record is one `write`, which the operating system places whole at the end |
+| the in-memory snapshot store | the same kind of trie, one slot per actor; the slot's pointer to the bytes is swapped under a spin word |
+| idle workers, `run_until_idle`, a thread waiting for a reply | sleep on a word (`Signal`, or the reply's own state word) |
 
-Behind a mutex, all off the message path of a running handler or held for a few
-instructions:
+Two places spin for another thread, and both are a few instructions long: the slot of
+one actor's snapshot while one pointer is copied or swapped (the bytes are copied and
+freed outside it), and the output buffer of a C-ABI engine handle while a printed line is
+appended. Nothing that can wait - no allocation of unknown size, no system call, no
+handler - runs while such a word is held.
 
-- the actor directory (`shared_mutex`: shared to find an actor, exclusive to add one);
-- the in-memory snapshot store and the write-ahead logs;
-- the list of failures that reached the root;
-- the plugin registry (`interop.cpp`), read when a space or a backend is created;
-- the output buffer of a C-ABI engine handle.
+Sleeping (`park` in `common.hpp`) is the Linux futex wait: the kernel compares the word
+with the value the thread saw and puts the thread to sleep only if they are still equal,
+in one step. On a system without it the thread looks at the word between short sleeps.
+A waker makes the system call only when a sleeper has announced itself: `Signal` counts
+sleepers, a `Reply` carries a mark in its state word. The waiter announces itself first
+and then compares; the waker changes the word first and then looks for the announcement.
+One of the two always sees the other, so a wake-up cannot be lost
+(`common.a_signal_never_loses_a_wake_up`, `actor.a_thread_asleep_on_a_reply_is_woken_by_the_answer`).
 
-Replies to `ask` travel through `std::promise` / `std::future`, which lock internally.
+Nothing in the directory, the type list or the plugin registry is ever removed, which is
+what lets a lookup run without a guard: what it found stays where it is until the system
+is destroyed. The cost is that an actor id, once used, keeps its (empty) cell for the
+life of the system; its actor object and state are still freed on passivation.
+
+Orders that tests and traces rely on are kept by sorting, not by the container:
+`known_actors()`, the idle sweep and shutdown visit actors in the order of their ids.
 
 ## Waiting inside a handler
 
@@ -146,6 +167,15 @@ includes pools of 1, 2 and 4 threads, a check that an actor's handler never runs
 threads at once (`actor.a_mailbox_runs_on_one_thread_at_a_time`), the bounded mailbox in
 both modes, replay of the same interleaving by seed, and the engine run on four threads
 (`engine.the_thread_pool_runs_the_same_program`).
+
+For the lock-free parts: eight threads creating the same 3,001 actors at the same moment
+(`actor.the_directory_takes_new_actors_from_many_threads_at_once`), six threads
+registering one type name (`actor.one_type_name_is_registered_once_even_by_threads_at_the_same_moment`),
+answer and wait racing on one reply, the snapshot store and both logs written by six
+threads (`actor.the_snapshot_store_serves_many_threads`,
+`actor.the_logs_keep_every_record_of_many_threads`), and the primitives themselves
+(`common.a_parked_thread_sleeps_until_the_word_changes`,
+`common.a_spin_word_admits_one_thread_at_a_time`).
 
 Not covered: fairness between actors under load, and behaviour with more runnable actors
 than the run queue holds (65,536 by default) have not been measured.

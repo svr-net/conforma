@@ -8,6 +8,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -41,6 +43,80 @@ class Rng {
 
  private:
   std::array<std::uint64_t, 4> s_{};
+};
+
+// --- waiting without locks -------------------------------------------------------
+// The library holds no mutex, no condition variable and no lock of the
+// standard library. Threads coordinate through atomics alone: a value is
+// claimed by compare-exchange, a short wait spins, and a thread with nothing to
+// do sleeps on a 32-bit word until another thread changes that word.
+
+/// One step of a spin-wait: tells the processor that this thread is waiting.
+void spin_pause() noexcept;
+
+/// A spin-wait that backs off: processor pauses first, then it gives the
+/// rest of its time slice away.
+class Backoff {
+ public:
+  void pause() noexcept;
+  void reset() noexcept { spins_ = 0; }
+
+ private:
+  unsigned spins_ = 0;
+};
+
+inline constexpr std::chrono::nanoseconds kForever = std::chrono::nanoseconds::max();
+
+/// Sleeps while `word` holds `seen`, at most for `at_most`. It may return
+/// early, so the caller looks at the word again. Linux: the kernel's futex
+/// wait, which compares and sleeps in one step. Elsewhere: short sleeps.
+void park(const std::atomic<std::uint32_t>& word, std::uint32_t seen,
+          std::chrono::nanoseconds at_most = kForever) noexcept;
+/// Wakes threads parked on `word`. The word must have been changed before.
+void unpark_one(const std::atomic<std::uint32_t>& word) noexcept;
+void unpark_all(const std::atomic<std::uint32_t>& word) noexcept;
+
+/// A counter that threads sleep on until it moves. The system call that wakes
+/// is made only when a thread is asleep.
+///
+/// A waiter reads `seen()`, looks for work, and calls `wait(seen)` if there
+/// is none. `raise` first moves the counter and then looks for sleepers; the
+/// waiter first announces itself and then compares the counter. One of the two
+/// always sees the other, so a wake-up is never lost.
+class Signal {
+ public:
+  std::uint32_t seen() const noexcept { return word_.load(std::memory_order_acquire); }
+  void raise_one() noexcept;
+  void raise_all() noexcept;
+  void wait(std::uint32_t seen, std::chrono::nanoseconds at_most = kForever) noexcept;
+
+ private:
+  std::atomic<std::uint32_t> word_{0};
+  std::atomic<std::uint32_t> sleepers_{0};
+};
+
+/// One word that a thread takes by compare-exchange and others spin for. It
+/// stands where a section is a few instructions long (one pointer is copied,
+/// one line is appended); nothing that can wait is ever done while it is held.
+class SpinWord {
+ public:
+  void take() noexcept;
+  void give() noexcept { held_.store(false, std::memory_order_release); }
+
+ private:
+  std::atomic<bool> held_{false};
+};
+
+/// Takes a SpinWord for the length of a scope.
+class SpinHold {
+ public:
+  explicit SpinHold(SpinWord& word) noexcept : word_(word) { word_.take(); }
+  ~SpinHold() { word_.give(); }
+  SpinHold(const SpinHold&) = delete;
+  SpinHold& operator=(const SpinHold&) = delete;
+
+ private:
+  SpinWord& word_;
 };
 
 /// Formats a double with up to `digits` significant digits ("%.{digits}g").

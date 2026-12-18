@@ -7,7 +7,6 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <mutex>
 #include <set>
 
 #include <unistd.h>
@@ -41,11 +40,11 @@ struct Outcome {
 
 /// Collects printed lines; the Console actor may call it from a pool thread.
 struct Sink {
-  std::mutex mu;
+  SpinWord word;
   std::vector<std::string> lines;
   std::function<void(std::string_view)> fn() {
     return [this](std::string_view line) {
-      const std::lock_guard<std::mutex> lock(mu);
+      const SpinHold hold(word);
       lines.emplace_back(line);
     };
   }

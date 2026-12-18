@@ -11,8 +11,9 @@
  * `statevector` and `density`.
  *
  * Trade-offs
- *  - The registry is process-wide state behind one mutex. Register plugins
- *    before engines start; a plugin function is then called from the actor
+ *  - The registry is process-wide state: lists that only grow, changed by
+ *    compare-exchange (no lock; a registered plugin is never replaced). Register
+ *    plugins before engines start; a plugin function is then called from the actor
  *    that owns the space or the machine, one call at a time per actor, but
  *    two actors (two spaces) may call the same function at the same time, so
  *    a plugin must be re-entrant.

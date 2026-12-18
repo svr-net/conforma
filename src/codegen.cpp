@@ -218,15 +218,6 @@ void written_roots(const Block& block, std::set<std::string>& out) {
   for (const auto& s : block.stmts) written_roots(*s, out);
 }
 
-/// Does the expression hold a `try` that is not the expression itself?
-bool has_try(const Expr& e) {
-  if (e.kind == Expr::Kind::Try) return true;
-  for (const ExprPtr& a : e.args) {
-    if (a && has_try(*a)) return true;
-  }
-  return false;
-}
-
 /// Does a statement of this block leave quantum instructions waiting to be sent?
 bool appends(const Block& block);
 

@@ -15,6 +15,7 @@ here is what both back ends do.
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
+- [Functions handed to functions](#functions-handed-to-functions)
 - [Several files, constants, main](#several-files-constants-main)
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
@@ -572,6 +573,116 @@ A function of a type takes type parameters in the same way (`def Tally.pick<T>(.
 and `xs.sort()` is the call `sort(inout xs)`. A generic function that is never called is
 read but not checked. Types with parameters of their own (a `struct Pair<A, B>`) are not
 part of the language.
+
+## Functions handed to functions
+
+A parameter can take a function: `def keep<T>(xs: List<T>, test: Fn(T) -> Bool)`. The
+type `Fn(A, B) -> R` says what the function is called with and what it gives; without
+`-> R` it gives nothing. Inside, the parameter is called like any function: `test(x)`.
+
+What is handed in is one of three things:
+
+- the name of a function: `keep(readings, is_high)`, or `Reading.place_of` for a function
+  of a type;
+- a `fn` written in place: `fn(r) => r.level < floor` gives the value of one expression,
+  `fn(r: Reading) -> Bool { ... }` has a body with statements and `return`. Types left
+  out are taken from the parameter the `fn` is given to; the result of a `=>` form may
+  be what tells an open type (`collect(xs, fn(x) => x.str())` gives a `List<String>`);
+- a function parameter of the function around the call, handed on.
+
+A `fn` reads the variables of the function around it. It takes a copy of each when the
+call is made, so it cannot change them (E0307): what it works out is given back through
+the function it is handed to, as `fold` does below. It may do what the function around
+it may do, and a function made for an `io` function needs `io` from its caller like any
+other (E0401).
+
+Functions are settled before the program runs. For each function handed in, the checker
+makes one copy of the function that takes it, with every call of the parameter turned
+into a direct call (`keep<Reading, is_high>`); the copies a `fn` took travel as ordinary
+arguments. Neither back end has a function value: the interpreter runs plain calls, and
+the compiled program calls typed C++ functions the C++ compiler can put in line. The
+other side of that is what a function type is not: it stands only as the type of a
+parameter of a `def`. A function is not kept in a variable, a field, a list or a message,
+is not given back by a function, and is not handed in with `inout` parameters (E0323).
+
+```conforma
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
+  var acc = start;
+  for x in xs {
+    acc = step(acc, x);
+  }
+  return acc;
+}
+
+def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && less(xs[j], xs[j - 1])) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def Reading.place_of(r: Reading) -> String {
+  return r.place;
+}
+
+def is_high(r: Reading) -> Bool {
+  return r.level > 40;
+}
+
+var readings = [Reading("dam", 71), Reading("weir", 18), Reading("lock", 44)];
+let floor = 20;
+print(readings.keep(is_high).collect(Reading.place_of), readings.keep(fn(r) => r.level < floor).len());
+readings.sort_by(fn(a, b) => a.level < b.level);
+print(readings.collect(fn(r) => r.place + ":" + r.level.str()));
+print(fold(readings, 0, fn(sum, r) => sum + r.level), fold(readings, "", fn(text: String, r: Reading) -> String {
+  if (text == "") {
+    return r.place;
+  }
+  return text + "," + r.place;
+}));
+```
+
+prints
+
+```
+[dam, lock] 1
+[weir:18, lock:44, dam:71]
+133 weir,lock,dam
+```
+
+A function with open types of its own is handed in through a `fn` that calls it:
+`collect(rows, fn(row) => largest(row, 0))`. Like any function with type parameters, one
+that takes functions is checked where it is used.
 
 ## Several files, constants, main
 
@@ -1250,6 +1361,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
+| E0323 | a function used as a value: kept in a variable or a field, given back, a function type outside a `def` parameter, a `fn` not handed to a function, a value handed in where a function belongs |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

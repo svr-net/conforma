@@ -229,9 +229,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 209 of 209 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 211 of 211 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 36 of 36 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 65 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 68 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -275,11 +275,15 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds. It does not emit machine code itself, and it has no WebAssembly target.
 - No generic types written by the user (the built-in `List`, `Map`, `Option` and
-  `Result` are generic), no traits, no functions as values. Functions take type
-  parameters (`def largest<T>(xs: List<T>, least: T) -> T`), and the checker makes one
-  ordinary function per set of types used; a type has functions of its own
-  (`def Tally.note(...)`, called `t.note("a")`). Both are settled before the program
-  runs: nothing is dispatched or boxed for them at run time.
+  `Result` are generic) and no traits. Functions take type parameters
+  (`def largest<T>(xs: List<T>, least: T) -> T`); a type has functions of its own
+  (`def Tally.note(...)`, called `t.note("a")`); a function is handed to a function
+  (`readings.keep(fn(r) => r.level < floor)`, a parameter of type `Fn(T) -> Bool`). All
+  three are settled before the program runs - the checker makes one ordinary function
+  per set of types and functions used - so nothing is dispatched or boxed at run time.
+  The other side of that: a function is not a value. It is not kept in a variable, a
+  field or a message, and a `fn` takes copies of the variables it reads, so it cannot
+  change them.
 - A module is a file whose declarations join the program: there are no private names
   and no qualified names.
 - `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,

@@ -1029,6 +1029,89 @@ TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_w
   CHECK_REJECTS("def deeper<T>(x: T, n: Int) -> Int { if (n == 0) { return 0; } return deeper([x], n - 1); }\nprint(deeper(1, 3));", "E0322");
 }
 
+TEST(checker, a_function_is_handed_to_a_function) {
+  const std::string decls =
+      "def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> { var out: List<U> = []; for x in xs { out.append(f(x)); } return out; }\n"
+      "def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> { var out: List<T> = []; for x in xs { if (test(x)) { out.append(x); } } return out; }\n"
+      "def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A { var acc = start; for x in xs { acc = step(acc, x); } return acc; }\n"
+      "def each<T>(xs: List<T>, f: Fn(T)) { for x in xs { f(x); } }\n"
+      "def twice(n: Int, f: Fn(Int) -> Int) -> Int { return f(f(n)); }\n"
+      "def double(n: Int) -> Int { return n * 2; }\n"
+      "def even(n: Int) -> Bool { return n % 2 == 0; }\n"
+      "let ints: List<Int> = [1, 2, 3];\n";
+  // The name of a function, or a `fn` written in place; what the function gives tells the open types.
+  CHECK_ACCEPTS(decls + "let a: List<Int> = collect(ints, double);\nlet b: List<String> = ints.collect(fn(n) => n.str());\nlet c: List<Int> = keep(ints, even);");
+  CHECK_ACCEPTS(decls + "let n: Int = fold(ints, 0, fn(sum, n) => sum + n);\nlet s: String = fold(ints, \"\", fn(text: String, n: Int) -> String { return text + n.str(); });");
+  CHECK_ACCEPTS(decls + "print(twice(3, double), twice(3, fn(n) => n + 1));");
+  // A `fn` reads the variables around it.
+  CHECK_ACCEPTS(decls + "let limit = 2;\nlet tail = \"!\";\nprint(keep(ints, fn(n) => n > limit), collect(ints, fn(n) => n.str() + tail), twice(1, fn(n) => n + limit));");
+  // A function handed in is handed on; a function of a type is named with its type.
+  CHECK_ACCEPTS(decls + "def count<T>(xs: List<T>, test: Fn(T) -> Bool) -> Int { return len(keep(xs, test)); }\nlet limit = 1;\nprint(count(ints, even), count(ints, fn(n) => n > limit));");
+  CHECK_ACCEPTS(decls + "struct P { n: Int }\ndef P.size(p: P) -> Int { return p.n; }\nlet sizes: List<Int> = collect([P(1), P(2)], P.size);");
+  // What the function handed in may do, the function made for it may do - and its caller must be allowed it.
+  CHECK_ACCEPTS(decls + "def show(n: Int) with io { let done = write(stdout(), n.str()); }\ndef all(xs: List<Int>) with io { each(xs, show); each(xs, fn(n) => show(n + 1)); }");
+  CHECK_REJECTS(decls + "def show(n: Int) with io { let done = write(stdout(), n.str()); }\ndef all(xs: List<Int>) { each(xs, show); }", "E0401");
+  // The function must be what the parameter says.
+  CHECK_REJECTS(decls + "let a = keep(ints, double);", "E0302");
+  CHECK_REJECTS(decls + "let a = twice(1, even);", "E0302");
+  CHECK_REJECTS(decls + "let a = twice(1, fn(a, b) => a + b);", "E0303");
+  CHECK_REJECTS(decls + "def two(a: Int, b: Int) -> Int { return a + b; }\nlet a = twice(1, two);", "E0303");
+  CHECK_REJECTS(decls + "let a = twice(1, fn(n) => n > 0);", "E0309");
+  CHECK_REJECTS(decls + "let a = twice(1, 5);", "E0323");
+  CHECK_EQ(join(codes(decls + "let a = twice(1, nothing_here);")), "E0300");
+  CHECK_EQ(join(codes(decls + "let a = twice(1, even);")), "E0302");
+  CHECK_REJECTS(decls + "def bump(inout n: Int) -> Int { n += 1; return n; }\nlet a = twice(1, bump);", "E0323");
+  // A function is handed to a function: it is not a value to keep.
+  CHECK_REJECTS(decls + "let f = double;", "E0323");
+  CHECK_REJECTS(decls + "let f = fn(n: Int) => n + 1;", "E0323");
+  CHECK_REJECTS("struct Holder { f: Fn(Int) -> Int }", "E0323");
+  CHECK_REJECTS("def make() -> Fn(Int) -> Int { return make(); }", "E0323");
+  CHECK_REJECTS("def keeps(n: Int, f: Fn(Int) -> Int) -> Int { let g = f; return n; }\ndef one(n: Int) -> Int { return n; }\nprint(keeps(1, one));", "E0323");
+  // A `fn` takes copies: it cannot change a variable of the function around it.
+  CHECK_REJECTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });", "E0307");
+  // The types of a `fn`'s parameters come from the values handed in with it, wherever they
+  // stand, or are written.
+  CHECK_ACCEPTS("def apply<T, U>(f: Fn(T) -> U, x: T) -> U { return f(x); }\nprint(apply(fn(n) => n + 1, 2));");
+  CHECK_REJECTS("def run<T>(f: Fn(T) -> T) -> Int { return 0; }\nprint(run(fn(n) => n));", "E0322");
+  CHECK_ACCEPTS("def run<T>(f: Fn(T) -> T) -> Int { return 0; }\nprint(run(fn(n: Int) => n));");
+  // A function calls itself and hands the function on; a `fn` hands on what its function was handed.
+  CHECK_ACCEPTS("def walk(n: Int, f: Fn(Int) -> Int) -> Int { if (n == 0) { return 0; } return f(n) + walk(n - 1, f); }\n"
+                "def one(n: Int) -> Int { return n; }\nlet k = 2;\nprint(walk(3, one), walk(3, fn(n) => n * k));");
+  CHECK_ACCEPTS(decls + "def both<T>(xs: List<T>, f: Fn(T) -> T) -> List<T> { return collect(xs, fn(x) => f(f(x))); }\n"
+                        "def moved(xs: List<Int>, by: Int, f: Fn(Int) -> Int) -> List<Int> { return collect(xs, fn(x) => twice(x + by, f)); }\n"
+                        "let k = 3;\nprint(both(ints, double), both(ints, fn(n) => n + k), moved(ints, k, double), moved(ints, 1, fn(n) => n - k));");
+  // A `fn` inside a `fn` takes what it reads from the outer one.
+  CHECK_ACCEPTS(decls + "let rows: List<List<Int>> = [[1], [2, 3]];\nlet k = 2;\nprint(collect(rows, fn(row) => collect(row, fn(x) => x * k)));");
+}
+
+TEST(format, a_function_handed_to_a_function_is_printed_as_it_is_written) {
+  const std::string text =
+      "def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {\n  var out: List<T> = [];\n  for x in xs {\n    if (test(x)) {\n      out.append(x);\n    }\n  }\n  return out;\n}\n\n"
+      "def each<T>(xs: List<T>, f: Fn(T)) {\n  for x in xs {\n    f(x);\n  }\n}\n\n"
+      "def even(n: Int) -> Bool {\n  return n % 2 == 0;\n}\n\n"
+      "let ints: List<Int> = [1, 2, 3];\nlet limit = 1;\n"
+      "print(keep(ints, even), ints.keep(fn(n) => n > limit));\n"
+      "let big = keep(ints, fn(n: Int) -> Bool {\n  // one more than the limit\n  let m = n + limit;\n  return m > 2;\n});\n"
+      "\ndef all(xs: List<Int>) {\n  each(xs, fn(n) {\n    print(n);\n  });\n}\n";
+  CHECK_EQ(formatted(text), text);
+  // After the check the program holds three `keep` and one `each`, each made for the
+  // function it was handed, and the three `fn` as functions of their own; none is written out.
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(text, diagnostics);
+  const std::size_t written = program->items.size();
+  Checker checker;
+  CHECK(checker.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(program->items.size(), written + 7);
+  CHECK_EQ(format(*program), text);
+  // Checked again, the program stands as it is.
+  Checker again;
+  CHECK(again.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(program->items.size(), written + 7);
+  CHECK_EQ(format(*program), text);
+}
+
 TEST(format, a_function_with_type_parameters_is_printed_as_it_is_written) {
   const std::string text =
       "def first<T>(xs: List<T>) -> Option<T> {\n  if (len(xs) == 0) {\n    return None;\n  }\n  return Some(xs[0]);\n}\n\n"

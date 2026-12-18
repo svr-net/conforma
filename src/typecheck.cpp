@@ -173,6 +173,7 @@ struct Var {
   Type type;
   bool is_mutable = false;
   bool is_state = false;
+  bool taken = false;  ///< a copy a `fn` took with it from the function around it
   QInfo q;
   Span span;
 };
@@ -223,6 +224,17 @@ struct Checker::Impl {
   std::string instance_note;
   std::set<std::string> instance_reports;  ///< one report per place and code, however many types a pattern is used with
   int instances_made = 0;
+  /// What a parameter of type `Fn(...)` stands for in one function made from a pattern: the
+  /// function to call, and the variables that go with every call of it (what a `fn` written
+  /// in place reads from the function around it).
+  struct FnValue {
+    std::string target;
+    std::vector<std::string> extras;
+  };
+  std::map<std::string, std::map<std::string, FnValue>> fn_bindings;  ///< by the name of the function made
+  std::map<std::string, FnValue> fn_now;                              ///< those of the function being checked
+  std::map<std::string, std::set<std::string>> taken_by;              ///< the variables each `fn` took with it
+  int lambdas_made = 0;
   std::set<std::string> consts_in_work;
   /// One entry per loop being checked: the qubit states at each `break` and `continue` inside it.
   std::vector<std::vector<Scopes>> loop_exits;
@@ -233,7 +245,13 @@ struct Checker::Impl {
     if (!instance_note.empty()) {
       const std::string key = std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col) + ":" + code;
       if (!instance_reports.insert(key).second) return;
-      message += " (in `" + (instance_note.size() > 80 ? instance_note.substr(0, 60) + "..." : instance_note) + "`)";
+      if (message.find(instance_note) == std::string::npos) message += " (in " + instance_note + ")";
+    }
+    // A `fn` written in place has a number in its made name; a reader sees `fn`.
+    for (std::size_t at = message.find("fn#"); at != std::string::npos; at = message.find("fn#", at + 2)) {
+      std::size_t end = at + 3;
+      while (end < message.size() && message[end] >= '0' && message[end] <= '9') ++end;
+      message.erase(at + 2, end - at - 2);
     }
     Diagnostic d;
     d.code = std::move(code);
@@ -298,6 +316,11 @@ struct Checker::Impl {
         {"U8", K::U8},       {"U16", K::U16},           {"U32", K::U32},         {"U64", K::U64},
         {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int},
         {"File", K::File}};
+    if (ref.is_fn) {
+      error(ref.span, "E0323", "a function type stands only as the type of a parameter of a `def`",
+            "a function is handed to a function, not kept in a variable, a field or a message");
+      return make(K::Error);
+    }
     const auto it = simple.find(ref.name);
     if (it != simple.end()) return make(it->second);
     if (ref.name == "Bytes") return list_of(make(K::U8));
@@ -999,6 +1022,9 @@ struct Checker::Impl {
            std::find(pattern.type_params.begin(), pattern.type_params.end(), ref.name) != pattern.type_params.end();
   }
   static bool mentions_param(const FuncDecl& pattern, const TypeRef& ref) {
+    for (const TypeRef& p : ref.fn_params) {
+      if (mentions_param(pattern, p)) return true;
+    }
     return is_param(pattern, ref) || (ref.elem && mentions_param(pattern, *ref.elem)) || (ref.elem2 && mentions_param(pattern, *ref.elem2));
   }
   /// What the type of an argument says about the names in the parameter's type. The first
@@ -1020,6 +1046,7 @@ struct Checker::Impl {
   }
   static void put_types(TypeRef& ref, const std::map<std::string, Type>& bound) {
     if (ref.empty()) return;
+    for (TypeRef& p : ref.fn_params) put_types(p, bound);
     if (const auto it = bound.find(ref.name); it != bound.end() && !ref.elem && !ref.elem2 && ref.arg.empty()) {
       ref = written(it->second, ref.span);
       return;
@@ -1040,6 +1067,11 @@ struct Checker::Impl {
       if (a) put_types(*a, bound);
     }
     if (e.block) put_types(*e.block, bound);
+    if (e.lambda) {
+      for (Param& p : e.lambda->params) put_types(p.type, bound);
+      put_types(e.lambda->ret, bound);
+      put_types(e.lambda->body, bound);
+    }
   }
   static void put_types(Block& block, const std::map<std::string, Type>& bound) {
     for (auto& held : block.stmts) {
@@ -1061,9 +1093,271 @@ struct Checker::Impl {
     }
   }
 
-  /// A call of a function with type parameters: tells the types from the arguments, makes
-  /// the function for these types if this is their first use, and writes its name into the
-  /// call. From there on it is a call of an ordinary function.
+  /// How a function made by the checker is named in what is reported inside it.
+  static std::string note_for(const FuncDecl& made) {
+    if (made.name.rfind("fn#", 0) == 0) return "the `fn` on line " + std::to_string(made.span.line);
+    return "`" + (made.name.size() > 80 ? made.name.substr(0, 60) + "..." : made.name) + "`";
+  }
+
+  // --- functions handed to functions ------------------------------------------------------
+  /// Every expression of a block, the inner ones included (also inside a `fn`).
+  template <typename Visit>
+  static void each_expr(Expr& e, const Visit& visit) {
+    visit(e);
+    for (ExprPtr& a : e.args) {
+      if (a) each_expr(*a, visit);
+    }
+    if (e.block) each_expr(*e.block, visit);
+    if (e.lambda) each_expr(e.lambda->body, visit);
+  }
+  template <typename Visit>
+  static void each_expr(Block& block, const Visit& visit) {
+    for (auto& held : block.stmts) {
+      Stmt& s = *held;
+      if (s.value) each_expr(*s.value, visit);
+      if (s.value2) each_expr(*s.value2, visit);
+      if (s.target) each_expr(*s.target, visit);
+      for (ExprPtr& a : s.args) each_expr(*a, visit);
+      for (ExprPtr& a : s.operands) each_expr(*a, visit);
+      for (Modifier& m : s.mods) {
+        if (m.arg) each_expr(*m.arg, visit);
+      }
+      for (MatchArm& arm : s.arms) {
+        if (arm.body) each_expr(*arm.body, visit);
+      }
+      if (s.body) each_expr(*s.body, visit);
+      if (s.orelse) each_expr(*s.orelse, visit);
+    }
+  }
+  /// The names a block reads or assigns that it does not declare itself, in the order they
+  /// are met: what a `fn` takes with it from the function around it.
+  static void outside_names(const Expr& e, std::set<std::string>& own, std::vector<std::string>& used) {
+    if (e.kind == Expr::Kind::Ident && own.count(e.text) == 0 && std::find(used.begin(), used.end(), e.text) == used.end()) {
+      used.push_back(e.text);
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a) outside_names(*a, own, used);
+    }
+    if (e.block) outside_names(*e.block, own, used);
+    if (e.lambda) {
+      for (const Param& p : e.lambda->params) own.insert(p.name);
+      outside_names(e.lambda->body, own, used);
+    }
+  }
+  static void outside_names(const Block& block, std::set<std::string>& own, std::vector<std::string>& used) {
+    for (const auto& held : block.stmts) {
+      const Stmt& s = *held;
+      if (s.value) outside_names(*s.value, own, used);
+      if (s.value2) outside_names(*s.value2, own, used);
+      if (s.target) outside_names(*s.target, own, used);
+      for (const ExprPtr& a : s.args) outside_names(*a, own, used);
+      for (const ExprPtr& a : s.operands) outside_names(*a, own, used);
+      for (const Modifier& m : s.mods) {
+        if (m.arg) outside_names(*m.arg, own, used);
+      }
+      const bool declares = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn;
+      if (declares) {
+        own.insert(s.name);
+      } else if (s.kind == Stmt::Kind::Assign && !s.target && own.count(s.name) == 0 &&
+                 std::find(used.begin(), used.end(), s.name) == used.end()) {
+        used.push_back(s.name);
+      }
+      for (const MatchArm& arm : s.arms) {
+        for (const std::string& name : arm.binds) own.insert(name);
+        if (arm.body) outside_names(*arm.body, own, used);
+      }
+      if (s.body) outside_names(*s.body, own, used);
+      if (s.orelse) outside_names(*s.orelse, own, used);
+    }
+  }
+
+  /// A `fn` written in place becomes a function of its own. Its parameters take the types
+  /// written, or those the parameter it is given to names; the variables it reads from the
+  /// function around it become further parameters (copies: it cannot change them); it may
+  /// do what the function around it may do.
+  bool lift(const Expr& a, const FuncDecl& pattern, const Param& param, std::map<std::string, Type>& bound, FnValue& out) {
+    const FuncDecl& lam = *a.lambda;
+    const TypeRef& want = param.type;
+    if (lam.params.size() != want.fn_params.size()) {
+      error(a.span, "E0303",
+            "this `fn` takes " + std::to_string(lam.params.size()) + " value(s), but `" + param.name + "` of `" + pattern.name +
+                "` is called with " + std::to_string(want.fn_params.size()) + ": " + want.str());
+      return false;
+    }
+    auto made = std::make_unique<FuncDecl>();
+    do {
+      made->name = "fn#" + std::to_string(++lambdas_made);
+    } while (info.funcs.count(made->name) != 0);  // a program checked before holds those made then
+    made->instance = true;
+    made->span = lam.span;
+    std::set<std::string> own;
+    for (std::size_t j = 0; j < lam.params.size(); ++j) {
+      Param p = lam.params[j];
+      if (p.type.empty()) {
+        TypeRef type = want.fn_params[j];
+        put_types(type, bound);
+        if (mentions_param(pattern, type)) {
+          error(p.span, "E0322", "the type of `" + p.name + "` is not known here: the arguments before this `fn` do not tell it",
+                "write it: `fn(" + p.name + ": Int) ...`");
+          return false;
+        }
+        type.span = p.span;
+        p.type = std::move(type);
+      }
+      own.insert(p.name);
+      made->params.push_back(std::move(p));
+    }
+    std::vector<std::string> used;
+    outside_names(lam.body, own, used);
+    // A function the function around it was handed, handed on inside the `fn`: it goes
+    // along, and so does what travels with it.
+    std::map<std::string, FnValue> inner;
+    for (std::size_t k = 0; k < used.size(); ++k) {
+      const std::string name = used[k];
+      const auto handed = fn_now.find(name);
+      if (find(name) != nullptr || handed == fn_now.end()) continue;
+      inner[name] = handed->second;
+      for (const std::string& extra : handed->second.extras) {
+        if (std::find(used.begin(), used.end(), extra) == used.end()) used.push_back(extra);
+      }
+    }
+    for (const std::string& name : used) {
+      const Var* var = find(name);
+      if (var == nullptr) continue;  // a constant, a function, or a mistake the check of the body reports
+      if (affine(var->type) || !stands_for(var->type)) {
+        error(a.span, "E0323", "a `fn` cannot take `" + name + "` (" + var->type.str() + ") with it",
+              "it takes copies of the variables it reads; hand this one to the function as an argument");
+        return false;
+      }
+      Param p;
+      p.name = name;
+      p.type = written(var->type, a.span);
+      p.span = a.span;
+      made->params.push_back(std::move(p));
+      out.extras.push_back(name);
+      taken_by[made->name].insert(name);
+    }
+    made->body = std::move(copy(lam)->body);
+    bool gives_nothing = false;
+    if (!lam.ret.empty()) {
+      made->ret = lam.ret;
+    } else if (!want.elem) {
+      gives_nothing = true;
+    } else {
+      TypeRef type = *want.elem;
+      put_types(type, bound);
+      if (!mentions_param(pattern, type)) {
+        made->ret = std::move(type);
+      } else if (lam.arrow && made->body.stmts.size() == 1 && made->body.stmts[0]->value) {
+        // The value it gives tells the type: checked once, quietly, with the parameters in scope.
+        const Scopes saved = scopes;
+        const std::map<std::string, FnValue> saved_fns = fn_now;
+        fn_now = inner;
+        scopes.assign(1, {});
+        scopes.emplace_back();
+        ++silent;
+        for (const Param& p : made->params) {
+          Var var;
+          var.type = resolve(p.type);
+          scopes.back()[p.name] = std::move(var);
+        }
+        const Type gives = expr_type(*made->body.stmts[0]->value);
+        --silent;
+        scopes = saved;
+        fn_now = saved_fns;
+        if (!stands_for(gives)) {
+          error(a.span, "E0322", "the type of what this `fn` gives is not known here", "write it: `fn(...) -> Int => ...`");
+          return false;
+        }
+        made->ret = written(gives, a.span);
+      } else {
+        error(a.span, "E0322", "the type of what this `fn` gives is not known here", "write it: `fn(...) -> Int { ... }`");
+        return false;
+      }
+    }
+    // `fn(x) => print(x)` where nothing is expected back: the value is computed and dropped.
+    if (gives_nothing && lam.arrow && made->body.stmts.size() == 1) made->body.stmts[0]->kind = Stmt::Kind::ExprStmt;
+    made->effects = allowed;
+    made->has_effects = true;
+    out.target = made->name;
+    if (!inner.empty()) fn_bindings[made->name] = std::move(inner);
+    const std::string saved_note = instance_note;
+    instance_note = note_for(*made);
+    info.funcs[made->name] = signature(*made, kPure);
+    instance_note = saved_note;
+    info.func_decls[made->name] = made.get();
+    fresh->push_back(std::move(made));
+    return true;
+  }
+
+  /// Whether an argument is a function rather than a value: a `fn`, or the name of one.
+  bool names_function(const Expr& a) {
+    if (a.kind == Expr::Kind::Lambda) return true;
+    std::string name;
+    if (a.kind == Expr::Kind::Ident) {
+      name = a.text;
+    } else if (a.kind == Expr::Kind::Field && a.args[0]->kind == Expr::Kind::Ident && find(a.args[0]->text) == nullptr) {
+      name = a.args[0]->text + "." + a.text;
+    }
+    return !name.empty() && find(name) == nullptr && (info.funcs.count(name) != 0 || generics.count(name) != 0 || fn_now.count(name) != 0);
+  }
+
+  /// The argument for a parameter of type `Fn(...)`: the name of a function, a function the
+  /// current function was handed itself, or a `fn` written in place. What the function
+  /// takes and gives tells the pattern's open types.
+  bool function_argument(const Expr& a, const FuncDecl& pattern, const Param& param, std::map<std::string, Type>& bound, FnValue& out) {
+    const TypeRef& want = param.type;
+    std::string name;
+    if (a.kind == Expr::Kind::Ident) {
+      name = a.text;
+    } else if (a.kind == Expr::Kind::Field && a.args[0]->kind == Expr::Kind::Ident && find(a.args[0]->text) == nullptr &&
+               owns_functions(a.args[0]->text)) {
+      name = a.args[0]->text + "." + a.text;  // Tally.size
+    }
+    if (a.kind == Expr::Kind::Lambda) {
+      if (fresh == nullptr || !lift(a, pattern, param, bound, out)) return false;
+    } else if (a.kind == Expr::Kind::Ident && find(name) == nullptr && fn_now.count(name) != 0) {
+      out = fn_now.at(name);
+    } else if (!name.empty() && find(name) == nullptr && info.funcs.count(name) != 0) {
+      out.target = name;
+    } else {
+      // A value where a function belongs. A mistake in the value itself (a name that is not
+      // declared) is reported by the caller, and is enough.
+      const Scopes saved = scopes;
+      ++silent;
+      const Type got = generics.count(name) != 0 ? make(K::Unit) : expr_type(a.kind == Expr::Kind::InOut ? *a.args[0] : a);
+      --silent;
+      scopes = saved;
+      if (got.kind != K::Error) {
+        error(a.span, "E0323", "`" + param.name + "` of `" + pattern.name + "` takes a function: " + want.str(),
+              generics.count(name) != 0 ? "`" + name + "` has open types of its own: wrap it, `fn(x) => " + name + "(x)`"
+                                        : "give the name of a function, or write one in place: `fn(x) => x + 1`");
+      }
+      return false;
+    }
+    const FuncSig& sig = info.funcs.at(out.target);
+    const std::size_t takes = want.fn_params.size();
+    if (sig.params.size() != takes + out.extras.size()) {
+      error(a.span, "E0303",
+            "`" + out.target + "` takes " + std::to_string(sig.params.size() - out.extras.size()) + " argument(s), but `" + param.name +
+                "` of `" + pattern.name + "` is called with " + std::to_string(takes) + ": " + want.str());
+      return false;
+    }
+    for (std::size_t j = 0; j < takes; ++j) {
+      if (sig.lends(j)) {
+        error(a.span, "E0323", "`" + out.target + "` changes its argument " + std::to_string(j + 1) + " (`inout`): a function handed to a function takes values");
+        return false;
+      }
+      bind(pattern, want.fn_params[j], sig.params[j].second, bound);
+    }
+    if (want.elem) bind(pattern, *want.elem, sig.ret, bound);
+    return true;
+  }
+
+  /// A call of a pattern - a function with type parameters, or with parameters that take
+  /// functions: tells the types from the arguments, makes the function for these types and
+  /// functions if this is their first use, and turns the call into a call of it. From
+  /// there on it is a call of an ordinary function.
   bool instantiate(const Expr& written_call, const FuncDecl& pattern) {
     Expr& e = const_cast<Expr&>(written_call);  // the tree is the caller's own; see settle_call
     const bool method = e.method == 2;
@@ -1077,6 +1371,7 @@ struct Checker::Impl {
     for (int pass = 0; pass < 2; ++pass) {  // a bare number last: `largest(xs, 0)` takes the type of the list's items
       for (std::size_t i = 0; i < e.args.size(); ++i) {
         const Expr& a = e.args[i]->kind == Expr::Kind::InOut ? *e.args[i]->args[0] : *e.args[i];
+        if (pattern.params[i].type.is_fn) continue;  // after the values: see below
         if ((pass == 1) != literal_only(a) || !mentions_param(pattern, pattern.params[i].type)) continue;
         Type got;
         ++silent;
@@ -1091,7 +1386,16 @@ struct Checker::Impl {
         bind(pattern, pattern.params[i].type, got, bound);
       }
     }
+    // The functions handed in, in order: each may tell types the later ones need.
+    std::vector<FnValue> handed(pattern.params.size());
+    bool hands_functions = false;
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      if (!pattern.params[i].type.is_fn) continue;
+      hands_functions = true;
+      if (!function_argument(*e.args[i], pattern, pattern.params[i], bound, handed[i])) return false;
+    }
     std::string name = pattern.name + "<";
+    std::string sep;
     for (std::size_t i = 0; i < pattern.type_params.size(); ++i) {
       const auto it = bound.find(pattern.type_params[i]);
       if (it == bound.end()) {
@@ -1099,7 +1403,38 @@ struct Checker::Impl {
               "a type is told by an argument whose parameter names it; an empty list, a `None` or a `map()` alone does not say");
         return false;
       }
-      name += (i == 0 ? "" : ", ") + it->second.str();
+      name += sep + it->second.str();
+      sep = ", ";
+    }
+    // Each function is what its parameter says, now that the types are known.
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      if (!pattern.params[i].type.is_fn) continue;
+      TypeRef want = pattern.params[i].type;
+      put_types(want, bound);
+      const FuncSig& sig = info.funcs.at(handed[i].target);
+      const bool written_in_place = e.args[i]->kind == Expr::Kind::Lambda;
+      const std::string who = written_in_place ? "this `fn`" : "`" + handed[i].target + "`";
+      bool fits_it = true;
+      for (std::size_t j = 0; j < want.fn_params.size(); ++j) {
+        const Type takes = resolve(want.fn_params[j]);
+        if (takes.kind != K::Error && sig.params[j].second.kind != K::Error && !(takes == sig.params[j].second)) {
+          error(e.args[i]->span, "E0302",
+                who + " takes a " + sig.params[j].second.str() + " as argument " + std::to_string(j + 1) + ", but `" +
+                    pattern.params[i].name + "` of `" + pattern.name + "` is called with a " + takes.str());
+          fits_it = false;
+        }
+      }
+      const Type gives = want.elem ? resolve(*want.elem) : make(K::Unit);
+      if (gives.kind != K::Error && sig.ret.kind != K::Error && !(gives == sig.ret)) {
+        error(e.args[i]->span, "E0302",
+              who + " gives " + (sig.ret.kind == K::Unit ? std::string("nothing") : "a " + sig.ret.str()) + ", but `" +
+                  pattern.params[i].name + "` of `" + pattern.name + "` is to give " +
+                  (gives.kind == K::Unit ? std::string("nothing") : "a " + gives.str()));
+        fits_it = false;
+      }
+      if (!fits_it) return false;
+      name += sep + handed[i].target;
+      sep = ", ";
     }
     name += ">";
     if (info.funcs.count(name) == 0) {
@@ -1115,12 +1450,78 @@ struct Checker::Impl {
       for (Param& p : made->params) put_types(p.type, bound);
       put_types(made->ret, bound);
       put_types(made->body, bound);
+      if (hands_functions) {
+        // The parameters that took functions go; what travels with each function comes
+        // after the others. Calls of such a parameter become calls of the function.
+        std::map<std::string, FnValue> inner;
+        std::vector<Param> kept;
+        unsigned effects = pattern.has_effects ? pattern.effects : kPure;
+        for (std::size_t i = 0; i < pattern.params.size(); ++i) {
+          if (!pattern.params[i].type.is_fn) kept.push_back(made->params[i]);
+        }
+        for (std::size_t i = 0; i < pattern.params.size(); ++i) {
+          if (!pattern.params[i].type.is_fn) continue;
+          const FuncSig& sig = info.funcs.at(handed[i].target);
+          const std::size_t takes = pattern.params[i].type.fn_params.size();
+          FnValue in;
+          in.target = handed[i].target;
+          for (std::size_t k = 0; k < handed[i].extras.size(); ++k) {
+            Param p;
+            p.name = pattern.params[i].name + "__" + std::to_string(k);
+            p.type = written(sig.params[takes + k].second, pattern.params[i].span);
+            p.span = pattern.params[i].span;
+            in.extras.push_back(p.name);
+            kept.push_back(std::move(p));
+          }
+          effects |= sig.effects;
+          inner[pattern.params[i].name] = std::move(in);
+        }
+        made->params = std::move(kept);
+        made->effects = effects;
+        made->has_effects = true;
+        each_expr(made->body, [&inner](Expr& x) {
+          if (x.kind != Expr::Kind::Call) return;
+          const auto it = inner.find(x.text);
+          if (it == inner.end()) return;
+          x.text = it->second.target;
+          if (x.method == 1) x.method = 2;  // `v.f()`: the function handed in, with `v` first; no function of v's type is looked for
+          for (const std::string& extra : it->second.extras) {
+            auto with = std::make_unique<Expr>();
+            with->kind = Expr::Kind::Ident;
+            with->span = x.span;
+            with->text = extra;
+            x.args.push_back(std::move(with));
+            if (!x.names.empty()) x.names.emplace_back();
+          }
+        });
+        fn_bindings[name] = std::move(inner);
+      }
       const std::string saved_note = instance_note;
-      instance_note = name;
+      instance_note = note_for(*made);
       info.funcs[name] = signature(*made, kPure);
       instance_note = saved_note;
       info.func_decls[name] = made.get();
       fresh->push_back(std::move(made));
+    }
+    if (hands_functions) {
+      // The call keeps its values; what travels with each function follows them.
+      e.written = copy(e);
+      std::vector<ExprPtr> args;
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        if (!pattern.params[i].type.is_fn) args.push_back(std::move(e.args[i]));
+      }
+      for (std::size_t i = 0; i < handed.size(); ++i) {
+        if (!pattern.params[i].type.is_fn) continue;
+        for (const std::string& extra : handed[i].extras) {
+          auto with = std::make_unique<Expr>();
+          with->kind = Expr::Kind::Ident;
+          with->span = e.span;
+          with->text = extra;
+          args.push_back(std::move(with));
+        }
+      }
+      e.args = std::move(args);
+      if (!e.names.empty()) e.names.resize(e.args.size());
     }
     e.text = name;
     return true;
@@ -1507,7 +1908,10 @@ struct Checker::Impl {
           error(e.span, "E0300", "`" + e.text + "` is not declared", "declare it with `var " + e.text + " = ...;`");
           return remember(e, make(K::Error));
         }
-        if (!var->is_mutable) {
+        if (!var->is_mutable && var->taken) {
+          error(e.span, "E0307", "`" + e.text + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
+                "give the new value back and assign it outside the `fn`");
+        } else if (!var->is_mutable) {
           error(e.span, "E0307", "`" + e.text + "` cannot be changed by " + what + ": it is not a `var`",
                 "declare it with `var`; a parameter or a loop variable is copied into a `var` first");
         }
@@ -1613,7 +2017,9 @@ struct Checker::Impl {
     // --- a function with type parameters becomes the function for the types of this call ---
     if (const auto pattern = generics.find(fn); pattern != generics.end() && info.funcs.count(fn) == 0) {
       if (!instantiate(e, *pattern->second)) {
-        for (const ExprPtr& a : e.args) check_expr(a->kind == Expr::Kind::InOut ? *a->args[0] : *a);
+        for (const ExprPtr& a : e.args) {
+          if (!names_function(*a)) check_expr(a->kind == Expr::Kind::InOut ? *a->args[0] : *a);
+        }
         return make(K::Error);
       }
     }
@@ -2459,6 +2865,14 @@ struct Checker::Impl {
       case Expr::Kind::Angle: return make(K::Angle);
       case Expr::Kind::Ident: {
         if (const Var* var = find(e.text)) return var->type;
+        if (fn_now.count(e.text) != 0) {
+          error(e.span, "E0323", "`" + e.text + "` is a function handed to this function: it is called, or handed on to a function, not kept");
+          return make(K::Error);
+        }
+        if (info.funcs.count(e.text) != 0 || generics.count(e.text) != 0) {
+          error(e.span, "E0323", "`" + e.text + "` is a function: it is called, or handed to a function that takes one, not kept as a value");
+          return make(K::Error);
+        }
         if (const_decls.count(e.text) != 0) return const_type(e.text);
         if (e.text == "pi") return make(K::Float);
         if (e.text == "None") {
@@ -2651,6 +3065,10 @@ struct Checker::Impl {
         error(e.span, "E0320", "`inout` stands only in front of an argument that a function declares `inout`");
         return t;
       }
+      case Expr::Kind::Lambda:
+        error(e.span, "E0323", "a `fn` is written where a function takes one: as the argument for a parameter of type `Fn(...)`",
+              "a function is handed to a function, not kept in a variable, a field or a message");
+        return make(K::Error);
       case Expr::Kind::DurationOf: {
         const bool saved = in_box;
         in_box = true;
@@ -2854,7 +3272,10 @@ struct Checker::Impl {
             error(s.span, "E0300", "`" + s.name + "` is not declared", "declare it with `var " + s.name + " = ...;`");
             break;
           }
-          if (!var->is_mutable) {
+          if (!var->is_mutable && var->taken) {
+            error(s.span, "E0307", "`" + s.name + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
+                  "give the new value back and assign it outside the `fn`");
+          } else if (!var->is_mutable) {
             error(s.span, "E0307", "`" + s.name + "` cannot be assigned: it was declared with `let`",
                   "declare it with `var` to change it later");
           }
@@ -3133,6 +3554,9 @@ struct Checker::Impl {
     const std::string saved_name = body_name;
     const std::string saved_kind = body_kind;
     const Type saved_ret = ret_type;
+    const std::map<std::string, FnValue> saved_fns = fn_now;
+    const auto handed = fn_bindings.find(fn.name);
+    fn_now = handed != fn_bindings.end() ? handed->second : std::map<std::string, FnValue>();
     allowed = sig.effects;
     body_name = name;
     body_kind = kind;
@@ -3148,11 +3572,13 @@ struct Checker::Impl {
       }
       scopes.emplace_back();
     }
+    const auto took = taken_by.find(fn.name);
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
       Var var;
       var.type = sig.params[i].second;
       var.q.owned = false;
       var.is_mutable = sig.lends(i);  // an `inout` parameter is the caller's own variable
+      var.taken = took != taken_by.end() && took->second.count(fn.params[i].name) != 0;
       declare(fn.params[i].name, std::move(var), fn.params[i].span);
     }
     scopes.emplace_back();
@@ -3179,6 +3605,7 @@ struct Checker::Impl {
     body_name = saved_name;
     body_kind = saved_kind;
     ret_type = saved_ret;
+    fn_now = saved_fns;
   }
 
   static bool ends_in_return(const Block& block) {
@@ -3606,8 +4033,8 @@ struct Checker::Impl {
       std::vector<std::unique_ptr<FuncDecl>> batch = std::move(made);
       made.clear();
       for (std::unique_ptr<FuncDecl>& fn : batch) {
-        instance_note = fn->name;
-        check_function(*fn, info.funcs[fn->name], "def", "the function `" + fn->name + "`", nullptr);
+        instance_note = note_for(*fn);
+        check_function(*fn, info.funcs[fn->name], "def", fn->name.rfind("fn#", 0) == 0 ? instance_note : "the function `" + fn->name + "`", nullptr);
         instance_note.clear();
         Item item;
         item.kind = Item::Kind::Func;

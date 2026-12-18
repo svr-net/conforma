@@ -883,6 +883,7 @@ class Lowerer {
       }
       case Expr::Kind::Await: return unary_op(OpCode::Await, "", expr(*e.args[0]), e.span);
       case Expr::Kind::Measure: return unary_op(OpCode::QMeasure, "", expr(*e.args[0]), e.span);
+      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
       case Expr::Kind::DurationOf: {
         emit(OpCode::DurBegin, e.span);
         push_scope();

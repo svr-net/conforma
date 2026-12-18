@@ -59,6 +59,11 @@ namespace ast {
 
 std::string TypeRef::str() const {
   if (name.empty()) return "";
+  if (is_fn) {
+    std::string out = "Fn(";
+    for (std::size_t i = 0; i < fn_params.size(); ++i) out += (i == 0 ? "" : ", ") + fn_params[i].str();
+    return out + ")" + (elem ? " -> " + elem->str() : "");
+  }
   if (!arg.empty()) return name + "<" + arg + ">";
   if (n >= 0) return name + "<" + std::to_string(n) + ">";
   if (elem && elem2) return name + "<" + elem->str() + ", " + elem2->str() + ">";
@@ -77,7 +82,7 @@ bool is_keyword(std::string_view text) noexcept {
                                        "return", "true",   "false", "measure", "reset", "delay",  "barrier",
                                        "box",   "await",   "def",   "gate",  "defcal", "space",  "actor",
                                        "state", "on",      "with",  "channel", "durationof", "break", "continue",
-                                       "match", "struct",  "enum",  "try"};
+                                       "match", "struct",  "enum",  "try",   "fn"};
   for (const char* word : kWords) {
     if (text == word) return true;
   }
@@ -233,7 +238,8 @@ class Parser {
       expect(";", "after the constant");
     } else if (is_word("def")) {
       item.func = std::make_unique<FuncDecl>(parse_func(true));
-      item.kind = item.func->type_params.empty() ? Item::Kind::Func : Item::Kind::Generic;
+      const bool takes_fn = std::any_of(item.func->params.begin(), item.func->params.end(), [](const Param& p) { return p.type.is_fn; });
+      item.kind = item.func->type_params.empty() && !takes_fn ? Item::Kind::Func : Item::Kind::Generic;
       item.comments.clear();  // the function carries them
     } else if (is_word("struct")) {
       item.kind = Item::Kind::Struct;
@@ -305,6 +311,16 @@ class Parser {
     const Token name = expect_name("a type");
     type.name = name.text;
     type.span = name.span;
+    if (type.name == "Fn" && accept("(")) {  // Fn(Int, String) -> Bool
+      type.is_fn = true;
+      while (!is_punct(")")) {
+        type.fn_params.push_back(parse_type());
+        if (!accept(",")) break;
+      }
+      expect(")", "to close the types the function takes");
+      if (accept("->")) type.elem = std::make_shared<TypeRef>(parse_type());
+      return type;
+    }
     if (accept("<")) {
       if (peek().kind == Token::Kind::Int) {
         type.n = static_cast<int>(take().integer);
@@ -1025,6 +1041,26 @@ class Parser {
           expect(")", "to close `durationof(...)`");
           return e;
         }
+        if (t.text == "fn") {  // fn(a, b) => a < b   fn(x: Int) -> Int { return x + 1; }
+          auto e = make(Expr::Kind::Lambda, t.span);
+          take();
+          e->lambda = std::make_unique<FuncDecl>();
+          e->lambda->span = t.span;
+          e->lambda->params = parse_params(false);
+          if (accept("->")) e->lambda->ret = parse_type();
+          if (accept("=>")) {
+            e->lambda->arrow = true;
+            auto gives = std::make_unique<Stmt>();
+            gives->kind = Stmt::Kind::Return;
+            gives->span = peek().span;
+            gives->value = parse_expr();
+            e->lambda->body.span = gives->span;
+            e->lambda->body.stmts.push_back(std::move(gives));
+          } else {
+            e->lambda->body = parse_block();
+          }
+          return e;
+        }
         if (is_keyword(t.text)) {
           fail(t, "E0209", "`" + t.text + "` cannot start an expression");
         }
@@ -1202,7 +1238,18 @@ class Formatter {
         const bool chain = p != 3 && p != 4;
         return child(*e.args[0], p, !chain) + " " + e.text + " " + child(*e.args[1], p, true);
       }
+      case Expr::Kind::Lambda: {
+        const FuncDecl& fn = *e.lambda;
+        std::string head = "fn(" + params(fn.params) + ")";
+        if (!fn.ret.empty()) head += " -> " + fn.ret.str();
+        if (fn.arrow && fn.body.stmts.size() == 1 && fn.body.stmts[0]->value) return head + " => " + expr(*fn.body.stmts[0]->value);
+        // A body: its statements on lines of their own, one step in; see line().
+        Formatter inner;
+        inner.block_body(fn.body);
+        return head + " {\n" + inner.out_ + "}";
+      }
       case Expr::Kind::Call: {
+        if (e.written) return expr(*e.written);
         // The name as written: the checker adds the types a generic function is used with (`first<Int>`).
         const std::string callee = e.text.substr(0, e.text.find('<'));
         if (e.method != 0 && !e.args.empty()) {  // as written: x.name(args)
@@ -1224,32 +1271,28 @@ class Formatter {
       case Expr::Kind::Field: return child(*e.args[0], kPostfixLevel, false) + "." + e.text;
       case Expr::Kind::Ask:
         return child(*e.args[0], kPostfixLevel, false) + " ? " + e.text + "(" + list(e.args, 1) + ")";
-      case Expr::Kind::DurationOf: {
-        Formatter inner;
-        inner.indent_ = 1;
-        inner.block_body(*e.block);
-        std::string body = inner.out_;
-        // One line when the block is a single short statement list.
-        std::string flat;
-        for (const char c : body) flat += c == '\n' ? ' ' : c;
-        while (!flat.empty() && flat.back() == ' ') flat.pop_back();
-        std::size_t start = 0;
-        while (start < flat.size() && flat[start] == ' ') ++start;
-        std::string squeezed;
-        bool space = false;
-        for (std::size_t i = start; i < flat.size(); ++i) {
-          if (flat[i] == ' ') {
-            space = true;
-            continue;
-          }
-          if (space) squeezed += ' ';
-          space = false;
-          squeezed += flat[i];
-        }
-        return "durationof({ " + squeezed + " })";
-      }
+      case Expr::Kind::DurationOf: return "durationof({ " + flat(*e.block) + " })";
     }
     return "";
+  }
+
+  /// The statements of a block on one line: a block inside an expression.
+  static std::string flat(const Block& block) {
+    Formatter inner;
+    inner.indent_ = 1;
+    inner.block_body(block);
+    std::string squeezed;
+    bool space = false;
+    for (const char c : inner.out_) {
+      if (c == ' ' || c == '\n') {
+        space = !squeezed.empty();
+        continue;
+      }
+      if (space) squeezed += ' ';
+      space = false;
+      squeezed += c;
+    }
+    return squeezed;
   }
 
  private:
@@ -1282,7 +1325,18 @@ class Formatter {
     return out;
   }
 
-  void line(const std::string& text) { out_ += std::string(static_cast<std::size_t>(indent_) * 2, ' ') + text + "\n"; }
+  /// One line; a text of several lines (a statement that holds a `fn` with a body) has
+  /// every line moved in by where the statement stands.
+  void line(const std::string& text) {
+    const std::string pad(static_cast<std::size_t>(indent_) * 2, ' ');
+    std::size_t from = 0;
+    for (;;) {
+      const std::size_t end = text.find('\n', from);
+      out_ += pad + text.substr(from, end == std::string::npos ? end : end - from) + "\n";
+      if (end == std::string::npos) break;
+      from = end + 1;
+    }
+  }
   void comments(const std::vector<std::string>& lines) {
     for (const std::string& c : lines) line(c);
   }
@@ -1586,6 +1640,8 @@ ExprPtr copy_expr(const Expr& from) {
   to->names = from.names;
   to->method = from.method;
   if (from.block) to->block = copy_block(*from.block);
+  if (from.lambda) to->lambda = copy(*from.lambda);
+  if (from.written) to->written = copy_expr(*from.written);
   return to;
 }
 
@@ -1634,11 +1690,14 @@ std::unique_ptr<Block> copy_block(const Block& from) {
 
 }  // namespace
 
+ast::ExprPtr copy(const ast::Expr& expr) { return copy_expr(expr); }
+
 std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& from) {
   auto to = std::make_unique<FuncDecl>();
   to->name = from.name;
   to->type_params = from.type_params;
   to->instance = from.instance;
+  to->arrow = from.arrow;
   to->params = from.params;
   to->ret = from.ret;
   to->effects = from.effects;

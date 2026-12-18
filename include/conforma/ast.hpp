@@ -104,6 +104,10 @@ struct TypeRef {
   int n = -1;                     ///< QReg<N>, CReg<N>
   std::shared_ptr<TypeRef> elem;  ///< List<T>, Future<T>, Option<T>; the T of Result<T, E>; the K of Map<K, V>
   std::shared_ptr<TypeRef> elem2; ///< the E of Result<T, E>; the V of Map<K, V>
+  /// `Fn(Int, String) -> Bool`, the type of a parameter that takes a function: what the
+  /// function takes (`elem` is what it gives; none = nothing).
+  bool is_fn = false;
+  std::vector<TypeRef> fn_params;
   Span span;
   bool empty() const noexcept { return name.empty(); }
   std::string str() const;
@@ -111,6 +115,7 @@ struct TypeRef {
 
 struct Block;
 struct Expr;
+struct FuncDecl;
 using ExprPtr = std::unique_ptr<Expr>;
 
 struct Expr {
@@ -129,6 +134,7 @@ struct Expr {
     DurationOf,  ///< durationof({ block })
     Try,         ///< try args[0]: the value inside an Ok or a Some; an Err or a None leaves the function
     InOut,       ///< inout args[0]: an argument lent to a function, which changes it where it is
+    Lambda,      ///< fn(a, b) => a < b, fn(x: Int) -> Int { ... }: a function written where one is taken (`lambda`)
   };
   Kind kind = Kind::Int;
   Span span;
@@ -144,6 +150,10 @@ struct Expr {
   /// front, becomes a plain call of `Tally.new` (0).
   std::uint8_t method = 0;
   std::unique_ptr<Block> block;
+  std::unique_ptr<FuncDecl> lambda;  ///< Lambda: its parameters (types may be left out), result and body
+  /// A call that hands functions to a function: the call as it was written. The checker
+  /// turns the call itself into one of the function made for these functions.
+  ExprPtr written;
 };
 
 /// The value of an integer literal, or of `-` applied to one: what a typed
@@ -241,12 +251,14 @@ struct KeyValue {
 /// `on passivate`, `on failure(child, error)`).
 struct FuncDecl {
   std::string name;  ///< `note`, or `Tally.note` for a function of the type `Tally`
-  /// `def first<T>(xs: List<T>)`: the names that stand for types. Such a function is a
-  /// pattern (Item::Kind::Generic); the checker makes one ordinary function from it for
-  /// each set of types it is called with.
+  /// `def first<T>(xs: List<T>)`: the names that stand for types. Such a function, and one
+  /// with a parameter that takes a function (`less: Fn(T, T) -> Bool`), is a pattern
+  /// (Item::Kind::Generic); the checker makes one ordinary function from it for each set of
+  /// types and functions it is called with.
   std::vector<std::string> type_params;
   /// Made by the checker from a pattern, with the types put in (`first<Int>`); not printed.
   bool instance = false;
+  bool arrow = false;  ///< a `fn(...) => value`: the body is the one `return`
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;
@@ -342,7 +354,7 @@ struct ActorDecl {
 
 struct Item {
   enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum, Import, Const,
-                    Generic  ///< a function with type parameters (`func`): a pattern, never run itself
+                    Generic  ///< a function with type parameters or function parameters (`func`): a pattern, never run itself
   };
   Kind kind = Kind::Stmt;
   std::unique_ptr<ImportDecl> import;
@@ -393,6 +405,7 @@ std::string format(const ast::Program& program);
 std::string format(const ast::Expr& expr);
 /// A copy of a function, down to every statement and expression.
 std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& fn);
+ast::ExprPtr copy(const ast::Expr& expr);
 
 // --- static checking ----------------------------------------------------------------
 

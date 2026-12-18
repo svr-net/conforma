@@ -199,9 +199,11 @@ bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" ||
 /// The C++ name of a user function. A function of a type (`Tally.note`) carries the
 /// length of the type's name, so no two functions share a name.
 std::string fn_name(const std::string& name) {
-  if (name.find('<') != std::string::npos) {
-    // Made from a function with type parameters (`first<Int>`, `Tally.pick<List<U8>>`):
-    // letters and digits as they are, every other character as `_` and its two hex digits.
+  if (name.find_first_of("<#") != std::string::npos) {
+    // Made by the checker - from a function with type parameters or one that takes
+    // functions (`first<Int>`, `Tally.pick<List<U8>>`, `keep<Int, fn#2>`), or from a `fn`
+    // written in place (`fn#2`): letters and digits as they are, every other character
+    // as `_` and its two hex digits.
     static const char kHex[] = "0123456789abcdef";
     std::string out = "fg_";
     for (const char c : name) {
@@ -808,6 +810,7 @@ class Generator {
         const Code target = boxed(*e.args[0]);
         return {"ctx.qmeasure(" + target.text + ", " + sp + ")", true};
       }
+      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
       case Expr::Kind::DurationOf: {
         std::string saved = std::move(out_);
         out_.clear();

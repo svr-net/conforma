@@ -1,0 +1,81 @@
+// std:map: every function, on maps of strings, of integers of a fixed width and of structs.
+import "std:list";
+import "std:map";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def show_reads() {
+  var ages: Map<String, Int> = map();
+  ages["ada"] = 36;
+  ages["bo"] = 7;
+  ages["cy"] = 50;
+  print(get_or(ages, "bo", -1), get_or(ages, "zed", -1), ages.get_or("ada", 0));
+  var seen: List<String> = [];
+  ages.each_entry(fn(k, v) {
+    seen.append(k + "=" + v.str());
+  });
+  print(seen, fold_entries(ages, 0, fn(sum, k, v) => sum + v + len(k)));
+  print(any_entry(ages, fn(k, v) => v > 40), any_entry(ages, fn(k, v) => v > 60), all_entries(ages, fn(k, v) => v > 6), all_entries(ages, fn(k, v) => v > 7));
+  print(count_entries(ages, fn(k, v) => len(k) == 2), find_key(ages, fn(k, v) => v < 40), find_key(ages, fn(k, v) => v > 100), key_of(ages, 50), key_of(ages, 1));
+  let none: Map<Int, Bool> = map();
+  print(get_or(none, 1, true), fold_entries(none, 5, fn(acc, k, v) => acc + k), any_entry(none, fn(k, v) => v), all_entries(none, fn(k, v) => v));
+  print(count_entries(none, fn(k, v) => v), find_key(none, fn(k, v) => v), key_of(none, true));
+}
+
+def show_new_maps() {
+  var ages: Map<String, Int> = map();
+  ages["ada"] = 36;
+  ages["bo"] = 7;
+  var more: Map<String, Int> = map();
+  more["cy"] = 50;
+  more["bo"] = 8;
+  print(keep_entries(ages, fn(k, v) => v > 10), keep_entries(ages, fn(k, v) => k == "zed"));
+  print(collect_values(ages, fn(v) => v.str() + "y"), collect_values(ages, fn(v) => v > 10));
+  print(merge(ages, more), merge(more, ages), merge_with(ages, more, fn(a, b) => a + b));
+  print(invert(ages), ages, more);
+  let none: Map<String, Int> = map();
+  print(merge(none, ages) == ages, merge(ages, none) == ages, merge(none, none), keep_entries(none, fn(k, v) => true), invert(none));
+  var n: Map<U8, U8> = map();
+  n[1] = 200;
+  n[2] = 100;
+  print(merge_with(n, n, fn(a, b) => a + b), invert(n), get_or(n, 3, 7), fold_entries(n, 0, fn(acc, k, v) => acc + int(v)));
+  var total = 0;
+  each_entry(n, fn(k, v) {
+    total += int(k) * int(v);
+  });
+  print(total, sorted(keys(invert(n))));
+}
+
+def show_lists() {
+  let levels: List<Int> = [1, 2, 3, 4, 5];
+  let ids: List<Int> = [7, 8];
+  print(from_lists(["a", "b", "c", "a"], levels), from_lists(ids, ["x"]), len(from_lists(ids, levels)));
+  let words = ["pear", "fig", "plum", "apple", "peach"];
+  print(group_by(words, fn(w) => slice(w, 0, 1)), count_by(words, fn(w) => len(w)));
+  let rs = [Reading("dam", 71), Reading("weir", 18), Reading("dam", 44)];
+  print(index_by(rs, fn(r) => r.place), group_by(rs, fn(r) => r.level > 40));
+  let ks: Bytes = bytes("abca");
+  print(from_lists(ks, ["x", "y", "z", "w"]), count_by(ks, fn(b) => b), group_by(ks, fn(b) => b > 97));
+  let none: List<String> = [];
+  print(group_by(none, fn(w) => len(w)), count_by(none, fn(w) => w), index_by(none, fn(w) => w), from_lists(none, none));
+  // A larger map: 5000 numbers under 97 keys, counted two ways.
+  var seed = 12345;
+  var numbers: List<Int> = [];
+  for i in 0 .. 5000 {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    numbers.append(seed % 1000);
+  }
+  let groups = group_by(numbers, fn(n) => n % 97);
+  let counts = count_by(numbers, fn(n) => n % 97);
+  print(len(groups), len(counts), fold_entries(counts, 0, fn(sum, k, v) => sum + v), all_entries(groups, fn(k, v) => len(v) == counts[k]));
+}
+
+def main() -> Int {
+  show_reads();
+  show_new_maps();
+  show_lists();
+  return 0;
+}

@@ -1992,6 +1992,10 @@ class Vm {
       return result_ok(RuntimeValue(static_cast<std::int64_t>(info.st_size)));
     }
 
+    // the clocks: the same two readings a compiled program takes
+    if (fn == "clock_ns") return native::clock_ns();
+    if (fn == "unix_ms") return native::unix_ms();
+
     // typed binary records: the second argument is the layout of the type
     if (fn == "pack") return BytesV{pack_value(a.at(0), a.at(1))};
     if (fn == "unpack") {

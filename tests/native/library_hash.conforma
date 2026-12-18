@@ -1,0 +1,83 @@
+// std:hash: FNV-1a and SHA-1 against their published test vectors, in one piece and a
+// piece at a time.
+import "std:hash";
+
+def many(b: U8, n: Int) -> Bytes {
+  var out: Bytes = [];
+  for i in 0 .. n {
+    out.append(b);
+  }
+  return out;
+}
+
+def show_fnv1a() {
+  print(fnv1a(bytes("")), fnv1a(bytes("a")), fnv1a(bytes("b")), fnv1a(bytes("foobar")));
+  print(fnv1a(bytes("")) == FNV1A_START, fnv1a(bytes("a")) == 0xaf63dc4c8601ec8c, fnv1a(bytes("foobar")) == 0x85944171f73967e8);
+  print(fnv1a_more(fnv1a(bytes("foo")), bytes("bar")) == fnv1a(bytes("foobar")), fnv1a_more(FNV1A_START, bytes("")) == FNV1A_START);
+}
+
+def show_sha1() {
+  print(hex(sha1(bytes(""))));
+  print(hex(sha1(bytes("abc"))));
+  print(hex(sha1(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))));
+  print(hex(sha1(bytes("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))));
+  print(hex(sha1(bytes("The quick brown fox jumps over the lazy dog"))));
+  // Around the ends of a block of 64 bytes, where the padding changes shape.
+  let sizes: List<Int> = [1, 55, 56, 57, 63, 64, 65, 119, 120, 128];
+  for n in sizes {
+    print(n, hex(sha1(many(97, n))));
+  }
+  print(len(sha1(bytes("abc"))), hex(bytes("")), hex(bytes("\0\x0f\x10\xff az")));
+}
+
+// A piece at a time gives what the whole gives, whatever the sizes of the pieces.
+def show_pieces() {
+  var data: Bytes = [];
+  for i in 0 .. 10000 {
+    data.append(u8((i * i * 31 + 7 * i + 3) % 256));
+  }
+  let whole = sha1(data);
+  print(hex(whole), fnv1a(data));
+  let steps: List<Int> = [1, 7, 63, 64, 65, 200, 1000, 10000];
+  var same = 0;
+  for step in steps {
+    var s = Sha1.start();
+    var h = FNV1A_START;
+    var at = 0;
+    while (at < len(data)) {
+      let to = min(at + step, len(data));
+      s.add(slice(data, at, to));
+      h = fnv1a_more(h, slice(data, at, to));
+      at = to;
+    }
+    if (s.finish() == whole && h == fnv1a(data)) {
+      same += 1;
+    }
+  }
+  // Asking for the hash does not end the work: more can be added afterwards.
+  var s = Sha1.start();
+  s.add(bytes("ab"));
+  let early = s.finish();
+  s.add(bytes("c"));
+  print(same, len(steps), hex(early) == hex(sha1(bytes("ab"))), s.finish() == sha1(bytes("abc")));
+}
+
+// One million times "a", a thousand bytes at a time.
+def show_million() {
+  let piece = many(97, 1000);
+  var s = Sha1.start();
+  var h = FNV1A_START;
+  for i in 0 .. 1000 {
+    s.add(piece);
+    h = fnv1a_more(h, piece);
+  }
+  print(hex(s.finish()), h);
+}
+
+def main() -> Int {
+  show_fnv1a();
+  show_sha1();
+  show_pieces();
+  show_million();
+  return 0;
+}

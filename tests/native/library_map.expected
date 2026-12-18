@@ -1,0 +1,20 @@
+7 -1 36
+[ada=36, bo=7, cy=50] 100
+true false true false
+2 Some(ada) None Some(cy) None
+true 5 false true
+0 None None
+{ada: 36} {}
+{ada: 36y, bo: 7y} {ada: true, bo: false}
+{ada: 36, bo: 8, cy: 50} {cy: 50, bo: 7, ada: 36} {ada: 36, bo: 15, cy: 50}
+{36: ada, 7: bo} {ada: 36, bo: 7} {cy: 50, bo: 8}
+true true {} {} {}
+{1: 144, 2: 200} {200: 1, 100: 2} 7 300
+400 [100, 200]
+{a: 4, b: 2, c: 3} {7: x} 2
+{p: [pear, plum, peach], f: [fig], a: [apple]} {4: 2, 3: 1, 5: 2}
+{dam: Reading(place: dam, level: 44), weir: Reading(place: weir, level: 18)} {true: [Reading(place: dam, level: 71), Reading(place: dam, level: 44)], false: [Reading(place: weir, level: 18)]}
+{97: w, 98: y, 99: z} {97: 2, 98: 1, 99: 1} {false: [97, 97], true: [98, 99]}
+{} {} {} {}
+97 97 5000 true
+exit 0

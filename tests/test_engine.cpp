@@ -1531,6 +1531,11 @@ TEST(library, every_module_is_in_canonical_form_and_holds_declarations_only) {
     std::vector<Diagnostic> found;
     CHECK_MSG(Engine::check("import \"" + std::string(m.name) + "\";\n", found), std::string(m.name) << " does not check");
   }
+  // Side by side: no module declares a name another module has, so a program imports any of them together.
+  std::string every;
+  for (const LibraryModule& m : library_modules()) every += "import \"" + std::string(m.name) + "\";\n";
+  std::vector<Diagnostic> clash;
+  CHECK_MSG(Engine::check(every, clash), "two modules do not go together: " << (clash.empty() ? std::string() : clash[0].message));
 }
 
 TEST(library, a_program_imports_the_modules_it_uses) {

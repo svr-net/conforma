@@ -99,7 +99,7 @@ enum Effect : unsigned {
   kActorIo = 1u << 0,           ///< sends, asks, awaits, space mutation, passivation
   kApproxRoute = 1u << 1,       ///< ~, cdist, omega, hop, refine, take, nearest, within, arc
   kQuantumStochastic = 1u << 2, ///< measure, reset, expect, channels, swap kernels
-  kIo = 1u << 3,                ///< files and the standard streams: open, create, read, write, ...
+  kIo = 1u << 3,                ///< files, the standard streams and the clocks: open, read, write, clock_ns, ...
   kAllEffects = kActorIo | kApproxRoute | kQuantumStochastic | kIo,
 };
 /// "pure", or the names joined by ", ".

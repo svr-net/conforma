@@ -30,7 +30,7 @@ Three things are built in beyond that:
 
 The checker knows which of these a function touches. A function's signature says whether
 its answer is exact, approximate (`approx_route`), a random draw (`quantum_stochastic`),
-involves messages (`actor_io`) or files (`io`); points of different spaces cannot be
+involves messages (`actor_io`), or files or a clock (`io`); points of different spaces cannot be
 mixed; a measured qubit cannot be used again until it is reset.
 
 It is written in C++20 with no dependency beyond the standard library. The
@@ -211,7 +211,7 @@ interpreter and no program text.
 | interpreter and the engine's actors | `include/conforma/engine.hpp`, `src/engine.cpp` |
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
-| the library, written in Conforma: `std:list`, `std:text` | `src/stdlib.cpp` |
+| the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:num`, `std:time`, `std:hash` | `src/stdlib.cpp` |
 | spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
@@ -300,8 +300,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - A module is a file. Its declarations join the program's names, or - imported by name,
   `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
   declaration is known in its own file only. There are no nested modules and no
-  packages with versions, and fields are not private. The library is two modules, lists
-  and strings; there is no module yet for maps, numbers, time or the network.
+  packages with versions, and fields are not private. The library is six modules: lists,
+  strings, maps, numbers, time (UTC only: no time zones and no leap seconds) and hashes
+  (FNV-1a and SHA-1); there is no module yet for the network.
 - `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a
   statement or as an expression. A case does not look inside the value a variant holds
   (no `Some(Circle(r))`), and has no condition of its own (no `if` after it).

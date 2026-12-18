@@ -23,6 +23,7 @@
 // is shown with its source line.
 #pragma once
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -748,5 +749,17 @@ C slice(const C& xs, std::int64_t from, std::int64_t to, Span where) {
 
 double dot(const std::vector<double>& a, const std::vector<double>& b, Span where);
 double norm(const std::vector<double>& a);
+
+// --- the clocks ------------------------------------------------------------------------------------
+// Read here by the interpreter and by compiled programs alike.
+
+/// `clock_ns()`: nanoseconds on a clock that never goes back, counted from a start of its own.
+inline std::int64_t clock_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// `unix_ms()`: the machine's time of day, in milliseconds since 1970-01-01T00:00:00Z.
+inline std::int64_t unix_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 }  // namespace conforma::native

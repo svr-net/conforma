@@ -3430,6 +3430,13 @@ struct Checker::Impl {
       return result_of(make(K::Unit), make(K::String));
     }
 
+    // --- the clocks: a reading is not a pure function, so it needs `io` as a file does ---------
+    if (fn == "clock_ns" || fn == "unix_ms") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      (void)arity(e, 0, 0);
+      return make(K::Int);
+    }
+
     // --- spaces ---------------------------------------------------------------------------
     std::string space;
     if (fn == "point") {

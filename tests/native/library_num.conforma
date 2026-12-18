@@ -1,0 +1,124 @@
+// std:num: every function, on Int, Float and integers of a fixed width, at the ends of
+// their ranges.
+import "std:num";
+
+def show_bounds() {
+  let b: U8 = 200;
+  let low = -9223372036854775807 - 1;
+  print(clamp(5, 0, 3), clamp(-5, 0, 3), clamp(2, 0, 3), clamp(3, 3, 3), clamp(2.5, 0.0, 1.0), clamp(b, 10, 100), clamp("m", "a", "f"));
+  print(sign(-3), sign(0), sign(7), sign(-0.5), sign(0.0), sign(2.5), sign(b), sign(low));
+}
+
+def show_division() {
+  let big = 9223372036854775807;
+  let low = -9223372036854775807 - 1;
+  var wrong = 0;
+  for a in -30 .. 31 {
+    for b in -7 .. 8 {
+      if (b != 0) {
+        let q = div_floor(a, b);
+        let r = mod_floor(a, b);
+        let sign_fits = r == 0 || (r < 0) == (b < 0);
+        if (q * b + r != a || abs(r) >= abs(b) || !sign_fits) {
+          wrong += 1;
+        }
+      }
+    }
+  }
+  print(wrong, div_floor(7, 2), div_floor(-7, 2), div_floor(7, -2), div_floor(-7, -2), mod_floor(-7, 2), mod_floor(7, -2), mod_floor(-1, 86400));
+  print(div_floor(low, 2), mod_floor(low, 2), div_floor(big, -2), mod_floor(big, -2), div_floor(low, big), mod_floor(low, big));
+  let u: U32 = 4000000000;
+  let w: U32 = 3000000000;
+  let b: U8 = 200;
+  print(gcd(12, 18), gcd(-12, 18), gcd(12, -18), gcd(-12, -18), gcd(0, 5), gcd(5, 0), gcd(0, 0), gcd(17, 5), gcd(big, big - 1), gcd(u, w));
+  print(lcm(4, 6), lcm(-4, 6), lcm(4, -6), lcm(0, 6), lcm(6, 0), lcm(7, 13), lcm(21, 6), lcm(b, 150));
+  print(ipow(2, 10), ipow(-3, 3), ipow(7, 0), ipow(0, 0), ipow(0, 5), ipow(2, 62), ipow(2, 63), ipow(2, 64), ipow(3, 39), ipow(-1, 1000001));
+  print(ipow(1.5, 2), ipow(2.0, 0), ipow(10.0, 15), ipow(b, 2), ipow(u, 1));
+}
+
+def show_lists() {
+  let ns: List<Int> = [1, 2, 3, 4];
+  let none: List<Int> = [];
+  let nothing: List<Float> = [];
+  let bs: Bytes = bytes("abc");
+  let wide: List<U64> = [18446744073709551615, 2];
+  print(sum(ns), product(ns), sum(none), product(none), sum(nothing), product(nothing));
+  print(sum([0.5, 0.25]), product([1.5, 2.0]), sum(bs), sum(wide), product(wide));
+}
+
+def show_checked() {
+  let big = 9223372036854775807;
+  let low = -9223372036854775807 - 1;
+  print(checked_add(1, 2), checked_add(big, 1), checked_add(low, -1), checked_add(big, low), checked_add(low, big), checked_add(big, 0), checked_add(low, 0));
+  print(checked_sub(1, 2), checked_sub(low, 1), checked_sub(big, -1), checked_sub(0, low), checked_sub(-1, low), checked_sub(low, low), checked_sub(big, big));
+  print(checked_mul(3, 4), checked_mul(-3, 4), checked_mul(big, 2), checked_mul(low, -1), checked_mul(-1, low), checked_mul(low, 1), checked_mul(1, low), checked_mul(0, low));
+  print(checked_mul(3037000499, 3037000499), checked_mul(3037000500, 3037000500), checked_mul(-3037000500, 3037000500), checked_mul(4611686018427387904, -2));
+  print(checked_mul(4611686018427387904, 2), checked_mul(big, -1), checked_mul(-1, big));
+  // Every pair of these numbers against the answer worked out the long way.
+  let edge: List<Int> = [low, low + 1, -4611686018427387904, -3037000500, -2, -1, 0, 1, 2, 3037000500, 4611686018427387904, big - 1, big];
+  var wrong = 0;
+  for a in edge {
+    for b in edge {
+      let fits_add = (b <= 0 || a <= big - b) && (b >= 0 || a >= low - b);
+      let fits_sub = (b >= 0 || a <= big + b) && (b <= 0 || a >= low + b);
+      if (is_some(checked_add(a, b)) != fits_add || is_some(checked_sub(a, b)) != fits_sub) {
+        wrong += 1;
+      }
+      if (fits_add && unwrap(checked_add(a, b)) != a + b) {
+        wrong += 1;
+      }
+      if (fits_sub && unwrap(checked_sub(a, b)) != a - b) {
+        wrong += 1;
+      }
+      // A product fits when dividing it back gives the number it was made from.
+      match (checked_mul(a, b)) {
+        Some(p) => {
+          if (b != 0 && (p / b != a || p % b != 0)) {
+            wrong += 1;
+          }
+        }
+        None => {
+          if (a == 0 || b == 0 || a == 1 || b == 1) {
+            wrong += 1;
+          }
+        }
+      }
+    }
+  }
+  print(wrong);
+}
+
+def show_conversions() {
+  let big = 9223372036854775807;
+  let low = -9223372036854775807 - 1;
+  print(to_u8(0), to_u8(255), to_u8(256), to_u8(-1), to_u16(65535), to_u16(65536), to_u16(-1), to_u32(4294967295), to_u32(4294967296), to_u32(-1));
+  print(to_u64(0), to_u64(big), to_u64(-1), to_u64(low));
+  print(to_i8(-128), to_i8(-129), to_i8(127), to_i8(128), to_i16(-32768), to_i16(-32769), to_i16(32767), to_i16(32768));
+  print(to_i32(-2147483648), to_i32(-2147483649), to_i32(2147483647), to_i32(2147483648), to_i32(big), to_i32(low));
+  let h: U64 = 18446744073709551615;
+  print(to_int(h), to_int(9223372036854775807), to_int(9223372036854775808), to_int(0));
+  // A conversion gives a value exactly when the plain one loses nothing.
+  var wrong = 0;
+  for n in -70000 .. 70000 {
+    if (is_some(to_u8(n)) != (int(u8(n)) == n) || is_some(to_i8(n)) != (int(i8(n)) == n)) {
+      wrong += 1;
+    }
+    if (is_some(to_u16(n)) != (int(u16(n)) == n) || is_some(to_i16(n)) != (int(i16(n)) == n)) {
+      wrong += 1;
+    }
+  }
+  print(wrong, unwrap(to_u8(200)) + 100, unwrap(to_i16(-300)) * 200);
+  let nan = 0.0 / 0.0;
+  print(truncated(2.9), truncated(-2.9), truncated(0.0), truncated(-0.5), truncated(1e15), truncated(nan), truncated(1.0 / 0.0), truncated(-1.0 / 0.0));
+  print(truncated(1e30), truncated(-1e30), truncated(9223372036854775808.0), truncated(-9223372036854775808.0), truncated(-9223372036854777856.0));
+  print(truncated(9223372036854774784.0), truncated(9.1e18), truncated(-9.21e18), truncated(9007199254740993.0));
+}
+
+def main() -> Int {
+  show_bounds();
+  show_division();
+  show_lists();
+  show_checked();
+  show_conversions();
+  return 0;
+}

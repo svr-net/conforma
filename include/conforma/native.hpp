@@ -161,6 +161,9 @@ std::vector<std::uint8_t> as_bytes(const RuntimeValue& value);
 const RecordV& as_record(const RuntimeValue& value, std::size_t parts);
 /// What `print` shows for the values of a struct (its field names) or an enum (its variants).
 std::shared_ptr<const RecordType> record_type(std::string name, bool is_enum, std::vector<std::string> names);
+/// The layout of a type's packed values, from the text the compiler wrote: the second
+/// argument of the built-ins `pack` and `unpack`.
+RuntimeValue layout(std::string_view text);
 const std::string& as_text(const RuntimeValue& value);
 std::vector<double> as_vec(const RuntimeValue& value);
 /// The integer value of a Float as `int`, `floor`, `ceil` and `round` give it.

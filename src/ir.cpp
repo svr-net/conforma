@@ -2,6 +2,8 @@
 // gate / calibration declarations and the QISA scheduler. See ir.hpp.
 #include "ir.hpp"
 
+#include "pack.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -659,6 +661,26 @@ class Lowerer {
       Op& op = emit(OpCode::QValue, e.span);
       op.dst = dst;
       op.index = index;
+      return dst;
+    }
+
+    // --- typed binary records: the layout of the type travels with the call -------------------
+    if (fn == "pack" || fn == "unpack") {
+      const Type whole = type_of(e);
+      const Type packed = fn == "pack" ? type_of(*e.args[0]) : (whole.elem ? *whole.elem : Type{});
+      // What is packed is read where it sits, like the argument of any other built-in.
+      const Expr& a = *e.args[0];
+      const bool in_place = !(a.kind == Expr::Kind::Ident && lookup(a.text) != nullptr) && passes_in_place(a);
+      std::vector<int> seen;
+      if (in_place) seen = {place_checked(a), -1};
+      const Reg value = in_place ? kNoReg : expr(a);
+      const Reg layout = constant(parse_pack_layout(pack_layout(packed, info_)), e.span);
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::Call, e.span);
+      op.dst = dst;
+      op.name = fn;
+      op.args = {value, layout};
+      op.seen = std::move(seen);
       return dst;
     }
 

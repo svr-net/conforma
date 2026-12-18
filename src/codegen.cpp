@@ -42,6 +42,8 @@
 
 #include "conforma/quantum.hpp"
 
+#include "pack.hpp"
+
 namespace conforma::codegen {
 
 namespace {
@@ -1278,6 +1280,15 @@ class Generator {
       std::vector<Code> args = {as(arg(0), make(K::Bool))};
       if (n == 2) args.push_back(as(arg(1), make(K::String)));
       return {ordered(args, "cf::Unit", [&](const std::vector<std::string>& o) { return "cf::check(" + join(o) + ", " + sp + ")"; }), true};
+    }
+
+    // --- typed binary records: the layout of the type is read once, where the call stands -----
+    if ((fn == "pack" || fn == "unpack") && n == 1) {
+      const Type packed = fn == "pack" ? arg_type(0) : (t.elem ? *t.elem : make(K::Any));
+      const std::string layout = "([]() -> const Value& { static const Value shape = cf::layout(" + quote(pack_layout(packed, info_)) +
+                                 "); return shape; }())";
+      return convert({"ctx.builtin(" + quote(fn) + ", {" + boxed(arg(0)).text + ", " + layout + "}, " + sp + ")", true}, make(K::Any), t,
+                     e.span);
     }
 
     // --- everything else is the engine's: the interpreter's built-in --------------------------

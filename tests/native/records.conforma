@@ -1,0 +1,113 @@
+// Typed binary records: a struct, an enum, a list or a map as bytes, and back. The bytes
+// hold no names and no types - the type is the layout - and `unpack` trusts nothing it reads.
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int,
+  tags: List<String>,
+  shape: Shape
+}
+
+struct Tree {
+  label: String,
+  kids: List<Tree>
+}
+
+struct Book {
+  facts: List<Fact>,
+  index: Map<String, Int>,
+  raw: Bytes,
+  scale: Vec,
+  owner: Option<String>,
+  small: I8,
+  wide: U64,
+  ok: Bool,
+  ratio: Float
+}
+
+def hex(data: Bytes) -> String {
+  let digits = "0123456789abcdef";
+  var out = "";
+  for b in data {
+    let high = int(b >> 4);
+    let low = int(b & 15);
+    out += slice(digits, high, high + 1) + slice(digits, low, low + 1);
+  }
+  return out;
+}
+
+def read_fact(data: Bytes) -> Result<Fact, String> {
+  return unpack(data);
+}
+
+def weight_of(data: Bytes) -> Result<Int, String> {
+  let f: Fact = try unpack(data);
+  return Ok(f.weight);
+}
+
+def round_trip(book: Book) -> Result<Book, String> {
+  let packed = pack(book);
+  let again: Book = try unpack(packed);
+  print(len(packed), again == book, pack(again) == packed);
+  return Ok(again);
+}
+
+def main() -> Result<Unit, String> {
+  let f = Fact("water", 3, -5, ["wet", "clear"], Rect(1.5, 2));
+  let data = pack(f);
+  print(len(data), hex(data));
+  let back = try read_fact(data);
+  print(back, back == f, try weight_of(data));
+
+  // Small numbers are short.
+  print(len(pack(0)), len(pack(-1)), len(pack(127)), len(pack(128)), len(pack(1 << 40)), len(pack("")), len(pack(true)), len(pack(2.5)));
+  print(hex(pack(Some(3))), hex(pack([1, 2, 3])), hex(pack(Empty)), hex(pack(["a", "bc"])));
+
+  // A type that holds itself.
+  let tree = Tree("root", [Tree("a", []), Tree("b", [Tree("c", [])])]);
+  let packed_tree = pack(tree);
+  let tree2: Tree = try unpack(packed_tree);
+  print(len(packed_tree), tree2 == tree, tree2.kids[1].kids[0].label);
+
+  // Every kind of field.
+  var book = Book([f, Fact("ice", 7, 300, [], Empty)], map(), bytes("raw"), [0.5, 1.5], Some("me"), -128, 18446744073709551615, true, -0.25);
+  book.index["one"] = 1;
+  book.index["minus"] = -64;
+  let book2 = try round_trip(book);
+  print(book2.index, book2.owner, book2.small, book2.wide, book2.scale, text(book2.raw), book2.facts[1], book2.ok, book2.ratio);
+
+  // Nothing is trusted on the way back: every failure is a value that says where.
+  print(read_fact(slice(data, 0, len(data) - 3)));
+  print(read_fact(bytes("")));
+  var extra = data;
+  append(extra, 0);
+  print(read_fact(extra));
+  var wrong = data;
+  wrong[19] = 9;
+  print(read_fact(wrong));
+  let count: Bytes = [200, 1];
+  let many: Result<List<Int>, String> = unpack(count);
+  print(many);
+  let padded: Bytes = [128, 0];
+  let number: Result<Int, String> = unpack(padded);
+  print(number);
+  let two: Bytes = [2];
+  let flag: Result<Bool, String> = unpack(two);
+  print(flag);
+  let big: Bytes = [128, 2];
+  let small: Result<I8, String> = unpack(big);
+  print(small);
+  let twice: Bytes = [2, 1, 97, 0, 1, 97, 0];
+  let index: Result<Map<String, Int>, String> = unpack(twice);
+  print(index);
+  let fine: Bytes = [2, 1, 97, 0, 1, 98, 3];
+  let index2: Result<Map<String, Int>, String> = unpack(fine);
+  print(index2);
+  return Ok();
+}

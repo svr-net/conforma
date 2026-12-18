@@ -15,6 +15,7 @@ here is what both back ends do.
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Several files, constants, main](#several-files-constants-main)
 - [Files and streams](#files-and-streams)
+- [Packed records](#packed-records)
 - [Compiling ahead of time](#compiling-ahead-of-time)
 - [Spaces](#spaces)
 - [Actors](#actors)
@@ -534,6 +535,79 @@ device, then given its name. A reader sees the old file or the new one, never ha
 one. A `File` stays in the function or handler that opened it, or goes to a function as
 an argument; it is not a field, not an item of a map and not part of a message.
 
+## Packed records
+
+`pack(value)` gives the bytes of a value; `unpack(bytes)` gives the value back, as a
+`Result`. The bytes hold no names and no type descriptions: the layout is the type,
+which both sides know from the program. A record is therefore as small as its content,
+and there is no text to parse.
+
+```conforma
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int,
+  shape: Shape
+}
+
+def read(data: Bytes) -> Result<Fact, String> {
+  return unpack(data);
+}
+
+def main() -> Result<Unit, String> {
+  let f = Fact("water", 3, -5, Rect(1.5, 2));
+  let data = pack(f);
+  let back = try read(data);
+  print(len(data), back == f, back);
+  print(read(slice(data, 0, 10)));
+  return Ok();
+}
+```
+
+prints
+
+```
+25 true Fact(subject: water, relation: 3, weight: -5, shape: Rect(1.5, 2))
+Err(cannot unpack: the data ends inside a Float (it is 10 bytes long))
+```
+
+`unpack` reads the type that the place it goes to names: a `let` with a type, a
+`return`, an argument - or, behind `try`, the type of the value (`let f: Fact = try
+unpack(data);`). Where nothing names it, that is an error (E0312).
+
+| Type | Packed as |
+|---|---|
+| `Int`, `I8`, `I16`, `I32` | a varint of the zigzag form: -64 .. 63 take one byte |
+| `U16`, `U32`, `U64` | a varint: seven bits a byte, low bits first |
+| `U8`, `Bool` | one byte |
+| `Float` | eight bytes, IEEE 754, low byte first |
+| `String`, `Bytes` | the length in bytes as a varint, then the bytes |
+| `Vec`, `List<T>` | the count as a varint, then the items (a `Vec` item is eight bytes) |
+| `Map<K, V>` | the count as a varint, then key and value of each entry, in the map's order |
+| `Option<T>` | one byte, 0 for `None` or 1 for `Some`, then the value |
+| `Result<T, E>` | one byte, 0 for `Ok` or 1 for `Err`, then the value |
+| a struct | its fields, in the order they are declared |
+| an enum | the number of the variant as a varint, then what it holds |
+
+Everything else - a point, a qubit, a file, an actor, an angle - has no packed form
+(E0302). A value has one packed form, so equal values are equal bytes, on every machine.
+
+`unpack` trusts nothing. A count larger than the bytes that follow, a number that does
+not fit its type or is not in its shortest form, a variant that the enum does not have,
+a key twice in a map, bytes left over, data nested more than 512 deep: each is an `Err`
+that says what and at which byte, and none of them makes the program reserve memory for
+what is not there.
+
+The layout is the type: a field added to a struct changes the bytes. A program that has
+to read what an older version wrote keeps the older struct and converts, or packs a
+version number first.
+
 ## Compiling ahead of time
 
 ```
@@ -1013,7 +1087,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: not an enum, a variant without a case, a case that is never reached |
-| E0312, E0313 | a `None`, `Ok` or `Err` whose type is not known; a `try` where the function cannot leave with it |
+| E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |
 | E0316 | a `Result` dropped without a look |

@@ -39,6 +39,8 @@
 #include "conforma/ast.hpp"
 #include "conforma/quantum.hpp"
 
+#include "pack.hpp"
+
 namespace conforma {
 
 using namespace ast;
@@ -919,6 +921,10 @@ struct Checker::Impl {
     }
   }
 
+  bool is_unpack(const Expr& e) const {
+    return e.kind == Expr::Kind::Call && e.text == "unpack" && e.args.size() == 1 && e.names.empty() && info.funcs.count("unpack") == 0;
+  }
+
   Type flow(const Expr& e, const Type& want) {
     if (adapt_literal(e, want)) return want;
     if (want.fixed() && literal_only(e)) return flow_literals(e, want);
@@ -958,6 +964,22 @@ struct Checker::Impl {
       return remember(e, want);
     }
     if (e.kind == Expr::Kind::List && e.args.empty() && want.kind == K::Vec) return remember(e, want);
+    // `unpack(bytes)` reads the type that the place it goes to names; behind a `try`, that
+    // place names the inside and the function's own result names the error.
+    if (is_unpack(e) && want.kind == K::Result && want.elem && want.elem2) {
+      std::string why;
+      if (want.elem2->kind != K::String) {
+        error(e.span, "E0302", "`unpack` says what is wrong with the bytes in a String: it gives a Result<..., String>, not a " + want.str());
+      } else if (!packable(*want.elem, info, why)) {
+        error(e.span, "E0302", "a " + want.elem->str() + " has no packed form" + (why == want.elem->str() ? std::string() : ": it holds a " + why));
+      }
+      expect_type(*e.args[0], list_of(make(K::U8)), "the bytes `unpack` reads");
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::Try && e.args.size() == 1 && is_unpack(*e.args[0]) && ret_type.kind == K::Result && ret_type.elem2 &&
+        concrete(want)) {
+      (void)flow(*e.args[0], result_of(want, *ret_type.elem2));
+    }
     const Type got = check_expr(e);
     if (got.kind == K::Int && want.kind == K::Float) info.widen.insert(&e);
     return got;
@@ -1635,6 +1657,26 @@ struct Checker::Impl {
         if (e.args.size() == 2) expect_type(arg(1), make(K::String), "the message of `assert`");
       }
       return make(K::Unit);
+    }
+
+    // --- typed binary records ------------------------------------------------------------------
+    if (fn == "pack") {
+      if (!arity(e, 1, 1)) return list_of(make(K::U8));
+      const Type t = check_expr(arg(0));
+      std::string why;
+      if (t.kind != K::Error && !packable(t, info, why)) {
+        error(arg(0).span, "E0302", "a " + t.str() + " has no packed form" + (why == t.str() ? std::string() : ": it holds a " + why),
+              "numbers, Bool, String, lists, maps, structs, enums, Option and Result of such are packed; give an empty list or map its type first");
+      }
+      return list_of(make(K::U8));
+    }
+    if (fn == "unpack") {
+      // Where the place it goes to names the type, flow() has checked the argument already.
+      if (const auto known = info.expr_types.find(&e); known != info.expr_types.end() && known->second.kind == K::Result) return known->second;
+      if (arity(e, 1, 1)) expect_type(arg(0), list_of(make(K::U8)), "the bytes `unpack` reads");
+      error(e.span, "E0312", "the type of this `unpack(...)` is not known here",
+            "say what the bytes hold: `let f: Result<Fact, String> = unpack(data);`, or `let f: Fact = try unpack(data);`");
+      return make(K::Error);
     }
 
     // --- the program's arguments, files and the standard streams -----------------------------

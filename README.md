@@ -11,7 +11,7 @@ The language is built around what a data engine keeps running into:
 | shared state behind locks | no shared state: values are values, state lives in actors, and the runtime itself holds no mutex - compare-exchange and spin-wait only ([docs/concurrency.md](docs/concurrency.md)) |
 | a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)) |
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
-| untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes |
+| untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; `pack` and `unpack` store a record as bytes with no names and no text to parse |
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
 | speed | ahead-of-time compilation to native code: 19x to 338x the interpreter on eight programs of `bench/`, between 0.73x and 1.65x the time of the same program written by hand in C++ ([measured](#measured)) |
@@ -203,6 +203,7 @@ interpreter and no program text.
 | intermediate form: route plans, quantum blocks, the schedule | `src/ir.hpp`, `src/ir.cpp` |
 | interpreter and the engine's actors | `include/conforma/engine.hpp`, `src/engine.cpp` |
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
+| typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
 | spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
@@ -228,9 +229,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 203 of 203 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 204 of 204 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 36 of 36 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 59 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 61 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best

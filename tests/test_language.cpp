@@ -910,6 +910,31 @@ TEST(checker, files_need_the_io_effect_and_stay_where_they_are_opened) {
   CHECK_REJECTS("def f(x: File) with io { let r = sync(3); }", "E0302");
 }
 
+TEST(checker, packed_records_take_their_type_from_where_they_go) {
+  const std::string decls = "struct Fact { subject: String, weight: Int }\nenum Shape { Circle(Float), Empty }\n";
+  CHECK_ACCEPTS(decls + "let data = pack(Fact(\"a\", 1));\nlet back: Result<Fact, String> = unpack(data);\nprint(len(data), back);");
+  CHECK_ACCEPTS(decls + "def read(data: Bytes) -> Result<Fact, String> { return unpack(data); }");
+  CHECK_ACCEPTS(decls + "def weight(data: Bytes) -> Result<Int, String> { let f: Fact = try unpack(data); return Ok(f.weight); }");
+  CHECK_ACCEPTS(decls + "def shapes(data: Bytes) -> Result<Int, String> { let all: Map<String, List<Shape>> = try unpack(data); return Ok(len(all)); }");
+  CHECK_ACCEPTS(decls + "def show(r: Result<Shape, String>) { print(r); }\nshow(unpack(pack(Empty)));");
+  CHECK_ACCEPTS("let a = pack(3);\nlet b = pack([1.5, 2.5]);\nlet c = pack(Some(\"x\"));\nlet d = pack(bytes(\"raw\"));\nprint(a == b, c == d);");
+  // pack is pure: it needs no effect.
+  CHECK_ACCEPTS(decls + "def size(f: Fact) -> Int { return len(pack(f)); }");
+  // Without a place that names the type, the bytes could be anything.
+  CHECK_REJECTS("let data = pack(3);\nlet back = unpack(data);", "E0312");
+  CHECK_REJECTS(decls + "def weight(data: Bytes) -> Result<Int, String> { let f = try unpack(data); return Ok(1); }", "E0312");
+  CHECK_REJECTS("let data = pack(3);\nmatch (unpack(data)) { Ok(n) => { } Err(e) => { } }", "E0312");
+  // The error is a sentence; the bytes are Bytes; what has no packed form is refused.
+  CHECK_REJECTS("let back: Result<Int, Int> = unpack(pack(3));", "E0302");
+  CHECK_REJECTS("let back: Result<Int, String> = unpack(\"text\");", "E0302");
+  CHECK_REJECTS("let back: Result<Int, String> = unpack(pack(3), 1);", "E0303");
+  CHECK_REJECTS("let back: Result<File, String> = unpack(pack(3));", "E0302");
+  CHECK_REJECTS("def f() with io { let data = pack(stdin()); }", "E0302");
+  CHECK_REJECTS("space Words { dim: 3 }\nlet data = pack(point(Words, [1.0, 0.0, 0.0]));", "E0302");
+  CHECK_REJECTS("let data = pack(90deg);", "E0302");
+  CHECK_REJECTS("let data = pack();", "E0303");
+}
+
 TEST(parser, a_program_of_several_files_is_one_program) {
   // The files live in a map: the reader stands in for the disk.
   const std::map<std::string, std::string> disk = {

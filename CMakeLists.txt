@@ -52,6 +52,7 @@ set(CONFORMA_SOURCES
   src/typecheck.cpp
   src/ir.cpp
   src/codegen.cpp
+  src/pack.cpp
   src/engine.cpp
   src/interop.cpp
   src/bench.cpp

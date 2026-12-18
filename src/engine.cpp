@@ -48,6 +48,7 @@
 #endif
 #include "conforma/quantum.hpp"
 #include "ir.hpp"
+#include "pack.hpp"
 
 namespace conforma {
 
@@ -1989,6 +1990,21 @@ class Vm {
       if (fn == "file_exists") return found;
       if (!found) return result_err(os_error("cannot look at " + path));
       return result_ok(RuntimeValue(static_cast<std::int64_t>(info.st_size)));
+    }
+
+    // typed binary records: the second argument is the layout of the type
+    if (fn == "pack") return BytesV{pack_value(a.at(0), a.at(1))};
+    if (fn == "unpack") {
+      RuntimeValue out;
+      std::string why;
+      bool ok = false;
+      if (const BytesV* bytes = std::get_if<BytesV>(&a.at(0).v)) {
+        ok = unpack_value(bytes->data.data(), bytes->data.size(), a.at(1), out, why);
+      } else {
+        const std::vector<std::uint8_t> copied = to_bytes(a.at(0));
+        ok = unpack_value(copied.data(), copied.size(), a.at(1), out, why);
+      }
+      return ok ? result_ok(std::move(out)) : result_err("cannot unpack: " + why);
     }
 
     if (fn == "fail") throw RuntimeError(to_text(a.at(0)), span);

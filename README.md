@@ -208,11 +208,11 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conform
 CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`;
 `-DCONFORMA_CXX_STANDARD=23` selects C++23.
 
-Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct` and `dist`
-as its checks (`.github/workflows/ci.yml`). A version is released when its number changes
-on `main` and those checks pass: the tag `v<version>` and a release whose notes are that
-version's section of [CHANGELOG.md](CHANGELOG.md), and which carries the tarball and the
-checksum that `dist` made in the same run (`.github/release.sh`).
+Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct`, `dist`
+and `wasm` as its checks (`.github/workflows/ci.yml`). A version is released when its
+number changes on `main` and those checks pass: the tag `v<version>` and a release whose
+notes are that version's section of [CHANGELOG.md](CHANGELOG.md), and which carries the
+tarball and the checksum that `dist` made in the same run (`.github/release.sh`).
 
 ## The command line
 

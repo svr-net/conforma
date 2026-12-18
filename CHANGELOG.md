@@ -24,11 +24,12 @@ notes of a release are its section here (see `.github/release.sh`).
   WebAssembly: `program.wasm` and `program.js`, run by `node program.js [arguments]`
   with the standard output, standard error and exit status of the native executable.
   It goes through Emscripten (`em++`) and the runtime compiled for WebAssembly
-  (`lib/wasm/libconforma.a`). Files, standard input and arguments are the machine's; a
-  run-time error and calls nested too deep are reported with their line. A WebAssembly
-  program runs on one thread: `system { threads: N }` is refused when it is built
-  (E0801), `--threads N` when it is started. `docker build --target wasm` compares every
-  example, every program of the reference and of `tests/native/` with the interpreter.
+  (`lib/wasm/libconforma.a`). Files, standard input, arguments and the two clocks are the
+  machine's; a run-time error and calls nested too deep are reported with their line. A
+  WebAssembly program runs on one thread: `system { threads: N }` is refused when it is
+  built (E0801), `--threads N` when it is started. `docker build --target wasm` compares
+  every example, every program of the reference and of `tests/native/` with the
+  interpreter.
 - A `fn` changes the `var`s of the function around it: `each(xs, fn(x) { total += x; });`.
   The variable is lent to the `fn` for the length of the call, as an `inout` argument is:
   the call stands on its own and uses the variable nowhere else. Before, a `fn` took a

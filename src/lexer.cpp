@@ -121,7 +121,9 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
     comments.clear();
     tokens.push_back(std::move(token));
   };
-  static const char* const kTwo[] = {"->", "=>", "==", "!=", "<=", ">=", "&&", "||", ".."};
+  // Longest first: `<<=` before `<<` before `<`.
+  static const char* const kMany[] = {"<<=", ">>=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "..", "<<", ">>",
+                                      "+=",  "-=",  "*=", "/=", "%=", "&=", "|=", "^="};
 
   while (i < source.size()) {
     const char c = source[i];
@@ -154,6 +156,32 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
       }
       token.kind = Token::Kind::Ident;
       token.text = std::string(source.substr(i, end - i));
+    } else if (c == '0' && i + 2 < source.size() && (source[i + 1] == 'x' || source[i + 1] == 'X') &&
+               std::isxdigit(static_cast<unsigned char>(source[i + 2])) != 0) {
+      // A hexadecimal integer: 0xFF, 0xcbf29ce484222325. Up to 64 bits.
+      std::size_t end = i + 2;
+      std::uint64_t value = 0;
+      bool overflow = false;
+      while (end < source.size() && std::isxdigit(static_cast<unsigned char>(source[end])) != 0) {
+        const char d = source[end];
+        const unsigned digit = d <= '9' ? static_cast<unsigned>(d - '0') : static_cast<unsigned>((d | 0x20) - 'a') + 10u;
+        if ((value >> 60) != 0) overflow = true;
+        value = (value << 4) | digit;
+        ++end;
+      }
+      token.kind = Token::Kind::Int;
+      token.text = std::string(source.substr(i, end - i));
+      token.integer = static_cast<std::int64_t>(value);
+      token.number = static_cast<double>(value);
+      if (overflow) {
+        error(line, col, static_cast<int>(end - i), "E0102", "the integer " + token.text + " is too large",
+              "integers have at most 64 bits");
+      }
+      token.span.len = static_cast<int>(end - i);
+      col += static_cast<int>(end - i);
+      i = end;
+      push(std::move(token));
+      continue;
     } else if (std::isdigit(static_cast<unsigned char>(c)) != 0) {
       std::size_t end = i;
       bool is_float = false;
@@ -185,7 +213,8 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
           errno = 0;
           const unsigned long long parsed = std::strtoull(digits.c_str(), nullptr, 10);
           token.integer = static_cast<std::int64_t>(parsed);
-          if (errno == ERANGE || parsed > 9223372036854775807ULL) {
+          // Up to 18446744073709551615 here: above 9223372036854775807 only a U64 takes it (the checker says so).
+          if (errno == ERANGE) {
             error(line, col, static_cast<int>(digits.size()), "E0102", "the integer " + digits + " is too large",
                   "integers have 64 bits; write a Float (1e20) for larger magnitudes");
           }
@@ -243,18 +272,16 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
     } else {
       token.kind = Token::Kind::Punct;
       bool matched = false;
-      if (i + 1 < source.size()) {
-        const std::string_view two = source.substr(i, 2);
-        for (const char* p : kTwo) {
-          if (two == p) {
-            token.text = p;
-            matched = true;
-            break;
-          }
+      for (const char* p : kMany) {
+        const std::string_view text(p);
+        if (source.substr(i, text.size()) == text) {
+          token.text = p;
+          matched = true;
+          break;
         }
       }
       if (!matched) {
-        if (std::string_view("(){}[],;:.!?@~=<>+-*/%").find(c) == std::string_view::npos) {
+        if (std::string_view("(){}[],;:.!?@~=<>+-*/%&|^").find(c) == std::string_view::npos) {
           error(line, col, 1, "E0101", std::string("unexpected character `") + c + "`");
           ++i;
           ++col;

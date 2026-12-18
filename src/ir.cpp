@@ -44,6 +44,13 @@ const char* to_string(OpCode code) noexcept {
     case OpCode::BoxEnd: return "boxend";
     case OpCode::DurBegin: return "durbegin";
     case OpCode::DurEnd: return "durend";
+    case OpCode::Wrap: return "wrap";
+    case OpCode::Record: return "record";
+    case OpCode::Tag: return "tag";
+    case OpCode::Part: return "part";
+    case OpCode::Load: return "load";
+    case OpCode::Store: return "store";
+    case OpCode::Mutate: return "mutate";
   }
   return "?";
 }
@@ -82,6 +89,7 @@ class Lowerer {
     kind_ = kind;
     scopes_.clear();
     scopes_.emplace_back();
+    loops_.clear();
   }
 
   void params(const FuncDecl& decl, const FuncSig& sig) {
@@ -200,6 +208,148 @@ class Lowerer {
     return dst;
   }
 
+  /// An integer of a fixed width narrower than 64 bits is kept in range after every operation.
+  Reg narrowed(Reg value, const Type& t, Span span) {
+    if (!t.fixed() || t.bits() == 64) return value;
+    return wrap(value, t, span);
+  }
+
+  /// `value` as an integer of the type `t`: the low bits are kept.
+  Reg wrap(Reg value, const Type& t, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Wrap, span);
+    op.dst = dst;
+    op.a = value;
+    op.index = t.is_unsigned() ? t.bits() : -t.bits();
+    return dst;
+  }
+
+  /// The descriptor of a struct or an enum: what `print` shows for its values.
+  int record(const std::string& name) {
+    const auto found = record_index_.find(name);
+    if (found != record_index_.end()) return found->second;
+    auto type = std::make_shared<RecordType>();
+    type->name = name;
+    if (const auto st = info_.structs.find(name); st != info_.structs.end()) {
+      for (const auto& [field, field_type] : st->second.fields) type->fields.push_back(field);
+    } else if (const auto en = info_.enums.find(name); en != info_.enums.end()) {
+      type->is_enum = true;
+      for (const VariantInfo& v : en->second.variants) type->variants.push_back(v.name);
+    }
+    module_.records.push_back(std::move(type));
+    const int index = static_cast<int>(module_.records.size() - 1);
+    record_index_[name] = index;
+    return index;
+  }
+
+  Reg make_record(int type, int tag, std::vector<Reg> parts, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Record, span);
+    op.dst = dst;
+    op.index = type;
+    op.tag = tag;
+    op.args = std::move(parts);
+    return dst;
+  }
+
+  Reg part(Reg record_value, int index, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Part, span);
+    op.dst = dst;
+    op.a = record_value;
+    op.index = index;
+    return dst;
+  }
+
+  Reg tag_of(Reg record_value, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Tag, span);
+    op.dst = dst;
+    op.a = record_value;
+    return dst;
+  }
+
+  /// The tag of the variant `name` of an enum, an Option (None, Some) or a Result (Ok, Err).
+  int variant_tag(const Type& t, const std::string& name) const {
+    if (t.kind == Type::Kind::Option) return name == "Some" ? 1 : 0;
+    if (t.kind == Type::Kind::Result) return name == "Err" ? 1 : 0;
+    const auto found = info_.variants.find(name);
+    return found != info_.variants.end() ? found->second.second : 0;
+  }
+
+  int field_index(const Type& record_type, const std::string& field) const {
+    const auto st = info_.structs.find(record_type.name);
+    if (st == info_.structs.end()) return 0;
+    for (std::size_t i = 0; i < st->second.fields.size(); ++i) {
+      if (st->second.fields[i].first == field) return static_cast<int>(i);
+    }
+    return 0;
+  }
+
+  // --- places ----------------------------------------------------------------------
+  void build_place(const Expr& e, Place& p) {
+    switch (e.kind) {
+      case Expr::Kind::Index: {
+        build_place(*e.args[0], p);
+        Place::Step step;
+        step.kind = type_of(*e.args[0]).kind == Type::Kind::Map ? Place::Step::Kind::Key : Place::Step::Kind::Index;
+        step.reg = expr(*e.args[1]);
+        p.steps.push_back(step);
+        break;
+      }
+      case Expr::Kind::Field: {
+        build_place(*e.args[0], p);
+        Place::Step step;
+        step.kind = Place::Step::Kind::Field;
+        step.field = field_index(type_of(*e.args[0]), e.text);
+        p.steps.push_back(step);
+        break;
+      }
+      default:  // a variable: the checker lets nothing else stand here
+        if (const Slot* slot = lookup(e.text)) {
+          p.root = slot->reg;
+        } else {
+          p.var = e.text;
+        }
+        break;
+    }
+  }
+
+  /// The place `e` names. Its index and key expressions are evaluated here, once, left to right.
+  int place(const Expr& e) {
+    Place p;
+    build_place(e, p);
+    module_.places.push_back(std::move(p));
+    return static_cast<int>(module_.places.size() - 1);
+  }
+
+  Reg load(int place_index, Span span) {
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::Load, span);
+    op.dst = dst;
+    op.index = place_index;
+    return dst;
+  }
+
+  // --- loops -----------------------------------------------------------------------
+  struct Loop {
+    std::size_t depth = 0;        ///< scopes open when the loop began
+    std::vector<int> breaks;      ///< jumps to the end of the loop
+    std::vector<int> continues;   ///< jumps to its next pass
+  };
+
+  /// `break` and `continue` leave the blocks opened inside the loop: their qubits go back.
+  void leave_loop(bool is_break, Span span) {
+    Loop& loop = loops_.back();
+    for (std::size_t i = scopes_.size(); i-- > loop.depth;) release_scope(scopes_[i], span);
+    (is_break ? loop.breaks : loop.continues).push_back(here());
+    emit(OpCode::Jump, span);
+  }
+
+  void patch(const std::vector<int>& jumps, int target) {
+    for (const int at : jumps) fn_->ops[static_cast<std::size_t>(at)].index = target;
+  }
+
   /// The value of a qubit variable, taken out of the variable.
   Reg take_variable(const Expr& ident) {
     if (Slot* slot = lookup(ident.text)) {
@@ -272,6 +422,43 @@ class Lowerer {
       return dst;
     }
     if (info_.actors.count(fn) != 0) return unary_op(OpCode::ActorRef, fn, expr(*e.args[0]), e.span);
+
+    // --- structs, variants, Option, Result, maps ------------------------------------
+    if (info_.structs.count(fn) != 0) {
+      std::vector<Reg> parts;
+      for (const ExprPtr& a : e.args) parts.push_back(expr(*a));
+      return make_record(record(fn), 0, std::move(parts), e.span);
+    }
+    if (const auto found = info_.variants.find(fn); found != info_.variants.end()) {
+      std::vector<Reg> parts;
+      for (const ExprPtr& a : e.args) parts.push_back(expr(*a));
+      return make_record(record(found->second.first), found->second.second, std::move(parts), e.span);
+    }
+    if (fn == "Some" || fn == "Ok" || fn == "Err") {
+      std::vector<Reg> parts;
+      for (const ExprPtr& a : e.args) parts.push_back(expr(*a));
+      return make_record(fn == "Some" ? 0 : 1, fn == "Ok" ? 0 : 1, std::move(parts), e.span);
+    }
+    if (fn == "map" && e.args.empty()) return constant(MapV{}, e.span);
+
+    // --- conversions to an integer of a fixed width ----------------------------------
+    if (fn == "u8" || fn == "u16" || fn == "u32" || fn == "u64" || fn == "i8" || fn == "i16" || fn == "i32") {
+      return wrap(expr(*e.args[0]), type_of(e), e.span);
+    }
+
+    // --- changes made where the value is ---------------------------------------------
+    if (fn == "append" || fn == "pop" || fn == "clear" || fn == "erase") {
+      const int target = place(*e.args[0]);
+      std::vector<Reg> args;
+      for (std::size_t i = 1; i < e.args.size(); ++i) args.push_back(expr(*e.args[i]));
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::Mutate, e.span);
+      op.dst = dst;
+      op.name = fn;
+      op.index = target;
+      op.args = std::move(args);
+      return dst;
+    }
 
     // --- geometric queries: one RoutePlan each -------------------------------------
     int plan_index = -1;
@@ -350,6 +537,19 @@ class Lowerer {
     op.dst = dst;
     op.name = fn;
     op.args = std::move(args);
+    if (fn == "keys" || fn == "values") {
+      // A list of bytes and a list of numbers have their own compact forms.
+      const Type t = type_of(e);
+      const Type::Kind item = t.elem ? t.elem->kind : Type::Kind::Any;
+      if (item == Type::Kind::U8 || item == Type::Kind::Float) {
+        const Reg packed = fresh();
+        Op& pack = emit(OpCode::Call, e.span);
+        pack.dst = packed;
+        pack.name = item == Type::Kind::U8 ? "$bytes" : "$vec";
+        pack.args = {dst};
+        return packed;
+      }
+    }
     return dst;
   }
 
@@ -371,7 +571,9 @@ class Lowerer {
 
   Reg expr_raw(const Expr& e) {
     switch (e.kind) {
-      case Expr::Kind::Int: return constant(e.integer, e.span);
+      case Expr::Kind::Int:
+        if (type_of(e).kind == Type::Kind::U64) return constant(static_cast<std::uint64_t>(e.integer), e.span);
+        return constant(e.integer, e.span);
       case Expr::Kind::Float: return constant(e.number, e.span);
       case Expr::Kind::String: return constant(e.text, e.span);
       case Expr::Kind::Bool: return constant(e.boolean, e.span);
@@ -386,6 +588,10 @@ class Lowerer {
           emit(OpCode::Self, e.span).dst = dst;
           return dst;
         }
+        if (e.text == "None" && type_of(e).kind == Type::Kind::Option) return make_record(0, 0, {}, e.span);
+        if (const auto found = info_.variants.find(e.text); found != info_.variants.end() && type_of(e).kind == Type::Kind::Enum) {
+          return make_record(record(found->second.first), found->second.second, {}, e.span);
+        }
         const Reg dst = fresh();
         Op& op = emit(OpCode::GetVar, e.span);
         op.dst = dst;
@@ -399,14 +605,30 @@ class Lowerer {
         Op& op = emit(OpCode::List, e.span);
         op.dst = dst;
         op.args = std::move(items);
-        op.index = is_numbers(type_of(e)) ? 1 : 0;  // a Vec and a List<Float> are one thing
+        const Type list = type_of(e);
+        op.index = is_numbers(list) ? 1 : 0;  // a Vec and a List<Float> are one thing
+        if (list.kind == Type::Kind::List && list.elem && list.elem->kind == Type::Kind::U8) op.index = 2;  // Bytes
         return dst;
       }
-      case Expr::Kind::Unary: return unary_op(OpCode::Unary, e.text, expr(*e.args[0]), e.span);
+      case Expr::Kind::Unary: {
+        const Type t = type_of(e);
+        bool negative = false;
+        std::uint64_t magnitude = 0;
+        if (e.text == "-" && t.fixed() && int_literal(e, negative, magnitude)) {  // a constant of that type
+          if (t.kind == Type::Kind::U64) return constant(std::uint64_t{0}, e.span);
+          return constant(static_cast<std::int64_t>(0 - magnitude), e.span);
+        }
+        return narrowed(unary_op(OpCode::Unary, e.text, expr(*e.args[0]), e.span), t, e.span);
+      }
       case Expr::Kind::Binary: {
         if (e.text == "&&" || e.text == "||") return short_circuit(e);
         const Reg a = expr(*e.args[0]);
         const Reg b = expr(*e.args[1]);
+        if (e.text == "<<" || e.text == ">>") {
+          const Reg dst = binary_op(e.text, a, b, e.span);
+          fn_->ops.back().tag = type_of(*e.args[0]).bits();
+          return narrowed(dst, type_of(e), e.span);
+        }
         if (e.text == "~") {
           const Reg dst = fresh();
           Op& op = emit(OpCode::Call, e.span);
@@ -415,7 +637,7 @@ class Lowerer {
           op.args = {a, b};
           return dst;
         }
-        return binary_op(e.text, a, b, e.span);
+        return narrowed(binary_op(e.text, a, b, e.span), type_of(e), e.span);
       }
       case Expr::Kind::Call: return call(e);
       case Expr::Kind::Index: {
@@ -428,7 +650,40 @@ class Lowerer {
         op.b = b;
         return dst;
       }
-      case Expr::Kind::Field: return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
+      case Expr::Kind::Field: {
+        const Type base = type_of(*e.args[0]);
+        if (base.kind == Type::Kind::Struct) return part(expr(*e.args[0]), field_index(base, e.text), e.span);
+        return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
+      }
+      case Expr::Kind::Try: {
+        // The value inside a Some or an Ok; a None or an Err leaves the function as its result.
+        const Type t = type_of(*e.args[0]);
+        const Reg value = expr(*e.args[0]);
+        const Reg want = constant(std::int64_t{t.kind == Type::Kind::Option ? 1 : 0}, e.span);
+        const Reg holds = binary_op("==", tag_of(value, e.span), want, e.span);
+        const int to_leave = here();
+        emit(OpCode::JumpIfNot, e.span).a = holds;
+        const bool empty = t.kind == Type::Kind::Result && t.elem && t.elem->kind == Type::Kind::Unit;
+        const Reg dst = fresh();
+        if (empty) {
+          const Reg unit = constant(UnitV{}, e.span);
+          Op& op = emit(OpCode::Move, e.span);
+          op.dst = dst;
+          op.a = unit;
+        } else {
+          Op& op = emit(OpCode::Part, e.span);
+          op.dst = dst;
+          op.a = value;
+          op.index = 0;
+        }
+        const int over = here();
+        emit(OpCode::Jump, e.span);
+        fn_->ops[static_cast<std::size_t>(to_leave)].index = here();
+        release_all();
+        emit(OpCode::Return, e.span).a = value;
+        fn_->ops[static_cast<std::size_t>(over)].index = here();
+        return dst;
+      }
       case Expr::Kind::Ask: {
         const Reg target = expr(*e.args[0]);
         std::vector<Reg> args;
@@ -496,7 +751,7 @@ class Lowerer {
       }
       case Stmt::Kind::Assign: {
         const Expr& v = *s.value;
-        if (v.kind == Expr::Kind::Call && v.text == "push" && info_.funcs.count("push") == 0 && v.args.size() == 2 &&
+        if (!s.target && s.op.empty() && v.kind == Expr::Kind::Call && v.text == "push" && info_.funcs.count("push") == 0 && v.args.size() == 2 &&
             v.args[0]->kind == Expr::Kind::Ident && v.args[0]->text == s.name) {
           // `xs = push(xs, item);` grows the list where it is instead of copying it.
           const Reg item = expr(*v.args[1]);
@@ -509,16 +764,92 @@ class Lowerer {
           }
           break;
         }
-        const Reg value = expr(*s.value);
+        // `x op= v` is `x = x op v`; the place is found once.
+        const auto slot_type = info_.var_types.find(&s);
+        const Type held = slot_type != info_.var_types.end() ? slot_type->second : Type{};
+        if (!s.target && s.op == "+" && held.kind == Type::Kind::String && type_of(v).kind == Type::Kind::String) {
+          // `text += more;` grows the string where it is instead of copying it.
+          const Reg more = expr(v);
+          Op& op = emit(OpCode::Append, s.span);
+          op.a = more;
+          if (const Slot* slot = lookup(s.name)) {
+            op.dst = slot->reg;
+          } else {
+            op.name = s.name;
+          }
+          break;
+        }
+        const auto combined = [&](Reg current, Reg operand) {
+          const Reg result = binary_op(s.op, current, operand, s.span);
+          if (s.op == "<<" || s.op == ">>") fn_->ops.back().tag = held.bits();
+          return narrowed(result, held, s.span);
+        };
+        if (s.target) {
+          const int target = place(*s.target);
+          Reg value = kNoReg;
+          if (s.op.empty()) {
+            value = expr(*s.value);
+          } else {
+            const Reg current = load(target, s.span);
+            value = combined(current, expr(*s.value));
+          }
+          Op& op = emit(OpCode::Store, s.span);
+          op.a = value;
+          op.index = target;
+          break;
+        }
         if (const Slot* slot = lookup(s.name)) {
+          const Reg held_in = slot->reg;
+          const Reg value = s.op.empty() ? expr(*s.value) : combined(held_in, expr(*s.value));
           Op& op = emit(OpCode::Move, s.span);
-          op.dst = slot->reg;
+          op.dst = held_in;
           op.a = value;
         } else {
+          Reg value = kNoReg;
+          if (s.op.empty()) {
+            value = expr(*s.value);
+          } else {
+            const Reg current = fresh();
+            Op& get = emit(OpCode::GetVar, s.span);
+            get.dst = current;
+            get.name = s.name;
+            value = combined(current, expr(*s.value));
+          }
           Op& op = emit(OpCode::SetVar, s.span);
           op.a = value;
           op.name = s.name;
         }
+        break;
+      }
+      case Stmt::Kind::Break: leave_loop(true, s.span); break;
+      case Stmt::Kind::Continue: leave_loop(false, s.span); break;
+      case Stmt::Kind::Match: {
+        const Type subject_type = type_of(*s.value);
+        Reg subject = expr(*s.value);
+        // A case may assign the variable it looks into: it reads the value as it was.
+        if (s.value->kind == Expr::Kind::Ident && lookup(s.value->text) != nullptr) subject = move_to_fresh(subject, s.span);
+        const Reg tag = tag_of(subject, s.span);
+        std::vector<int> to_end;
+        for (const MatchArm& arm : s.arms) {
+          int skip = -1;
+          if (arm.variant != "_") {
+            const Reg want = constant(static_cast<std::int64_t>(variant_tag(subject_type, arm.variant)), arm.span);
+            const Reg is = binary_op("==", tag, want, arm.span);
+            skip = here();
+            emit(OpCode::JumpIfNot, arm.span).a = is;
+          }
+          push_scope();
+          for (std::size_t i = 0; i < arm.binds.size(); ++i) {
+            if (arm.binds[i] == "_") continue;
+            scopes_.back()[arm.binds[i]] = Slot{part(subject, static_cast<int>(i), arm.span), false, false};
+          }
+          for (const auto& inner : arm.body->stmts) stmt(*inner);
+          pop_scope(arm.span);
+          to_end.push_back(here());
+          emit(OpCode::Jump, arm.span);
+          if (skip >= 0) fn_->ops[static_cast<std::size_t>(skip)].index = here();
+        }
+        patch(to_end, here());
         break;
       }
       case Stmt::Kind::If: {
@@ -542,9 +873,14 @@ class Lowerer {
         const Reg cond = expr(*s.value);
         const int exit = here();
         emit(OpCode::JumpIfNot, s.span).a = cond;
+        loops_.push_back(Loop{scopes_.size(), {}, {}});
         block(*s.body);
+        const Loop loop = std::move(loops_.back());
+        loops_.pop_back();
+        patch(loop.continues, top);
         emit(OpCode::Jump, s.span).index = top;
         fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        patch(loop.breaks, here());
         break;
       }
       case Stmt::Kind::ForRange: {
@@ -555,11 +891,15 @@ class Lowerer {
         const Reg cond = binary_op("<", counter, end, s.span);
         const int exit = here();
         emit(OpCode::JumpIfNot, s.span).a = cond;
+        loops_.push_back(Loop{scopes_.size(), {}, {}});
         push_scope();
         // The body sees a copy: assigning to it would not change the count.
         scopes_.back()[s.name] = Slot{move_to_fresh(counter, s.span), false, false};
         for (const auto& inner : s.body->stmts) stmt(*inner);
         pop_scope(s.span);
+        const Loop loop = std::move(loops_.back());
+        loops_.pop_back();
+        patch(loop.continues, here());
         Op& step = emit(OpCode::Binary, s.span);
         step.dst = counter;
         step.a = counter;
@@ -567,6 +907,7 @@ class Lowerer {
         step.name = "+";
         emit(OpCode::Jump, s.span).index = top;
         fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        patch(loop.breaks, here());
         break;
       }
       case Stmt::Kind::ForIn: {
@@ -582,6 +923,7 @@ class Lowerer {
         const Reg cond = binary_op("<", counter, length, s.span);
         const int exit = here();
         emit(OpCode::JumpIfNot, s.span).a = cond;
+        loops_.push_back(Loop{scopes_.size(), {}, {}});
         push_scope();
         const Reg item = fresh();
         Op& index = emit(OpCode::Index, s.span);
@@ -591,6 +933,9 @@ class Lowerer {
         scopes_.back()[s.name] = Slot{item, false, false};
         for (const auto& inner : s.body->stmts) stmt(*inner);
         pop_scope(s.span);
+        const Loop loop = std::move(loops_.back());
+        loops_.pop_back();
+        patch(loop.continues, here());
         Op& step = emit(OpCode::Binary, s.span);
         step.dst = counter;
         step.a = counter;
@@ -598,6 +943,7 @@ class Lowerer {
         step.name = "+";
         emit(OpCode::Jump, s.span).index = top;
         fn_->ops[static_cast<std::size_t>(exit)].index = here();
+        patch(loop.breaks, here());
         break;
       }
       case Stmt::Kind::Return: {
@@ -689,6 +1035,8 @@ class Lowerer {
   Function* fn_ = nullptr;
   Kind kind_ = Kind::Main;
   std::vector<std::map<std::string, Slot>> scopes_;
+  std::vector<Loop> loops_;
+  std::map<std::string, int> record_index_;
 };
 
 std::string reg_name(Reg r) { return r == kNoReg ? "_" : "r" + std::to_string(r); }
@@ -729,6 +1077,18 @@ std::string print_qop(const QTemplate& t) {
   return out;
 }
 
+std::string print_place(const Place& p) {
+  std::string out = p.root != kNoReg ? reg_name(p.root) : "$" + p.var;
+  for (const Place::Step& step : p.steps) {
+    switch (step.kind) {
+      case Place::Step::Kind::Index: out += "[" + reg_name(step.reg) + "]"; break;
+      case Place::Step::Kind::Key: out += "{" + reg_name(step.reg) + "}"; break;
+      case Place::Step::Kind::Field: out += "." + std::to_string(step.field); break;
+    }
+  }
+  return out;
+}
+
 std::string print_plan(const RoutePlan& p) {
   std::string out = p.source;
   if (!p.space.empty()) out += " in " + p.space;
@@ -763,6 +1123,24 @@ void print_function(const Function& fn, const Module& module, const std::string&
         line += " q" + std::to_string(op.index) + "  ; " + print_qop(module.qops[static_cast<std::size_t>(op.index)]);
         break;
       case OpCode::QAlloc: line += op.index == 1 ? " register of " + reg_name(op.a) : " qubit"; break;
+      case OpCode::Wrap:
+        line += " " + reg_name(op.a) + " as " + (op.index < 0 ? "i" : "u") + std::to_string(op.index < 0 ? -op.index : op.index);
+        break;
+      case OpCode::Record: {
+        const RecordType& type = *module.records[static_cast<std::size_t>(op.index)];
+        const auto tag = static_cast<std::size_t>(op.tag);
+        line += " " + (type.is_enum && tag < type.variants.size() ? type.name + "." + type.variants[tag] : type.name) + " (" + reg_list(op.args) + ")";
+        break;
+      }
+      case OpCode::Part: line += " " + reg_name(op.a) + " ." + std::to_string(op.index); break;
+      case OpCode::Load: line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]); break;
+      case OpCode::Store:
+        line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]) + " = " + reg_name(op.a);
+        break;
+      case OpCode::Mutate:
+        line += " " + op.name + " " + print_place(module.places[static_cast<std::size_t>(op.index)]) +
+                (op.args.empty() ? "" : " (" + reg_list(op.args) + ")");
+        break;
       default:
         if (!op.name.empty()) line += " " + (op.code == OpCode::Unary || op.code == OpCode::Binary ? op.name : quoted(op.name));
         if (op.a != kNoReg) line += " " + reg_name(op.a);
@@ -779,6 +1157,7 @@ void print_function(const Function& fn, const Module& module, const std::string&
 
 Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOptions& options) {
   Module module;
+  module.records = {option_type(), result_type()};
   Lowerer lowerer(info, options, module);
 
   for (const Item& item : program.items) {

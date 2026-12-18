@@ -83,7 +83,8 @@ struct TypeRef {
   std::string name;               ///< empty = not written
   std::string arg;                ///< Point<S>, Hit<S>, Route<S>, Actor<A>: the name inside
   int n = -1;                     ///< QReg<N>, CReg<N>
-  std::shared_ptr<TypeRef> elem;  ///< List<T>, Future<T>
+  std::shared_ptr<TypeRef> elem;  ///< List<T>, Future<T>, Option<T>; the T of Result<T, E>; the K of Map<K, V>
+  std::shared_ptr<TypeRef> elem2; ///< the E of Result<T, E>; the V of Map<K, V>
   Span span;
   bool empty() const noexcept { return name.empty(); }
   std::string str() const;
@@ -107,6 +108,7 @@ struct Expr {
     Await,       ///< await args[0]
     Measure,     ///< measure args[0]
     DurationOf,  ///< durationof({ block })
+    Try,         ///< try args[0]: the value inside an Ok or a Some; an Err or a None leaves the function
   };
   Kind kind = Kind::Int;
   Span span;
@@ -115,8 +117,23 @@ struct Expr {
   bool boolean = false;
   std::string text;
   std::vector<ExprPtr> args;
+  std::vector<std::string> names;  ///< Call with named arguments, `Fact(subject: "a", weight: 2)`: one name per argument
   std::unique_ptr<Block> block;
 };
+
+/// The value of an integer literal, or of `-` applied to one: what a typed
+/// place (`let x: I8 = -128;`) takes as a constant of its own type.
+inline bool int_literal(const Expr& e, bool& negative, std::uint64_t& magnitude) noexcept {
+  const Expr* at = &e;
+  negative = false;
+  if (at->kind == Expr::Kind::Unary && at->text == "-" && at->args.size() == 1) {
+    negative = true;
+    at = at->args[0].get();
+  }
+  if (at->kind != Expr::Kind::Int) return false;
+  magnitude = static_cast<std::uint64_t>(at->integer);
+  return true;
+}
 
 struct Modifier {
   enum class Kind { Ctrl, NegCtrl, Inv, Pow };
@@ -125,11 +142,23 @@ struct Modifier {
   Span span;
 };
 
+struct Stmt;
+
+/// One arm of a `match`: `Circle(r) => { ... }`, `Empty => { ... }`, `_ => { ... }`.
+struct MatchArm {
+  std::string variant;             ///< "_" for the arm that takes every other case
+  std::vector<std::string> binds;  ///< one name per value the variant holds; "_" leaves one unnamed
+  bool has_binds = false;          ///< parentheses were written
+  std::unique_ptr<Block> body;
+  Span span;
+  std::vector<std::string> comments;
+};
+
 struct Stmt {
   enum class Kind {
     Let,      ///< let name[: type] [= value];
     Var,      ///< var name[: type] = value;
-    Assign,   ///< name = value;
+    Assign,   ///< name = value;  target = value;  with `op`: name += value; target <<= value; ...
     If,       ///< if (value) body [else orelse]
     While,    ///< while (value) body
     ForRange, ///< for name in value .. value2 body
@@ -143,6 +172,9 @@ struct Stmt {
     Barrier,  ///< barrier operands;
     Box,      ///< box [duration: value] body
     Channel,  ///< channel name(value) operands;
+    Break,    ///< break;
+    Continue, ///< continue;
+    Match,    ///< match (value) { arms }
   };
   Kind kind = Kind::ExprStmt;
   Span span;
@@ -150,6 +182,9 @@ struct Stmt {
   TypeRef type;
   ExprPtr value;
   ExprPtr value2;
+  ExprPtr target;   ///< Assign to a place that is not a plain name: xs[i], s.field, m[key], and chains of these
+  std::string op;   ///< Assign: empty, or the operator of `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
+  std::vector<MatchArm> arms;
   std::vector<ExprPtr> args;
   std::vector<ExprPtr> operands;
   std::vector<Modifier> mods;
@@ -229,6 +264,25 @@ struct StateDecl {
   std::vector<std::string> comments;
 };
 
+/// `struct Fact { subject: String, weight: Float }`.
+struct StructDecl {
+  std::string name;
+  std::vector<Param> fields;
+  Span span;
+};
+
+/// `enum Shape { Circle(Float), Rect(Float, Float), Empty }`.
+struct VariantDecl {
+  std::string name;
+  std::vector<TypeRef> fields;
+  Span span;
+};
+struct EnumDecl {
+  std::string name;
+  std::vector<VariantDecl> variants;
+  Span span;
+};
+
 struct ActorDecl {
   std::string name;
   std::vector<KeyValue> options;
@@ -239,8 +293,10 @@ struct ActorDecl {
 };
 
 struct Item {
-  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt };
+  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum };
   Kind kind = Kind::Stmt;
+  std::unique_ptr<StructDecl> record;
+  std::unique_ptr<EnumDecl> choice;
   std::unique_ptr<SpaceDecl> space;
   std::unique_ptr<ActorDecl> actor;
   std::unique_ptr<FuncDecl> func;
@@ -274,15 +330,35 @@ std::string format(const ast::Expr& expr);
 struct Type {
   enum class Kind {
     Error, Unit, Bool, Int, Float, String, Angle, Duration, Stretch, Vec, Point, Hit, Route, List,
-    Qubit, QReg, CBit, CReg, Actor, Future, Space, Any
+    Qubit, QReg, CBit, CReg, Actor, Future, Space, Any,
+    U8, U16, U32, U64, I8, I16, I32,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
+    Struct, Enum, Option, Result, Map
   };
   Kind kind = Kind::Error;
-  std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor
+  std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum
   int n = -1;                  ///< size of QReg / CReg (-1 = not known statically)
-  std::shared_ptr<Type> elem;  ///< element of List, result of Future
+  std::shared_ptr<Type> elem;  ///< element of List, result of Future, inside of Option, Ok of Result, key of Map
+  std::shared_ptr<Type> elem2; ///< Err of Result, value of Map
   std::string str() const;
   bool is(Kind k) const noexcept { return kind == k; }
   bool numeric() const noexcept { return kind == Kind::Int || kind == Kind::Float; }
+  /// U8 .. I32: arithmetic wraps in the type's width and never mixes with another type.
+  bool fixed() const noexcept { return kind >= Kind::U8 && kind <= Kind::I32; }
+  bool integral() const noexcept { return kind == Kind::Int || fixed(); }
+  bool is_unsigned() const noexcept { return kind >= Kind::U8 && kind <= Kind::U64; }
+  int bits() const noexcept {
+    switch (kind) {
+      case Kind::U8:
+      case Kind::I8: return 8;
+      case Kind::U16:
+      case Kind::I16: return 16;
+      case Kind::U32:
+      case Kind::I32: return 32;
+      case Kind::U64:
+      case Kind::Int: return 64;
+      default: return 0;
+    }
+  }
   friend bool operator==(const Type& a, const Type& b);
 };
 
@@ -303,6 +379,20 @@ struct GateInfo {
   std::size_t arity = 0;
 };
 
+struct StructInfo {
+  const ast::StructDecl* decl = nullptr;
+  std::vector<std::pair<std::string, Type>> fields;  ///< in the order they were declared
+};
+
+struct VariantInfo {
+  std::string name;
+  std::vector<Type> fields;
+};
+struct EnumInfo {
+  const ast::EnumDecl* decl = nullptr;
+  std::vector<VariantInfo> variants;  ///< a value's tag is the index here
+};
+
 /// Everything the checker learned; the IR lowering and the engine read it.
 struct ProgramInfo {
   std::map<std::string, const ast::SpaceDecl*> spaces;
@@ -311,9 +401,13 @@ struct ProgramInfo {
   std::map<std::string, const ast::FuncDecl*> func_decls;
   std::map<std::string, GateInfo> gates;  ///< user gates
   std::map<std::string, const ast::GateDecl*> gate_decls;
+  std::map<std::string, StructInfo> structs;
+  std::map<std::string, EnumInfo> enums;
+  /// Variant name -> its enum and its tag. The names of all variants are distinct.
+  std::map<std::string, std::pair<std::string, int>> variants;
   std::map<const ast::Expr*, Type> expr_types;
   std::map<const ast::Expr*, unsigned> expr_effects;
-  /// Type of the variable a `let`, `var` or `for` statement declares.
+  /// Type of the variable a `let`, `var` or `for` statement declares; of the place an assignment changes.
   std::map<const ast::Stmt*, Type> var_types;
   /// Int expressions whose value flows into a Float (a parameter, a declared
   /// variable, a result, a list item): both back ends convert it there, so a

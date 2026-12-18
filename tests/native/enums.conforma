@@ -1,0 +1,122 @@
+// Enums: a value is one of the variants; `match` takes each case apart.
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+enum Expr {
+  Num(Int),
+  Add(Expr, Expr),
+  Mul(Expr, Expr),
+  Neg(Expr)
+}
+
+enum Colour {
+  Red,
+  Green,
+  Blue
+}
+
+struct Pixel {
+  colour: Colour,
+  level: U8
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return 3 * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Empty => {
+      return 0;
+    }
+  }
+}
+
+def eval(e: Expr) -> Int {
+  match (e) {
+    Num(n) => {
+      return n;
+    }
+    Add(a, b) => {
+      return eval(a) + eval(b);
+    }
+    Mul(a, b) => {
+      return eval(a) * eval(b);
+    }
+    Neg(a) => {
+      return -eval(a);
+    }
+  }
+}
+
+def show(e: Expr) -> String {
+  match (e) {
+    Num(n) => {
+      return str(n);
+    }
+    Add(a, b) => {
+      return "(" + show(a) + " + " + show(b) + ")";
+    }
+    Mul(a, b) => {
+      return show(a) + " * " + show(b);
+    }
+    Neg(a) => {
+      return "-" + show(a);
+    }
+  }
+}
+
+def name(c: Colour) -> String {
+  match (c) {
+    Red => {
+      return "red";
+    }
+    _ => {
+      return "not red";
+    }
+  }
+}
+
+let shapes = [Circle(2), Rect(3, 4.5), Empty];
+var total = 0.0;
+for s in shapes {
+  total += area(s);
+}
+print(shapes, total);
+
+let e = Add(Num(2), Mul(Num(3), Neg(Num(4))));
+print(show(e), "=", eval(e));
+print(e);
+print(e == Add(Num(2), Mul(Num(3), Neg(Num(4)))), e == Num(2), Num(1) != Num(2));
+
+let px = Pixel(Green, 200);
+print(px, name(px.colour), name(Red), px.colour == Green, px.colour == Blue);
+
+// A case may change the variable it looks into; `break` and `continue` leave the loop around the match.
+var current = Circle(1);
+var steps = 0;
+while (true) {
+  steps += 1;
+  match (current) {
+    Circle(r) => {
+      current = Rect(r, r + 1);
+      continue;
+    }
+    Rect(w, h) => {
+      if (w > 3) {
+        current = Empty;
+      } else {
+        current = Rect(w + 1, h);
+      }
+    }
+    Empty => {
+      break;
+    }
+  }
+}
+print(steps, current);

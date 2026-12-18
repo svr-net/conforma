@@ -1,0 +1,6 @@
+[Circle(2), Rect(3, 4.5), Empty] 25.5
+(2 + 3 * -4) = -10
+Add(Num(2), Mul(Num(3), Neg(Num(4))))
+true false true
+Pixel(colour: Green, level: 200) not red red true false
+6 Empty

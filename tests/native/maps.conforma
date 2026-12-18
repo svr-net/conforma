@@ -1,0 +1,91 @@
+// Maps keep their entries in the order of insertion, in both back ends.
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+def histogram(words: List<String>) -> Map<String, Int> {
+  var seen: Map<String, Int> = map();
+  for w in words {
+    if (has(seen, w)) {
+      seen[w] += 1;
+    } else {
+      seen[w] = 1;
+    }
+  }
+  return seen;
+}
+
+let words = ["b", "a", "c", "a", "b", "a"];
+var h = histogram(words);
+print(h, len(h), keys(h), values(h));
+print(h["a"], has(h, "c"), has(h, "z"), get(h, "b"), get(h, "z"), unwrap_or(get(h, "z"), 0));
+let was_there = erase(h, "a");
+let still_there = erase(h, "a");
+print(was_there, still_there, h, len(h));
+h["a"] = 7;
+h["c"] *= 10;
+print(h, keys(h));
+
+var by_len: Map<Int, List<String>> = map();
+for w in ["one", "two", "three", "four", "five", "six"] {
+  if (!has(by_len, len(w))) {
+    by_len[len(w)] = [];
+  }
+  append(by_len[len(w)], w);
+}
+print(by_len, by_len[3], len(by_len[4]));
+let last = pop(by_len[3]);
+print(last, by_len[3]);
+
+var tallies: Map<String, Tally> = map();
+tallies["x"] = Tally(0, []);
+tallies["x"].count += 2;
+append(tallies["x"].names, "first");
+tallies["y"] = tallies["x"];
+tallies["y"].count = 9;
+print(tallies);
+
+var flags: Map<Bool, U8> = map();
+flags[true] = 1;
+flags[false] = 2;
+flags[true] += 5;
+print(flags, flags[true], values(flags));
+
+var ids: Map<U64, String> = map();
+ids[18446744073709551615] = "max";
+ids[0] = "zero";
+print(ids, keys(ids), has(ids, 0), has(ids, 1));
+
+let m1: Map<String, Int> = map();
+var m2: Map<String, Int> = map();
+print(m1 == m2, len(m1));
+m2["k"] = 1;
+print(m1 == m2);
+var m3: Map<String, Int> = map();
+m3["j"] = 2;
+m3["k"] = 1;
+m2["j"] = 2;
+print(m2, m3, m2 == m3);
+clear(m3);
+print(m3, len(m3));
+
+// Many entries: the table grows, removed keys leave, order stays.
+var big: Map<Int, Int> = map();
+for i in 0 .. 2000 {
+  big[i * 7919 % 2003] = i;
+}
+var removed = 0;
+for i in 0 .. 2003 {
+  if (i % 3 != 0) {
+    let gone = erase(big, i);
+    if (gone) {
+      removed += 1;
+    }
+  }
+}
+var total = 0;
+for k in keys(big) {
+  total += k * 31 + big[k];
+}
+print(len(big), removed, total, keys(big)[0], keys(big)[1], values(big)[len(big) - 1]);

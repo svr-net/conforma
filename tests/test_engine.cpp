@@ -1149,3 +1149,146 @@ BENCH(engine_query_through_actors) {
   CHECK(ok);
   for (const std::string& line : sink.lines) std::printf("    %s\n", line.c_str());
 }
+
+// --- structs, enums, Option, Result, fixed-width integers, maps, places -----------------
+
+TEST(engine, structs_and_enums_are_values) {
+  const Outcome out = run_ok("struct P { x: Float, y: Float }\n"
+                             "enum Shape { Circle(Float), Rect(P, P), Empty }\n"
+                             "def area(s: Shape) -> Float {\n"
+                             "  match (s) {\n"
+                             "    Circle(r) => { return 3 * r * r; }\n"
+                             "    Rect(a, b) => { return (b.x - a.x) * (b.y - a.y); }\n"
+                             "    Empty => { return 0; }\n"
+                             "  }\n"
+                             "}\n"
+                             "var p = P(1, 2);\n"
+                             "let q = p;\n"
+                             "p.x += 4;\n"
+                             "print(p, q, p == q, q == P(x: 1, y: 2));\n"
+                             "print(area(Circle(2)), area(Rect(q, p)), area(Empty), [Circle(1), Empty]);\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("P(x: 5, y: 2) P(x: 1, y: 2) false true"));
+  CHECK_EQ(out.lines[1], std::string("12 0 0 [Circle(1), Empty]"));
+}
+
+TEST(engine, try_hands_a_none_or_an_err_to_the_caller) {
+  const Outcome out = run_ok("def digit(c: String) -> Result<Int, String> {\n"
+                             "  if (c == \"1\") { return Ok(1); }\n"
+                             "  if (c == \"2\") { return Ok(2); }\n"
+                             "  return Err(\"not a digit: \" + c);\n"
+                             "}\n"
+                             "def sum(a: String, b: String) -> Result<Int, String> {\n"
+                             "  let x = try digit(a);\n"
+                             "  return Ok(x + try digit(b));\n"
+                             "}\n"
+                             "def first(xs: List<Int>) -> Option<Int> {\n"
+                             "  if (len(xs) == 0) { return None; }\n"
+                             "  return Some(xs[0]);\n"
+                             "}\n"
+                             "def twice(xs: List<Int>) -> Option<Int> { return Some(2 * try first(xs)); }\n"
+                             "let none: List<Int> = [];\n"
+                             "print(sum(\"1\", \"2\"), sum(\"x\", \"2\"), sum(\"1\", \"y\"));\n"
+                             "print(twice([4]), twice(none), unwrap_or(twice(none), -1), is_err(sum(\"?\", \"1\")));\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("Ok(3) Err(not a digit: x) Err(not a digit: y)"));
+  CHECK_EQ(out.lines[1], std::string("Some(8) None -1 true"));
+}
+
+TEST(engine, fixed_width_integers_wrap_in_their_own_width) {
+  const Outcome out = run_ok("var a: U8 = 250;\n"
+                             "a += 10;\n"
+                             "let b: I8 = 127;\n"
+                             "let c: U32 = 0xdeadbeef;\n"
+                             "let d: U64 = 18446744073709551615;\n"
+                             "print(a, b + 1, c >> 16, c << 8, ~c, d + 1, d / 3, int(d), u8(300), i8(200));\n"
+                             "var h: U64 = 0xcbf29ce484222325;\n"
+                             "for x in bytes(\"hello\") { h = (h ^ u64(x)) * 0x100000001b3; }\n"
+                             "print(h, -1 >> 1, 1 << 40, 5 & 3, 5 | 3, 5 ^ 3, ~5);\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("4 -128 57005 2914971392 559038736 0 6148914691236517205 -1 44 -56"));
+  CHECK_EQ(out.lines[1], std::string("11831194018420276491 -1 1099511627776 1 7 6 -6"));  // FNV-1a of "hello"
+}
+
+TEST(engine, maps_keep_the_order_of_insertion) {
+  const Outcome out = run_ok("var m: Map<String, Int> = map();\n"
+                             "for w in [\"b\", \"a\", \"c\", \"a\"] {\n"
+                             "  if (has(m, w)) { m[w] += 1; } else { m[w] = 1; }\n"
+                             "}\n"
+                             "print(m, keys(m), values(m), len(m), get(m, \"a\"), get(m, \"z\"));\n"
+                             "let gone = erase(m, \"b\");\n"
+                             "m[\"b\"] = 9;\n"
+                             "print(gone, m, m[\"c\"]);\n"
+                             "var big: Map<Int, Int> = map();\n"
+                             "for i in 0 .. 5000 { big[i * 7919 % 5003] = i; }\n"
+                             "var hits = 0;\n"
+                             "for i in 0 .. 5000 { if (big[i * 7919 % 5003] == i) { hits += 1; } }\n"
+                             "print(len(big), hits, keys(big)[1], values(big)[4999]);\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("{b: 1, a: 2, c: 1} [b, a, c] [1, 2, 1] 3 Some(2) None"));
+  CHECK_EQ(out.lines[1], std::string("true {a: 2, c: 1, b: 9} 1"));
+  CHECK_EQ(out.lines[2], std::string("5000 5000 2916 4999"));
+}
+
+TEST(engine, places_change_where_they_are_and_copies_stay) {
+  const Outcome out = run_ok("struct Cell { tags: List<String>, hits: Map<String, Int> }\n"
+                             "var cells: List<Cell> = [Cell([], map()), Cell([\"x\"], map())];\n"
+                             "append(cells[0].tags, \"first\");\n"
+                             "cells[1].hits[\"a\"] = 1;\n"
+                             "cells[1].hits[\"a\"] += 41;\n"
+                             "let copy = cells;\n"
+                             "cells[0] = cells[1];\n"
+                             "let last = pop(cells[0].tags);\n"
+                             "print(cells, last);\n"
+                             "print(copy);\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("[Cell(tags: [], hits: {a: 42}), Cell(tags: [x], hits: {a: 42})] x"));
+  CHECK_EQ(out.lines[1], std::string("[Cell(tags: [first], hits: {}), Cell(tags: [x], hits: {a: 42})]"));
+}
+
+TEST(engine, the_new_run_time_errors_carry_their_line) {
+  expect_runtime_error("let o: Option<Int> = None;\nprint(unwrap(o));", 2, "unwrap of None");
+  expect_runtime_error("let r: Result<Int, String> = Err(\"bad\");\nprint(unwrap(r));", 2, "unwrap of Err(bad)");
+  expect_runtime_error("var m: Map<String, Int> = map();\nprint(m[\"k\"]);", 2, "no entry for the key k");
+  expect_runtime_error("var m: Map<String, Int> = map();\nm[\"k\"] += 1;", 2, "no entry for the key k");
+  expect_runtime_error("var xs: List<Int> = [];\nlet x = pop(xs);", 2, "pop from an empty list");
+  expect_runtime_error("var xs: List<Int> = [1];\nxs[3] = 1;", 2, "index 3 is outside 0 .. 1");
+  expect_runtime_error("let n = 64;\nprint(1 << n);", 2, "a shift count of 64 is outside 0 .. 63");
+  expect_runtime_error("let a: U8 = 1;\nlet n = 8;\nprint(a << n);", 3, "a shift count of 8 is outside 0 .. 7");
+  expect_runtime_error("print(slice(bytes(\"abc\"), 2, 5));", 1, "slice 2 .. 5 is outside 0 .. 3");
+  expect_runtime_error("let a: U8 = 1;\nlet z: U8 = 0;\nprint(a / z);", 3, "division by zero");
+}
+
+TEST(engine, records_and_maps_travel_in_messages_and_snapshots) {
+  const Outcome out = run_ok("struct Fact { subject: String, weight: U16 }\n"
+                             "actor Shelf {\n"
+                             "  state facts: List<Fact> = [];\n"
+                             "  state seen: Map<String, Int> = map();\n"
+                             "  on Add(f: Fact) -> Int {\n"
+                             "    append(facts, f);\n"
+                             "    if (has(seen, f.subject)) { seen[f.subject] += 1; } else { seen[f.subject] = 1; }\n"
+                             "    return len(facts);\n"
+                             "  }\n"
+                             "  on Heaviest() -> Option<Fact> {\n"
+                             "    if (len(facts) == 0) { return None; }\n"
+                             "    var best = facts[0];\n"
+                             "    for f in facts { if (f.weight > best.weight) { best = f; } }\n"
+                             "    return Some(best);\n"
+                             "  }\n"
+                             "  on Seen() -> Map<String, Int> { return seen; }\n"
+                             "}\n"
+                             "let shelf = Shelf(\"one\");\n"
+                             "print(await (shelf ? Heaviest()));\n"
+                             "print(await (shelf ? Add(Fact(\"water\", 3))), await (shelf ? Add(Fact(\"ice\", 9))), await (shelf ? Add(Fact(\"water\", 1))));\n"
+                             "print(await (shelf ? Heaviest()), await (shelf ? Seen()));\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("None"));
+  CHECK_EQ(out.lines[1], std::string("1 2 3"));
+  CHECK_EQ(out.lines[2], std::string("Some(Fact(subject: ice, weight: 9)) {water: 2, ice: 1}"));
+}

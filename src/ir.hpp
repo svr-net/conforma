@@ -20,6 +20,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,13 @@ enum class OpCode {
   BoxEnd,     ///< schedule and run the box
   DurBegin,   ///< start collecting instructions for durationof
   DurEnd,     ///< dst = scheduled length of the collected instructions (nothing is run)
+  Wrap,       ///< dst = a as an integer of `index` bits (negative: signed): the low bits are kept
+  Record,     ///< dst = a value of records[index] with the tag `tag` holding args (a struct, a variant, Some, Ok, ...)
+  Tag,        ///< dst = the tag of the record a (an Int)
+  Part,       ///< dst = value number `index` of the record a (a field of a struct, what a variant holds)
+  Load,       ///< dst = the value at places[index]
+  Store,      ///< the value at places[index] = a
+  Mutate,     ///< dst = `name` applied to places[index] where it is, with args: append, pop, clear, erase
 };
 const char* to_string(OpCode code) noexcept;
 
@@ -75,7 +83,26 @@ struct Op {
   std::vector<Reg> args;
   std::string name;
   int index = -1;
+  int tag = 0;  ///< Record: the variant. Binary `<<` / `>>`: the width in bits of the left side (0 = 64)
   Span span;
+};
+
+/// A place whose content is changed where it is: a variable (a register of the
+/// function, or a named variable / actor state), then the steps into it.
+struct Place {
+  struct Step {
+    enum class Kind {
+      Index,  ///< item `reg` of a list
+      Key,    ///< entry `reg` of a map
+      Field,  ///< value number `field` of a struct
+    };
+    Kind kind = Kind::Index;
+    Reg reg = kNoReg;
+    int field = 0;
+  };
+  Reg root = kNoReg;  ///< kNoReg: the variable `var`
+  std::string var;
+  std::vector<Step> steps;
 };
 
 /// One quantum statement before its registers are read.
@@ -129,6 +156,9 @@ struct Module {
   std::vector<RuntimeValue> consts;
   std::vector<QTemplate> qops;
   std::vector<RoutePlan> plans;
+  std::vector<Place> places;
+  /// What `print` shows for the values of each struct and enum. 0 is Option, 1 is Result.
+  std::vector<std::shared_ptr<const RecordType>> records;
   Function main;
   std::map<std::string, Function> funcs;
   std::map<std::string, ActorCode> actors;

@@ -658,3 +658,148 @@ TEST(ir, a_calibration_changes_the_schedule) {
   CHECK_NEAR(s.start[1], 30e-9, 1e-15);
   CHECK_NEAR(s.length, 80e-9, 1e-15);
 }
+
+// --- structs, enums, Option, Result, fixed-width integers, maps, places -----------------
+
+TEST(checker, structs_are_built_whole_and_changed_field_by_field) {
+  const std::string decl = "struct P { x: Float, y: Float }\n";
+  CHECK_ACCEPTS(decl + "let p = P(1, 2);\nvar q = P(x: 1.5, y: 2);\nq.x = p.y;\nq.y += 1;\nprint(q, p == q);");
+  CHECK_ACCEPTS("struct Tree { label: String, kids: List<Tree>, parent: Option<Tree> }\nlet t = Tree(\"a\", [], None);\nprint(t);");
+  CHECK_REJECTS(decl + "let p = P(1);", "E0303");
+  CHECK_REJECTS(decl + "let p = P(y: 1, x: 2);", "E0303");
+  CHECK_REJECTS(decl + "let p = P(x: 1, 2);", "E0303");
+  CHECK_REJECTS(decl + "let p = P(1, \"a\");", "E0302");
+  CHECK_REJECTS(decl + "let p = P(1, 2);\nprint(p.z);", "E0304");
+  CHECK_REJECTS(decl + "let p = P(1, 2);\np.x = 3;", "E0307");
+  CHECK_REJECTS(decl + "var p = P(1, 2);\np.z = 3;", "E0304");
+  CHECK_REJECTS(decl + "var p = P(1, 2);\np.x = \"a\";", "E0302");
+  CHECK_REJECTS(decl + "print(sqrt(x: 2.0));", "E0303");
+  CHECK_REJECTS(decl + "struct P { z: Int }", "E0305");
+  CHECK_REJECTS("struct S { a: Int, a: Int }", "E0305");
+  CHECK_REJECTS("struct S { }", "E0314");
+  CHECK_REJECTS("struct S { q: Qubit }", "E0314");
+  CHECK_REJECTS("struct S { next: S }", "E0314");
+  CHECK_REJECTS("struct A { b: B }\nstruct B { a: A }", "E0314");
+}
+
+TEST(checker, a_match_covers_every_variant) {
+  const std::string decl = "enum Shape { Circle(Float), Rect(Float, Float), Empty }\nlet s = Rect(1, 2);\n";
+  CHECK_ACCEPTS(decl + "match (s) { Circle(r) => { print(r); } Rect(w, _) => { print(w); } Empty => { } }");
+  CHECK_ACCEPTS(decl + "match (s) { Circle(r) => { print(r); } _ => { } }");
+  CHECK_ACCEPTS("enum E { A(Int), B }\ndef f(e: E) -> Int { match (e) { A(n) => { return n; } B => { return 0; } } }");
+  CHECK_ACCEPTS("enum Expr { Num(Int), Add(Expr, Expr) }\nlet e = Add(Num(1), Num(2));\nprint(e == e);");
+  CHECK_REJECTS(decl + "match (s) { Circle(r) => { } Empty => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { Circle(r) => { } Rect(w) => { } Empty => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { _ => { } Empty => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { Square(a) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { Empty => { } Empty => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { Circle(r) => { r = 2.0; } _ => { } }", "E0307");
+  CHECK_REJECTS(decl + "match (3) { _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "let c = Circle(1, 2);", "E0303");
+  CHECK_REJECTS(decl + "let c = Circle(\"a\");", "E0302");
+  CHECK_REJECTS(decl + "let c: Shape = 3;", "E0302");
+  CHECK_REJECTS("enum E { }", "E0314");
+  CHECK_REJECTS("enum E { A, A }", "E0305");
+  CHECK_REJECTS("enum E { A }\nenum F { A }", "E0305");
+  CHECK_REJECTS("enum E { Some(Int) }", "E0305");
+  CHECK_REJECTS("enum E { A(Qubit) }", "E0314");
+  CHECK_REJECTS("def f(e: Int) -> Int { match (e) { _ => { return 1; } } }", "E0311");
+}
+
+TEST(checker, option_and_result_take_their_type_from_the_place) {
+  CHECK_ACCEPTS("let a: Option<Int> = None;\nlet b = Some(3);\nprint(a == b, is_some(a), unwrap_or(a, 0), unwrap(b));");
+  CHECK_ACCEPTS("def f(n: Int) -> Result<Int, String> { if (n < 0) { return Err(\"negative\"); } return Ok(n); }\n"
+                "def g(n: Int) -> Result<Int, String> { let v = try f(n); return Ok(v + try f(v)); }\nprint(g(1));");
+  CHECK_ACCEPTS("def f() -> Result<Unit, String> { return Ok(); }\nmatch (f()) { Ok => { } Err(e) => { print(e); } }");
+  CHECK_ACCEPTS("def f(xs: List<Int>) -> Option<Int> { if (len(xs) == 0) { return None; } return Some(xs[0]); }\n"
+                "def g(xs: List<Int>) -> Option<Int> { return Some(try f(xs) + 1); }\nprint(g([1]));");
+  CHECK_REJECTS("let a = None;", "E0312");
+  CHECK_REJECTS("let a = Ok(3);", "E0312");
+  CHECK_REJECTS("let a = Err(\"x\");", "E0312");
+  CHECK_REJECTS("let m = map();", "E0312");
+  CHECK_REJECTS("let a: Option<Int> = Some(\"x\");", "E0302");
+  CHECK_REJECTS("let a: Option<Int> = 3;", "E0302");
+  CHECK_REJECTS("let a: Option<Qubit> = None;", "E0302");
+  CHECK_REJECTS("let a: Option<Int> = None;\nprint(a + 1);", "E0302");
+  CHECK_REJECTS("print(unwrap(3));", "E0302");
+  CHECK_REJECTS("print(is_ok(Some(1)));", "E0302");
+  CHECK_REJECTS("let r: Result<Int, String> = Ok(1);\nlet v = try r;", "E0313");                               // not inside a function
+  CHECK_REJECTS("def f() -> Int { let r: Result<Int, String> = Ok(1); return try r; }", "E0313");            // f returns no Result
+  CHECK_REJECTS("def f() -> Option<Int> { let r: Result<Int, String> = Ok(1); return Some(try r); }", "E0313");
+  CHECK_REJECTS("def f() -> Result<Int, Int> { let r: Result<Int, String> = Ok(1); return Ok(try r); }", "E0313");
+  CHECK_REJECTS("def f() -> Option<Int> { return Some(try 3); }", "E0313");
+  CHECK_REJECTS("let a: Result<Qubit, String> = Err(\"x\");", "E0302");
+  CHECK_REJECTS("var m: Map<String, Qubit> = map();", "E0302");
+  CHECK_REJECTS("def f(o: Option<Int>) -> Option<Int> { box [duration: 400ns] { let v = try o; } return o; }", "E0313");
+}
+
+TEST(checker, integers_of_different_widths_never_mix_by_themselves) {
+  CHECK_ACCEPTS("let a: U8 = 255;\nlet b: U8 = a + 1;\nlet c: U32 = u32(a) << 4;\nlet d = int(c) + 1;\nprint(a, b, c, d, a < b, ~a, a & 0x0f);");
+  CHECK_ACCEPTS("var flags: U8 = 0;\nflags |= 1 << 3;\nflags &= ~u8(1);\nflags <<= 1;\nlet h: U64 = 0xcbf29ce484222325;\nprint(flags, h * 0x100000001b3);");
+  CHECK_ACCEPTS("let i: I16 = -32768;\nlet j: I8 = -(100 + 28);\nprint(i, j, min(i, 3), 18446744073709551615 == u64(-1));");
+  CHECK_ACCEPTS("let xs: List<U8> = [1, 2, 255];\nlet data = bytes(\"ab\");\nprint(xs, text(data), slice(data, 0, 1), data[0] + 1);");
+  CHECK_REJECTS("let a: U8 = 256;", "E0102");
+  CHECK_REJECTS("let a: U8 = -1;", "E0102");
+  CHECK_REJECTS("let a: I8 = 128;", "E0102");
+  CHECK_REJECTS("let a: I8 = -129;", "E0102");
+  CHECK_REJECTS("let xs: List<U8> = [1, 300];", "E0102");
+  CHECK_REJECTS("let big = 18446744073709551615;", "E0102");   // an Int is 64 bits with a sign
+  CHECK_REJECTS("let a: U8 = 1;\nlet b: U16 = 2;\nprint(a + b);", "E0302");
+  CHECK_REJECTS("let a: U8 = 1;\nlet n = 2;\nprint(a + n);", "E0302");
+  CHECK_REJECTS("let a: U8 = 1;\nprint(a + 1.5);", "E0302");
+  CHECK_REJECTS("let a: U8 = 1;\nlet b: U16 = a;", "E0302");
+  CHECK_REJECTS("let a: U8 = 1;\nlet n: Int = a;", "E0302");
+  CHECK_REJECTS("let a: U8 = 1;\nprint(a < 2.5);", "E0302");
+  CHECK_REJECTS("print(1.5 & 3);", "E0302");
+  CHECK_REJECTS("print(1 << 2.0);", "E0302");
+  CHECK_REJECTS("print(~1.5);", "E0302");
+  CHECK_REJECTS("print(u8(1.5));", "E0302");
+  CHECK_REJECTS("print(text(\"ab\"));", "E0302");
+  CHECK_REJECTS("let x = 0xZZ;", "E0103");
+}
+
+TEST(checker, maps_have_typed_keys_and_values) {
+  CHECK_ACCEPTS("var m: Map<String, Int> = map();\nm[\"a\"] = 1;\nm[\"a\"] += 2;\nprint(m[\"a\"], has(m, \"b\"), get(m, \"a\"), keys(m), values(m), len(m));");
+  CHECK_ACCEPTS("var m: Map<U32, List<String>> = map();\nm[7] = [];\nappend(m[7], \"x\");\nlet gone = erase(m, 7);\nclear(m);\nprint(gone, m);");
+  CHECK_REJECTS("var m: Map<Float, Int> = map();", "E0302");
+  CHECK_REJECTS("var m: Map<List<Int>, Int> = map();", "E0302");
+  CHECK_REJECTS("var m: Map<String> = map();", "E0201");
+  CHECK_REJECTS("var m: Map<String, Int> = map();\nm[1] = 1;", "E0302");
+  CHECK_REJECTS("var m: Map<String, Int> = map();\nm[\"a\"] = \"b\";", "E0302");
+  CHECK_REJECTS("var m: Map<String, Int> = map();\nprint(m[3]);", "E0302");
+  CHECK_REJECTS("var m: Map<String, Int> = map();\nprint(has(m, 3));", "E0302");
+  CHECK_REJECTS("let m: Map<String, Int> = map();\nm[\"a\"] = 1;", "E0307");
+  CHECK_REJECTS("print(keys([1, 2]));", "E0302");
+}
+
+TEST(checker, places_are_changed_where_they_are) {
+  CHECK_ACCEPTS("var xs: List<List<Int>> = [[1], [2]];\nxs[0][0] = 5;\nxs[1][0] += 1;\nappend(xs[0], 6);\nlet last = pop(xs[1]);\nprint(xs, last);");
+  CHECK_ACCEPTS("var v = [1.0, 2.0];\nv[0] = 3;\nappend(v, 4);\nclear(v);\nprint(v);");
+  CHECK_ACCEPTS("var i = 0;\nwhile (true) { i += 1; if (i > 3) { break; } if (i == 2) { continue; } }\nfor k in 0 .. 3 { if (k == 1) { break; } }");
+  CHECK_ACCEPTS("var s = \"a\";\ns += \"b\";\nvar f = 1.5;\nf *= 2;\nf += 1;\nprint(s, f);");
+  CHECK_REJECTS("let xs = [1, 2];\nxs[0] = 5;", "E0307");
+  CHECK_REJECTS("let xs: List<Int> = [1, 2];\nappend(xs, 3);", "E0307");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nxs[\"a\"] = 5;", "E0302");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nxs[0] = \"a\";", "E0302");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nappend(xs, \"a\");", "E0302");
+  CHECK_REJECTS("var s = \"abc\";\ns[0] = \"x\";", "E0307");
+  CHECK_REJECTS("var n = 3;\nappend(n, 1);", "E0302");
+  CHECK_REJECTS("var n = 3;\nn += \"a\";", "E0302");
+  CHECK_REJECTS("var n = 3;\nn += 1.5;", "E0302");
+  CHECK_REJECTS("var xs: List<Int> = [1];\nlen(xs) = 3;", "E0211");
+  CHECK_REJECTS("def f(xs: List<Int>) { append(xs, 1); }", "E0307");
+  CHECK_REJECTS("for i in 0 .. 3 { i += 1; }", "E0307");
+  CHECK_REJECTS("break;", "E0310");
+  CHECK_REJECTS("def f() { continue; }", "E0310");
+}
+
+TEST(checker, a_mutating_built_in_stands_alone) {
+  CHECK_ACCEPTS("var xs: List<Int> = [1, 2];\nappend(xs, 3);\nlet last = pop(xs);\nvar other = 0;\nother = pop(xs);\nclear(xs);\nprint(last, other);");
+  CHECK_ACCEPTS("def take(xs: List<Int>) -> Int { var mine = xs; return pop(mine); }\nprint(take([1, 2]));");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nprint(pop(xs));", "E0315");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nlet n = pop(xs) + 1;", "E0315");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nxs[pop(xs)] = 1;", "E0315");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nvar n = 1;\nn += pop(xs);", "E0315");
+  CHECK_REJECTS("var m: Map<String, Int> = map();\nif (erase(m, \"a\")) { }", "E0315");
+  CHECK_REJECTS("var xs: List<Int> = [1, 2];\nvar ys: List<Int> = [];\nappend(ys, pop(xs));", "E0315");
+}

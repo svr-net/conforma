@@ -1,0 +1,116 @@
+// Option and Result: a value that may be missing, a success or an error. No exceptions:
+// `try` hands the None or the Err to the caller.
+struct Entry {
+  key: String,
+  value: Int
+}
+
+def find(entries: List<Entry>, key: String) -> Option<Int> {
+  for e in entries {
+    if (e.key == key) {
+      return Some(e.value);
+    }
+  }
+  return None;
+}
+
+def digit(c: String) -> Result<Int, String> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for i in 0 .. 10 {
+    if (digits[i] == c) {
+      return Ok(i);
+    }
+  }
+  return Err("not a digit: " + c);
+}
+
+def number(cs: List<String>) -> Result<Int, String> {
+  var n = 0;
+  for c in cs {
+    let d = try digit(c);
+    n = n * 10 + d;
+  }
+  return Ok(n);
+}
+
+def sum2(a: List<String>, b: List<String>) -> Result<Int, String> {
+  return Ok(try number(a) + try number(b));
+}
+
+def both(entries: List<Entry>, a: String, b: String) -> Option<Int> {
+  let x = try find(entries, a);
+  var y = 0;
+  y = try find(entries, b);
+  return Some(x + y);
+}
+
+def check(n: Int) -> Result<Unit, String> {
+  if (n < 0) {
+    return Err("negative: " + str(n));
+  }
+  return Ok();
+}
+
+def checked(ns: List<Int>) -> Result<Int, String> {
+  var total = 0;
+  for n in ns {
+    try check(n);
+    total += n;
+  }
+  return Ok(total);
+}
+
+def describe(r: Result<Int, String>) -> String {
+  match (r) {
+    Ok(n) => {
+      return "ok " + str(n);
+    }
+    Err(e) => {
+      return "error: " + e;
+    }
+  }
+}
+
+let entries = [Entry("a", 1), Entry("b", 20)];
+let hit = find(entries, "b");
+let miss = find(entries, "z");
+print(hit, miss, is_some(hit), is_none(hit), is_some(miss), is_none(miss));
+print(unwrap(hit), unwrap_or(hit, -1), unwrap_or(miss, -1), hit == Some(20), miss == None, hit == miss);
+print(both(entries, "a", "b"), both(entries, "a", "z"), both(entries, "z", "b"));
+
+print(number(["4", "0", "7"]), number(["4", "x"]));
+print(describe(number(["1", "2"])), describe(number(["?"])));
+print(sum2(["1", "2"], ["3"]), sum2(["1", "y"], ["3"]), sum2(["1"], ["z"]));
+let good = digit("7");
+let bad = digit("q");
+print(is_ok(good), is_err(good), is_ok(bad), is_err(bad), unwrap(good), unwrap_or(bad, 0));
+print(checked([1, 2, 3]), checked([1, -2, 3]), check(1), check(-1));
+match (check(5)) {
+  Ok => {
+    print("fine");
+  }
+  Err(e) => {
+    print(e);
+  }
+}
+match (miss) {
+  Some(v) => {
+    print("found", v);
+  }
+  None => {
+    print("nothing");
+  }
+}
+var later: Option<Entry> = None;
+print(later);
+later = Some(Entry("late", 3));
+match (later) {
+  Some(entry) => {
+    print(entry.key, entry.value);
+  }
+  None => {
+    print("still nothing");
+  }
+}
+let nested: Option<Option<Int>> = Some(None);
+print(nested, is_some(nested), unwrap(nested));

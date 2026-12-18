@@ -1,0 +1,63 @@
+// Integers of a fixed width wrap in their own width; bits are worked on directly.
+def fnv1a(data: List<U8>) -> U64 {
+  var h: U64 = 0xcbf29ce484222325;
+  for b in data {
+    h = h ^ u64(b);
+    h = h * 0x100000001b3;
+  }
+  return h;
+}
+
+def rotl(x: U32, n: Int) -> U32 {
+  return (x << n) | (x >> (32 - n));
+}
+
+def popcount(x: U64) -> Int {
+  var n = 0;
+  var rest = x;
+  while (rest != 0) {
+    rest &= rest - 1;
+    n += 1;
+  }
+  return n;
+}
+
+var a: U8 = 250;
+a += 10;
+print(a, a - 5, a * 100, u8(300), u8(-1), i8(200), i8(-129));
+let b: U16 = 65535;
+print(b + 1, b * b, b / 7, b % 7, b >> 4, b << 4, ~b);
+let c: U32 = 0xdeadbeef;
+print(c, c & 0xff, c | 0xf, c ^ c, c >> 16, c << 8, rotl(c, 8), ~c);
+let d: I32 = -2147483648;
+print(d, d - 1, -d, d >> 4, d / -1, i32(2147483648), d < 0, d == i32(-2147483648));
+let e: I16 = -300;
+print(e, e * 200, e / 7, e % 7, e >> 2, e << 2, e & 0xff, min(e, 5), max(e, 5));
+let big: U64 = 18446744073709551615;
+print(big, big + 1, big / 3, big % 10, big >> 60, big > 9223372036854775807, int(big), u64(-1) == big);
+print(fnv1a(bytes("hello")), fnv1a(bytes("")), popcount(big), popcount(0xf0f0), popcount(0));
+print(0xff, 0x7fffffffffffffff, 1 << 40, -1 >> 1, 5 & 3, 5 | 3, 5 ^ 3, ~5);
+print(int(a), float(b), int(c) * 2, int(d) - 1, u16(c), u8(b), i8(c), u32(d), u64(e));
+var flags: U8 = 0;
+flags |= 1 << 3;
+flags |= 0x81;
+flags &= ~u8(1);
+flags ^= 0xff;
+flags <<= 1;
+flags >>= 2;
+print(flags, flags == 59, flags != 0, flags < 60, flags >= 59);
+var n = 7;
+n <<= 4;
+n |= 3;
+n %= 100;
+n -= 20;
+n *= 3;
+n /= 2;
+print(n);
+let counts: List<U32> = [1, 2, 4000000000];
+var sum: U32 = 0;
+for x in counts {
+  sum += x;
+}
+print(sum, counts, min(counts[0], counts[1]), max(counts[1], counts[2]));
+print(u8(true), u8(false), 255 == int(u8(255)), str(u8(7)) + "!");

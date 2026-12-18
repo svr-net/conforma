@@ -1,0 +1,9 @@
+def half(n: Int) -> Result<Int, String> {
+  if (n % 2 != 0) {
+    return Err("odd: " + str(n));
+  }
+  return Ok(n / 2);
+}
+
+print(unwrap(half(8)));
+print(unwrap(half(7)));

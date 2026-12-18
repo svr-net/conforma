@@ -185,6 +185,7 @@ double to_double(const RuntimeValue& v) {
   if (const auto* p = std::get_if<DurationV>(&v.v)) return p->seconds;
   if (const auto* p = std::get_if<bool>(&v.v)) return *p ? 1.0 : 0.0;
   if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<double>(p->to_uint());
+  if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<double>(*p);
   throw std::runtime_error(std::string("a number is needed here, found ") + v.type_name());
 }
 
@@ -196,7 +197,56 @@ std::int64_t to_int(const RuntimeValue& v) {
     if (std::isfinite(*p) && std::fabs(*p) < 9.2e18) return static_cast<std::int64_t>(*p);
     throw std::runtime_error("the number " + format_double(*p) + " has no integer value");
   }
+  if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<std::int64_t>(*p);  // the same 64 bits
   throw std::runtime_error(std::string("an integer is needed here, found ") + v.type_name());
+}
+
+/// `v` as an integer of `code` bits (negative: signed): the low bits are kept. A U64 is
+/// held as an unsigned value of its own; the narrower widths as an Int inside their range.
+RuntimeValue wrap_int(const RuntimeValue& v, int code) {
+  const auto raw = static_cast<std::uint64_t>(to_int(v));
+  switch (code) {
+    case 8: return static_cast<std::int64_t>(static_cast<std::uint8_t>(raw));
+    case 16: return static_cast<std::int64_t>(static_cast<std::uint16_t>(raw));
+    case 32: return static_cast<std::int64_t>(static_cast<std::uint32_t>(raw));
+    case 64: return raw;
+    case -8: return static_cast<std::int64_t>(static_cast<std::int8_t>(raw));
+    case -16: return static_cast<std::int64_t>(static_cast<std::int16_t>(raw));
+    case -32: return static_cast<std::int64_t>(static_cast<std::int32_t>(raw));
+    default: return static_cast<std::int64_t>(raw);
+  }
+}
+
+/// A list of bytes from its compact form, or from a list of integers.
+std::vector<std::uint8_t> to_bytes(const RuntimeValue& v) {
+  if (const auto* p = std::get_if<BytesV>(&v.v)) return p->data;
+  if (const auto* p = std::get_if<ValueList>(&v.v)) {
+    std::vector<std::uint8_t> out;
+    out.reserve(p->size());
+    for (const RuntimeValue& item : *p) out.push_back(static_cast<std::uint8_t>(to_int(item)));
+    return out;
+  }
+  if (const auto* p = std::get_if<std::vector<double>>(&v.v)) {
+    if (p->empty()) return {};
+  }
+  throw std::runtime_error(std::string("a list of bytes is needed here, found ") + v.type_name());
+}
+
+const RecordV& to_record(const RuntimeValue& v, const char* what) {
+  if (const auto* p = std::get_if<RecordV>(&v.v)) return *p;
+  throw std::runtime_error(std::string(what) + " is needed here, found " + v.type_name());
+}
+
+std::string no_entry(const RuntimeValue& key) { return "the map has no entry for the key " + key.to_string(); }
+
+std::size_t slice_bounds(const std::vector<RuntimeValue>& a, std::size_t size, std::size_t& from) {
+  const std::int64_t lo = to_int(a.at(1));
+  const std::int64_t hi = to_int(a.at(2));
+  if (lo < 0 || hi < lo || static_cast<std::uint64_t>(hi) > size) {
+    throw std::runtime_error("slice " + std::to_string(lo) + " .. " + std::to_string(hi) + " is outside 0 .. " + std::to_string(size));
+  }
+  from = static_cast<std::size_t>(lo);
+  return static_cast<std::size_t>(hi - lo);
 }
 
 Vec to_vec(const RuntimeValue& v) {
@@ -1194,7 +1244,8 @@ class Vm {
     return out;
   }
 
-  RuntimeValue binary(const std::string& op, const RuntimeValue& a, const RuntimeValue& b) const {
+  /// `bits`: for `<<` and `>>`, the width of the left side's type.
+  RuntimeValue binary(const std::string& op, const RuntimeValue& a, const RuntimeValue& b, int bits = 64) const {
     if (op == "==") return equal(a, b);
     if (op == "!=") return !equal(a, b);
     if (op == "<" || op == "<=" || op == ">" || op == ">=") {
@@ -1204,6 +1255,10 @@ class Vm {
       } else if (a.is<std::int64_t>() && b.is<std::int64_t>()) {
         const std::int64_t x = a.as<std::int64_t>();
         const std::int64_t y = b.as<std::int64_t>();
+        order = x < y ? -1 : (x > y ? 1 : 0);
+      } else if (a.is<std::uint64_t>() && b.is<std::uint64_t>()) {
+        const std::uint64_t x = a.as<std::uint64_t>();
+        const std::uint64_t y = b.as<std::uint64_t>();
         order = x < y ? -1 : (x > y ? 1 : 0);
       } else {
         const double x = to_double(a);
@@ -1217,6 +1272,18 @@ class Vm {
       return order >= 0;
     }
     const char c = op.empty() ? '?' : op[0];
+    if (op == "<<" || op == ">>") {
+      const int width = bits > 0 ? bits : 64;
+      const bool count_ok = b.is<std::uint64_t>() ? b.as<std::uint64_t>() < static_cast<std::uint64_t>(width)
+                                                  : (to_int(b) >= 0 && to_int(b) < width);
+      if (!count_ok) {
+        throw std::runtime_error("a shift count of " + b.to_string() + " is outside 0 .. " + std::to_string(width - 1));
+      }
+      const auto n = static_cast<unsigned>(to_int(b));
+      if (const auto* u = std::get_if<std::uint64_t>(&a.v)) return c == '<' ? *u << n : *u >> n;
+      const std::int64_t x = to_int(a);
+      return c == '<' ? static_cast<std::int64_t>(static_cast<std::uint64_t>(x) << n) : x >> n;
+    }
     if (a.is<std::int64_t>() && b.is<std::int64_t>()) {
       const std::int64_t x = a.as<std::int64_t>();
       const std::int64_t y = b.as<std::int64_t>();
@@ -1231,6 +1298,26 @@ class Vm {
           if (y == 0) throw std::runtime_error(c == '/' ? "division by zero" : "remainder of a division by zero");
           if (y == -1) return c == '/' ? static_cast<std::int64_t>(0 - ux) : std::int64_t{0};
           return c == '/' ? x / y : x % y;
+        case '&': return x & y;
+        case '|': return x | y;
+        case '^': return x ^ y;
+        default: break;
+      }
+    }
+    if (a.is<std::uint64_t>() && b.is<std::uint64_t>()) {
+      const std::uint64_t x = a.as<std::uint64_t>();
+      const std::uint64_t y = b.as<std::uint64_t>();
+      switch (c) {
+        case '+': return x + y;
+        case '-': return x - y;
+        case '*': return x * y;
+        case '/':
+        case '%':
+          if (y == 0) throw std::runtime_error(c == '/' ? "division by zero" : "remainder of a division by zero");
+          return c == '/' ? x / y : x % y;
+        case '&': return x & y;
+        case '|': return x | y;
+        case '^': return x ^ y;
         default: break;
       }
     }
@@ -1269,12 +1356,22 @@ class Vm {
 
   static RuntimeValue unary(const std::string& op, const RuntimeValue& a) {
     if (op == "!") return !a.as<bool>();
+    if (op == "~") {
+      if (const auto* u = std::get_if<std::uint64_t>(&a.v)) return ~*u;
+      return ~to_int(a);
+    }
+    if (const auto* u = std::get_if<std::uint64_t>(&a.v)) return std::uint64_t{0} - *u;
     if (const auto* i = std::get_if<std::int64_t>(&a.v)) return static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(*i));
     if (const auto* d = std::get_if<double>(&a.v)) return -*d;
     return scale(a, -1.0);
   }
 
   static RuntimeValue index(const RuntimeValue& base, const RuntimeValue& at) {
+    if (const auto* m = std::get_if<MapV>(&base.v)) {
+      const RuntimeValue* found = m->entries.find(at);
+      if (found == nullptr) throw std::runtime_error(no_entry(at));
+      return *found;
+    }
     const std::int64_t i = to_int(at);
     const auto check = [i](std::size_t size) {
       if (i < 0 || static_cast<std::size_t>(i) >= size) {
@@ -1284,6 +1381,7 @@ class Vm {
     };
     if (const auto* v = std::get_if<std::vector<double>>(&base.v)) return (*v)[check(v->size())];
     if (const auto* l = std::get_if<ValueList>(&base.v)) return (*l)[check(l->size())];
+    if (const auto* bytes = std::get_if<BytesV>(&base.v)) return static_cast<std::int64_t>(bytes->data[check(bytes->data.size())]);
     if (const auto* r = std::get_if<QRegV>(&base.v)) return QubitV{r->indices[check(r->indices.size())]};
     if (const auto* b = std::get_if<BitsV>(&base.v)) {
       BitsV bit;
@@ -1310,6 +1408,12 @@ class Vm {
     } else if (const auto* a = std::get_if<ActorId>(&base.v)) {
       if (name == "type") return a->type;
       if (name == "key") return a->key;
+    } else if (const auto* record = std::get_if<RecordV>(&base.v)) {
+      if (record->type && !record->type->is_enum) {
+        for (std::size_t i = 0; i < record->type->fields.size() && i < record->fields.size(); ++i) {
+          if (record->type->fields[i] == name) return record->fields[i];
+        }
+      }
     }
     throw std::runtime_error(std::string(base.type_name()) + " has no field `" + name + "`");
   }
@@ -1320,16 +1424,135 @@ class Vm {
     if (const auto* p = std::get_if<std::string>(&v.v)) return static_cast<std::int64_t>(p->size());
     if (const auto* p = std::get_if<QRegV>(&v.v)) return static_cast<std::int64_t>(p->indices.size());
     if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<std::int64_t>(p->bits.size());
+    if (const auto* p = std::get_if<BytesV>(&v.v)) return static_cast<std::int64_t>(p->data.size());
+    if (const auto* p = std::get_if<MapV>(&v.v)) return static_cast<std::int64_t>(p->entries.size());
     throw std::runtime_error(std::string("`len` is not defined for ") + v.type_name());
   }
 
   /// `push` on the list itself.
   static void append_item(RuntimeValue& list, const RuntimeValue& item) {
-    if (auto* v = std::get_if<std::vector<double>>(&list.v)) {
+    if (auto* text = std::get_if<std::string>(&list.v)) {
+      *text += item.as<std::string>();  // `text += more;`
+    } else if (auto* v = std::get_if<std::vector<double>>(&list.v)) {
       v->push_back(to_double(item));
+    } else if (auto* bytes = std::get_if<BytesV>(&list.v)) {
+      bytes->data.push_back(static_cast<std::uint8_t>(to_int(item)));
     } else {
-      std::get<ValueList>(list.v).push_back(item);
+      list.as<ValueList>().push_back(item);
     }
+  }
+
+  // --- places: values changed where they are ---------------------------------------------
+  static std::size_t item_index(const RuntimeValue& at, std::size_t size) {
+    const std::int64_t i = to_int(at);
+    if (i < 0 || static_cast<std::size_t>(i) >= size) {
+      throw std::runtime_error("index " + std::to_string(i) + " is outside 0 .. " + std::to_string(size) + " (exclusive)");
+    }
+    return static_cast<std::size_t>(i);
+  }
+
+  RuntimeValue& place_root(const ir::Place& place, std::vector<RuntimeValue>& regs) {
+    if (place.root != ir::kNoReg) return regs[reg(place.root)];
+    const auto it = vars_.find(place.var);
+    if (it == vars_.end()) throw std::runtime_error("the variable `" + place.var + "` has no value (the statement that sets it did not finish)");
+    return it->second;
+  }
+
+  /// The value the first `count` steps of a place lead to.
+  RuntimeValue& place_walk(const ir::Place& place, std::size_t count, std::vector<RuntimeValue>& regs) {
+    RuntimeValue* at = &place_root(place, regs);
+    for (std::size_t i = 0; i < count; ++i) {
+      const ir::Place::Step& step = place.steps[i];
+      switch (step.kind) {
+        case ir::Place::Step::Kind::Index: {
+          ValueList& list = at->as<ValueList>();
+          at = &list[item_index(regs[reg(step.reg)], list.size())];
+          break;
+        }
+        case ir::Place::Step::Kind::Key: {
+          RuntimeValue* found = at->as<MapV>().entries.find(regs[reg(step.reg)]);
+          if (found == nullptr) throw std::runtime_error(no_entry(regs[reg(step.reg)]));
+          at = found;
+          break;
+        }
+        case ir::Place::Step::Kind::Field: at = &at->as<RecordV>().fields.at(static_cast<std::size_t>(step.field)); break;
+      }
+    }
+    return *at;
+  }
+
+  RuntimeValue place_load(const ir::Place& place, std::vector<RuntimeValue>& regs) {
+    if (place.steps.empty()) return place_root(place, regs);
+    const RuntimeValue& base = place_walk(place, place.steps.size() - 1, regs);
+    const ir::Place::Step& last = place.steps.back();
+    if (last.kind == ir::Place::Step::Kind::Field) return base.as<RecordV>().fields.at(static_cast<std::size_t>(last.field));
+    return index(base, regs[reg(last.reg)]);
+  }
+
+  void place_store(const ir::Place& place, RuntimeValue value, std::vector<RuntimeValue>& regs) {
+    if (place.steps.empty()) {
+      place_root(place, regs) = std::move(value);
+      return;
+    }
+    RuntimeValue& base = place_walk(place, place.steps.size() - 1, regs);
+    const ir::Place::Step& last = place.steps.back();
+    switch (last.kind) {
+      case ir::Place::Step::Kind::Index: {
+        const RuntimeValue& at = regs[reg(last.reg)];
+        if (auto* numbers = std::get_if<std::vector<double>>(&base.v)) {
+          (*numbers)[item_index(at, numbers->size())] = to_double(value);
+        } else if (auto* bytes = std::get_if<BytesV>(&base.v)) {
+          bytes->data[item_index(at, bytes->data.size())] = static_cast<std::uint8_t>(to_int(value));
+        } else {
+          ValueList& list = base.as<ValueList>();
+          list[item_index(at, list.size())] = std::move(value);
+        }
+        break;
+      }
+      case ir::Place::Step::Kind::Key: base.as<MapV>().entries.slot(regs[reg(last.reg)]) = std::move(value); break;
+      case ir::Place::Step::Kind::Field: base.as<RecordV>().fields.at(static_cast<std::size_t>(last.field)) = std::move(value); break;
+    }
+  }
+
+  /// append, pop, clear and erase on the value a place holds.
+  RuntimeValue place_mutate(const std::string& what, RuntimeValue& target, const std::vector<RuntimeValue>& args) {
+    if (what == "append") {
+      append_item(target, args.at(0));
+      return UnitV{};
+    }
+    if (what == "pop") {
+      const char* const empty = "pop from an empty list";
+      if (auto* numbers = std::get_if<std::vector<double>>(&target.v)) {
+        if (numbers->empty()) throw std::runtime_error(empty);
+        const double last = numbers->back();
+        numbers->pop_back();
+        return last;
+      }
+      if (auto* bytes = std::get_if<BytesV>(&target.v)) {
+        if (bytes->data.empty()) throw std::runtime_error(empty);
+        const auto last = static_cast<std::int64_t>(bytes->data.back());
+        bytes->data.pop_back();
+        return last;
+      }
+      ValueList& list = target.as<ValueList>();
+      if (list.empty()) throw std::runtime_error(empty);
+      RuntimeValue last = std::move(list.back());
+      list.pop_back();
+      return last;
+    }
+    if (what == "clear") {
+      if (auto* numbers = std::get_if<std::vector<double>>(&target.v)) {
+        numbers->clear();
+      } else if (auto* bytes = std::get_if<BytesV>(&target.v)) {
+        bytes->data.clear();
+      } else if (auto* entries = std::get_if<MapV>(&target.v)) {
+        entries->entries.clear();
+      } else {
+        target.as<ValueList>().clear();
+      }
+      return UnitV{};
+    }
+    return target.as<MapV>().entries.erase(args.at(0));  // erase
   }
 
   // --- built-in functions ---------------------------------------------------------------
@@ -1363,6 +1586,11 @@ class Vm {
         const std::int64_t y = a[1].as<std::int64_t>();
         return (fn == "min" ? x <= y : x >= y) ? x : y;
       }
+      if (a.at(0).is<std::uint64_t>() && a.at(1).is<std::uint64_t>()) {
+        const std::uint64_t x = a[0].as<std::uint64_t>();
+        const std::uint64_t y = a[1].as<std::uint64_t>();
+        return (fn == "min" ? x <= y : x >= y) ? x : y;
+      }
       const bool first = fn == "min" ? num(0) <= num(1) : num(0) >= num(1);
       return first ? num(0) : num(1);
     }
@@ -1391,9 +1619,73 @@ class Vm {
         out.push_back(num(1));
         return out;
       }
-      ValueList out = std::get<ValueList>(a.at(0).v);
+      if (const auto* bytes = std::get_if<BytesV>(&a.at(0).v)) {
+        BytesV out = *bytes;
+        out.data.push_back(static_cast<std::uint8_t>(to_int(a.at(1))));
+        return out;
+      }
+      ValueList out = a.at(0).as<ValueList>();
       out.push_back(a.at(1));
       return out;
+    }
+
+    // Option and Result
+    if (fn == "is_some" || fn == "is_err") return to_record(a.at(0), "an Option or a Result").tag == 1;
+    if (fn == "is_none" || fn == "is_ok") return to_record(a.at(0), "an Option or a Result").tag == 0;
+    if (fn == "unwrap" || fn == "unwrap_or") {
+      const RecordV& r = to_record(a.at(0), "an Option or a Result");
+      const bool is_option = r.type == option_type();
+      if (r.tag == (is_option ? 1u : 0u)) return r.fields.empty() ? RuntimeValue(UnitV{}) : r.fields[0];
+      if (fn == "unwrap_or") return a.at(1);
+      throw std::runtime_error(is_option ? "unwrap of None" : "unwrap of " + a[0].to_string());
+    }
+
+    // maps
+    if (fn == "has") return a.at(0).as<MapV>().entries.find(a.at(1)) != nullptr;
+    if (fn == "get") {
+      const RuntimeValue* found = a.at(0).as<MapV>().entries.find(a.at(1));
+      RecordV out;
+      out.type = option_type();
+      if (found != nullptr) {
+        out.tag = 1;
+        out.fields.push_back(*found);
+      }
+      return out;
+    }
+    if (fn == "keys") return ValueList(a.at(0).as<MapV>().entries.keys());
+    if (fn == "values") return ValueList(a.at(0).as<MapV>().entries.values());
+    if (fn == "$bytes") return BytesV{to_bytes(a.at(0))};
+    if (fn == "$vec") return to_vec(a.at(0));
+
+    // bytes, text, slices
+    if (fn == "bytes") {
+      const std::string& text = to_text(a.at(0));
+      return BytesV{std::vector<std::uint8_t>(text.begin(), text.end())};
+    }
+    if (fn == "text") {
+      const std::vector<std::uint8_t> data = to_bytes(a.at(0));
+      return std::string(data.begin(), data.end());
+    }
+    if (fn == "slice") {
+      std::size_t from = 0;
+      if (const auto* text = std::get_if<std::string>(&a.at(0).v)) {
+        const std::size_t count = slice_bounds(a, text->size(), from);
+        return text->substr(from, count);
+      }
+      if (const auto* bytes = std::get_if<BytesV>(&a.at(0).v)) {
+        const std::size_t count = slice_bounds(a, bytes->data.size(), from);
+        const auto first = bytes->data.begin() + static_cast<std::ptrdiff_t>(from);
+        return BytesV{std::vector<std::uint8_t>(first, first + static_cast<std::ptrdiff_t>(count))};
+      }
+      if (const auto* numbers = std::get_if<std::vector<double>>(&a.at(0).v)) {
+        const std::size_t count = slice_bounds(a, numbers->size(), from);
+        const auto first = numbers->begin() + static_cast<std::ptrdiff_t>(from);
+        return Vec(first, first + static_cast<std::ptrdiff_t>(count));
+      }
+      const ValueList& list = a.at(0).as<ValueList>();
+      const std::size_t count = slice_bounds(a, list.size(), from);
+      const auto first = list.begin() + static_cast<std::ptrdiff_t>(from);
+      return ValueList(first, first + static_cast<std::ptrdiff_t>(count));
     }
     if (fn == "print") {
       std::string line;
@@ -1687,7 +1979,7 @@ class Vm {
       case OpCode::Self: dst() = self(); break;
       case OpCode::Unary: dst() = unary(op.name, regs[reg(op.a)]); break;
       case OpCode::Binary: {
-        RuntimeValue value = binary(op.name, regs[reg(op.a)], regs[reg(op.b)]);
+        RuntimeValue value = binary(op.name, regs[reg(op.a)], regs[reg(op.b)], op.tag);
         dst() = std::move(value);
         break;
       }
@@ -1696,6 +1988,10 @@ class Vm {
           Vec v;
           for (const ir::Reg r : op.args) v.push_back(to_double(regs[reg(r)]));
           dst() = std::move(v);
+        } else if (op.index == 2) {
+          BytesV bytes;
+          for (const ir::Reg r : op.args) bytes.data.push_back(static_cast<std::uint8_t>(to_int(regs[reg(r)])));
+          dst() = std::move(bytes);
         } else {
           dst() = ValueList(values(op.args, regs));
         }
@@ -1774,6 +2070,42 @@ class Vm {
       case OpCode::BoxEnd: box_end(); break;
       case OpCode::DurBegin: dur_begin(); break;
       case OpCode::DurEnd: dst() = dur_end(); break;
+      case OpCode::Wrap: {
+        RuntimeValue value = wrap_int(regs[reg(op.a)], op.index);
+        dst() = std::move(value);
+        break;
+      }
+      case OpCode::Record: {
+        RecordV record;
+        record.type = module.records[static_cast<std::size_t>(op.index)];
+        record.tag = static_cast<std::uint32_t>(op.tag);
+        record.fields = values(op.args, regs);
+        dst() = std::move(record);
+        break;
+      }
+      case OpCode::Tag: dst() = static_cast<std::int64_t>(to_record(regs[reg(op.a)], "a struct or an enum value").tag); break;
+      case OpCode::Part: {
+        RuntimeValue value = to_record(regs[reg(op.a)], "a struct or an enum value").fields.at(static_cast<std::size_t>(op.index));
+        dst() = std::move(value);
+        break;
+      }
+      case OpCode::Load: {
+        RuntimeValue value = place_load(module.places[static_cast<std::size_t>(op.index)], regs);
+        dst() = std::move(value);
+        break;
+      }
+      case OpCode::Store: {
+        RuntimeValue value = regs[reg(op.a)];  // a copy: the value may be part of the place it goes to
+        place_store(module.places[static_cast<std::size_t>(op.index)], std::move(value), regs);
+        break;
+      }
+      case OpCode::Mutate: {
+        const ir::Place& place = module.places[static_cast<std::size_t>(op.index)];
+        const std::vector<RuntimeValue> args = values(op.args, regs);
+        RuntimeValue value = place_mutate(op.name, place_walk(place, place.steps.size(), regs), args);
+        dst() = std::move(value);
+        break;
+      }
       case OpCode::Jump:
       case OpCode::JumpIfNot:
       case OpCode::Return: break;  // handled by run()
@@ -2577,6 +2909,26 @@ double as_double(const RuntimeValue& value) { return to_double(value); }
 std::int64_t as_int(const RuntimeValue& value) { return to_int(value); }
 const std::string& as_text(const RuntimeValue& value) { return to_text(value); }
 std::vector<double> as_vec(const RuntimeValue& value) { return to_vec(value); }
+std::vector<std::uint8_t> as_bytes(const RuntimeValue& value) { return to_bytes(value); }
+const RecordV& as_record(const RuntimeValue& value, std::size_t parts) {
+  const RecordV& record = to_record(value, "a struct or an enum value");
+  if (record.fields.size() < parts) throw std::runtime_error("a record with " + std::to_string(parts) + " value(s) is needed here");
+  return record;
+}
+std::shared_ptr<const RecordType> record_type(std::string name, bool is_enum, std::vector<std::string> names) {
+  auto type = std::make_shared<RecordType>();
+  type->name = std::move(name);
+  type->is_enum = is_enum;
+  (is_enum ? type->variants : type->fields) = std::move(names);
+  return type;
+}
+void fail_shift(const std::string& count, int bits, Span where) {
+  throw Failure("a shift count of " + count + " is outside 0 .. " + std::to_string(bits - 1), where);
+}
+void fail_key(const std::string& key, Span where) { throw Failure("the map has no entry for the key " + key, where); }
+void fail_slice(std::int64_t from, std::int64_t to, std::size_t size, Span where) {
+  throw Failure("slice " + std::to_string(from) + " .. " + std::to_string(to) + " is outside 0 .. " + std::to_string(size), where);
+}
 void fail_int(double value, Span where) {
   try {
     (void)to_int(RuntimeValue(value));  // the interpreter's own message

@@ -1,0 +1,113 @@
+// Structs, enums, options, results and maps travel in messages and live in actor state.
+system {
+  seed: 3,
+  threads: 0,
+}
+
+struct Fact {
+  subject: String,
+  weight: U16
+}
+
+enum Command {
+  Put(Fact),
+  Drop(String),
+  Reset
+}
+
+actor Shelf {
+  state facts: List<Fact> = [];
+  state seen: Map<String, Int> = map();
+
+  on Do(c: Command) -> Int {
+    match (c) {
+      Put(f) => {
+        append(facts, f);
+        if (has(seen, f.subject)) {
+          seen[f.subject] += 1;
+        } else {
+          seen[f.subject] = 1;
+        }
+      }
+      Drop(name) => {
+        var kept: List<Fact> = [];
+        for f in facts {
+          if (f.subject != name) {
+            append(kept, f);
+          }
+        }
+        facts = kept;
+      }
+      Reset => {
+        clear(facts);
+        clear(seen);
+      }
+    }
+    return len(facts);
+  }
+
+  on Heaviest() -> Option<Fact> {
+    if (len(facts) == 0) {
+      return None;
+    }
+    var best = facts[0];
+    for f in facts {
+      if (f.weight > best.weight) {
+        best = f;
+      }
+    }
+    return Some(best);
+  }
+
+  on Seen() -> Map<String, Int> {
+    return seen;
+  }
+
+  on Weight(name: String) -> Result<U16, String> {
+    for f in facts {
+      if (f.subject == name) {
+        return Ok(f.weight);
+      }
+    }
+    return Err("no fact about " + name);
+  }
+
+  on Total(names: List<String>) -> Result<Int, String> {
+    var total = 0;
+    for n in names {
+      var found = false;
+      for f in facts {
+        if (f.subject == n) {
+          total += int(f.weight);
+          found = true;
+        }
+      }
+      if (!found) {
+        return Err("no fact about " + n);
+      }
+    }
+    return Ok(total);
+  }
+}
+
+let shelf = Shelf("one");
+print(await shelf ? Heaviest());
+let a = await shelf ? Do(Put(Fact("water", 3)));
+let b = await shelf ? Do(Put(Fact("ice", 9)));
+let c = await shelf ? Do(Put(Fact("water", 1)));
+print(a, b, c);
+print(await shelf ? Heaviest(), await shelf ? Seen());
+print(await shelf ? Weight("ice"), await shelf ? Weight("steam"));
+print(await shelf ? Total(["water", "ice"]), await shelf ? Total(["water", "fog"]));
+let left = await shelf ? Do(Drop("water"));
+let heaviest: Option<Fact> = await shelf ? Heaviest();
+match (heaviest) {
+  Some(f) => {
+    print(left, f.subject, f.weight + 1);
+  }
+  None => {
+    print(left, "nothing");
+  }
+}
+let seen: Map<String, Int> = await shelf ? Seen();
+print(seen["water"], keys(seen), await shelf ? Do(Reset), await shelf ? Seen());

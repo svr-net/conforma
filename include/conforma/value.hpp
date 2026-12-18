@@ -17,6 +17,8 @@
 #include <variant>
 #include <vector>
 
+#include "conforma/map.hpp"
+
 namespace conforma {
 
 /// Identity of a virtual actor: its registered type plus a key.
@@ -99,11 +101,42 @@ struct OpaqueV {
   std::shared_ptr<const MessagePayload> payload;
   friend bool operator==(const OpaqueV& a, const OpaqueV& b) { return a.payload == b.payload; }
 };
+/// A List<U8> (the language's Bytes): one byte per item.
+struct BytesV {
+  std::vector<std::uint8_t> data;
+  friend bool operator==(const BytesV&, const BytesV&) = default;
+};
+/// What a value of a `struct` or an `enum` is: its type's name, and the names
+/// that `print` shows. Shared by every value of the type and never changed.
+struct RecordType {
+  std::string name;
+  bool is_enum = false;
+  std::vector<std::string> variants;  ///< enum: the variants, by tag
+  std::vector<std::string> fields;    ///< struct: the field names, in order
+};
+/// A struct value (tag 0, one item per field) or an enum value (the variant's
+/// tag and what the variant holds). Option and Result are enums: None / Some,
+/// Ok / Err.
+struct RecordV {
+  std::shared_ptr<const RecordType> type;
+  std::uint32_t tag = 0;
+  ValueList fields;
+  friend bool operator==(const RecordV& a, const RecordV& b);
+};
+/// Keys of a Map: Int and the fixed-width integers, String, Bool.
+struct ValueKeyHash {
+  std::size_t operator()(const RuntimeValue& key) const;
+};
+struct MapV {
+  OrderedMap<RuntimeValue, RuntimeValue, ValueKeyHash> entries;
+  friend bool operator==(const MapV& a, const MapV& b);
+};
 
 struct RuntimeValue {
+  // The order is part of the snapshot format: new kinds go at the end.
   using Variant = std::variant<UnitV, bool, std::int64_t, double, std::string, AngleV, DurationV,
                                std::vector<double>, ValueList, ActorId, PointV, HitV, RouteV, QubitV, QRegV,
-                               BitsV, FutureV, OpaqueV>;
+                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV>;
   Variant v;
 
   RuntimeValue() = default;
@@ -138,6 +171,10 @@ struct RuntimeValue {
  private:
   [[noreturn]] void throw_type_error() const;
 };
+
+/// The shared descriptors of the two built-in enums.
+const std::shared_ptr<const RecordType>& option_type();  ///< None (tag 0), Some (tag 1)
+const std::shared_ptr<const RecordType>& result_type();  ///< Ok (tag 0), Err (tag 1)
 
 /// Binary serialisation used by snapshots and the write-ahead log. Futures,
 /// qubits and opaque payloads are not serialisable: std::runtime_error.

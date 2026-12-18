@@ -1,0 +1,15 @@
+P2(x: 3, y: 4) P2(x: 1.5, y: -2) 3 -2 25
+P2(x: 3, y: 4) P2(x: 10, y: 4.5) false true true
+P2(x: 5, y: 4) P2(x: 3, y: 4)
+first shelf 3 P2(x: 7, y: 0)
+water 3 liquid 15
+ice 3 solid 9
+steam 4 vapour 2
+Fact(subject: water, relation: 3, object: liquid, weight: 15)
+9 0 false
+P2(x: 3, y: 4)! [P2(x: 3, y: 4), P2(x: 1.5, y: -2)]
+[P2(x: 4, y: 1), P2(x: 2, y: 2), P2(x: 10, y: 1), P2(x: 20, y: 2)]
+5 Some(Tree(label: up, kids: [], named: {}, parent: None)) x a
+true false
+Some(1) Some(3) None
+Node(value: 1, next: Some(Node(value: 20, next: None))) false

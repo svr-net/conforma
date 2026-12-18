@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 
 #include "conforma/common.hpp"
@@ -17,7 +18,7 @@ std::uint64_t BitsV::to_uint() const noexcept {
 const char* RuntimeValue::type_name() const noexcept {
   static const char* const names[] = {"Unit",  "Bool", "Int",   "Float", "String", "Angle", "Duration", "Vec", "List",
                                       "Actor", "Point", "Hit",  "Route", "Qubit",  "QReg",  "Bits",     "Future",
-                                      "Opaque"};
+                                      "Opaque", "U64", "Bytes", "Record", "Map"};
   return names[v.index()];
 }
 
@@ -34,6 +35,44 @@ double RuntimeValue::number() const {
 }
 
 bool operator==(const RuntimeValue& a, const RuntimeValue& b) { return a.v == b.v; }
+
+bool operator==(const RecordV& a, const RecordV& b) {
+  if (a.tag != b.tag || a.fields != b.fields) return false;
+  if (a.type == b.type) return true;
+  return a.type && b.type && a.type->name == b.type->name;
+}
+
+bool operator==(const MapV& a, const MapV& b) { return a.entries == b.entries; }
+
+std::size_t ValueKeyHash::operator()(const RuntimeValue& key) const {
+  if (const auto* i = std::get_if<std::int64_t>(&key.v)) return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(*i)));
+  if (const auto* u = std::get_if<std::uint64_t>(&key.v)) return static_cast<std::size_t>(mix_key(*u));
+  if (const auto* s = std::get_if<std::string>(&key.v)) return std::hash<std::string_view>{}(*s);
+  if (const auto* b = std::get_if<bool>(&key.v)) return *b ? 1 : 0;
+  throw std::runtime_error(std::string("a ") + key.type_name() + " cannot be the key of a map");
+}
+
+const std::shared_ptr<const RecordType>& option_type() {
+  static const std::shared_ptr<const RecordType> type = [] {
+    auto t = std::make_shared<RecordType>();
+    t->name = "Option";
+    t->is_enum = true;
+    t->variants = {"None", "Some"};
+    return t;
+  }();
+  return type;
+}
+
+const std::shared_ptr<const RecordType>& result_type() {
+  static const std::shared_ptr<const RecordType> type = [] {
+    auto t = std::make_shared<RecordType>();
+    t->name = "Result";
+    t->is_enum = true;
+    t->variants = {"Ok", "Err"};
+    return t;
+  }();
+  return type;
+}
 
 namespace {
 
@@ -83,6 +122,34 @@ struct Printer {
   }
   std::string operator()(const FutureV&) const { return "<future>"; }
   std::string operator()(const OpaqueV& o) const { return o.payload ? o.payload->describe() : "<null payload>"; }
+  std::string operator()(std::uint64_t u) const { return std::to_string(u); }
+  std::string operator()(const BytesV& b) const {
+    std::string out = "[";
+    for (std::size_t i = 0; i < b.data.size(); ++i) out += (i > 0 ? ", " : "") + std::to_string(static_cast<unsigned>(b.data[i]));
+    return out + "]";
+  }
+  std::string operator()(const RecordV& r) const {
+    if (!r.type) return "<record>";
+    const RecordType& t = *r.type;
+    std::string out = t.is_enum ? (r.tag < t.variants.size() ? t.variants[r.tag] : std::string("?")) : t.name;
+    if (t.is_enum && r.fields.empty()) return out;
+    out += "(";
+    for (std::size_t i = 0; i < r.fields.size(); ++i) {
+      if (i > 0) out += ", ";
+      if (!t.is_enum && i < t.fields.size()) out += t.fields[i] + ": ";
+      out += r.fields[i].to_string();
+    }
+    return out + ")";
+  }
+  std::string operator()(const MapV& m) const {
+    std::string out = "{";
+    bool first = true;
+    m.entries.each([&](const RuntimeValue& key, const RuntimeValue& value) {
+      out += (first ? "" : ", ") + key.to_string() + ": " + value.to_string();
+      first = false;
+    });
+    return out + "}";
+  }
 };
 
 template <class T>
@@ -183,6 +250,32 @@ struct Writer {
   }
   void operator()(const FutureV&) const { throw std::runtime_error("a Future cannot be serialized"); }
   void operator()(const OpaqueV&) const { throw std::runtime_error("an opaque payload cannot be serialized"); }
+  void operator()(std::uint64_t u) const { put(out, u); }
+  void operator()(const BytesV& b) const {
+    put(out, static_cast<std::uint64_t>(b.data.size()));
+    out.append(reinterpret_cast<const char*>(b.data.data()), b.data.size());
+  }
+  // A record carries its type's names, so a snapshot can be read without the program.
+  void operator()(const RecordV& r) const {
+    const RecordType empty;
+    const RecordType& t = r.type ? *r.type : empty;
+    put_string(out, t.name);
+    put(out, static_cast<std::uint8_t>(t.is_enum ? 1 : 0));
+    put(out, static_cast<std::uint32_t>(t.variants.size()));
+    for (const std::string& name : t.variants) put_string(out, name);
+    put(out, static_cast<std::uint32_t>(t.fields.size()));
+    for (const std::string& name : t.fields) put_string(out, name);
+    put(out, r.tag);
+    put(out, static_cast<std::uint32_t>(r.fields.size()));
+    for (const RuntimeValue& item : r.fields) serialize(item, out);
+  }
+  void operator()(const MapV& m) const {
+    put(out, static_cast<std::uint64_t>(m.entries.size()));
+    m.entries.each([this](const RuntimeValue& key, const RuntimeValue& value) {
+      serialize(key, out);
+      serialize(value, out);
+    });
+  }
 };
 
 }  // namespace
@@ -249,6 +342,46 @@ RuntimeValue deserialize(std::string_view& in) {
       b.bits.assign(in.begin(), in.begin() + size);
       in.remove_prefix(size);
       return b;
+    }
+    case 18: return take<std::uint64_t>(in);
+    case 19: {
+      const auto size = take<std::uint64_t>(in);
+      if (in.size() < size) throw std::runtime_error("truncated serialized value");
+      BytesV b;
+      b.data.assign(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(size));
+      in.remove_prefix(static_cast<std::size_t>(size));
+      return b;
+    }
+    case 20: {
+      auto type = std::make_shared<RecordType>();
+      type->name = take_string(in);
+      type->is_enum = take<std::uint8_t>(in) != 0;
+      const auto variants = take<std::uint32_t>(in);
+      for (std::uint32_t i = 0; i < variants; ++i) type->variants.push_back(take_string(in));
+      const auto names = take<std::uint32_t>(in);
+      for (std::uint32_t i = 0; i < names; ++i) type->fields.push_back(take_string(in));
+      RecordV r;
+      r.tag = take<std::uint32_t>(in);
+      const auto size = take<std::uint32_t>(in);
+      for (std::uint32_t i = 0; i < size; ++i) r.fields.push_back(deserialize(in));
+      // The two built-in enums keep their one shared descriptor.
+      if (type->is_enum && type->name == "Option") {
+        r.type = option_type();
+      } else if (type->is_enum && type->name == "Result") {
+        r.type = result_type();
+      } else {
+        r.type = std::move(type);
+      }
+      return r;
+    }
+    case 21: {
+      const auto size = take<std::uint64_t>(in);
+      MapV m;
+      for (std::uint64_t i = 0; i < size; ++i) {
+        RuntimeValue key = deserialize(in);
+        m.entries.slot(key) = deserialize(in);
+      }
+      return m;
     }
     default: throw std::runtime_error("unknown tag in serialized value");
   }

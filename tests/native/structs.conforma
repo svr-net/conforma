@@ -1,0 +1,119 @@
+// Structs: built by position or by name, read and changed field by field, copied as values.
+struct P2 {
+  x: Float,
+  y: Float
+}
+
+struct Fact {
+  subject: String,
+  relation: U16,
+  object: String,
+  weight: Int
+}
+
+struct Shelf {
+  label: String,
+  facts: List<Fact>,
+  origin: P2
+}
+
+def length2(p: P2) -> Float {
+  return p.x * p.x + p.y * p.y;
+}
+
+def moved(p: P2, dx: Float) -> P2 {
+  var q = p;
+  q.x = q.x + dx;
+  return q;
+}
+
+def heaviest(facts: List<Fact>) -> Fact {
+  var best = facts[0];
+  for f in facts {
+    if (f.weight > best.weight) {
+      best = f;
+    }
+  }
+  return best;
+}
+
+let a = P2(3, 4);
+let b = P2(x: 1.5, y: -2);
+print(a, b, a.x, b.y, length2(a));
+var c = a;
+c.x = 10;
+c.y += 0.5;
+print(a, c, a == c, a == P2(3, 4), a != b);
+print(moved(a, 2), a);
+
+var shelf = Shelf("first", [], P2(0, 0));
+append(shelf.facts, Fact("water", 3, "liquid", 5));
+append(shelf.facts, Fact(subject: "ice", relation: 3, object: "solid", weight: 9));
+append(shelf.facts, Fact("steam", 4, "gas", 2));
+shelf.facts[0].weight += 10;
+shelf.facts[2].object = "vapour";
+shelf.origin.x = 7;
+shelf.label += " shelf";
+print(shelf.label, len(shelf.facts), shelf.origin);
+for f in shelf.facts {
+  print(f.subject, f.relation, f.object, f.weight);
+}
+print(heaviest(shelf.facts));
+let copy = shelf;
+shelf.facts[1].weight = 0;
+print(copy.facts[1].weight, shelf.facts[1].weight, copy == shelf);
+print(str(a) + "!", [a, b]);
+
+// A list being walked can be changed through its index: the loop walks the list as it was.
+var grid: List<P2> = [P2(1, 1), P2(2, 2)];
+for p in grid {
+  append(grid, P2(p.x * 10, p.y));
+  grid[0].x = grid[0].x + p.y;
+}
+print(grid);
+
+// A struct may hold its own type where the chain can end: in a list, a map, an Option.
+struct Tree {
+  label: String,
+  kids: List<Tree>,
+  named: Map<String, Tree>,
+  parent: Option<Tree>
+}
+
+struct Node {
+  value: Int,
+  next: Option<Node>
+}
+
+def size(t: Tree) -> Int {
+  var n = 1;
+  for k in t.kids {
+    n += size(k);
+  }
+  for k in values(t.named) {
+    n += size(k);
+  }
+  return n;
+}
+
+def nth(start: Node, n: Int) -> Option<Int> {
+  var cur = start;
+  for i in 0 .. n {
+    cur = try cur.next;
+  }
+  return Some(cur.value);
+}
+
+var root = Tree("root", [], map(), None);
+append(root.kids, Tree("a", [], map(), None));
+append(root.kids[0].kids, Tree("b", [], map(), Some(Tree("up", [], map(), None))));
+root.named["x"] = root.kids[0];
+root.named["x"].label = "x";
+print(size(root), root.kids[0].kids[0].parent, root.named["x"].label, root.kids[0].label);
+print(root == root, root.kids[0] == root.named["x"]);
+
+let chain = Node(1, Some(Node(2, Some(Node(3, None)))));
+print(nth(chain, 0), nth(chain, 2), nth(chain, 3));
+var head = chain;
+head.next = Some(Node(20, None));
+print(head, chain.next == head.next);

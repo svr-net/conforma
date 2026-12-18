@@ -3,9 +3,11 @@
 // `conforma build` turns a checked program into one C++ translation unit
 // that includes this header and links the Conforma library. The generated
 // code is typed: an Int is a std::int64_t, a Float a double, a String a
-// std::string, a List<T> a std::vector<T>, and arithmetic, control flow,
-// indexing and calls between the program's functions are plain C++ with no
-// interpreter in between.
+// std::string, a List<T> a std::vector<T>, a U8 a std::uint8_t (Bytes is a
+// std::vector<std::uint8_t>), a struct a C++ struct, an enum a std::variant,
+// an Option<T> a std::optional<T>, a Map<K, V> a hash map, and arithmetic,
+// control flow, indexing, field access, matching and calls between the
+// program's functions are plain C++ with no interpreter in between.
 //
 // What the engine owns - spaces and their index, actors and messages, the
 // quantum machine - is reached through `Ctx`, whose operations are the very
@@ -25,11 +27,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "conforma/ast.hpp"
@@ -150,7 +154,12 @@ int run(const Program& program, int argc, char** argv);
 // --- conversions between typed values and RuntimeValue ---------------------------------
 
 double as_double(const RuntimeValue& value);       ///< Int, Float, Bool, Angle, Duration, bits
-std::int64_t as_int(const RuntimeValue& value);    ///< Int, Bool, bits, an integral Float
+std::int64_t as_int(const RuntimeValue& value);    ///< Int, Bool, bits, an integral Float; the 64 bits of a U64
+std::vector<std::uint8_t> as_bytes(const RuntimeValue& value);
+/// The record a boxed struct or enum value is; it holds at least `parts` values.
+const RecordV& as_record(const RuntimeValue& value, std::size_t parts);
+/// What `print` shows for the values of a struct (its field names) or an enum (its variants).
+std::shared_ptr<const RecordType> record_type(std::string name, bool is_enum, std::vector<std::string> names);
 const std::string& as_text(const RuntimeValue& value);
 std::vector<double> as_vec(const RuntimeValue& value);
 /// The integer value of a Float as `int`, `floor`, `ceil` and `round` give it.
@@ -233,6 +242,148 @@ struct Boxer<std::vector<T>> {
   }
 };
 
+/// U8, U16, U32, I8, I16, I32: an Int inside the type's range when boxed.
+template <class T>
+inline constexpr bool is_narrow_int =
+    std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t> && !std::is_same_v<T, std::uint64_t>;
+template <class T>
+struct Boxer<T, std::enable_if_t<is_narrow_int<T>>> {
+  static RuntimeValue box(T x) { return static_cast<std::int64_t>(x); }
+  static T unbox(const RuntimeValue& v) { return static_cast<T>(as_int(v)); }
+};
+template <>
+struct Boxer<std::uint64_t> {
+  static RuntimeValue box(std::uint64_t x) { return x; }
+  static std::uint64_t unbox(const RuntimeValue& v) { return static_cast<std::uint64_t>(as_int(v)); }
+};
+template <>
+struct Boxer<std::vector<std::uint8_t>> {
+  static RuntimeValue box(const std::vector<std::uint8_t>& bytes) { return BytesV{bytes}; }
+  static std::vector<std::uint8_t> unbox(const RuntimeValue& v) { return as_bytes(v); }
+};
+
+/// Option<T>: nothing, or one T.
+template <class T>
+using Option = std::optional<T>;
+template <class T>
+struct Boxer<std::optional<T>> {
+  static RuntimeValue box(const std::optional<T>& x) {
+    RecordV r;
+    r.type = option_type();
+    if (x.has_value()) {
+      r.tag = 1;
+      r.fields.push_back(Boxer<T>::box(*x));
+    }
+    return r;
+  }
+  static std::optional<T> unbox(const RuntimeValue& v) {
+    const RecordV& r = as_record(v, 0);
+    if (r.tag == 0 || r.fields.empty()) return std::nullopt;
+    return std::optional<T>(std::in_place, Boxer<T>::unbox(r.fields[0]));
+  }
+};
+
+/// Result<T, E>: the value of a success, or the error of a failure.
+template <class T, class E>
+struct Result {
+  std::variant<T, E> v;  ///< 0: Ok, 1: Err
+  static Result ok(T value) {
+    Result r;
+    r.v.template emplace<0>(std::move(value));
+    return r;
+  }
+  static Result err(E error) {
+    Result r;
+    r.v.template emplace<1>(std::move(error));
+    return r;
+  }
+  bool is_ok() const noexcept { return v.index() == 0; }
+  const T& value() const { return *std::get_if<0>(&v); }
+  const E& error() const { return *std::get_if<1>(&v); }
+  friend bool operator==(const Result&, const Result&) = default;
+};
+template <class T, class E>
+struct Boxer<Result<T, E>> {
+  static RuntimeValue box(const Result<T, E>& x) {
+    RecordV r;
+    r.type = result_type();
+    if (x.is_ok()) {
+      if constexpr (!std::is_same_v<T, Unit>) r.fields.push_back(Boxer<T>::box(x.value()));
+    } else {
+      r.tag = 1;
+      r.fields.push_back(Boxer<E>::box(x.error()));
+    }
+    return r;
+  }
+  static Result<T, E> unbox(const RuntimeValue& v) {
+    const RecordV& r = as_record(v, 0);
+    if (r.tag == 1) return Result<T, E>::err(Boxer<E>::unbox(as_record(v, 1).fields[0]));
+    if constexpr (std::is_same_v<T, Unit>) {
+      return Result<T, E>::ok(Unit{});
+    } else {
+      return Result<T, E>::ok(Boxer<T>::unbox(as_record(v, 1).fields[0]));
+    }
+  }
+};
+
+/// Map<K, V>: the same insertion-ordered hash map the interpreter uses.
+template <class K>
+struct KeyHash {
+  std::size_t operator()(const K& key) const noexcept {
+    if constexpr (std::is_same_v<K, std::string>) {
+      return std::hash<std::string_view>{}(key);
+    } else if constexpr (std::is_same_v<K, bool>) {
+      return key ? 1 : 0;
+    } else {
+      return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(key)));
+    }
+  }
+};
+template <class K, class V>
+using Map = OrderedMap<K, V, KeyHash<K>>;
+template <class K, class V>
+struct Boxer<OrderedMap<K, V, KeyHash<K>>> {
+  static RuntimeValue box(const Map<K, V>& m) {
+    MapV out;
+    m.each([&out](const K& key, const V& value) { out.entries.slot(Boxer<K>::box(key)) = Boxer<V>::box(value); });
+    return out;
+  }
+  static Map<K, V> unbox(const RuntimeValue& v) {
+    Map<K, V> out;
+    v.as<MapV>().entries.each([&out](const RuntimeValue& key, const RuntimeValue& value) {
+      out.slot(Boxer<K>::unbox(key)) = Boxer<V>::unbox(value);
+    });
+    return out;
+  }
+};
+
+/// A value held behind a pointer: what lets a struct or an enum hold a value
+/// of its own type (a tree, a list cell). It copies and compares as the value.
+template <class T>
+class Box {
+ public:
+  Box() = default;
+  Box(const T& value) : p_(std::make_unique<T>(value)) {}        // NOLINT: implicit by design
+  Box(T&& value) : p_(std::make_unique<T>(std::move(value))) {}  // NOLINT: implicit by design
+  Box(const Box& other) : p_(other.p_ ? std::make_unique<T>(*other.p_) : nullptr) {}
+  Box(Box&&) noexcept = default;
+  Box& operator=(const Box& other) {
+    if (this != &other) p_ = other.p_ ? std::make_unique<T>(*other.p_) : nullptr;
+    return *this;
+  }
+  Box& operator=(Box&&) noexcept = default;
+  T& operator*() { return *ensure(); }
+  const T& operator*() const { return *ensure(); }
+  friend bool operator==(const Box& a, const Box& b) { return (!a.p_ && !b.p_) || *a == *b; }
+
+ private:
+  T* ensure() const {
+    if (!p_) p_ = std::make_unique<T>();
+    return p_.get();
+  }
+  mutable std::unique_ptr<T> p_;
+};
+
 template <class T>
 struct IsVector : std::false_type {};
 template <class T>
@@ -288,7 +439,11 @@ inline RuntimeValue take(RuntimeValue& held) {
 /// What `print` and `str` show.
 template <class T>
 std::string str(const T& value) {
-  return box(value).to_string();
+  if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+    return std::to_string(value);
+  } else {
+    return box(value).to_string();
+  }
 }
 inline std::string str(const std::string& value) { return value; }
 inline std::string str(const RuntimeValue& value) { return value.to_string(); }
@@ -335,6 +490,94 @@ inline double round_to(double x, std::int64_t decimals) {
   return rounded == 0.0 ? 0.0 : rounded;
 }
 
+// --- integers of a fixed width: every operation wraps in the type's own width -------------
+
+template <class T>
+concept NarrowInt = std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t>;
+template <class T>
+concept AnyInt = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+
+template <NarrowInt T>
+constexpr T add(T a, T b) {
+  return static_cast<T>(static_cast<std::uint64_t>(a) + static_cast<std::uint64_t>(b));
+}
+template <NarrowInt T>
+constexpr T sub(T a, T b) {
+  return static_cast<T>(static_cast<std::uint64_t>(a) - static_cast<std::uint64_t>(b));
+}
+template <NarrowInt T>
+constexpr T mul(T a, T b) {
+  return static_cast<T>(static_cast<std::uint64_t>(a) * static_cast<std::uint64_t>(b));
+}
+template <NarrowInt T>
+constexpr T neg(T a) {
+  return static_cast<T>(std::uint64_t{0} - static_cast<std::uint64_t>(a));
+}
+template <NarrowInt T>
+T div(T a, T b, Span where) {
+  if (b == 0) fail("division by zero", where);
+  if constexpr (std::is_signed_v<T>) {
+    return static_cast<T>(static_cast<std::int64_t>(a) / static_cast<std::int64_t>(b));  // 32 bits at most: no overflow in 64
+  } else {
+    return static_cast<T>(static_cast<std::uint64_t>(a) / static_cast<std::uint64_t>(b));
+  }
+}
+template <NarrowInt T>
+T rem(T a, T b, Span where) {
+  if (b == 0) fail("remainder of a division by zero", where);
+  if constexpr (std::is_signed_v<T>) {
+    return static_cast<T>(static_cast<std::int64_t>(a) % static_cast<std::int64_t>(b));
+  } else {
+    return static_cast<T>(static_cast<std::uint64_t>(a) % static_cast<std::uint64_t>(b));
+  }
+}
+template <NarrowInt T>
+constexpr T min2(T a, T b) {
+  return a <= b ? a : b;
+}
+template <NarrowInt T>
+constexpr T max2(T a, T b) {
+  return a >= b ? a : b;
+}
+template <AnyInt T>
+constexpr T band(T a, T b) {
+  return static_cast<T>(a & b);
+}
+template <AnyInt T>
+constexpr T bor(T a, T b) {
+  return static_cast<T>(a | b);
+}
+template <AnyInt T>
+constexpr T bxor(T a, T b) {
+  return static_cast<T>(a ^ b);
+}
+template <AnyInt T>
+constexpr T bnot(T a) {
+  return static_cast<T>(~a);
+}
+[[noreturn]] void fail_shift(const std::string& count, int bits, Span where);
+/// The count of a shift: 0 up to the width of the shifted type, exclusive.
+template <AnyInt T, AnyInt N>
+unsigned shift_count(N n, Span where) {
+  const int bits = static_cast<int>(sizeof(T) * 8);
+  // A negative count is a huge unsigned one.
+  if (static_cast<std::uint64_t>(n) >= static_cast<std::uint64_t>(bits)) fail_shift(std::to_string(n), bits, where);
+  return static_cast<unsigned>(n);
+}
+template <AnyInt T, AnyInt N>
+T shl(T a, N n, Span where) {
+  return static_cast<T>(static_cast<std::uint64_t>(a) << shift_count<T, N>(n, where));
+}
+template <AnyInt T, AnyInt N>
+T shr(T a, N n, Span where) {
+  const unsigned count = shift_count<T, N>(n, where);
+  if constexpr (std::is_signed_v<T>) {
+    return static_cast<T>(static_cast<std::int64_t>(a) >> count);  // the sign bit fills in
+  } else {
+    return static_cast<T>(static_cast<std::uint64_t>(a) >> count);
+  }
+}
+
 [[noreturn]] void fail_index(std::int64_t i, std::size_t size, Span where);
 
 template <class T>
@@ -361,6 +604,133 @@ std::int64_t len(const std::vector<T>& xs) {
   return static_cast<std::int64_t>(xs.size());
 }
 inline std::int64_t len(const std::string& s) { return static_cast<std::int64_t>(s.size()); }
+template <class K, class V, class H>
+std::int64_t len(const OrderedMap<K, V, H>& m) {
+  return static_cast<std::int64_t>(m.size());
+}
+
+// --- values changed where they are ---------------------------------------------------------
+
+template <class T>
+T& at_mut(std::vector<T>& xs, std::int64_t i, Span where) {
+  if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
+  return xs[static_cast<std::size_t>(i)];
+}
+inline std::vector<bool>::reference at_mut(std::vector<bool>& xs, std::int64_t i, Span where) {
+  if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
+  return xs[static_cast<std::size_t>(i)];
+}
+template <class T>
+T pop(std::vector<T>& xs, Span where) {
+  if (xs.empty()) fail("pop from an empty list", where);
+  T last = std::move(xs.back());
+  xs.pop_back();
+  return last;
+}
+inline bool pop(std::vector<bool>& xs, Span where) {
+  if (xs.empty()) fail("pop from an empty list", where);
+  const bool last = xs.back();
+  xs.pop_back();
+  return last;
+}
+
+// --- maps --------------------------------------------------------------------------------------
+
+[[noreturn]] void fail_key(const std::string& key, Span where);
+template <class K, class V>
+const V& map_at(const Map<K, V>& m, const std::type_identity_t<K>& key, Span where) {
+  const V* found = m.find(key);
+  if (found == nullptr) fail_key(str(key), where);
+  return *found;
+}
+template <class K, class V>
+V& map_ref(Map<K, V>& m, const std::type_identity_t<K>& key, Span where) {
+  V* found = m.find(key);
+  if (found == nullptr) fail_key(str(key), where);
+  return *found;
+}
+template <class K, class V>
+Option<V> map_get(const Map<K, V>& m, const std::type_identity_t<K>& key) {
+  const V* found = m.find(key);
+  return found != nullptr ? Option<V>(std::in_place, *found) : Option<V>();
+}
+template <class K, class V>
+bool map_has(const Map<K, V>& m, const std::type_identity_t<K>& key) {
+  return m.find(key) != nullptr;
+}
+
+// --- Option and Result -------------------------------------------------------------------------
+
+template <class T>
+T unwrap(const Option<T>& x, Span where) {
+  if (!x.has_value()) fail("unwrap of None", where);
+  return *x;
+}
+template <class T, class E>
+T unwrap(const Result<T, E>& x, Span where) {
+  if (!x.is_ok()) fail("unwrap of Err(" + str(x.error()) + ")", where);
+  return x.value();
+}
+template <class T>
+T unwrap_or(const Option<T>& x, const std::type_identity_t<T>& other) {
+  return x.has_value() ? *x : other;
+}
+template <class T, class E>
+T unwrap_or(const Result<T, E>& x, const std::type_identity_t<T>& other) {
+  return x.is_ok() ? x.value() : other;
+}
+
+// `try`: the value inside, or the function is left with the None or the Err.
+template <class T>
+bool holds(const Option<T>& x) {
+  return x.has_value();
+}
+template <class T, class E>
+bool holds(const Result<T, E>& x) {
+  return x.is_ok();
+}
+template <class T>
+const T& held(const Option<T>& x) {
+  return *x;
+}
+template <class T, class E>
+const T& held(const Result<T, E>& x) {
+  return x.value();
+}
+/// What the function returns when `try` found no value: its own None, or its own Err of the same error.
+template <class R, class T>
+R leave(const Option<T>&) {
+  return R();
+}
+template <class R, class T, class E>
+R leave(const Result<T, E>& x) {
+  return R::err(x.error());
+}
+/// Carries the result out of the middle of an expression.
+template <class R>
+struct Leave {
+  R value;
+};
+/// `try` inside a larger expression: `before` gives back the qubits the function holds.
+template <class R, class X, class F>
+auto pass(const X& x, F&& before) {
+  if (!holds(x)) {
+    before();
+    throw Leave<R>{leave<R>(x)};
+  }
+  return held(x);
+}
+
+// --- bytes, text and slices ----------------------------------------------------------------------
+
+inline std::vector<std::uint8_t> bytes(const std::string& text) { return std::vector<std::uint8_t>(text.begin(), text.end()); }
+inline std::string text(const std::vector<std::uint8_t>& data) { return std::string(data.begin(), data.end()); }
+[[noreturn]] void fail_slice(std::int64_t from, std::int64_t to, std::size_t size, Span where);
+template <class C>
+C slice(const C& xs, std::int64_t from, std::int64_t to, Span where) {
+  if (from < 0 || to < from || static_cast<std::uint64_t>(to) > xs.size()) fail_slice(from, to, xs.size(), where);
+  return C(xs.begin() + static_cast<std::ptrdiff_t>(from), xs.begin() + static_cast<std::ptrdiff_t>(to));
+}
 
 double dot(const std::vector<double>& a, const std::vector<double>& b, Span where);
 double norm(const std::vector<double>& a);

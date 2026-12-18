@@ -1,0 +1,11 @@
+def first(xs: List<Int>) -> Option<Int> {
+  if (len(xs) == 0) {
+    return None;
+  }
+  return Some(xs[0]);
+}
+
+print(unwrap(first([4])));
+let empty: List<Int> = [];
+print(unwrap(first(empty)));
+print("not reached");

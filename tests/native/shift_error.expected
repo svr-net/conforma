@@ -1,0 +1,4 @@
+2147483648
+shift_error.conforma:2:10: error[E0900]: a shift count of 32 is outside 0 .. 31
+ 2 |   return x << n;
+   |          ^^^^^^

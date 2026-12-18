@@ -5,6 +5,36 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+**Language**
+
+- The body of a function with type parameters is checked once, where it is written,
+  against what its type parameters ask for, also when nothing calls it. A `T` that asks
+  for nothing can be copied, compared with `==`, printed, put in a collection and used as
+  a map key. Anything more needs a trait: `<`, `<=`, `>`, `>=` need `Ordered`; `+ - * /`
+  and unary `-` need `Number`; `% & | ^ << >>` and `~` need `Integer`; `x.area()` and
+  `T.fresh()` need a trait that has the function. A mistake in the body is reported once,
+  at the body. Before, it was reported for each type the function was used with, inside
+  the copy made for it, and a function nothing called was not checked. The copies made
+  for real types still find `==` on a type that holds a function, and a map key of a type
+  that cannot be one. **A program whose generic function uses an operator on a `T`
+  without a bound is now refused** (E0302 at the operator; the hint names the bound to
+  add).
+- `Integer`, a third trait of the language: `Int` and the fixed-width whole numbers. For
+  what a bound allows, `Integer` gives what `Number` gives, and `Number` what `Ordered`
+  gives.
+- A whole number from 0 to 127 is a value of a `T: Number`, so `var all: T = 0;` works.
+- Fixed: a `fn` that calls a function held in a variable around it (`fn(x) => f(f(x))`,
+  with `f` a parameter or a variable of a function type) takes a copy of it. Before, the
+  checker said "there is no function named `f`" (since 0.2.0).
+
+**Library**
+
+- The functions that compare or compute say so: `sort`, `sorted`, `is_sorted`,
+  `lower_bound`, `binary_search`, `largest`, `smallest` and `clamp` take a `T: Ordered`;
+  `sign`, `ipow`, `sum` and `product` a `T: Number`; `gcd` and `lcm` a `T: Integer`. A
+  call with another type is E0324 at the call, no longer an error inside the library's
+  text.
+
 ## 0.2.1
 
 The language and the library of 0.2.0, released again to carry the build for Linux

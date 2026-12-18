@@ -1610,7 +1610,8 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
       {"main.conforma", "import \"std:list\";\nimport \"lib/rows.conforma\";\ndef main() -> Int {\n  print(top([4, 9, 2]), shout(\"a b\"));\n  return 0;\n}\n"},
       {"lib/rows.conforma", "import \"std:list\";\nimport \"std:text\";\ndef top(xs: List<Int>) -> Option<Int> { return xs.largest(); }\n"
                             "def shout(s: String) -> String { return join(split(upper(s), \" \"), \"!\"); }\n"},
-      {"bad.conforma", "import \"std:list\";\nstruct P { n: Int }\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n"},
+      {"bad.conforma", "import \"std:list\";\ndef double(n: Int) -> Int { return n * 2; }\ndef main() {\n  let fs: List<Fn(Int) -> Int> = [double];\n  print(fs.contains(double));\n}\n"},
+      {"unordered.conforma", "import \"std:list\";\nstruct P { n: Int }\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n"},
   };
   const FileReader read = [&disk](const std::string& path, std::string& text) {
     const auto found = disk.find(path);
@@ -1640,8 +1641,8 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
     if (!sink.lines.empty()) CHECK_EQ(sink.lines[0], std::string("Some(9) A!B"));
   }
   {
-    // `sort` compares with `<`, and a struct has none: the mistake is at the line of the
-    // module that compares, shown with the module's own text and the name of what was made.
+    // `contains` compares with `==`, and a function is not compared: the mistake is at the line
+    // of the module that compares, shown with the module's own text and the name of what was made.
     SourceSet sources;
     std::vector<Diagnostic> diagnostics;
     const auto program = load_program("bad.conforma", read, sources, diagnostics);
@@ -1651,7 +1652,7 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
     if (!diagnostics.empty()) {
       const std::string shown = render(diagnostics[0], sources);
       CHECK_MSG(shown.find("std:list:") == 0, "rendered as: " << shown);
-      CHECK_MSG(shown.find("a < b") != std::string::npos, "rendered as: " << shown);
+      CHECK_MSG(shown.find("x == item") != std::string::npos, "rendered as: " << shown);
       CHECK_MSG(to_json(diagnostics[0], sources).find("\"file\":\"std:list\"") != std::string::npos, "as JSON: " << to_json(diagnostics[0], sources));
     }
     // A note follows it: the call in the program's own file that asked for the function.
@@ -1660,7 +1661,23 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
       CHECK(diagnostics[1].severity == Diagnostic::Severity::Note);
       CHECK_EQ(diagnostics[1].span.file, 0);
       CHECK_EQ(diagnostics[1].span.line, 5);
-      CHECK_MSG(diagnostics[1].message.find("sort<P>") != std::string::npos, diagnostics[1].message);
+      CHECK_MSG(diagnostics[1].message.find("contains<Fn(Int) -> Int>") != std::string::npos, diagnostics[1].message);
+    }
+  }
+  {
+    // `sort` asks for `Ordered`, and a struct does not have it: the mistake is the call, in the
+    // program's own file; the module's body was checked once, against what its `T` asks for.
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("unordered.conforma", read, sources, diagnostics);
+    CHECK(diagnostics.empty());
+    CHECK(!Engine::check(*program, diagnostics));
+    CHECK_EQ(diagnostics.size(), 1u);
+    if (!diagnostics.empty()) {
+      CHECK_EQ(diagnostics[0].code, std::string("E0324"));
+      CHECK_EQ(diagnostics[0].span.file, 0);
+      CHECK_EQ(diagnostics[0].span.line, 5);
+      CHECK_MSG(diagnostics[0].message.find("Ordered") != std::string::npos, diagnostics[0].message);
     }
   }
 }
@@ -1886,6 +1903,15 @@ print(seen, grid);
   CHECK_EQ(out.lines[2], std::string("{3: 2, 1: 2, 4: 2} 64"));
 }
 
+TEST(engine, a_fn_calls_a_function_kept_in_a_variable_around_it) {
+  // The `fn` takes a copy of `f` and of `h`, which it calls: before, it took only the names it read.
+  const Outcome out = run_ok("def twice(f: Fn(Int) -> Int) -> Fn(Int) -> Int {\n  return fn(x) => f(f(x));\n}\n"
+                             "let g = twice(fn(x) => x + 1);\nlet h: Fn(Int) -> Int = fn(x) => x * 3;\n"
+                             "let k = fn(x: Int) -> Int => h(h(x));\nprint(g(3), k(2));\n");
+  CHECK_EQ(out.lines.size(), 1u);
+  if (!out.lines.empty()) CHECK_EQ(out.lines[0], std::string("5 18"));
+}
+
 TEST(engine, a_struct_and_an_enum_with_type_parameters_hold_the_types_they_are_used_with) {
   const Outcome out = run_ok(R"(struct Pair<A, B> {
   first: A,
@@ -1904,7 +1930,7 @@ def Stack.new<T>() -> Stack<T> {
 def Stack.push<T>(inout stack: Stack<T>, item: T) {
   stack.items.append(item);
 }
-def Tree.insert<T>(tree: Tree<T>, value: T) -> Tree<T> {
+def Tree.insert<T: Ordered>(tree: Tree<T>, value: T) -> Tree<T> {
   match (tree) {
     Leaf => {
       return Node(Leaf, value, Leaf);

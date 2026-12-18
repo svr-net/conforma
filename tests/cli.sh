@@ -119,10 +119,15 @@ printf 'import "std:list";\nimport "std:text";\n\ndef main() -> Int {\n  var wor
 has "apple,fig,pear \[5, 3, 4\]" "$tmp/out.txt" "run: a program that imports the library"
 "$bin" fmt --check "$tmp/uses.conforma" > /dev/null 2>&1 && echo "ok    fmt keeps an import of the library" || fail "fmt changed an import of the library"
 # A mistake that shows inside a module: the module's own line, and the call that asked.
-printf 'import "std:list";\n\nstruct P {\n  n: Int,\n}\n\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n' > "$tmp/wrong.conforma"
-if "$bin" check "$tmp/wrong.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted a sort of structs"; fi
+printf 'import "std:list";\n\ndef double(n: Int) -> Int {\n  return n * 2;\n}\n\ndef main() {\n  let fs: List<Fn(Int) -> Int> = [double];\n  print(fs.contains(double));\n}\n' > "$tmp/wrong.conforma"
+if "$bin" check "$tmp/wrong.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted a compare of functions"; fi
 has "^std:list:[0-9]*:[0-9]*: error\[E0302\]" "$tmp/out.txt" "check: a mistake inside a module names the module"
-has "wrong.conforma:9:3: note\[E0302\]: \`sort<P>\` is made for this call" "$tmp/out.txt" "check: and the call that asked for it"
+has "wrong.conforma:9:9: note\[E0302\]: \`contains<Fn(Int) -> Int>\` is made for this call" "$tmp/out.txt" "check: and the call that asked for it"
+# A type that lacks the trait a library function asks for: the call is the mistake, not the module.
+printf 'import "std:list";\n\nstruct P {\n  n: Int,\n}\n\ndef main() {\n  var ps = [P(2), P(1)];\n  ps.sort();\n}\n' > "$tmp/unordered.conforma"
+if "$bin" check "$tmp/unordered.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted a sort of structs"; fi
+has "unordered.conforma:9:3: error\[E0324\]: \`T\` of \`sort\` asks for \`Ordered\`, and P does not have it" "$tmp/out.txt" "check: a sort of structs is refused at the call"
+grep -q "^std:list:" "$tmp/out.txt" && fail "check: a sort of structs named a line of the module" || echo "ok    check: and no line of the module is shown"
 # An escape a string does not know is an error, not the character without its backslash.
 printf 'print("a\\qb");\n' > "$tmp/escape.conforma"
 if "$bin" check "$tmp/escape.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted an unknown escape"; fi

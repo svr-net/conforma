@@ -21,7 +21,7 @@ def contains<T>(xs: List<T>, x: T) -> Bool {
   return false;
 }
 
-def largest<T>(xs: List<T>, least: T) -> T {
+def largest<T: Ordered>(xs: List<T>, least: T) -> T {
   var best = least;
   for x in xs {
     if (x > best) {
@@ -52,7 +52,7 @@ def swap<T>(inout a: T, inout b: T) {
   b = kept;
 }
 
-def sort<T>(inout xs: List<T>) {
+def sort<T: Ordered>(inout xs: List<T>) {
   var i = 1;
   while (i < xs.len()) {
     var j = i;

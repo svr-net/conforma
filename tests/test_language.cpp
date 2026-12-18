@@ -1105,7 +1105,7 @@ TEST(checker, a_function_of_a_type_is_called_on_a_value) {
 TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_with) {
   const std::string decls =
       "def first<T>(xs: List<T>) -> Option<T> { if (len(xs) == 0) { return None; } return Some(xs[0]); }\n"
-      "def largest<T>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (x > best) { best = x; } } return best; }\n"
+      "def largest<T: Ordered>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (x > best) { best = x; } } return best; }\n"
       "def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V { if (has(m, key)) { return m[key]; } return otherwise; }\n"
       "def swap<T>(inout a: T, inout b: T) { let kept = a; a = b; b = kept; }\n";
   CHECK_ACCEPTS(decls + "let xs: List<Int> = [1, 2];\nlet a: Option<Int> = first(xs);\nlet b: Option<String> = first([\"x\"]);");
@@ -1114,7 +1114,7 @@ TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_w
   CHECK_ACCEPTS(decls + "var m: Map<String, Int> = map();\nlet n: Int = get_or(m, \"a\", 0);\nlet k: Int = m.get_or(\"b\", 1);");
   CHECK_ACCEPTS(decls + "var a = 1;\nvar b = 2;\nswap(inout a, inout b);\na.swap(inout b);");
   // One generic function may call another, or itself.
-  CHECK_ACCEPTS(decls + "def top<T>(xs: List<T>, least: T) -> Option<T> { return first([largest(xs, least)]); }\nlet t: Option<String> = top([\"a\"], \"\");");
+  CHECK_ACCEPTS(decls + "def top<T: Ordered>(xs: List<T>, least: T) -> Option<T> { return first([largest(xs, least)]); }\nlet t: Option<String> = top([\"a\"], \"\");");
   CHECK_ACCEPTS("def depth<T>(xs: List<T>, n: Int) -> Int { if (n == 0) { return 0; } return 1 + depth(xs, n - 1); }\nprint(depth([\"a\"], 3));");
   // A function of a type with a type parameter.
   CHECK_ACCEPTS("struct Box { n: Int }\ndef Box.pick<T>(b: Box, low: T, high: T) -> T { if (b.n > 0) { return high; } return low; }\n"
@@ -1131,8 +1131,8 @@ TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_w
   CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet n = largest(xs);", "E0303");
   CHECK_REJECTS(decls + "var a = 1;\nvar b = \"x\";\nswap(inout a, inout b);", "E0302");
   CHECK_REJECTS(decls + "var a = 1;\nlet b = 2;\nswap(inout a, inout b);", "E0307");
-  // The body is checked for the types it is used with: what these types cannot do is an error there.
-  CHECK_REJECTS(decls + "struct P { n: Int }\nlet best = largest([P(1)], P(0));", "E0302");
+  // A use with a type that lacks what a name asks for is an error at the call.
+  CHECK_REJECTS(decls + "struct P { n: Int }\nlet best = largest([P(1)], P(0));", "E0324");
   CHECK_ACCEPTS(decls + "struct P { n: Int }\nlet p: Option<P> = first([P(1)]);");
   {
     // One report for one mistake in the body, however many types the function is used with.
@@ -1768,6 +1768,43 @@ TEST(checker, the_operators_have_traits_of_the_language) {
   CHECK_ACCEPTS("enum Heap<T: Ordered> { Leaf, Node(T) }\nlet h: Heap<String> = Node(\"a\");\nprint(h);");
   CHECK_REJECTS("enum Heap<T: Ordered> { Leaf, Node(T) }\nlet h: Heap<Bool> = Node(true);", "E0324");
   CHECK_REJECTS("struct Sorted<T: Nope> { items: List<T> }", "E0324");
+}
+
+TEST(checker, a_body_with_type_parameters_is_checked_once_against_what_they_ask_for) {
+  // What a type parameter asks for is all its body may do with it; the body is checked where it is written,
+  // also when nothing calls it.
+  CHECK_REJECTS("def biggest<T>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (best < x) { best = x; } } return best; }", "E0302");
+  CHECK_REJECTS("def lost<T>(x: T) -> T { return y; }", "E0300");
+  CHECK_REJECTS("trait Shape { def area(s: Self) -> Float; }\ndef total<T>(xs: List<T>) -> Float { var sum = 0.0; for x in xs { sum += x.area(); } return sum; }", "E0300");
+  CHECK_ACCEPTS("trait Shape { def area(s: Self) -> Float; }\ndef total<T: Shape>(xs: List<T>) -> Float { var sum = 0.0; for x in xs { sum += x.area(); } return sum; }");
+  CHECK_REJECTS("def fresh<T>(a: T) -> T { return T(); }", "E0302");
+  CHECK_REJECTS("def radius<T>(a: T) -> Float { return a.r; }", "E0304");
+  CHECK_REJECTS("def neg<T>(a: T) -> T { return -a; }", "E0302");
+  CHECK_REJECTS("import \"std:list\";\ndef top<T>(xs: List<T>) -> Option<T> { return largest(xs); }", "E0324");
+  CHECK_ACCEPTS("import \"std:list\";\ndef top<T: Ordered>(xs: List<T>) -> Option<T> { return largest(xs); }\nprint(top([2, 1]));");
+  // Number gives + - * / and the order; Integer adds % & | ^ << >>; both sides are the same type.
+  CHECK_ACCEPTS("def below_zero<T: Number>(a: T) -> Bool { return a < 0; }\n"
+                "def rem<T: Integer>(a: T, b: T) -> T { return a % b + (a & b) - (a & b); }\n"
+                "print(below_zero(-2.5), rem(17, 5), rem(u8(17), u8(5)));");
+  CHECK_REJECTS("def rem<T: Number>(a: T, b: T) -> T { return a % b; }", "E0302");
+  CHECK_REJECTS("def add<T: Number>(a: T, n: Int) -> T { return a + n; }", "E0302");
+  CHECK_REJECTS("def rem<T: Integer>(a: T) -> T { return a % 2; }\nprint(rem(2.5));", "E0324");
+  // A whole number from 0 to 127 is a value of every Number; other literals are not.
+  CHECK_ACCEPTS("def sum_of<T: Number>(xs: List<T>) -> T { var all: T = 0; for x in xs { all = all + x; } return all; }\n"
+                "print(sum_of([u8(200), u8(50)]), sum_of([1.5]));");
+  CHECK_REJECTS("def big<T: Number>(a: T) -> T { return a + 300; }", "E0102");
+  CHECK_REJECTS("def half<T: Number>(a: T) -> T { return a * 0.5; }", "E0302");
+  // A trait's functions are called through the type parameter.
+  CHECK_ACCEPTS("trait Fresh { def fresh() -> Self; }\nstruct Box { n: Int }\ndef Box.fresh() -> Box { return Box(0); }\n"
+                "def make<T: Fresh>(like: T) -> T { return T.fresh(); }\nprint(make(Box(5)).n);");
+  {
+    // One report for a mistake in the body, where it is written, and none more at the uses.
+    const std::vector<std::string> found = codes("def biggest<T>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (best < x) { best = x; } } return best; }\nlet a: List<Int> = [1, 2];\nprint(biggest(a, 0));\nprint(biggest([\"b\"], \"a\"));");
+    CHECK_MSG(found.size() == 1 && found[0] == "E0302", "found: " << join(found));
+  }
+  // What the copy for the types it is used with still checks: `==` on a function.
+  CHECK_REJECTS("def has<T>(xs: List<T>, x: T) -> Bool { for y in xs { if (y == x) { return true; } } return false; }\n"
+                "def one(n: Int) -> Int { return n; }\nlet fs: List<Fn(Int) -> Int> = [one];\nprint(has(fs, one));", "E0302");
 }
 
 TEST(format, traits_and_bounds_are_printed_as_they_are_written) {

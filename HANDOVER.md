@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 12 (release 0.2.1, which carries its files). Work that is not
+Last edited on 2026-12-18, in pull request 13 (traits step B: a generic body checked once). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -124,12 +124,13 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 10 | the WebAssembly target: `conforma build --target wasm`, run by Node.js; the docker target and CI job `wasm` |
 | 11 | release 0.2.0: the version number and the section `## 0.2.0` of `CHANGELOG.md`; no change to the language |
 | 12 | release 0.2.1: `.github/release.sh` attaches the files to a draft and then publishes it (0.2.0 was published without them); no change to the language |
+| 13 | traits step B: the body of a function with type parameters is checked once, where it is written, against its traits (item 1 below); the trait `Integer`; bounds on the library's functions |
 
-Measured on the tree of pull request 10, through `docker build` (`dist` on the tree of
-pull request 12, which changed the release script; pull requests 11 and 12 change no
-code of the language, and `test` was run again on 12 with the same counts):
+Measured through `docker build`: `test` and `native` on the tree of pull request 13;
+`wasm` on the tree of pull request 10 (on 13 it ran only on GitHub); `dist` on the tree of
+pull request 12, which changed the release script:
 
-- `test`: 259 of 259 unit tests, 52 of 52 command-line checks.
+- `test`: 261 of 261 unit tests, 54 of 54 command-line checks.
 - `native`: 91 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same 91 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
@@ -142,10 +143,14 @@ code of the language, and `test` was run again on 12 with the same counts):
   7994c14), with the notes of `## 0.2.0`, and published **without files**: every docker
   target of that run passed, then the release job failed at the first upload with "gh:
   Cannot upload assets to an immutable release. (HTTP 422)". Pull request 12 is the fix.
-- Release 0.2.1 on GitHub: not verified when this was written (it is made after the
-  merge). Check that the release job passed, that the release holds
-  `conforma-0.2.1-linux-x86_64.tar.gz` and its `.sha256`, and that the tarball works
-  unpacked; then replace this line with what you saw.
+- Release 0.2.1 on GitHub: made by the run on `main` after pull request 12 (commit
+  9347fe7), every job green. The release job's lines: "a draft on this commit ...,
+  published once it holds the files", two "attached ...", then "released on this commit".
+  The release is immutable and holds `conforma-0.2.1-linux-x86_64.tar.gz` (3,787,908
+  bytes) and its `.sha256`; the tag v0.2.1 is on 9347fe7. Downloaded and unpacked on
+  Debian 13 in docker, with no compiler there: the checksum matched, `conforma --version`
+  printed `conforma 0.2.1`, and `examples/actors.conforma` printed what
+  `examples/actors.expected` holds.
 
 Not verified, as `README.md` also says: the AVX2 kernel (`-DCONFORMA_SIMD=ON`), the
 WebAssembly flags of the library (`-DCONFORMA_WASM=ON`), and the items under "Not
@@ -200,16 +205,16 @@ merges, that list is edited in the same pull request.
 
 ### 1. Traits and bounds on type parameters
 
-Today a function with type parameters is a pattern: for each set of types it is used
-with, the checker makes a copy with the types put in (`largest<U8>`) and checks that copy
-(`typecheck.cpp`: `bind`, `put_types`, the code that builds `made` and pushes it to
-`fresh`). A body can do with a `T` whatever the types it is used with can do; a generic
-function that is never called is not checked. Nothing is dispatched at run time, and that
-stays so.
+**Done in pull requests 6 (step A) and 13 (step B).** A function with type parameters is
+a pattern: for each set of types it is used with, the checker makes a copy with the types
+put in (`largest<U8>`) and checks that copy (`typecheck.cpp`: `bind`, `put_types`, the
+code that builds `made` and pushes it to `fresh`). Before step B, a body could do with a
+`T` whatever the types it was used with could do, and a generic function that was never
+called was not checked. Nothing is dispatched at run time, and that stays so.
 
 Designed in two pull requests (a recommendation; the owner has not ruled on it). **A is
 done** (`trait`, bounds on functions, structs and enums, `Ordered` and `Number`, E0324;
-see "Traits" in `docs/language.md`). **B is what remains.**
+see "Traits" in `docs/language.md`). **B is done**; how it was built is after its plan.
 
 **A. Traits and bounds checked at the use.**
 
@@ -248,6 +253,40 @@ with a stand-in, and a `fn` lifted inside such a copy are never handed to `ir.cp
 `codegen.cpp`; a copy made for real types from inside a stand-in body is still a real
 one; a parameter of type `Fn(...)` gets a stand-in function with that signature.
 
+**B as it was built** (`typecheck.cpp`: `check_pattern`, `check_pattern_here`,
+`standin_operator`, `standin_of`, `standin_has`):
+
+- Each pattern is checked once, before the bodies of the program, on a copy of the
+  checker's state (`Impl work = *this`), which is then dropped: nothing made there
+  reaches `ir.cpp` or `codegen.cpp`. Only its errors come back, recorded in
+  `instance_reports` (the flag `once`), so that the copies made for real types do not
+  report them again. `info.expr_types` is moved out before the copy and back after, so
+  that it is not copied.
+- A type parameter `T` is a stand-in struct named `T$` with no fields (no program can
+  write that name; `plain_name` shows `T`), registered with the functions of its traits
+  (`T$.area`, `Self` put to `T$`). `standins` maps a stand-in to its traits. A parameter
+  of type `Fn(...)` keeps its type, with no effects.
+- On a stand-in: `Ordered` gives `< <= > >=`; `Number` adds `+ - * /` and unary `-`, and
+  takes whole-number literals 0 to 127; `Integer` (new) adds `% & | ^ << >>` and `~`.
+  Both sides of an operator have the same type; a shift count is any whole number.
+  Building a value of a stand-in (`T(...)`) is E0302, reading a field E0304, a function
+  its traits do not have E0300 (the hint names a trait that has it). A stand-in may be a
+  map key; a use with a type that cannot be one is reported in the copy for real types.
+- The `fn`s lifted in the pattern's body are checked with it; other patterns it calls
+  are not (each is checked at its own declaration).
+- Bounds added in `src/stdlib.cpp`: `Ordered` on `sort`, `sorted`, `is_sorted`,
+  `lower_bound`, `binary_search`, `largest`, `smallest`, `clamp`; `Number` on `sign`,
+  `ipow`, `sum`, `product`; `Integer` on `gcd`, `lcm`.
+- Found on the way and fixed: a `fn` took copies only of the names it read, not of a
+  function variable it calls, so `fn(x) => f(f(x))` with `f` a variable of a function
+  type failed with "there is no function named `f`" (since pull request 9).
+  `outside_names(..., calls)` and `taken_names` take them.
+- What it costs, measured with the binary of the `cli` target on the session's machine:
+  `conforma check` of a program that imports all six library modules (50 functions with
+  type parameters) took 8.5 ms (median of 30 runs) with step B, against 5.9 ms with a
+  build from before it (pull request 9). Each pattern copies the checker's state once;
+  one copy for all patterns would cost less, and was not tried.
+
 ### 2. Functions kept in variables and fields
 
 **Done in pull request 9.** See "Functions kept as values" in `docs/language.md`. As it
@@ -282,8 +321,7 @@ call (not measured).
 **Done in pull requests 11 and 12** (put before item 1 step B by the session that wrote
 this: eight pull requests of features waited unreleased since 0.1.0). 0.2.0 was published
 without its build; 0.2.1, the same language, carries it. What is left is the check under
-"Where the work stands". **Next is item 1 step B**, which the session that wrote this had
-finished and tested in a working tree outside the repository, to follow as pull request 13.
+"Where the work stands". Item 1 step B followed in pull request 13. **Next is item 4.**
 
 ### 4. After that
 

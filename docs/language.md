@@ -592,16 +592,25 @@ goes to, when the result names it and that place has a type: `let xs: List<Int> 
 empty();` for a `def empty<T>() -> List<T>`. A call that leaves a name open either way -
 `first([])` alone, `let xs = empty();` - is an error (E0322).
 
+The body is checked once, where it is written, for whatever types it will be used with.
+Each name stands for a type of its own, of which the body knows only what every type
+shares: a value of it is copied, compared with `==` and `!=`, printed, and kept in a
+list, a map, an `Option` or a struct. Anything more - ordering it with `<`, adding, a
+function of its type - is asked for with a trait, as `T: Ordered` above (see "Traits").
+A body that does more with a `T` than its traits give is an error at that line (E0302),
+whether the function is called or not; a call then only has to give types that have
+what the names ask for (E0324).
+
 For each set of types a function is used with, the checker makes one ordinary function:
 a copy with the types put in, named after them (`largest<U8>`, `get_or<String, Int>`).
-That copy is checked like a function written by hand, so the body may do whatever the
-types it is used with can do - compare with `<`, add, index - and a use with a type that
-cannot is an error at the line of the body, naming the copy, with a note at the call
-that asked for it. Both back ends then run or compile ordinary functions: a compiled
-`largest<U8>` works on bytes, not on boxed values.
+Both back ends run or compile those: a compiled `largest<U8>` works on bytes, not on
+boxed values. The copy is checked again, which finds the two things the check of the
+body cannot know: `==` on a type that holds a function (a function is never compared),
+and a type that is no key where a name is the key of a map. Either is an error at the
+line of the body, naming the copy, with a note at the call that asked for it.
 
 ```conforma
-def largest<T>(xs: List<T>, least: T) -> T {
+def largest<T: Ordered>(xs: List<T>, least: T) -> T {
   var best = least;
   for x in xs {
     if (x > best) {
@@ -611,7 +620,7 @@ def largest<T>(xs: List<T>, least: T) -> T {
   return best;
 }
 
-def sort<T>(inout xs: List<T>) {
+def sort<T: Ordered>(inout xs: List<T>) {
   var i = 1;
   while (i < xs.len()) {
     var j = i;
@@ -650,8 +659,8 @@ prints
 ```
 
 A function of a type takes type parameters in the same way (`def Tally.pick<T>(...)`),
-and `xs.sort()` is the call `sort(inout xs)`. A generic function that is never called is
-read but not checked.
+and `xs.sort()` is the call `sort(inout xs)`. A function with type parameters that is
+never called is checked all the same.
 
 ## Structs and enums with type parameters
 
@@ -686,7 +695,7 @@ enum Tree<T> {
   Node(Tree<T>, T, Tree<T>)
 }
 
-def Tree.insert<T>(tree: Tree<T>, value: T) -> Tree<T> {
+def Tree.insert<T: Ordered>(tree: Tree<T>, value: T) -> Tree<T> {
   match (tree) {
     Leaf => {
       return Node(Leaf, value, Leaf);
@@ -746,9 +755,8 @@ The types one is used with are types that hold data, as a field's are (E0302). T
 of a struct and an enum hold for each one made: a struct that would hold its own type in
 every value is an error (E0314), and so is an enum that needs a larger type at every level
 (`More(Grow<List<T>>)`, E0322). A variant's name is still declared once in a program, and
-a struct or an enum with type parameters that is never used is read but not checked.
-There are no bounds on a type parameter - what the body does with a `T` is checked for
-each type it is used with - and an actor takes no type parameters.
+a struct or an enum with type parameters that is never used is read but not checked. Its
+type parameters may ask for traits (see "Traits"); an actor takes no type parameters.
 
 ## Traits
 
@@ -768,10 +776,16 @@ a struct and an enum can ask. A use with a type that does not have the trait is 
 at that use - the call, or the type as it is written - and says which function is
 missing or differs (E0324).
 
-Two traits belong to the language, for the operators: a type is `Ordered` when two of its
-values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`, `String`,
-`Duration`, `Angle`), and a `Number` when `+`, `-`, `*` and `/` on two of its values give
-one more (the whole numbers and `Float`).
+Three traits belong to the language, for the operators: a type is `Ordered` when two of
+its values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`,
+`String`, `Duration`, `Angle`); a `Number` when `+`, `-`, `*` and `/` on two of its values
+give one more and `-x` is its negative (the whole numbers and `Float`); and an `Integer`
+when `%`, the bit operators `&`, `|`, `^`, `~` and the shifts `<<`, `>>` work on it too
+(`Int` and the integers of a fixed width). Every `Integer` is a `Number` and every
+`Number` is `Ordered`, so a `T: Number` is also compared. Both sides of an operator are
+of the one type: a `T` does not mix with an `Int`. A whole number from 0 to 127 written
+where a `T: Number` goes is a `T` (`var total: T = 0;`), since it fits every such type,
+an `I8` and a `U8` too; a number with a decimal point is not.
 
 ```conforma
 trait Shape {
@@ -873,12 +887,11 @@ A function of the type with the type in front is called through the name: with
 `trait Fresh { def fresh() -> Self; }`, a `def make<T: Fresh>(like: T) -> T` returns
 `T.fresh()`.
 
-A trait is read by the checker and leaves nothing in the program: for each set of types
-a function is still made once, and `x.area()` in it is a plain call of `Circle.area`.
-What a trait does not do yet: the body of a function with type parameters is checked for
-each set of types it is used with, as before, and not once against its traits - so a
-body may use more of a `T` than its traits name, and a function that is never called is
-not checked. A value is not kept "as a `Shape`": a list holds one type of shape.
+A trait is read by the checker and leaves nothing in the program. The body of `total` is
+checked once, where `T` is a type that has `area` and `scaled` and nothing else; then for
+each set of types the function is made once, and `x.area()` in it is a plain call of
+`Circle.area`. A value is not kept "as a `Shape`": a list holds one type of shape, and
+nothing is looked up while the program runs.
 `private trait` is known in its own file; a trait of a file imported by name is written
 `shapes.Shape`.
 
@@ -1008,7 +1021,9 @@ prints
 
 A function with open types of its own is handed in through a `fn` that calls it:
 `collect(rows, fn(row) => largest(row, 0))`. Like any function with type parameters, one
-that takes functions is checked where it is used.
+that takes functions is checked once where it is written - there, a parameter that takes
+a function holds one, which is called, handed on or kept - and made for each set of
+functions it is used with, which bring their effects along.
 
 ## Functions kept as values
 
@@ -1337,7 +1352,8 @@ prints
 `std:num` works on numbers. `Int` wraps when a result does not fit, as the integers of a
 fixed width do; the `checked_` functions and the `to_` conversions say so with `None`
 instead. A function with a type parameter is made for the number type it is used with -
-`Int`, `Float` or an integer of a fixed width - and wraps in that type. Built in and not
+`Int`, `Float` or an integer of a fixed width - and wraps in that type: `clamp` takes an
+`Ordered` type, `gcd` and `lcm` an `Integer`, the others a `Number`. Built in and not
 here again: `abs`, `min`, `max`, `pow` (of Floats), `floor`, `ceil`, `round`; the
 smallest and the largest item of a list are `smallest` and `largest` of `std:list`.
 
@@ -2163,7 +2179,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
 | E0323 | a value handed in where a function belongs; a function with `inout` parameters handed in; an expression of a function type handed in that is no variable |
-| E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait |
+| E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait. (A body that does more with a `T` than its traits give is E0302, or E0300 for a function its type does not have.) |
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |

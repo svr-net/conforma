@@ -219,12 +219,12 @@ def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
 }
 
 // Sorts the caller's list where it is, smallest first, by `<`.
-def sort<T>(inout xs: List<T>) {
+def sort<T: Ordered>(inout xs: List<T>) {
   sort_by(inout xs, fn(a, b) => a < b);
 }
 
 // The same as new lists.
-def sorted<T>(xs: List<T>) -> List<T> {
+def sorted<T: Ordered>(xs: List<T>) -> List<T> {
   var out = xs;
   sort(inout out);
   return out;
@@ -237,7 +237,7 @@ def sorted_by<T>(xs: List<T>, less: Fn(T, T) -> Bool) -> List<T> {
 }
 
 // Whether no item is smaller than the one before it.
-def is_sorted<T>(xs: List<T>) -> Bool {
+def is_sorted<T: Ordered>(xs: List<T>) -> Bool {
   for i in 1 .. len(xs) {
     if (xs[i] < xs[i - 1]) {
       return false;
@@ -248,7 +248,7 @@ def is_sorted<T>(xs: List<T>) -> Bool {
 
 // In a sorted list: where the first item not smaller than `item` stands (`len(xs)` if
 // every item is smaller). Halves the list each step.
-def lower_bound<T>(xs: List<T>, item: T) -> Int {
+def lower_bound<T: Ordered>(xs: List<T>, item: T) -> Int {
   var lo = 0;
   var hi = len(xs);
   while (lo < hi) {
@@ -263,7 +263,7 @@ def lower_bound<T>(xs: List<T>, item: T) -> Int {
 }
 
 // In a sorted list: where an item equal to `item` stands.
-def binary_search<T>(xs: List<T>, item: T) -> Option<Int> {
+def binary_search<T: Ordered>(xs: List<T>, item: T) -> Option<Int> {
   let at = lower_bound(xs, item);
   if (at < len(xs) && xs[at] == item) {
     return Some(at);
@@ -284,7 +284,7 @@ def dedup<T>(xs: List<T>) -> List<T> {
 }
 
 // The largest and the smallest item by `<`; `None` of an empty list.
-def largest<T>(xs: List<T>) -> Option<T> {
+def largest<T: Ordered>(xs: List<T>) -> Option<T> {
   if (len(xs) == 0) {
     return None;
   }
@@ -297,7 +297,7 @@ def largest<T>(xs: List<T>) -> Option<T> {
   return Some(best);
 }
 
-def smallest<T>(xs: List<T>) -> Option<T> {
+def smallest<T: Ordered>(xs: List<T>) -> Option<T> {
   if (len(xs) == 0) {
     return None;
   }
@@ -735,7 +735,7 @@ const char kNum[] = R"conforma(// std:num - working on numbers.
 // std:list.
 //
 // `x` kept within `lo` and `hi`: `lo` if it is smaller, `hi` if it is larger.
-def clamp<T>(x: T, lo: T, hi: T) -> T {
+def clamp<T: Ordered>(x: T, lo: T, hi: T) -> T {
   if (x < lo) {
     return lo;
   }
@@ -746,7 +746,7 @@ def clamp<T>(x: T, lo: T, hi: T) -> T {
 }
 
 // -1, 0 or 1: whether `x` is below zero, zero, or above it.
-def sign<T>(x: T) -> Int {
+def sign<T: Number>(x: T) -> Int {
   if (x < 0) {
     return -1;
   }
@@ -776,7 +776,7 @@ def mod_floor(a: Int, b: Int) -> Int {
 }
 
 // The largest whole number that divides both; never negative, and `gcd(0, 0)` is 0.
-def gcd<T>(a: T, b: T) -> T {
+def gcd<T: Integer>(a: T, b: T) -> T {
   var x = a;
   var y = b;
   while (y != 0) {
@@ -791,7 +791,7 @@ def gcd<T>(a: T, b: T) -> T {
 }
 
 // The smallest number above zero that both divide; 0 if one of them is 0.
-def lcm<T>(a: T, b: T) -> T {
+def lcm<T: Integer>(a: T, b: T) -> T {
   if (a == 0 || b == 0) {
     return 0;
   }
@@ -804,7 +804,7 @@ def lcm<T>(a: T, b: T) -> T {
 
 // `base` multiplied by itself `exponent` times, by squaring: about log2(exponent)
 // multiplications. `ipow(x, 0)` is 1. A negative `exponent` stops the program.
-def ipow<T>(base: T, exponent: Int) -> T {
+def ipow<T: Number>(base: T, exponent: Int) -> T {
   assert(exponent >= 0, "ipow takes an exponent of 0 or more");
   var result: T = 1;
   var square = base;
@@ -822,7 +822,7 @@ def ipow<T>(base: T, exponent: Int) -> T {
 }
 
 // All items added up, multiplied; 0 and 1 of an empty list.
-def sum<T>(xs: List<T>) -> T {
+def sum<T: Number>(xs: List<T>) -> T {
   var total: T = 0;
   for x in xs {
     total = total + x;
@@ -830,7 +830,7 @@ def sum<T>(xs: List<T>) -> T {
   return total;
 }
 
-def product<T>(xs: List<T>) -> T {
+def product<T: Number>(xs: List<T>) -> T {
   var total: T = 1;
   for x in xs {
     total = total * x;

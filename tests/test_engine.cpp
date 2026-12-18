@@ -825,6 +825,29 @@ TEST(engine, top_level_qubits_live_across_chunks) {
   CHECK(!sink.lines.empty() && sink.lines.back() == "1");
 }
 
+TEST(engine, a_session_keeps_the_names_its_chunks_import_and_declare) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  // The library by name, and a name of the session's own: both are there for the chunks that follow.
+  CHECK(engine.run("import \"std:list\" as list;\nprivate def twice(n: Int) -> Int { return n * 2; }\n"
+                   "def sort(n: Int) -> Int { return n + 1; }\n",
+                   d));
+  CHECK(engine.run("var xs: List<Int> = [3, 1, 2];\nlist.sort(inout xs);\nprint(xs, twice(4), sort(1), list.keep(xs, fn(x) => x > 1));\n", d));
+  CHECK(!engine.run("print(count(xs, fn(x) => x > 2));\n", d));  // not known plainly: the module was imported by name
+  d.clear();
+  // Imported plainly later, the module's names are known plainly too - beside the session's own `sort`.
+  CHECK(engine.run("import \"std:list\";\nprint(count(xs, fn(x) => x > 2), sort(5), list.count(xs, fn(x) => x > 0));\n", d));
+  CHECK_MSG(d.empty(), "unexpected: " << (d.empty() ? std::string() : d[0].message));
+  CHECK_EQ(sink.lines.size(), 2u);
+  if (sink.lines.size() == 2) {
+    CHECK_EQ(sink.lines[0], std::string("[1, 2, 3] 8 2 [2, 3]"));
+    CHECK_EQ(sink.lines[1], std::string("1 6 3"));
+  }
+}
+
 TEST(engine, a_chunk_that_fails_while_running_declares_nothing) {
   Sink sink;
   EngineOptions options;

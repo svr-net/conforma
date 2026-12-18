@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+#include "conforma/common.hpp"
+
 namespace conforma {
 
 /// 1-based line and column of the first character, and the length in characters.
@@ -54,6 +56,21 @@ const std::vector<LibraryModule>& library_modules();
 /// The place of library module `k` among the files of any program: a span of its code
 /// carries `kLibraryFile + k`, and a diagnostic there shows the module's own text.
 inline constexpr int kLibraryFile = 1 << 20;
+
+/// What the files of a program call the declarations that are not known everywhere.
+struct ModuleNames {
+  /// file -> the name as written -> the name in the program: what the file declares itself
+  /// and reaches by the plain name, where no other file does.
+  std::map<int, std::map<std::string, std::string>> own;
+  /// file -> the name after `as` in an import -> the file imported
+  std::map<int, std::map<std::string, int>> aliases;
+  /// file -> what it offers a file that imports it: the name as written -> the name in the program
+  std::map<int, std::map<std::string, std::string>> offers;
+  /// The files reached by name only: their declarations are not known by the plain name elsewhere.
+  std::set<int> by_name;
+  /// The files already settled (a session takes its chunks one at a time).
+  std::set<int> settled;
+};
 
 struct Diagnostic {
   enum class Severity { Error, Warning, Note };
@@ -272,6 +289,7 @@ struct FuncDecl {
   /// Made by the checker from a pattern, with the types put in (`first<Int>`); not printed.
   bool instance = false;
   bool arrow = false;  ///< a `fn(...) => value`: the body is the one `return`
+  bool is_private = false;  ///< `private def`: known in its own file only
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;
@@ -330,6 +348,7 @@ struct StructDecl {
   std::vector<std::string> type_params;
   std::vector<Param> fields;
   Span span;
+  bool is_private = false;  ///< `private struct`: known in its own file only
 };
 
 /// `enum Shape { Circle(Float), Rect(Float, Float), Empty }`.
@@ -343,12 +362,16 @@ struct EnumDecl {
   std::vector<std::string> type_params;  ///< `enum Tree<T>`: as for a struct
   std::vector<VariantDecl> variants;
   Span span;
+  bool is_private = false;  ///< `private enum`: it and its variants are known in its own file only
 };
 
 /// `import "geometry/shapes.conforma";`: the declarations of another file join the program.
 /// The path is taken from the directory of the file that holds the import.
+/// `import "geometry/shapes.conforma" as shapes;`: the file's declarations are reached as
+/// `shapes.area(...)`, `shapes.Circle`; they do not join the names every file knows.
 struct ImportDecl {
   std::string path;
+  std::string alias;  ///< the name after `as`; empty: the declarations join the program's names
   Span span;
 };
 
@@ -359,6 +382,7 @@ struct ConstDecl {
   TypeRef type;  ///< may be empty: the value's own type
   ExprPtr init;
   Span span;
+  bool is_private = false;  ///< `private const`: known in its own file only
 };
 
 struct ActorDecl {
@@ -392,6 +416,9 @@ struct Item {
 struct Program {
   std::vector<Item> items;
   std::vector<std::string> trailing_comments;
+  /// The names that are not known in every file, once the program's files are joined
+  /// (load_program, parse_sources, join_library); none for a single parsed text.
+  std::shared_ptr<const ModuleNames> names;
 };
 
 }  // namespace ast
@@ -423,7 +450,7 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
 /// `taken` is part of the session already and is not joined again; the names of those
 /// joined now are added to `joined`.
 void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, const std::vector<std::string>& taken = {},
-                  std::vector<std::string>* joined = nullptr);
+                  std::vector<std::string>* joined = nullptr, std::shared_ptr<const ModuleNames> before = nullptr);
 
 /// Canonical source text of a program (the `fmt` command). Comments are
 /// kept; a comment at the end of a line moves in front of the next statement.

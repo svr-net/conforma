@@ -218,6 +218,16 @@ class Parser {
 
   // --- items -------------------------------------------------------------------
   void parse_item(Item& item) {
+    // `private` in front of a declaration: it is known in its own file only.
+    bool is_private = false;
+    if (is_word("private") && (is_word("def", 1) || is_word("const", 1) || is_word("struct", 1) || is_word("enum", 1))) {
+      (void)take();
+      is_private = true;
+    } else if (is_word("private") && (is_word("actor", 1) || is_word("space", 1) || is_word("gate", 1) || is_word("defcal", 1) ||
+                                      is_word("import", 1))) {
+      fail(peek(), "E0214", "`private` stands in front of a `def`, a `const`, a `struct` or an `enum`",
+           "an actor, a space and a gate are the program's: they have one name in every file");
+    }
     if (is_word("space") && is_name(1)) {
       item.kind = Item::Kind::Space;
       item.space = parse_space();
@@ -229,6 +239,7 @@ class Parser {
       item.import = std::make_unique<ImportDecl>();
       item.import->span = take().span;
       item.import->path = take().text;
+      if (accept_word("as")) item.import->alias = expect_name("the name the imported file is reached by").text;
       expect(";", "after the import");
     } else if (is_word("const") && is_name(1) && (is_punct(":", 2) || is_punct("=", 2))) {
       item.kind = Item::Kind::Const;
@@ -237,21 +248,26 @@ class Parser {
       const Token name = expect_name("a constant's name");
       item.constant->name = name.text;
       item.constant->span = name.span;
+      item.constant->is_private = is_private;
       if (accept(":")) item.constant->type = parse_type();
       expect("=", "a constant needs its value: `const " + name.text + " = ...;`");
       item.constant->init = parse_expr();
       expect(";", "after the constant");
     } else if (is_word("def")) {
       item.func = std::make_unique<FuncDecl>(parse_func(true));
+      item.func->is_private = is_private;
+      if (is_private) item.func->comments = item.comments;  // they stand in front of `private`
       const bool takes_fn = std::any_of(item.func->params.begin(), item.func->params.end(), [](const Param& p) { return p.type.is_fn; });
       item.kind = item.func->type_params.empty() && !takes_fn ? Item::Kind::Func : Item::Kind::Generic;
       item.comments.clear();  // the function carries them
     } else if (is_word("struct")) {
       item.kind = Item::Kind::Struct;
       item.record = parse_struct();
+      item.record->is_private = is_private;
     } else if (is_word("enum")) {
       item.kind = Item::Kind::Enum;
       item.choice = parse_enum();
+      item.choice->is_private = is_private;
     } else if (is_word("gate")) {
       item.kind = Item::Kind::Gate;
       item.gate = parse_gate();
@@ -316,6 +332,13 @@ class Parser {
     const Token name = expect_name("a type");
     type.name = name.text;
     type.span = name.span;
+    // `shapes.Circle`: a type of a file imported by name.
+    if (is_punct(".") && is_name(1)) {
+      (void)take();
+      const Token inner = take();
+      type.name += "." + inner.text;
+      type.span.len = inner.span.col + inner.span.len - type.span.col;
+    }
     if (type.name == "Fn" && accept("(")) {  // Fn(Int, String) -> Bool
       type.is_fn = true;
       while (!is_punct(")")) {
@@ -1228,26 +1251,30 @@ class Formatter {
           break;
         }
         case Item::Kind::Stmt: stmt(*item.stmt); break;
-        case Item::Kind::Import: line("import " + quote(item.import->path) + ";"); break;
+        case Item::Kind::Import:
+          line("import " + quote(item.import->path) + (item.import->alias.empty() ? "" : " as " + item.import->alias) + ";");
+          break;
         case Item::Kind::Const: {
           const ConstDecl& c = *item.constant;
-          line("const " + c.name + (c.type.empty() ? std::string() : ": " + c.type.str()) + " = " + expr(*c.init) + ";");
+          line(std::string(c.is_private ? "private " : "") + "const " + plain_name(c.name) + (c.type.empty() ? std::string() : ": " + plain_name(c.type.str())) + " = " + expr(*c.init) + ";");
           break;
         }
         case Item::Kind::Struct:
-          line("struct " + item.record->name + type_params(item.record->type_params) + " {");
+          line(std::string(item.record->is_private ? "private " : "") + "struct " + plain_name(item.record->name) +
+               type_params(item.record->type_params) + " {");
           ++indent_;
-          for (const Param& field : item.record->fields) line(field.name + ": " + field.type.str() + ",");
+          for (const Param& field : item.record->fields) line(field.name + ": " + plain_name(field.type.str()) + ",");
           --indent_;
           line("}");
           break;
         case Item::Kind::Enum:
-          line("enum " + item.choice->name + type_params(item.choice->type_params) + " {");
+          line(std::string(item.choice->is_private ? "private " : "") + "enum " + plain_name(item.choice->name) +
+               type_params(item.choice->type_params) + " {");
           ++indent_;
           for (const VariantDecl& variant : item.choice->variants) {
-            std::string text = variant.name;
+            std::string text = plain_name(variant.name);
             for (std::size_t i = 0; i < variant.fields.size(); ++i) {
-              text += (i == 0 ? "(" : ", ") + variant.fields[i].str();
+              text += (i == 0 ? "(" : ", ") + plain_name(variant.fields[i].str());
             }
             line(text + (variant.fields.empty() ? "," : "),"));
           }
@@ -1269,7 +1296,7 @@ class Formatter {
       case Expr::Kind::Angle: return e.text;
       case Expr::Kind::String: return quote(e.text);
       case Expr::Kind::Bool: return e.boolean ? "true" : "false";
-      case Expr::Kind::Ident: return e.text;
+      case Expr::Kind::Ident: return plain_name(e.text);
       case Expr::Kind::List: return "[" + list(e.args, 0) + "]";
       case Expr::Kind::Unary: return e.text + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Measure: return "measure " + child(*e.args[0], kUnaryLevel, false);
@@ -1285,7 +1312,7 @@ class Formatter {
       case Expr::Kind::Lambda: {
         const FuncDecl& fn = *e.lambda;
         std::string head = "fn(" + params(fn.params) + ")";
-        if (!fn.ret.empty()) head += " -> " + fn.ret.str();
+        if (!fn.ret.empty()) head += " -> " + plain_name(fn.ret.str());
         if (fn.arrow && fn.body.stmts.size() == 1 && fn.body.stmts[0]->value) return head + " => " + expr(*fn.body.stmts[0]->value);
         // A body: its statements on lines of their own, one step in; see line().
         Formatter inner;
@@ -1295,12 +1322,18 @@ class Formatter {
       case Expr::Kind::Call: {
         if (e.written) return expr(*e.written);
         // The name as written: the checker adds the types a generic function is used with (`first<Int>`).
-        const std::string callee = e.text.substr(0, e.text.find('<'));
+        const std::string callee = plain_name(e.text.substr(0, e.text.find('<')));
         if (e.method != 0 && !e.args.empty()) {  // as written: x.name(args)
           const Expr& first = e.args[0]->kind == Expr::Kind::InOut ? *e.args[0]->args[0] : *e.args[0];
           const std::size_t dot = callee.rfind('.');
-          return child(first, kPostfixLevel, false) + "." + (dot == std::string::npos ? callee : callee.substr(dot + 1)) + "(" +
-                 list(e.args, 1) + ")";
+          std::string out = child(first, kPostfixLevel, false) + "." + (dot == std::string::npos ? callee : callee.substr(dot + 1)) + "(";
+          if (e.names.empty()) return out + list(e.args, 1) + ")";
+          for (std::size_t i = 1; i < e.args.size(); ++i) {  // shapes.Circle(r: 1.5): a struct of a file reached by name
+            out += i > 1 ? ", " : "";
+            if (i < e.names.size() && !e.names[i].empty()) out += e.names[i] + ": ";
+            out += expr(*e.args[i]);
+          }
+          return out + ")";
         }
         if (e.names.empty()) return callee + "(" + list(e.args, 0) + ")";
         std::string out = callee + "(";
@@ -1356,7 +1389,7 @@ class Formatter {
     std::string out;
     for (std::size_t i = 0; i < ps.size(); ++i) {
       out += (i > 0 ? ", " : "") + std::string(ps[i].inout ? "inout " : "") + ps[i].name;
-      if (!ps[i].type.empty()) out += ": " + ps[i].type.str();
+      if (!ps[i].type.empty()) out += ": " + plain_name(ps[i].type.str());
     }
     return out;
   }
@@ -1407,14 +1440,14 @@ class Formatter {
 
   void func(const std::string& keyword, const FuncDecl& fn) {
     comments(fn.comments);
-    std::string head = keyword + " " + fn.name;
+    std::string head = std::string(fn.is_private ? "private " : "") + keyword + " " + plain_name(fn.name);
     head += type_params(fn.type_params);
     const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
     if (keyword == "on" && fn.name == "failure") {
       head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";
     } else if (!hook) {
       head += "(" + params(fn.params) + ")";
-      if (!fn.ret.empty()) head += " -> " + fn.ret.str();
+      if (!fn.ret.empty()) head += " -> " + plain_name(fn.ret.str());
       if (fn.has_effects) head += " with " + effect_names(fn.effects);
     }
     line(head + " {");
@@ -1429,7 +1462,7 @@ class Formatter {
     ++indent_;
     for (const StateDecl& s : decl.state) {
       comments(s.comments);
-      line("state " + s.name + ": " + s.type.str() + " = " + expr(*s.init) + ";");
+      line("state " + s.name + ": " + plain_name(s.type.str()) + " = " + expr(*s.init) + ";");
     }
     bool first = decl.state.empty();
     for (const FuncDecl& h : decl.handlers) {
@@ -1450,7 +1483,7 @@ class Formatter {
       case Stmt::Kind::Let:
       case Stmt::Kind::Var: {
         std::string text = std::string(s.kind == Stmt::Kind::Let ? "let " : "var ") + s.name;
-        if (!s.type.empty()) text += ": " + s.type.str();
+        if (!s.type.empty()) text += ": " + plain_name(s.type.str());
         if (s.value) text += " = " + expr(*s.value);
         line(text + ";");
         break;
@@ -1465,7 +1498,7 @@ class Formatter {
         ++indent_;
         for (const MatchArm& arm : s.arms) {
           comments(arm.comments);
-          std::string head = arm.variant;
+          std::string head = plain_name(arm.variant);
           if (arm.has_binds) {
             head += "(";
             for (std::size_t i = 0; i < arm.binds.size(); ++i) head += (i > 0 ? ", " : "") + arm.binds[i];
@@ -1617,7 +1650,8 @@ int library_index(std::string_view name) {
 /// The library modules these programs import, and those the modules import in turn: each
 /// once, in the order first met, parsed. A module the library does not have is reported.
 std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Program*> todo, const std::vector<std::string>& taken,
-                                                       std::vector<std::string>* joined, std::vector<Diagnostic>& diagnostics) {
+                                                       std::vector<std::string>* joined, std::vector<Diagnostic>& diagnostics,
+                                                       std::vector<int>& files) {
   std::vector<std::unique_ptr<ast::Program>> out;
   std::vector<int> met;
   for (std::size_t next = 0; next < todo.size(); ++next) {
@@ -1638,6 +1672,7 @@ std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Pr
       if (std::find(met.begin(), met.end(), k) != met.end() || std::find(taken.begin(), taken.end(), name) != taken.end()) continue;
       met.push_back(k);
       out.push_back(parse(library_modules()[static_cast<std::size_t>(k)].text, diagnostics, kLibraryFile + k));
+      files.push_back(kLibraryFile + k);
       todo.push_back(out.back().get());
       if (joined != nullptr) joined->push_back(name);
     }
@@ -1645,11 +1680,448 @@ std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Pr
   return out;
 }
 
+
+/// One `import`, with the file it names.
+struct ImportUse {
+  int from = 0;       ///< the file that holds the import
+  int target = -1;    ///< the file imported (a module of the library: kLibraryFile + k); -1: none
+  std::string alias;  ///< the name after `as`; empty: the declarations join the program's names
+  Span span;
+};
+
+/// The imports of one file. `find` gives the place of an imported file among the program's files.
+void imports_of(const ast::Program& file, int from, const std::function<int(const std::string&)>& find, std::vector<ImportUse>& out) {
+  for (const Item& item : file.items) {
+    if (item.kind != Item::Kind::Import) continue;
+    ImportUse use;
+    use.from = from;
+    use.alias = item.import->alias;
+    use.span = item.import->span;
+    if (names_library(item.import->path)) {
+      const int k = library_index(item.import->path);
+      use.target = k < 0 ? -1 : kLibraryFile + k;
+    } else {
+      use.target = item.import->path.empty() ? -1 : find(item.import->path);
+    }
+    out.push_back(std::move(use));
+  }
+}
+
+/// Gives each declaration that is not known in every file its name in the program
+/// (`area$2`: see plain_name), and writes that name wherever its own file, or a file that
+/// imports it by name (`shapes.area`), uses it. After this the program holds one name per
+/// declaration, and nothing after it needs to know which file a name was written in -
+/// except for what only a value's type can tell: `x.name(...)` and the cases of a `match`,
+/// which the checker settles with `ModuleNames`.
+///
+/// Not known in every file: a `private` declaration, and every `def`, `const`, `struct`
+/// and `enum` of a file that is only imported by name. Actors, spaces and gates are the
+/// program's: they keep their one name.
+class Namer {
+ public:
+  Namer(ModuleNames& names, std::vector<Diagnostic>& diagnostics) : names_(names), diags_(diagnostics) {}
+
+  /// `fresh`: the imported files that join the program now (not the one it starts in).
+  void run(ast::Program& program, const std::vector<ImportUse>& uses, const std::vector<int>& fresh) {
+    std::set<int> plain;
+    std::set<int> named;
+    for (const ImportUse& use : uses) {
+      if (use.target >= 0) (use.alias.empty() ? plain : named).insert(use.target);
+    }
+    for (const int file : fresh) {
+      if (named.count(file) != 0 && plain.count(file) == 0) names_.by_name.insert(file);
+    }
+    for (Item& item : program.items) declare(item, false);
+    for (Item& item : program.items) declare(item, true);
+    for (const ImportUse& use : uses) {
+      if (use.target < 0) continue;
+      if (!use.alias.empty()) {
+        std::map<std::string, int>& known = names_.aliases[use.from];
+        const auto found = known.find(use.alias);
+        if (found != known.end() && found->second != use.target) {
+          error(use.span, "`" + use.alias + "` already names another imported file here", "give this one another name");
+        } else if (declared_[use.from].count(use.alias) != 0) {
+          error(use.span, "`" + use.alias + "` is already declared in this file", "give the imported file another name");
+        } else {
+          known[use.alias] = use.target;
+        }
+      } else if (names_.by_name.count(use.target) != 0) {
+        // A file a session reached by name before, imported plainly now: this file knows its names.
+        const auto offered = names_.offers.find(use.target);
+        if (offered == names_.offers.end()) continue;
+        for (const auto& [written, name] : offered->second) {
+          if (names_.offers[use.from].count(written) != 0) continue;  // the file's own declaration of that name stands
+          names_.own[use.from].emplace(written, name);
+        }
+      }
+    }
+    for (Item& item : program.items) settle(item);
+  }
+
+ private:
+  void error(Span span, std::string message, std::string hint = {}, std::string code = "E0305") {
+    Diagnostic d;
+    d.code = std::move(code);
+    d.message = std::move(message);
+    d.span = span;
+    d.hint = std::move(hint);
+    diags_.push_back(std::move(d));
+  }
+
+  /// The name a declaration of `file` has in the program, noted for the file and for those that import it.
+  void name(std::string& written, int file, bool is_private) {
+    if (written.find('$') != std::string::npos) return;  // named already
+    declared_[file].insert(written);
+    const bool local = is_private || names_.by_name.count(file) != 0;
+    const std::string plain = written;
+    if (local) {
+      written += "$" + std::to_string(file);
+      names_.own[file][plain] = written;
+    }
+    if (!is_private) names_.offers[file][plain] = written;
+  }
+
+  /// First the types, the constants and the plain functions; then (`methods`) the functions
+  /// of a type, which take the name of their type.
+  void declare(Item& item, bool methods) {
+    switch (item.kind) {
+      case Item::Kind::Func:
+      case Item::Kind::Generic: {
+        FuncDecl& fn = *item.func;
+        const int file = fn.span.file;
+        const std::size_t dot = fn.name.find('.');
+        if (methods != (dot != std::string::npos) || fn.name.find('$') != std::string::npos) break;
+        if (!methods) {
+          if (fn.name == "main" && fn.is_private) {
+            error(fn.span, "`main` is where the program starts: it is not private", "", "E0214");
+            fn.is_private = false;
+          }
+          if (fn.name == "main" && names_.by_name.count(file) == 0) break;
+          name(fn.name, file, fn.is_private);
+          break;
+        }
+        const std::string* owner = own(file, fn.name.substr(0, dot));
+        fn.name = (owner != nullptr ? *owner : fn.name.substr(0, dot)) + fn.name.substr(dot) +
+                  (fn.is_private ? "$" + std::to_string(file) : std::string());
+        break;
+      }
+      case Item::Kind::Const:
+        if (!methods) name(item.constant->name, item.constant->span.file, item.constant->is_private);
+        break;
+      case Item::Kind::Struct:
+        if (!methods) name(item.record->name, item.record->span.file, item.record->is_private);
+        break;
+      case Item::Kind::Enum:
+        if (methods) break;
+        name(item.choice->name, item.choice->span.file, item.choice->is_private);
+        for (VariantDecl& variant : item.choice->variants) name(variant.name, item.choice->span.file, item.choice->is_private);
+        break;
+      case Item::Kind::Actor:
+        if (!methods) {
+          declared_[item.actor->span.file].insert(item.actor->name);
+          names_.offers[item.actor->span.file][item.actor->name] = item.actor->name;
+        }
+        break;
+      case Item::Kind::Space:
+        if (!methods) {
+          declared_[item.space->span.file].insert(item.space->name);
+          names_.offers[item.space->span.file][item.space->name] = item.space->name;
+        }
+        break;
+      default: break;
+    }
+  }
+
+  const std::string* own(int file, const std::string& written) const {
+    const auto mine = names_.own.find(file);
+    if (mine == names_.own.end()) return nullptr;
+    const auto found = mine->second.find(written);
+    return found == mine->second.end() ? nullptr : &found->second;
+  }
+  const std::string* own(const std::string& written) const { return own(file_, written); }
+
+  /// The file `alias` names in the file being settled; -1 when it names none.
+  int module(const std::string& alias) const {
+    const auto mine = names_.aliases.find(file_);
+    if (mine == names_.aliases.end()) return -1;
+    const auto found = mine->second.find(alias);
+    return found == mine->second.end() ? -1 : found->second;
+  }
+  /// `alias.written`: its name in the program. What the file does not offer stays as it is
+  /// written, and the checker says that there is no such name.
+  std::string offered(int target, const std::string& alias, const std::string& written) const {
+    const auto file = names_.offers.find(target);
+    if (file != names_.offers.end()) {
+      const auto found = file->second.find(written);
+      if (found != file->second.end()) return found->second;
+    }
+    return alias + "." + written;
+  }
+
+  bool local(const std::string& name) const {
+    for (const auto& scope : scopes_) {
+      if (scope.count(name) != 0) return true;
+    }
+    return false;
+  }
+  bool takes_function(const std::string& name) const {
+    for (std::size_t i = scopes_.size(); i-- > 0;) {
+      if (scopes_[i].count(name) != 0) return fn_scopes_[i].count(name) != 0;
+    }
+    return false;
+  }
+  void push() {
+    scopes_.emplace_back();
+    fn_scopes_.emplace_back();
+  }
+  void pop() {
+    scopes_.pop_back();
+    fn_scopes_.pop_back();
+  }
+  void variable(const std::string& name, bool is_fn = false) {
+    scopes_.back().insert(name);
+    if (is_fn) fn_scopes_.back().insert(name);
+  }
+  /// A module's name in front of a `.`: a plain name that is no variable here.
+  int module_in_front(const Expr& e) const {
+    return e.kind == Expr::Kind::Ident && !local(e.text) ? module(e.text) : -1;
+  }
+
+  void type(TypeRef& ref) {
+    if (ref.empty()) return;
+    for (TypeRef& p : ref.fn_params) type(p);
+    for (TypeRef& p : ref.args) type(p);
+    if (ref.elem) type(*ref.elem);
+    if (ref.elem2) type(*ref.elem2);
+    if (ref.is_fn) return;
+    if (const std::size_t dot = ref.name.find('.'); dot != std::string::npos) {
+      const std::string alias = ref.name.substr(0, dot);
+      const int target = module(alias);
+      if (target >= 0) ref.name = offered(target, alias, ref.name.substr(dot + 1));
+      return;
+    }
+    if (type_params_ != nullptr && std::find(type_params_->begin(), type_params_->end(), ref.name) != type_params_->end()) return;
+    if (const std::string* mine = own(ref.name)) ref.name = *mine;
+  }
+
+  void expr(Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Ident:
+        if (!local(e.text)) {
+          if (const std::string* mine = own(e.text)) e.text = *mine;
+        }
+        return;
+      case Expr::Kind::Field:
+        if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.LIMIT, shapes.Empty
+          e.text = offered(target, e.args[0]->text, e.text);
+          e.kind = Expr::Kind::Ident;
+          e.args.clear();
+          return;
+        }
+        break;
+      case Expr::Kind::Call:
+        if (e.method == 1 && !e.args.empty()) {
+          if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.area(c), shapes.Circle(2.0)
+            e.text = offered(target, e.args[0]->text, e.text);
+            e.args.erase(e.args.begin());
+            if (!e.names.empty()) e.names.erase(e.names.begin());
+            e.method = 0;
+          }
+        } else if (e.method == 0 && !takes_function(e.text)) {
+          if (const std::string* mine = own(e.text)) e.text = *mine;
+        }
+        break;
+      case Expr::Kind::Lambda:
+        if (e.lambda) {
+          push();
+          for (Param& p : e.lambda->params) {
+            type(p.type);
+            variable(p.name, p.type.is_fn);
+          }
+          type(e.lambda->ret);
+          block(e.lambda->body);
+          pop();
+        }
+        return;
+      default: break;
+    }
+    for (ExprPtr& a : e.args) {
+      if (a) expr(*a);
+    }
+    if (e.block) block(*e.block);
+  }
+
+  void block(Block& b) {
+    push();
+    for (auto& s : b.stmts) stmt(*s);
+    pop();
+  }
+
+  void stmt(Stmt& s) {
+    type(s.type);
+    if (s.value) expr(*s.value);
+    if (s.value2) expr(*s.value2);
+    if (s.target) expr(*s.target);
+    for (ExprPtr& a : s.args) expr(*a);
+    for (ExprPtr& a : s.operands) expr(*a);
+    for (Modifier& m : s.mods) {
+      if (m.arg) expr(*m.arg);
+    }
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var: variable(s.name); break;
+      case Stmt::Kind::Assign:
+        if (!s.name.empty() && !local(s.name)) {
+          if (const std::string* mine = own(s.name)) s.name = *mine;
+        }
+        break;
+      case Stmt::Kind::ForRange:
+      case Stmt::Kind::ForIn:
+        push();
+        variable(s.name);
+        if (s.body) block(*s.body);
+        pop();
+        return;
+      case Stmt::Kind::Match:
+        for (MatchArm& arm : s.arms) {
+          push();
+          for (const std::string& bind : arm.binds) variable(bind);
+          if (arm.body) block(*arm.body);
+          pop();
+        }
+        return;
+      default: break;
+    }
+    if (s.body) block(*s.body);
+    if (s.orelse) block(*s.orelse);
+  }
+
+  void function(FuncDecl& fn, const std::vector<StateDecl>* state) {
+    scopes_.clear();
+    fn_scopes_.clear();
+    push();
+    if (state != nullptr) {
+      for (const StateDecl& held : *state) variable(held.name);
+    }
+    for (Param& p : fn.params) {
+      type(p.type);
+      variable(p.name, p.type.is_fn);
+    }
+    type(fn.ret);
+    block(fn.body);
+    pop();
+  }
+
+  void props(std::vector<KeyValue>& all) {
+    for (KeyValue& kv : all) {
+      if (kv.value) expr(*kv.value);
+    }
+  }
+
+  void settle(Item& item) {
+    scopes_.clear();
+    fn_scopes_.clear();
+    type_params_ = nullptr;
+    switch (item.kind) {
+      case Item::Kind::Func:
+      case Item::Kind::Generic:
+        file_ = item.func->span.file;
+        type_params_ = &item.func->type_params;
+        function(*item.func, nullptr);
+        break;
+      case Item::Kind::Const:
+        file_ = item.constant->span.file;
+        type(item.constant->type);
+        if (item.constant->init) expr(*item.constant->init);
+        break;
+      case Item::Kind::Struct:
+        file_ = item.record->span.file;
+        type_params_ = &item.record->type_params;
+        for (Param& field : item.record->fields) type(field.type);
+        break;
+      case Item::Kind::Enum:
+        file_ = item.choice->span.file;
+        type_params_ = &item.choice->type_params;
+        for (VariantDecl& variant : item.choice->variants) {
+          for (TypeRef& held : variant.fields) type(held);
+        }
+        break;
+      case Item::Kind::Actor:
+        file_ = item.actor->span.file;
+        props(item.actor->options);
+        for (StateDecl& held : item.actor->state) {
+          type(held.type);
+          if (held.init) expr(*held.init);
+        }
+        for (FuncDecl& handler : item.actor->handlers) function(handler, &item.actor->state);
+        break;
+      case Item::Kind::Gate:
+        file_ = item.gate->span.file;
+        push();
+        for (Param& p : item.gate->params) {
+          type(p.type);
+          variable(p.name);
+        }
+        block(item.gate->body);
+        break;
+      case Item::Kind::Defcal:
+        file_ = item.defcal->span.file;
+        props(item.defcal->props);
+        push();
+        for (Param& p : item.defcal->params) {
+          type(p.type);
+          variable(p.name);
+        }
+        if (item.defcal->body) block(*item.defcal->body);
+        break;
+      case Item::Kind::Space:
+        file_ = item.space->span.file;
+        props(item.space->props);
+        break;
+      case Item::Kind::Config:
+        file_ = item.config->span.file;
+        props(item.config->props);
+        break;
+      case Item::Kind::Stmt:
+        // The statements of a file share its variables, one statement after another.
+        file_ = item.stmt->span.file;
+        scopes_.push_back(top_[file_]);
+        fn_scopes_.emplace_back();
+        stmt(*item.stmt);
+        top_[file_] = scopes_.front();
+        break;
+      case Item::Kind::Import: break;
+    }
+  }
+
+  ModuleNames& names_;
+  std::vector<Diagnostic>& diags_;
+  std::map<int, std::set<std::string>> declared_;  ///< file -> the names it declares, as written
+  std::map<int, std::set<std::string>> top_;       ///< file -> the variables of its statements so far
+  int file_ = 0;
+  std::vector<std::set<std::string>> scopes_;
+  std::vector<std::set<std::string>> fn_scopes_;  ///< of each scope: the names that take a function
+  const std::vector<std::string>* type_params_ = nullptr;
+};
+
+/// Names a joined program (see Namer) and leaves the names with it for the checker.
+void name_program(ast::Program& program, const std::vector<ImportUse>& uses, const std::vector<int>& fresh,
+                  const std::shared_ptr<const ModuleNames>& before, std::vector<Diagnostic>& diagnostics) {
+  auto names = std::make_shared<ModuleNames>(before ? *before : ModuleNames());
+  Namer(*names, diagnostics).run(program, uses, fresh);
+  program.names = std::move(names);
+}
+
 }  // namespace
 
 void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, const std::vector<std::string>& taken,
-                  std::vector<std::string>* joined) {
-  std::vector<std::unique_ptr<ast::Program>> library = library_for({&program}, taken, joined, diagnostics);
+                  std::vector<std::string>* joined, std::shared_ptr<const ModuleNames> before) {
+  std::vector<int> fresh;
+  std::vector<std::unique_ptr<ast::Program>> library = library_for({&program}, taken, joined, diagnostics, fresh);
+  std::vector<ImportUse> uses;
+  const auto no_file = [](const std::string&) { return -1; };
+  imports_of(program, 0, no_file, uses);
+  for (std::size_t k = 0; k < library.size(); ++k) imports_of(*library[k], fresh[k], no_file, uses);
   std::vector<Item> items;
   for (auto& module : library) {
     for (Item& item : module->items) {
@@ -1661,6 +2133,7 @@ void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, c
     items.push_back(std::move(item));
   }
   program.items = std::move(items);
+  name_program(program, uses, fresh, before, diagnostics);
 }
 
 std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
@@ -1714,11 +2187,28 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
   // statements run after everything is declared.
   std::vector<const ast::Program*> files;
   for (const auto& file : parsed) files.push_back(file.get());
-  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics);
+  std::vector<int> fresh;
+  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics, fresh);
+  std::vector<ImportUse> uses;
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    const auto place = [&pending, i](const std::string& wanted) {
+      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(pending[i].path) + wanted);
+      for (std::size_t k = 0; k < pending.size(); ++k) {
+        if (tidy_path(pending[k].path) == target) return static_cast<int>(k);
+      }
+      return -1;
+    };
+    imports_of(*parsed[i], static_cast<int>(i), place, uses);
+  }
+  for (std::size_t k = 0; k < library.size(); ++k) {
+    imports_of(*library[k], fresh[k], [](const std::string&) { return -1; }, uses);
+  }
+  for (std::size_t i = 1; i < parsed.size(); ++i) fresh.push_back(static_cast<int>(i));
   auto program = std::make_unique<ast::Program>();
   for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
   for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
   join(*program, std::move(*parsed[0]), false, diagnostics);
+  name_program(*program, uses, fresh, nullptr, diagnostics);
   return program;
 }
 
@@ -1730,10 +2220,29 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
   }
   std::vector<const ast::Program*> files;
   for (const auto& file : parsed) files.push_back(file.get());
-  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics);
+  std::vector<int> fresh;
+  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics, fresh);
+  // The files are named by the paths they were read from (load_program), so an import
+  // names the same file here as it did there.
+  std::vector<ImportUse> uses;
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    const auto place = [&sources, i](const std::string& wanted) {
+      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(sources.files[i].name) + wanted);
+      for (std::size_t k = 0; k < sources.files.size(); ++k) {
+        if (tidy_path(sources.files[k].name) == target) return static_cast<int>(k);
+      }
+      return -1;
+    };
+    imports_of(*parsed[i], static_cast<int>(i), place, uses);
+  }
+  for (std::size_t k = 0; k < library.size(); ++k) {
+    imports_of(*library[k], fresh[k], [](const std::string&) { return -1; }, uses);
+  }
+  for (std::size_t i = 1; i < parsed.size(); ++i) fresh.push_back(static_cast<int>(i));
   for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
   for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
   if (!parsed.empty()) join(*program, std::move(*parsed[0]), false, diagnostics);
+  name_program(*program, uses, fresh, nullptr, diagnostics);
   return program;
 }
 
@@ -1815,6 +2324,7 @@ std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& from) {
   to->type_params = from.type_params;
   to->instance = from.instance;
   to->arrow = from.arrow;
+  to->is_private = from.is_private;
   to->params = from.params;
   to->ret = from.ret;
   to->effects = from.effects;

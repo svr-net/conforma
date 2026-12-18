@@ -230,6 +230,8 @@ struct Checker::Impl {
   std::map<std::string, MadeType> made_types;  ///< `Pair<Int, String>` -> `Pair` and [Int, String]
   /// The call whose result goes to a place of a known type, and that type: read by
   /// `instantiate` when it is asked for that very call.
+  /// The names that are not known in every file of the program (see ModuleNames).
+  std::shared_ptr<const ModuleNames> names;
   const Expr* wanted_for = nullptr;
   Type wanted;
   std::vector<std::string> made_structs_now;   ///< the structs made in this run: checked for a value that never ends
@@ -273,6 +275,9 @@ struct Checker::Impl {
       while (end < message.size() && message[end] >= '0' && message[end] <= '9') ++end;
       message.erase(at + 2, end - at - 2);
     }
+    // A name that is not known in every file carries its file (`area$2`); a reader sees `area`.
+    if (message.find('$') != std::string::npos) message = plain_name(message);
+    if (hint.find('$') != std::string::npos) hint = plain_name(hint);
     Diagnostic d;
     d.code = std::move(code);
     d.message = std::move(message);
@@ -312,9 +317,38 @@ struct Checker::Impl {
     return nullptr;
   }
 
-  void declare(const std::string& name, Var var, Span span) {
-    if (scopes.back().count(name) != 0) {
-      error(span, "E0305", "`" + name + "` is already declared in this scope");
+  /// What a plain name written in `file` names in the program: the file's own declaration
+  /// when it has one by that name that the other files do not know (a `private` one, or
+  /// one of a file that is only imported by name), otherwise the name itself.
+  std::string seen_as(const std::string& name, int file) const {
+    if (!names) return name;
+    const auto mine = names->own.find(file);
+    if (mine == names->own.end()) return name;
+    const auto found = mine->second.find(name);
+    return found == mine->second.end() ? name : found->second;
+  }
+  /// For `shapes.name` that the file `shapes` stands for does not offer: what to say about it.
+  /// Empty when `name` is not written through an imported file's name.
+  std::string module_hint(const std::string& name, int file) const {
+    const std::size_t dot = name.find('.');
+    if (dot == std::string::npos || !names_module(name.substr(0, dot), file)) return {};
+    return "the file `" + name.substr(0, dot) + "` stands for offers no `" + name.substr(dot + 1) +
+           "`: a `private` declaration is known in its own file only";
+  }
+  /// Whether `name` is what an imported file is reached by in `file` (`import "..." as name;`).
+  bool names_module(const std::string& name, int file) const {
+    if (!names) return false;
+    const auto mine = names->aliases.find(file);
+    return mine != names->aliases.end() && mine->second.count(name) != 0;
+  }
+
+  void declare(const std::string& written, Var var, Span span) {
+    if (scopes.back().count(written) != 0) {
+      error(span, "E0305", "`" + written + "` is already declared in this scope");
+    }
+    const std::string name = seen_as(written, span.file);
+    if (names_module(written, span.file)) {
+      error(span, "E0305", "`" + written + "` is the name an imported file is reached by here");
     }
     if (info.spaces.count(name) != 0 || info.actors.count(name) != 0) {
       error(span, "E0305", "`" + name + "` is already the name of a space or an actor");
@@ -323,9 +357,9 @@ struct Checker::Impl {
       error(span, "E0305", "`" + name + "` is already the name of a struct, an enum or a variant");
     }
     if (const_decls.count(name) != 0) error(span, "E0305", "`" + name + "` is already the name of a constant");
-    if (name == "pi" || name == "self" || reserved_variant(name)) error(span, "E0305", "`" + name + "` is a reserved name");
+    if (written == "pi" || written == "self" || reserved_variant(written)) error(span, "E0305", "`" + written + "` is a reserved name");
     var.span = span;
-    scopes.back()[name] = std::move(var);
+    scopes.back()[written] = std::move(var);
   }
 
   static void join_scopes(Scopes& into, const Scopes& other) {
@@ -432,6 +466,10 @@ struct Checker::Impl {
     if (ref.name == "List" || ref.name == "Future") {
       Type elem = ref.elem ? resolve(*ref.elem) : make(K::Any);
       return ref.name == "List" ? list_of(std::move(elem)) : future_of(std::move(elem));
+    }
+    if (const std::string hint = module_hint(ref.name, ref.span.file); !hint.empty()) {
+      error(ref.span, "E0300", "`" + ref.name + "` is not a type", hint);
+      return make(K::Error);
     }
     error(ref.span, "E0300", "`" + ref.name + "` is not a type",
           "the types are Int, Float, Bool, String, Unit, U8, U16, U32, U64, I8, I16, I32, Bytes, List<T>, Map<K, V>, "
@@ -1055,6 +1093,10 @@ struct Checker::Impl {
     }
   }
 
+  bool is_function(const std::string& name) const { return info.funcs.count(name) != 0 || generics.count(name) != 0; }
+  /// What a `private` function of a type has after its name: the file it is known in.
+  static std::string in_file(const Expr& call) { return "$" + std::to_string(call.span.file); }
+
   /// `x.name(args)`: settles what is called, once, and writes it into the call.
   /// `Tally.name(args)` with a type in front is the function `Tally.name` itself. With a
   /// value in front it is the function `name` of the value's type when the type has one,
@@ -1068,6 +1110,7 @@ struct Checker::Impl {
     if (first.kind == Expr::Kind::Ident && find(first.text) == nullptr && const_decls.count(first.text) == 0 &&
         owns_functions(first.text)) {
       e.text = first.text + "." + e.text;
+      if (!is_function(e.text) && is_function(e.text + in_file(e))) e.text += in_file(e);  // a private one, in its own file
       e.args.erase(e.args.begin());
       if (!e.names.empty()) e.names.erase(e.names.begin());
       e.method = 0;
@@ -1084,8 +1127,12 @@ struct Checker::Impl {
     }
     --silent;
     const std::string owner = owner_name(type);
-    if (!owner.empty() && (info.funcs.count(owner + "." + e.text) != 0 || generics.count(owner + "." + e.text) != 0)) {
+    if (!owner.empty() && is_function(owner + "." + e.text)) {
       e.text = owner + "." + e.text;
+    } else if (!owner.empty() && is_function(owner + "." + e.text + in_file(e))) {
+      e.text = owner + "." + e.text + in_file(e);  // a private function of the type, called in its own file
+    } else {
+      e.text = seen_as(e.text, e.span.file);  // the file's own function of that name comes first
     }
     const auto fn = info.funcs.find(e.text);
     const auto pattern = generics.find(e.text);
@@ -3213,6 +3260,7 @@ struct Checker::Impl {
                           : "declare `def " + owner + "." + fn + "(...)`, or a function `" + fn + "` whose first parameter is of type " + first.str());
       return make(K::Error);
     }
+    if (hint.empty()) hint = module_hint(fn, e.span.file);
     error(e.span, "E0300", "there is no function named `" + fn + "`", hint);
     return make(K::Error);
   }
@@ -3359,7 +3407,7 @@ struct Checker::Impl {
           return make(K::Error);
         }
         error(e.span, "E0300", "`" + e.text + "` is not declared",
-              info.funcs.count(e.text) != 0 ? "`" + e.text + "` is a function: call it with ( )" : "");
+              info.funcs.count(e.text) != 0 ? "`" + e.text + "` is a function: call it with ( )" : module_hint(e.text, e.span.file));
         return make(K::Error);
       }
       case Expr::Kind::List: {
@@ -3800,7 +3848,10 @@ struct Checker::Impl {
             if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
           } else {
             for (const VariantInfo& v : variants) {
-              if (v.name != arm.variant) continue;
+              // The value's type says which enum this is, so a case names a variant as it is
+              // written, also where the enum is another file's own (`Circle$2`).
+              if (v.name != arm.variant && plain_name(v.name) != arm.variant) continue;
+              if (v.name != arm.variant) const_cast<MatchArm&>(arm).variant = v.name;
               known = true;
               fields = v.fields;
             }
@@ -4305,6 +4356,7 @@ struct Checker::Impl {
   // --- the whole program ------------------------------------------------------------------
   void run(const Program& program) {
     if (scopes.empty()) scopes.emplace_back();
+    if (program.names) names = program.names;
     std::vector<std::unique_ptr<FuncDecl>> made;  // functions made from patterns, bodies to check
     fresh = &made;
     instance_reports.clear();
@@ -4455,7 +4507,9 @@ struct Checker::Impl {
             where = std::string(library_modules()[static_cast<std::size_t>(other->span.file - kLibraryFile)].name);
           }
           error(fn.span, "E0305", "`" + fn.name + "` is already declared" + (where.empty() ? "" : " by `" + where + "`"),
-                where.empty() ? "" : "a program that imports a module of the library takes its names; give this function another");
+                where.empty() ? ""
+                              : "a program that imports a module of the library takes its names: make this function `private`, or reach the "
+                                "module by name (`import \"" + where + "\" as name;`)");
           continue;
         }
         if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");

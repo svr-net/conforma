@@ -19,6 +19,12 @@ notes of a release are its section here (see `.github/release.sh`).
 - A type parameter of a function that no argument names is told by the place the result
   goes to: `let xs: List<Int> = empty();` for a `def empty<T>() -> List<T>`. Before, such
   a call was an error (E0322); it still is where no place says the type.
+- `private` in front of a `def`, a `const`, a `struct` or an `enum` makes it known in its
+  own file only: two files may each have a `helper` of their own.
+- `import "shapes.conforma" as shapes;` reaches a file's declarations by name -
+  `shapes.area(c)`, `shapes.Circle(r: 1.5)`, the type `shapes.Circle` - without joining
+  them to the names every file knows. The library too: with `import "std:list" as list;`
+  a program has a `sort` of its own and calls `list.sort(inout xs)`.
 
 ## 0.1.0
 

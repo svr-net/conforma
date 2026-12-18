@@ -10,6 +10,8 @@
 #include <mutex>
 #include <set>
 
+#include <unistd.h>
+
 #include "conforma/engine.hpp"
 #include "conforma/interop.hpp"
 #include "test_framework.hpp"
@@ -1291,4 +1293,245 @@ TEST(engine, records_and_maps_travel_in_messages_and_snapshots) {
   CHECK_EQ(out.lines[0], std::string("None"));
   CHECK_EQ(out.lines[1], std::string("1 2 3"));
   CHECK_EQ(out.lines[2], std::string("Some(Fact(subject: ice, weight: 9)) {water: 2, ice: 1}"));
+}
+
+TEST(engine, constants_are_their_values_wherever_they_are_used) {
+  const Outcome out = run_ok("const SIZE = STEP * 4;\nconst STEP = 16;\nconst MASK: U8 = 0x0f;\nconst RATE: Float = 2;\n"
+                             "const NAME = \"unit\";\n"
+                             "def low(x: U8) -> U8 { return x & MASK; }\n"
+                             "actor Tally { state n: Int = SIZE; on Add(k: Int) -> Int { n += k * STEP; return n; } }\n"
+                             "print(SIZE, low(0xab), RATE / 4, NAME + \"s\");\n"
+                             "print(await (Tally(\"t\") ? Add(2)));\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("64 11 0.5 units"));
+  CHECK_EQ(out.lines[1], std::string("96"));
+}
+
+TEST(engine, main_is_the_start_and_gives_the_exit_status) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  options.args = {"alpha", "two words"};
+  {
+    Engine engine(options);
+    std::vector<Diagnostic> diagnostics;
+    CHECK(engine.run("def main(args: List<String>) -> Int {\n  for a in args { print(a); }\n  print(args() == args);\n  return len(args) + 40;\n}\n",
+                     diagnostics));
+    CHECK_EQ(engine.exit_status(), 42);
+    CHECK(!engine.exit_error().has_value());
+  }
+  CHECK_EQ(sink.lines.size(), 3u);
+  if (sink.lines.size() == 3) {
+    CHECK_EQ(sink.lines[0], std::string("alpha"));
+    CHECK_EQ(sink.lines[1], std::string("two words"));
+    CHECK_EQ(sink.lines[2], std::string("true"));
+  }
+  {
+    Engine engine(options);
+    std::vector<Diagnostic> diagnostics;
+    CHECK(engine.run("def step(n: Int) -> Result<Int, String> { if (n > 1) { return Err(\"too many: \" + str(n)); } return Ok(n); }\n"
+                     "def main(args: List<String>) -> Result<Unit, String> {\n  let n = try step(len(args));\n  print(n);\n  return Ok();\n}\n",
+                     diagnostics));
+    CHECK_EQ(engine.exit_status(), 1);
+    CHECK(engine.exit_error().has_value());
+    if (engine.exit_error()) CHECK_EQ(*engine.exit_error(), std::string("too many: 2"));
+  }
+  {
+    Engine engine(options);
+    std::vector<Diagnostic> diagnostics;
+    CHECK(engine.run("def main() { print(\"no status\"); }\n", diagnostics));
+    CHECK_EQ(engine.exit_status(), 0);
+  }
+  expect_runtime_error("def main() -> Int {\n  return 300;\n}\n", 1, "an exit status is 0 .. 255");
+}
+
+TEST(engine, files_are_streams_read_and_written_in_pieces) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("conforma-files-" + std::to_string(::getpid()));
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  EngineOptions options;
+  options.args = {dir.string()};
+  const Outcome out = run_ok(
+      "def fill(path: String, n: Int) -> Result<Unit, String> with io {\n"
+      "  let out = try create(path);\n"
+      "  for i in 0 .. n { try write(out, \"row \" + str(i) + \"\\n\"); }\n"
+      "  try write(out, bytes(\"end\"));\n"
+      "  return close(out);\n"
+      "}\n"
+      "def gauge(path: String, piece: Int) -> Result<List<Int>, String> with io {\n"
+      "  let f = try open(path);\n"
+      "  var bytes_seen = 0;\n  var pieces = 0;\n  var rows = 0;\n"
+      "  while (true) {\n"
+      "    let chunk = try read(f, piece);\n"
+      "    if (len(chunk) == 0) { break; }\n"
+      "    pieces += 1;\n    bytes_seen += len(chunk);\n"
+      "    for b in chunk { if (b == 10) { rows += 1; } }\n"
+      "  }\n"
+      "  try close(f);\n"
+      "  return Ok([bytes_seen, pieces, rows]);\n"
+      "}\n"
+      "def lines(path: String) -> Result<List<String>, String> with io {\n"
+      "  let f = try open(path);\n"
+      "  var all: List<String> = [];\n"
+      "  while (true) {\n"
+      "    match (try read_line(f)) { Some(line) => { append(all, line); } None => { break; } }\n"
+      "  }\n"
+      "  return Ok(all);\n"
+      "}\n"
+      "def main(args: List<String>) -> Result<Unit, String> with io {\n"
+      "  let path = args[0] + \"/rows.txt\";\n"
+      "  try fill(path, 100);\n"
+      "  print(try gauge(path, 64), try gauge(path, 100000));\n"
+      "  let all = try lines(path);\n"
+      "  print(len(all), all[0], all[99], all[100]);\n"
+      "  let f = try open(path);\n"
+      "  try seek(f, 4);\n"
+      "  print(text(try read(f, 1)), try position(f), f == f);\n"
+      "  try close(f);\n"
+      "  try close(f);\n"
+      "  print(is_err(read(f, 1)), is_err(write(f, \"x\")), is_err(open(args[0] + \"/absent/file\")));\n"
+      "  let more = try open_append(path);\n"
+      "  try write(more, \"!\");\n"
+      "  try close(more);\n"
+      "  print(try gauge(path, 4096));\n"
+      "  let _ = write(stdout(), \"raw\");\n"
+      "  return Ok();\n"
+      "}\n",
+      options);
+  // "row 0\n" .. "row 99\n": 10 * 6 + 90 * 7 = 690 bytes, then "end".
+  CHECK_EQ(out.lines.size(), 6u);
+  if (out.lines.size() == 6) {
+    CHECK_EQ(out.lines[0], std::string("[693, 11, 100] [693, 1, 100]"));
+    CHECK_EQ(out.lines[1], std::string("101 row 0 row 99 end"));
+    CHECK_EQ(out.lines[2], std::string("0 5 true"));
+    CHECK_EQ(out.lines[3], std::string("true true true"));
+    CHECK_EQ(out.lines[4], std::string("[694, 1, 100]"));
+    CHECK_EQ(out.lines[5], std::string("raw"));  // what is written to stdout() reaches the host as it is
+  }
+  CHECK_EQ(read_file(dir / "rows.txt").size(), 694u);
+  fs::remove_all(dir);
+  expect_runtime_error("def main() with io {\n  let r = read(stdin(), 0);\n}\n", 2, "between 1 and 1073741824 bytes");
+}
+
+TEST(engine, a_program_of_several_files_runs_as_one) {
+  const std::map<std::string, std::string> disk = {
+      {"main.conforma", "import \"lib/math.conforma\";\ndef main() -> Int {\n  print(scaled(4), LIMIT);\n  print(checked(0));\n  return 0;\n}\n"},
+      {"lib/math.conforma", "const LIMIT = 10;\ndef scaled(n: Int) -> Int { return n * LIMIT; }\ndef checked(n: Int) -> Int {\n  return LIMIT / n;\n}\n"},
+  };
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+  SourceSet sources;
+  std::vector<Diagnostic> diagnostics;
+  auto program = load_program("main.conforma", read, sources, diagnostics);
+  CHECK(diagnostics.empty());
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  bool ok = true;
+  {
+    Engine engine(options);
+    ok = engine.run(std::move(program), diagnostics);
+  }
+  // The division by zero happens in the imported file: the error names that file and its line.
+  CHECK(!ok);
+  CHECK_EQ(sink.lines.size(), 1u);
+  if (!sink.lines.empty()) CHECK_EQ(sink.lines[0], std::string("40 10"));
+  CHECK_EQ(diagnostics.size(), 1u);
+  if (diagnostics.size() == 1) {
+    CHECK_EQ(diagnostics[0].code, std::string("E0900"));
+    CHECK_EQ(diagnostics[0].span.file, 1);
+    CHECK_EQ(diagnostics[0].span.line, 4);
+    const std::string shown = render(diagnostics[0], sources);
+    CHECK_MSG(shown.find("lib/math.conforma:4:") == 0, "rendered as: " << shown);
+  }
+}
+
+TEST(engine, an_inout_argument_is_changed_where_it_is) {
+  const Outcome out = run_ok(
+      "struct Tally { count: Int, names: List<String> }\n"
+      "def fill(inout xs: List<Int>, n: Int) -> Int { for i in 0 .. n { append(xs, i * i); } return len(xs); }\n"
+      "def bump(inout n: Int) -> Int { n += 1; return n; }\n"
+      "def more(inout n: Int, limit: Int) -> Bool { n += 1; return n < limit; }\n"
+      "def swap(inout a: Int, inout b: Int) { let t = a; a = b; b = t; }\n"
+      "def note(inout t: Tally, name: String) { t.count += 1; append(t.names, name); }\n"
+      "def grow(inout m: Map<String, Int>, key: String) { if (has(m, key)) { m[key] += 1; } else { m[key] = 1; } }\n"
+      "def same(inout xs: List<Int>) -> List<Int> { append(xs, 7); return xs; }\n"
+      "def flip(inout b: Bool) { b = !b; }\n"
+      "def twice(inout xs: List<Int>) { let a = fill(inout xs, 1); let b = fill(inout xs, 1); }\n"
+      "def checked(inout xs: List<Int>, n: Int) -> Result<Int, String> {\n"
+      "  if (n < 0) { return Err(\"negative\"); }\n"
+      "  append(xs, n);\n"
+      "  return Ok(len(xs));\n"
+      "}\n"
+      "def all(inout xs: List<Int>) -> Result<Int, String> { try checked(inout xs, 1); let n = try checked(inout xs, -1); return Ok(n); }\n"
+      "def main() {\n"
+      "  var xs: List<Int> = [];\n"
+      "  let n = fill(inout xs, 4);\n"
+      "  print(n, xs);\n"
+      "  var k = 0;\n"
+      "  while (more(inout k, 3)) { }\n"
+      "  var a = 1;\n  var b = 2;\n"
+      "  swap(inout a, inout b);\n"
+      "  print(k, a, b);\n"
+      "  var t = Tally(0, []);\n"
+      "  note(inout t, \"x\");\n  note(inout t, \"y\");\n"
+      "  print(t.count, t.names);\n"
+      "  var rows: List<List<Int>> = [[1], [2, 3]];\n"
+      "  let m = fill(inout rows[1], 2);\n"
+      "  print(m, rows);\n"
+      "  var counts: Map<String, Int> = map();\n"
+      "  grow(inout counts, \"a\");\n  grow(inout counts, \"a\");\n  grow(inout counts, \"b\");\n"
+      "  let c = bump(inout counts[\"a\"]);\n"
+      "  print(c, counts[\"a\"], counts[\"b\"]);\n"
+      "  let copy = same(inout xs);\n"
+      "  twice(inout xs);\n"
+      "  print(copy, xs);\n"
+      "  var flags = [true, false];\n"
+      "  flip(inout flags[1]);\n  flip(inout flags[0]);\n"
+      "  print(flags);\n"
+      "  var ys: List<Int> = [5];\n"
+      "  let r = all(inout ys);\n"
+      "  print(is_err(r), ys);\n"
+      "}\n");
+  CHECK_EQ(out.lines.size(), 8u);
+  if (out.lines.size() == 8) {
+    CHECK_EQ(out.lines[0], std::string("4 [0, 1, 4, 9]"));
+    CHECK_EQ(out.lines[1], std::string("3 2 1"));
+    CHECK_EQ(out.lines[2], std::string("2 [x, y]"));
+    CHECK_EQ(out.lines[3], std::string("4 [[1], [2, 3, 0, 1]]"));
+    CHECK_EQ(out.lines[4], std::string("3 3 1"));
+    CHECK_EQ(out.lines[5], std::string("[0, 1, 4, 9, 7] [0, 1, 4, 9, 7, 0, 0]"));
+    CHECK_EQ(out.lines[6], std::string("[false, true]"));
+    CHECK_EQ(out.lines[7], std::string("true [5, 1]"));  // what was changed before the Err stays changed
+  }
+  // An actor lends its own state; the top level lends its variables.
+  const Outcome actors = run_ok(
+      "def add(inout total: Int, n: Int) { total += n; }\n"
+      "def keep(inout seen: List<Int>, n: Int) { append(seen, n); }\n"
+      "actor Counter {\n"
+      "  state total: Int = 0;\n"
+      "  state seen: List<Int> = [];\n"
+      "  on Add(n: Int) -> Int { add(inout total, n); keep(inout seen, n); return total; }\n"
+      "  on Seen() -> List<Int> { return seen; }\n"
+      "}\n"
+      "let c = Counter(\"one\");\n"
+      "print(await c ? Add(5), await c ? Add(7), await c ? Seen());\n"
+      "var top: List<Int> = [1];\n"
+      "keep(inout top, 2);\n"
+      "print(top);\n");
+  CHECK_EQ(actors.lines.size(), 2u);
+  if (actors.lines.size() == 2) {
+    CHECK_EQ(actors.lines[0], std::string("5 12 [5, 7]"));
+    CHECK_EQ(actors.lines[1], std::string("[1, 2]"));
+  }
+  // A place that is not there is an error of the call, at its line; the values lent before it stay whole.
+  expect_runtime_error("def f(inout n: Int) { n += 1; }\nvar m: Map<String, Int> = map();\nf(inout m[\"k\"]);", 3, "no entry for the key k");
+  expect_runtime_error("def f(inout n: Int) { n += 1; }\nvar xs: List<Int> = [1];\nf(inout xs[4]);", 3, "index 4 is outside 0 .. 1");
+  expect_runtime_error("def f(inout xs: List<Int>, n: Int) { xs[n] = 1; }\nvar xs: List<Int> = [1];\nf(inout xs, 2);", 1, "index 2 is outside 0 .. 1");
 }

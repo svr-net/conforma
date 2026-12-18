@@ -1,0 +1,11 @@
+// Units: constants and a conversion. Imported by the program and by geometry.conforma;
+// it is read once.
+const FEET_PER_METRE: Float = 3.28084;
+
+const LIMIT = 64;
+
+const GREETING = "hello from units";
+
+def to_feet(metres: Float) -> Float {
+  return metres * FEET_PER_METRE;
+}

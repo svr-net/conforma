@@ -13,3 +13,4 @@ P2(x: 3, y: 4)! [P2(x: 3, y: 4), P2(x: 1.5, y: -2)]
 true false
 Some(1) Some(3) None
 Node(value: 1, next: Some(Node(value: 20, next: None))) false
+exit 0

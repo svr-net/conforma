@@ -5,3 +5,4 @@ Ok(9) Err(no fact about steam)
 Ok(13) Err(no fact about fog)
 1 ice 10
 2 [water, ice] 0 {}
+exit 0

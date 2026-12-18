@@ -1,0 +1,26 @@
+// Standard input line by line; standard output and standard error as streams. What
+// `main` returns is the program's exit status.
+def main() -> Int with io {
+  let input = stdin();
+  var count = 0;
+  var longest = "";
+  while (true) {
+    match (unwrap(read_line(input))) {
+      Some(line) => {
+        count += 1;
+        if (len(line) > len(longest)) {
+          longest = line;
+        }
+      }
+      None => {
+        break;
+      }
+    }
+  }
+  let out = stdout();
+  let _ = write(out, "written as it is, ");
+  let _ = write(out, bytes("in two pieces\n"));
+  print(count, "lines; longest:", longest);
+  let _ = write(stderr(), "note: done\n");
+  return count;
+}

@@ -24,9 +24,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -307,7 +309,70 @@ struct Shared {
   std::map<std::string, Manifold> manifolds;
   bool trace = false;
   double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
+  std::vector<std::string> args;  ///< the program's own arguments (`args()`)
+  // What `main` returned. Written by the top level only, read when the run is over.
+  mutable int exit_status = 0;
+  mutable std::string exit_error;  ///< the Err of a `main` that returns a Result
+  mutable bool exit_failed = false;
 };
+
+// --- files -------------------------------------------------------------------------------
+/// An open file or a standard stream. The value a program holds is a handle: its
+/// copies share the file, which closes at `close` or when the last copy goes.
+/// A handle never travels in a message, so one actor at a time uses the file.
+struct FileHandle final : MessagePayload {
+  enum class Kind { Disk, Stdin, Stdout, Stderr };
+  Kind kind = Kind::Disk;
+  std::string path;
+  mutable std::FILE* file = nullptr;  ///< null once closed
+  bool reads = false;
+  bool writes = false;
+  FileHandle() = default;
+  FileHandle(const FileHandle&) = delete;
+  FileHandle& operator=(const FileHandle&) = delete;
+  ~FileHandle() override {
+    if (file != nullptr && kind == Kind::Disk) std::fclose(file);
+  }
+  std::string describe() const override { return "<file " + path + ">"; }
+};
+
+const FileHandle& to_file(const RuntimeValue& value) {
+  const OpaqueV* opaque = std::get_if<OpaqueV>(&value.v);
+  const FileHandle* file = opaque != nullptr ? dynamic_cast<const FileHandle*>(opaque->payload.get()) : nullptr;
+  if (file == nullptr) throw std::runtime_error("a file is needed here");
+  return *file;
+}
+
+RuntimeValue result_ok() {
+  RecordV r;
+  r.type = result_type();
+  return r;
+}
+RuntimeValue result_ok(RuntimeValue value) {
+  RecordV r;
+  r.type = result_type();
+  r.fields.push_back(std::move(value));
+  return r;
+}
+RuntimeValue result_err(std::string error) {
+  RecordV r;
+  r.type = result_type();
+  r.tag = 1;
+  r.fields.push_back(RuntimeValue(std::move(error)));
+  return r;
+}
+/// "cannot open notes.txt: No such file or directory"
+std::string os_error(const std::string& what) {
+  const int code = errno;
+  return code != 0 ? what + ": " + std::strerror(code) : what;
+}
+/// The Err a closed file, or one opened the other way, answers with; empty when the file can be used.
+std::string unusable(const FileHandle& f, bool to_read) {
+  if (f.file == nullptr) return "the file " + f.path + " is closed";
+  if (to_read && !f.reads) return "the file " + f.path + " is not open for reading";
+  if (!to_read && !f.writes) return "the file " + f.path + " is not open for writing";
+  return {};
+}
 
 // =============================================================================
 // Engine actors
@@ -327,14 +392,20 @@ RuntimeValue guarded(Fn&& fn) {
 
 class ConsoleActor final : public Actor {
  public:
-  explicit ConsoleActor(std::function<void(std::string_view)> sink) : sink_(std::move(sink)) {}
+  /// `sink` takes a printed line, `raw` what a program writes to `stdout()`, as written.
+  ConsoleActor(std::function<void(std::string_view)> sink, std::function<void(std::string_view)> raw)
+      : sink_(std::move(sink)), raw_(std::move(raw)) {}
   RuntimeValue receive(ActorContext&, const ActorMessage& message) override {
     if (message.type == "Print" && !message.args.empty()) sink_(message.args[0].to_string());
+    if (message.type == "Write" && !message.args.empty()) {
+      if (const std::string* text = std::get_if<std::string>(&message.args[0].v)) raw_(*text);
+    }
     return UnitV{};
   }
 
  private:
   std::function<void(std::string_view)> sink_;
+  std::function<void(std::string_view)> raw_;
 };
 
 class TraceActor final : public Actor {
@@ -992,13 +1063,24 @@ class Vm {
      ActorContext* ctx)
       : shared_(shared), sys_(sys), vars_(vars), client_(std::move(client)), ctx_(ctx) {}
 
-  RuntimeValue run(const ir::Module& module, const ir::Function& fn, std::vector<RuntimeValue> args) {
+  /// `back`: where the parameters go when the function ends, however it ends - a caller
+  /// that lent a value to an `inout` parameter takes it back from there.
+  RuntimeValue run(const ir::Module& module, const ir::Function& fn, std::vector<RuntimeValue> args,
+                   std::vector<RuntimeValue>* back = nullptr) {
     if (++depth_ > kMaxCallDepth + 1) {
       --depth_;
       throw RuntimeError("calls are nested too deeply", Span{});
     }
     std::vector<RuntimeValue> regs(static_cast<std::size_t>(fn.nregs));
     for (std::size_t i = 0; i < args.size() && i < regs.size(); ++i) regs[i] = std::move(args[i]);
+    struct GiveBack {  // nothing is allocated here: it also runs while an error leaves the function
+      std::vector<RuntimeValue>* to;
+      std::vector<RuntimeValue>& from;
+      ~GiveBack() {
+        if (to == nullptr) return;
+        for (std::size_t i = 0; i < to->size() && i < from.size(); ++i) (*to)[i] = std::move(from[i]);
+      }
+    } give_back{back, regs};
     RuntimeValue result = UnitV{};
     const ir::Op* current = nullptr;
     try {
@@ -1012,7 +1094,14 @@ class Vm {
           if (!regs[reg(op.a)].as<bool>()) pc = static_cast<std::size_t>(op.index);
         } else if (op.code == ir::OpCode::Return) {
           flush();
-          if (op.a != ir::kNoReg) result = std::move(regs[reg(op.a)]);
+          if (op.a != ir::kNoReg) {
+            // A parameter that goes back to the caller is copied, not moved, into the result.
+            if (back != nullptr && reg(op.a) < args.size()) {
+              result = regs[reg(op.a)];
+            } else {
+              result = std::move(regs[reg(op.a)]);
+            }
+          }
           break;
         } else {
           step(module, op, regs);
@@ -1489,6 +1578,25 @@ class Vm {
     return index(base, regs[reg(last.reg)]);
   }
 
+  /// The value at a place, moved out of it (a number or a byte is read): what an `inout`
+  /// argument hands to the function. place_store puts it back.
+  RuntimeValue place_take(const ir::Place& place, std::vector<RuntimeValue>& regs) {
+    if (place.steps.empty()) return std::move(place_root(place, regs));
+    RuntimeValue& base = place_walk(place, place.steps.size() - 1, regs);
+    const ir::Place::Step& last = place.steps.back();
+    switch (last.kind) {
+      case ir::Place::Step::Kind::Field: return std::move(base.as<RecordV>().fields.at(static_cast<std::size_t>(last.field)));
+      case ir::Place::Step::Kind::Key: {
+        RuntimeValue* found = base.as<MapV>().entries.find(regs[reg(last.reg)]);
+        if (found == nullptr) throw std::runtime_error(no_entry(regs[reg(last.reg)]));
+        return std::move(*found);
+      }
+      case ir::Place::Step::Kind::Index: break;
+    }
+    if (auto* list = std::get_if<ValueList>(&base.v)) return std::move((*list)[item_index(regs[reg(last.reg)], list->size())]);
+    return index(base, regs[reg(last.reg)]);
+  }
+
   void place_store(const ir::Place& place, RuntimeValue value, std::vector<RuntimeValue>& regs) {
     if (place.steps.empty()) {
       place_root(place, regs) = std::move(value);
@@ -1694,6 +1802,145 @@ class Vm {
       (void)sys_.tell(ActorId{kConsole, "main"}, msg("Print", {RuntimeValue(std::move(line))}));
       return UnitV{};
     }
+    // the program's arguments and what `main` returns
+    if (fn == "args") {
+      ValueList out;
+      for (const std::string& arg : shared_.args) out.push_back(RuntimeValue(arg));
+      return out;
+    }
+    if (fn == "$exit") {
+      const RuntimeValue& result = a.at(0);
+      if (const RecordV* record = std::get_if<RecordV>(&result.v)) {  // Result<Unit, String>
+        if (record->tag == 1) {
+          shared_.exit_status = 1;
+          shared_.exit_failed = true;
+          shared_.exit_error = to_text(record->fields.at(0));
+        }
+        return UnitV{};
+      }
+      const std::int64_t status = to_int(result);
+      if (status < 0 || status > 255) {
+        throw RuntimeError("`main` returned " + std::to_string(status) + ": an exit status is 0 .. 255", span);
+      }
+      shared_.exit_status = static_cast<int>(status);
+      return UnitV{};
+    }
+
+    // files and the standard streams
+    if (fn == "open" || fn == "create" || fn == "open_append") {
+      auto handle = std::make_shared<FileHandle>();
+      handle->path = to_text(a.at(0));
+      handle->reads = fn == "open";
+      handle->writes = !handle->reads;
+      errno = 0;
+      handle->file = std::fopen(handle->path.c_str(), fn == "open" ? "rb" : fn == "create" ? "wb" : "ab");
+      if (handle->file == nullptr) return result_err(os_error("cannot " + std::string(fn == "create" ? "create " : "open ") + handle->path));
+      return result_ok(OpaqueV{std::move(handle)});
+    }
+    if (fn == "stdin" || fn == "stdout" || fn == "stderr") {
+      auto handle = std::make_shared<FileHandle>();
+      handle->path = fn;
+      handle->kind = fn == "stdin" ? FileHandle::Kind::Stdin : fn == "stdout" ? FileHandle::Kind::Stdout : FileHandle::Kind::Stderr;
+      handle->file = fn == "stdin" ? stdin : fn == "stdout" ? stdout : stderr;
+      handle->reads = fn == "stdin";
+      handle->writes = !handle->reads;
+      return OpaqueV{std::move(handle)};
+    }
+    if (fn == "read") {
+      const FileHandle& f = to_file(a.at(0));
+      const std::int64_t most = to_int(a.at(1));
+      if (most < 1 || most > (std::int64_t{1} << 30)) {
+        throw RuntimeError("`read` takes between 1 and 1073741824 bytes at a time, not " + std::to_string(most), span);
+      }
+      if (std::string why = unusable(f, true); !why.empty()) return result_err(std::move(why));
+      BytesV out;
+      out.data.resize(static_cast<std::size_t>(most));
+      errno = 0;
+      const std::size_t got = std::fread(out.data.data(), 1, out.data.size(), f.file);
+      if (got < out.data.size() && std::ferror(f.file) != 0) {
+        const std::string why = os_error("cannot read " + f.path);
+        std::clearerr(f.file);
+        return result_err(why);
+      }
+      out.data.resize(got);
+      return result_ok(std::move(out));
+    }
+    if (fn == "read_line") {
+      const FileHandle& f = to_file(a.at(0));
+      if (std::string why = unusable(f, true); !why.empty()) return result_err(std::move(why));
+      std::string line;
+      bool any = false;
+      errno = 0;
+      for (int c = std::getc(f.file); c != EOF; c = std::getc(f.file)) {
+        any = true;
+        if (c == '\n') break;
+        line.push_back(static_cast<char>(c));
+      }
+      if (std::ferror(f.file) != 0) {
+        const std::string why = os_error("cannot read " + f.path);
+        std::clearerr(f.file);
+        return result_err(why);
+      }
+      RecordV option;
+      option.type = option_type();
+      if (any) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        option.tag = 1;
+        option.fields.push_back(RuntimeValue(std::move(line)));
+      }
+      return result_ok(std::move(option));
+    }
+    if (fn == "write") {
+      const FileHandle& f = to_file(a.at(0));
+      if (std::string why = unusable(f, false); !why.empty()) return result_err(std::move(why));
+      std::vector<std::uint8_t> copied;
+      std::string_view data;
+      if (const std::string* text = std::get_if<std::string>(&a.at(1).v)) {
+        data = *text;
+      } else if (const BytesV* bytes = std::get_if<BytesV>(&a.at(1).v)) {
+        data = std::string_view(reinterpret_cast<const char*>(bytes->data.data()), bytes->data.size());
+      } else {
+        copied = to_bytes(a.at(1));
+        data = std::string_view(reinterpret_cast<const char*>(copied.data()), copied.size());
+      }
+      if (f.kind == FileHandle::Kind::Stdout) {  // through the console, so writes and prints keep their order
+        (void)sys_.tell(ActorId{kConsole, "main"}, msg("Write", {RuntimeValue(std::string(data))}));
+        return result_ok();
+      }
+      errno = 0;
+      if (std::fwrite(data.data(), 1, data.size(), f.file) != data.size()) {
+        const std::string why = os_error("cannot write " + f.path);
+        std::clearerr(f.file);
+        return result_err(why);
+      }
+      return result_ok();
+    }
+    if (fn == "flush" || fn == "close") {
+      const FileHandle& f = to_file(a.at(0));
+      if (f.file == nullptr) return fn == "close" ? result_ok() : result_err("the file " + f.path + " is closed");
+      if (f.kind == FileHandle::Kind::Stdin || f.kind == FileHandle::Kind::Stdout) return result_ok();
+      errno = 0;
+      if (fn == "flush" || f.kind == FileHandle::Kind::Stderr) {
+        return std::fflush(f.file) == 0 ? result_ok() : result_err(os_error("cannot write " + f.path));
+      }
+      std::FILE* const file = f.file;
+      f.file = nullptr;
+      return std::fclose(file) == 0 ? result_ok() : result_err(os_error("cannot finish writing " + f.path));
+    }
+    if (fn == "seek" || fn == "position") {
+      const FileHandle& f = to_file(a.at(0));
+      if (f.file == nullptr) return result_err("the file " + f.path + " is closed");
+      if (f.kind != FileHandle::Kind::Disk) return result_err(f.path + " is a stream: it has no positions");
+      errno = 0;
+      if (fn == "position") {
+        const off_t at = ftello(f.file);
+        return at >= 0 ? result_ok(RuntimeValue(static_cast<std::int64_t>(at))) : result_err(os_error("cannot tell the position in " + f.path));
+      }
+      const std::int64_t to = to_int(a.at(1));
+      if (to < 0) return result_err("a position is 0 or more, not " + std::to_string(to));
+      return fseeko(f.file, static_cast<off_t>(to), SEEK_SET) == 0 ? result_ok() : result_err(os_error("cannot move in " + f.path));
+    }
+
     if (fn == "fail") throw RuntimeError(to_text(a.at(0)), span);
     if (fn == "assert") {
       if (!a.at(0).as<bool>()) throw RuntimeError(a.size() > 1 ? "assertion failed: " + to_text(a[1]) : "assertion failed", span);
@@ -2034,7 +2281,41 @@ class Vm {
           throw RuntimeError("calls are nested more than " + std::to_string(kMaxCallDepth) + " deep (a recursion without an end?)",
                              op.span);
         }
-        RuntimeValue value = run(*it->second.module, *it->second.fn, values(op.args, regs));
+        if (op.lent.empty()) {
+          RuntimeValue value = run(*it->second.module, *it->second.fn, values(op.args, regs));
+          dst() = std::move(value);
+          break;
+        }
+        // `inout` arguments: each value is moved out of its place into the function and moved
+        // back when the function ends, also when it ends in an error. Nothing is copied.
+        std::vector<RuntimeValue> args(op.args.size());
+        for (std::size_t i = 0; i < op.args.size(); ++i) {
+          if (op.lent[i] < 0) args[i] = regs[reg(op.args[i])];
+        }
+        std::vector<RuntimeValue> back(op.args.size());
+        std::size_t taken = 0;
+        const auto put_back = [&]() {
+          for (std::size_t i = 0; i < taken; ++i) {
+            if (op.lent[i] >= 0 && i < back.size()) place_store(module.places[static_cast<std::size_t>(op.lent[i])], std::move(back[i]), regs);
+          }
+        };
+        try {
+          for (; taken < op.args.size(); ++taken) {
+            if (op.lent[taken] >= 0) args[taken] = place_take(module.places[static_cast<std::size_t>(op.lent[taken])], regs);
+          }
+        } catch (...) {
+          back.swap(args);  // a later place does not exist: the earlier ones get their values back
+          put_back();
+          throw;
+        }
+        RuntimeValue value;
+        try {
+          value = run(*it->second.module, *it->second.fn, std::move(args), &back);
+        } catch (...) {
+          put_back();
+          throw;
+        }
+        put_back();
         dst() = std::move(value);
         break;
       }
@@ -2570,13 +2851,16 @@ struct Engine::Impl {
     const bool trace = options.trace;
     const bool record = options.record_quantum;
     std::function<void(std::string_view)> sink = options.out;
+    std::function<void(std::string_view)> raw = options.out;  // a host that takes the lines takes the writes too
     if (!sink) {
       sink = [](std::string_view line) {
         std::fwrite(line.data(), 1, line.size(), stdout);
         std::fputc('\n', stdout);
       };
+      raw = [](std::string_view data) { std::fwrite(data.data(), 1, data.size(), stdout); };
     }
-    system->register_virtual_actor(kConsole, [sink](const ActorId&) { return std::make_unique<ConsoleActor>(sink); }, leaf);
+    system->register_virtual_actor(
+        kConsole, [sink, raw](const ActorId&) { return std::make_unique<ConsoleActor>(sink, raw); }, leaf);
     system->register_virtual_actor(kTrace, [](const ActorId&) { return std::make_unique<TraceActor>(); }, leaf);
     system->register_virtual_actor(
         kCoordinator, [](const ActorId& id) { return std::make_unique<SpaceCoordinatorActor>(id.key); }, leaf);
@@ -2784,25 +3068,46 @@ struct Engine::Impl {
   }
 };
 
-Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>()) { impl_->options = std::move(options); }
+Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>()) {
+  impl_->shared.args = options.args;
+  impl_->options = std::move(options);
+}
+
+int Engine::exit_status() const noexcept { return impl_->shared.exit_status; }
+
+std::optional<std::string> Engine::exit_error() const {
+  if (!impl_->shared.exit_failed) return std::nullopt;
+  return impl_->shared.exit_error;
+}
 Engine::~Engine() = default;
 
 bool Engine::check(std::string_view source, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   const std::unique_ptr<ast::Program> program = parse(source, found);
-  if (!has_errors(found)) {
-    Checker checker;
-    (void)checker.check(*program, found);
-  }
-  const bool ok = !has_errors(found);
+  const bool ok = !has_errors(found) && check(*program, found);
   for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
   return ok;
+}
+
+bool Engine::check(const ast::Program& program, std::vector<Diagnostic>& diagnostics) {
+  Checker checker;
+  return checker.check(program, diagnostics);
 }
 
 bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   std::unique_ptr<ast::Program> program = parse(source, found);
-  if (!has_errors(found)) (void)impl_->checker.check(*program, found);
+  if (has_errors(found)) {
+    for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+    return false;
+  }
+  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+  return run(std::move(program), diagnostics);
+}
+
+bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics) {
+  std::vector<Diagnostic> found;
+  (void)impl_->checker.check(*program, found);
   if (!has_errors(found)) {
     const auto runtime_error = [&found](const std::string& message, Span span) {
       Diagnostic d;
@@ -2861,7 +3166,7 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
 
 bool Engine::run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
-  std::unique_ptr<ast::Program> declarations = parse(program.source, found);
+  std::unique_ptr<ast::Program> declarations = parse_sources(program.sources, found);
   if (!has_errors(found)) {
     const auto runtime_error = [&found](const std::string& message, Span span) {
       Diagnostic d;
@@ -2945,8 +3250,11 @@ double dot(const std::vector<double>& a, const std::vector<double>& b, Span wher
 double norm(const std::vector<double>& a) { return conforma::norm(a); }
 
 int run(const Program& program, int argc, char** argv) {
+  // The engine's own settings come first; the first argument that is not one of them, and
+  // everything after it or after `--`, is the program's.
   EngineOptions options;
-  for (int i = 1; i < argc; ++i) {
+  int i = 1;
+  for (; i < argc; ++i) {
     const std::string arg = argv[i];
     const bool has_value = i + 1 < argc;
     if (arg == "--seed" && has_value) {
@@ -2954,19 +3262,22 @@ int run(const Program& program, int argc, char** argv) {
     } else if (arg == "--threads" && has_value) {
       options.threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
     } else {
-      std::fprintf(stderr, "usage: %s [--seed N] [--threads N]\n", argc > 0 ? argv[0] : "program");
-      return 2;
+      if (arg == "--") ++i;
+      break;
     }
   }
+  for (; i < argc; ++i) options.args.emplace_back(argv[i]);
   Engine engine(options);
   std::vector<Diagnostic> diagnostics;
   const bool ok = engine.run_native(program, diagnostics);
   std::fflush(stdout);
-  for (const Diagnostic& d : diagnostics) std::fprintf(stderr, "%s", render(d, program.source, program.source_name).c_str());
+  for (const Diagnostic& d : diagnostics) std::fprintf(stderr, "%s", render(d, program.sources).c_str());
   for (const RootFailure& failure : engine.root_failures()) {
     std::fprintf(stderr, "actor %s failed: %s\n", failure.actor.str().c_str(), failure.error.c_str());
   }
-  return ok ? 0 : 1;
+  if (!ok) return 1;
+  if (const auto error = engine.exit_error()) std::fprintf(stderr, "error: %s\n", error->c_str());
+  return engine.exit_status();
 }
 
 }  // namespace native

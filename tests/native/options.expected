@@ -11,3 +11,4 @@ nothing
 None
 late 3
 Some(None) true None
+exit 0

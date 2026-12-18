@@ -141,14 +141,15 @@ struct ActorEntry {
 };
 
 struct Program {
-  std::string source_name;
-  std::string source;  ///< the program text: its declarations are applied at start-up
+  SourceSet sources;  ///< the program's files: their declarations are applied at start-up
   std::vector<ActorEntry> actors;
   void (*main)(Ctx&) = nullptr;
 };
 
-/// Runs a compiled program: `--seed N` and `--threads N` as for `conforma run`.
-/// Returns the exit status (0, or 1 after a run-time error).
+/// Runs a compiled program. `--seed N` and `--threads N` come first, as for `conforma
+/// run`; the first argument that is neither, and all after it or after `--`, are the
+/// program's own (`args()`). Returns the exit status: what `main` returned, 0 for a
+/// program without one, 1 after a run-time error or a `main` that returned an Err.
 int run(const Program& program, int argc, char** argv);
 
 // --- conversions between typed values and RuntimeValue ---------------------------------
@@ -620,6 +621,16 @@ inline std::vector<bool>::reference at_mut(std::vector<bool>& xs, std::int64_t i
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
   return xs[static_cast<std::size_t>(i)];
 }
+/// An item of a List<Bool> lent to an `inout` parameter. C++ packs those bits, so the
+/// function works on a bool of its own; the item is written when the call ends, however it ends.
+struct BitLend {
+  std::vector<bool>::reference item;
+  bool value;
+  explicit BitLend(std::vector<bool>::reference r) : item(r), value(r) {}
+  BitLend(const BitLend&) = delete;
+  BitLend& operator=(const BitLend&) = delete;
+  ~BitLend() { item = value; }
+};
 template <class T>
 T pop(std::vector<T>& xs, Span where) {
   if (xs.empty()) fail("pop from an empty list", where);

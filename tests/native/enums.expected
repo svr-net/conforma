@@ -4,3 +4,4 @@ Add(Num(2), Mul(Num(3), Neg(Num(4))))
 true false true
 Pixel(colour: Green, level: 200) not red red true false
 6 Empty
+exit 0

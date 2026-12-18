@@ -803,3 +803,213 @@ TEST(checker, a_mutating_built_in_stands_alone) {
   CHECK_REJECTS("var m: Map<String, Int> = map();\nif (erase(m, \"a\")) { }", "E0315");
   CHECK_REJECTS("var xs: List<Int> = [1, 2];\nvar ys: List<Int> = [];\nappend(ys, pop(xs));", "E0315");
 }
+
+TEST(checker, constants_are_known_everywhere_and_never_change) {
+  CHECK_ACCEPTS("const A = B + 1;\nconst B = 2;\ndef f() -> Int { return A * B; }\nprint(f(), A);");
+  CHECK_ACCEPTS("const M: U8 = 0xff;\nconst N: U8 = M >> 4;\nconst F: Float = 2;\nconst S = \"s\";\nconst T = true;\n"
+                "const W = u32(7) * 3;\nconst D = 40ns;\nconst H = 90deg;\nprint(M, N, F, S, T, W, D, H);");
+  CHECK_ACCEPTS("const K = 4;\nactor A { state n: Int = K; on Get() -> Int { return n + K; } }");
+  CHECK_ACCEPTS("const K: U64 = 0xcbf29ce484222325;\ndef f(x: U64) -> U64 { return x ^ K; }");
+  CHECK_REJECTS("const A = B;\nconst B = A;", "E0317");
+  CHECK_REJECTS("def f() -> Int { return 1; }\nconst A = f();", "E0318");
+  CHECK_REJECTS("const A = [1, 2];", "E0318");
+  CHECK_REJECTS("let x = 1;\nconst A = x;", "E0318");
+  CHECK_REJECTS("const A: U8 = \"x\";", "E0302");
+  CHECK_REJECTS("const A: U8 = 300;", "E0102");
+  CHECK_REJECTS("const A = 1;\nconst A = 2;", "E0305");
+  CHECK_REJECTS("const A = 1;\ndef A() { }", "E0305");
+  CHECK_REJECTS("const A = 1;\nlet A = 2;", "E0305");
+  CHECK_REJECTS("const A = 1;\ndef f() { var A = 2; }", "E0305");
+  CHECK_REJECTS("const A = 1;\nactor B { state A: Int = 0; }", "E0305");
+  CHECK_REJECTS("const A = 1;\nA = 2;", "E0307");
+  CHECK_REJECTS("const A = 1;\nA += 2;", "E0307");
+  CHECK_REJECTS("const pi = 3;", "E0305");
+  CHECK_REJECTS("const A = 1", "E0201");
+  CHECK_REJECTS("const A: Int = 1.5;", "E0302");
+  // A constant has one type: it does not become another one where it is used.
+  CHECK_REJECTS("const A = 1;\nlet b: U8 = A;", "E0302");
+}
+
+TEST(checker, a_program_with_main_starts_there) {
+  CHECK_ACCEPTS("def main() { print(1); }");
+  CHECK_ACCEPTS("def main() -> Int { return 3; }");
+  CHECK_ACCEPTS("def main(args: List<String>) -> Result<Unit, String> { if (len(args) == 0) { return Err(\"none\"); } return Ok(); }");
+  CHECK_ACCEPTS("const N = 2;\nstruct P { x: Int }\ndef helper() -> Int { return N; }\ndef main() -> Int { return helper(); }");
+  CHECK_REJECTS("def main() -> Int { return 0; }\nprint(1);", "E0319");
+  CHECK_REJECTS("def main(n: Int) { }", "E0319");
+  CHECK_REJECTS("def main(a: List<String>, b: Int) { }", "E0319");
+  CHECK_REJECTS("def main() -> String { return \"x\"; }", "E0319");
+  CHECK_REJECTS("def main() -> Result<Int, String> { return Ok(1); }", "E0319");
+  // `main` declares its effects like any other function.
+  CHECK_REJECTS("def main() { let f = stdin(); }", "E0401");
+}
+
+TEST(checker, a_result_is_never_dropped_without_a_word) {
+  const std::string f = "def f() -> Result<Int, String> { return Ok(1); }\n";
+  CHECK_REJECTS(f + "f();", "E0316");
+  CHECK_REJECTS(f + "def g() { f(); }", "E0316");
+  CHECK_ACCEPTS(f + "let _ = f();\nlet _ = f();");
+  CHECK_ACCEPTS(f + "def g() -> Result<Unit, String> { let n = try f(); let _ = n; return Ok(); }");
+  CHECK_ACCEPTS(f + "print(unwrap(f()));\nmatch (f()) { Ok(n) => { print(n); } Err(e) => { print(e); } }");
+  CHECK_ACCEPTS("def w() -> Result<Unit, String> { return Ok(); }\ndef g() -> Result<Unit, String> { try w(); unwrap(w()); return Ok(); }");
+  // An Option is not an error: it may be left alone.
+  CHECK_ACCEPTS("var m: Map<String, Int> = map();\nerase(m, \"a\");");
+}
+
+TEST(checker, files_need_the_io_effect_and_stay_where_they_are_opened) {
+  CHECK_ACCEPTS("def size(path: String) -> Result<Int, String> with io {\n  let f = try open(path);\n  var n = 0;\n"
+                "  while (true) { let chunk = try read(f, 4096); if (len(chunk) == 0) { break; } n += len(chunk); }\n"
+                "  try close(f);\n  return Ok(n);\n}");
+  CHECK_ACCEPTS("def f(out: File, data: Bytes) -> Result<Unit, String> with io { try write(out, data); try write(out, \"text\"); "
+                "try flush(out); return Ok(); }");
+  CHECK_ACCEPTS("def f(x: File) -> Result<Int, String> with io { try seek(x, 10); return position(x); }");
+  CHECK_ACCEPTS("def f() -> Result<Option<String>, String> with io { return read_line(stdin()); }");
+  CHECK_ACCEPTS("let fs: List<File> = [stdin()];\nprint(len(fs), len(args()));");
+  CHECK_REJECTS("def f() { let f = open(\"x\"); }", "E0401");
+  CHECK_REJECTS("def f() with actor_io { let f = stdin(); }", "E0401");
+  CHECK_REJECTS("actor A { on Go() { let r = create(\"x\"); } }", "E0401");
+  CHECK_ACCEPTS("actor A { on Go() -> Int with actor_io, io { match (create(\"x\")) { Ok(f) => { let _ = close(f); return 1; } "
+                "Err(e) => { return len(e); } } } }");
+  CHECK_REJECTS("struct S { f: File }", "E0314");
+  CHECK_REJECTS("actor A { state f: Int = 0; on Take(f: File) { } }", "E0703");
+  CHECK_REJECTS("let x: Option<File> = None;", "E0302");
+  CHECK_REJECTS("let m: Map<String, File> = map();", "E0302");
+  CHECK_REJECTS("def f() with io { let r = read(stdin(), \"a\"); }", "E0302");
+  CHECK_REJECTS("def f(x: File) with io { let r = write(x, 3); }", "E0302");
+  CHECK_REJECTS("def f(x: File) with io { let r = read(3, 3); }", "E0302");
+  CHECK_REJECTS("def f(x: File) with io { close(x); }", "E0316");
+  CHECK_REJECTS("def f() with ioo { }", "E0205");
+}
+
+TEST(parser, a_program_of_several_files_is_one_program) {
+  // The files live in a map: the reader stands in for the disk.
+  const std::map<std::string, std::string> disk = {
+      {"app/main.conforma", "import \"lib/a.conforma\";\nimport \"lib/b.conforma\";\ndef main() -> Int { return twice(ONE) + three(); }\n"},
+      {"app/lib/a.conforma", "import \"b.conforma\";\nimport \"../lib/./b.conforma\";\nconst ONE = 1;\ndef twice(n: Int) -> Int { return n * TWO; }\n"},
+      {"app/lib/b.conforma", "import \"a.conforma\";\nconst TWO = 2;\ndef three() -> Int { return ONE + TWO; }\n"},
+      {"bad/main.conforma", "import \"lib.conforma\";\nimport \"missing.conforma\";\ndef main() { }\n"},
+      {"bad/lib.conforma", "def f() -> Int {\n  return \"text\";\n}\nprint(1);\n"},
+  };
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("app/main.conforma", read, sources, diagnostics);
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+    // Each file once, however often and by whatever spelling it is imported; cycles are fine.
+    CHECK_EQ(sources.files.size(), 3u);
+    if (sources.files.size() == 3) {
+      CHECK_EQ(sources.files[0].name, std::string("app/main.conforma"));
+      CHECK_EQ(sources.files[1].name, std::string("app/lib/a.conforma"));
+      CHECK_EQ(sources.files[2].name, std::string("app/lib/b.conforma"));
+    }
+    Checker checker;
+    CHECK(checker.check(*program, diagnostics));
+    CHECK_EQ(checker.info().funcs.count("twice"), 1u);
+    CHECK_EQ(checker.info().consts.count("TWO"), 1u);
+    // What a compiled program does at start-up: the same program from the files it carries.
+    std::vector<Diagnostic> again;
+    const auto reparsed = parse_sources(sources, again);
+    CHECK(again.empty());
+    CHECK_EQ(format(*reparsed), format(*program));
+  }
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("bad/main.conforma", read, sources, diagnostics);
+    // A statement in an imported file, and a file that is not there: each at its own place.
+    bool statement = false;
+    bool missing = false;
+    for (const Diagnostic& d : diagnostics) {
+      statement = statement || (d.code == "E0212" && d.span.file == 1 && d.span.line == 4);
+      missing = missing || (d.code == "E0213" && d.span.file == 0 && d.span.line == 2);
+    }
+    CHECK(statement);
+    CHECK(missing);
+    // A type error in the imported file is reported in that file.
+    std::vector<Diagnostic> found;
+    Checker checker;
+    CHECK(!checker.check(*program, found));
+    bool in_lib = false;
+    for (const Diagnostic& d : found) in_lib = in_lib || (d.span.file == 1 && d.span.line == 2);
+    CHECK(in_lib);
+    if (!found.empty()) {
+      const std::string shown = render(found[0], sources);
+      CHECK_MSG(shown.find("bad/lib.conforma:2:") == 0, "rendered as: " << shown);
+      CHECK(shown.find("return \"text\";") != std::string::npos);
+    }
+  }
+  // A chunk of text that is not a file has nothing to import from.
+  CHECK_REJECTS("import \"x.conforma\";", "E0213");
+  // The formatter keeps imports and constants as they are written.
+  std::vector<Diagnostic> diagnostics;
+  const std::string text = "import \"a.conforma\";\nimport \"b.conforma\";\n\nconst A: U8 = 1;\nconst B = A + 1;\n\ndef f() -> U8 {\n  return B;\n}\n";
+  CHECK_EQ(format(*parse(text, diagnostics)), text);
+  CHECK(diagnostics.empty());
+}
+
+TEST(checker, an_inout_argument_lends_a_variable_to_a_function) {
+  const std::string fill = "def fill(inout xs: List<Int>, n: Int) -> Int { for i in 0 .. n { append(xs, i); } return len(xs); }\n";
+  const std::string bump = "def bump(inout n: Int) -> Int { n += 1; return n; }\n";
+  // A variable, a field, an item and an entry can be lent; the parameter is changed like a `var`.
+  CHECK_ACCEPTS(fill + "var xs: List<Int> = [];\nfill(inout xs, 3);\nprint(xs);");
+  CHECK_ACCEPTS(fill + "struct Shelf { items: List<Int> }\nvar s = Shelf([1]);\nfill(inout s.items, 2);\n"
+                       "var rows: List<List<Int>> = [[1], [2]];\nfill(inout rows[1], 2);\n"
+                       "var m: Map<String, List<Int>> = map();\nm[\"a\"] = [];\nfill(inout m[\"a\"], 1);");
+  CHECK_ACCEPTS(fill + "def twice(inout xs: List<Int>) { fill(inout xs, 1); fill(inout xs, 1); }");
+  // The call is the statement, or the whole value that is stored, returned, tested or matched; a `try` may stand in front.
+  const std::string more = "def more(inout n: Int) -> Bool { n += 1; return n < 5; }\n";
+  CHECK_ACCEPTS(bump + more + "var k = 0;\nlet a = bump(inout k);\nif (more(inout k)) { print(a, k); }\nwhile (more(inout k)) { }\nk = bump(inout k);");
+  CHECK_ACCEPTS("def next(inout at: Int) -> Result<Int, String> { at += 1; return Ok(at); }\n"
+                "def g() -> Result<Int, String> { var at = 0; let n = try next(inout at); try next(inout at); return next(inout at); }\n"
+                "def h(inout at: Int) -> Int { match (next(inout at)) { Ok(n) => { return n; } Err(e) => { return 0; } } }");
+  // Actor state is lent by its own handlers.
+  CHECK_ACCEPTS("def add(inout total: Int, n: Int) { total += n; }\n"
+                "actor Counter { state total: Int = 0; on Add(n: Int) -> Int { add(inout total, n); return total; } }");
+  // Without `inout`, a parameter is a value of the function's own and is not changed.
+  CHECK_REJECTS("def f(xs: List<Int>) { append(xs, 1); }", "E0307");
+  // Both sides say it: the declaration and the call.
+  CHECK_REJECTS(fill + "var xs: List<Int> = [];\nfill(xs, 3);", "E0320");
+  CHECK_REJECTS("def g(n: Int) { }\nvar k = 1;\ng(inout k);", "E0320");
+  CHECK_REJECTS(fill + "print(len(inout [1]));", "E0300");
+  CHECK_REJECTS("var k = 1;\nlet xs = [inout k];", "E0320");
+  CHECK_REJECTS("var xs = [1];\nprint(len(inout xs));", "E0320");
+  // Only what can be changed is lent, and it is exactly the parameter's type.
+  CHECK_REJECTS(fill + "let xs: List<Int> = [];\nfill(inout xs, 3);", "E0307");
+  CHECK_REJECTS(fill + "def g(xs: List<Int>) { fill(inout xs, 1); }", "E0307");
+  CHECK_REJECTS("def h(inout x: Float) { x = 1.5; }\nvar k = 1;\nh(inout k);", "E0302");
+  CHECK_REJECTS(fill + "var xs: List<Float> = [];\nfill(inout xs, 3);", "E0302");
+  // One call does not hold a variable twice, nor read it while it is lent.
+  const std::string two = "def two(inout a: List<Int>, b: List<Int>) { append(a, len(b)); }\n"
+                          "def both(inout a: List<Int>, inout b: List<Int>) { append(a, 1); append(b, 2); }\n";
+  const std::string xs = "var xs: List<Int> = [1];\n";
+  CHECK_ACCEPTS(two + xs + "var ys: List<Int> = [2];\ntwo(inout xs, ys);\nboth(inout xs, inout ys);\nlet seen = xs;\ntwo(inout xs, seen);");
+  CHECK_REJECTS(two + xs + "two(inout xs, xs);", "E0320");
+  CHECK_REJECTS(two + xs + "both(inout xs, inout xs);", "E0320");
+  CHECK_REJECTS(two + "var rows: List<List<Int>> = [[1], [2]];\nboth(inout rows[0], inout rows[1]);", "E0320");
+  CHECK_REJECTS(fill + xs + "fill(inout xs, len(xs));", "E0320");
+  // The index of the lent place itself is read before the call: that is no second use.
+  CHECK_ACCEPTS(fill + "var rows: List<List<Int>> = [[1], [2]];\nfill(inout rows[len(rows) - 1], 2);");
+  // Inside a larger expression the order of the change would not be visible: such a call stands on its own.
+  CHECK_REJECTS(bump + "var k = 0;\nprint(bump(inout k));", "E0320");
+  CHECK_REJECTS(bump + "var k = 0;\nlet a = bump(inout k) + 1;", "E0320");
+  CHECK_REJECTS(bump + "var k = 0;\nwhile (bump(inout k) < 3) { }", "E0320");
+  CHECK_REJECTS(bump + "var k = 0;\nvar xs = [1, 2];\nxs[bump(inout k)] = 5;", "E0320");
+  // A message carries copies, a qubit is already the caller's own, `main` is called by nobody.
+  CHECK_REJECTS("actor A { on Put(inout x: Int) { x = 1; } }", "E0320");
+  CHECK_REJECTS("def q(inout a: Qubit) { h a; }", "E0320");
+  CHECK_REJECTS("def main(inout args: List<String>) { }", "E0319");
+  CHECK_REJECTS("gate g(inout q) { h q; }", "E0320");
+  // The formatter keeps the word on both sides.
+  std::vector<Diagnostic> diagnostics;
+  const std::string text = "def bump(inout n: Int, by: Int) {\n  n += by;\n}\n\nvar k = 0;\nbump(inout k, 2);\nvar rows = [[1]];\nlet n = try fill(inout rows[0], 1);\n";
+  CHECK_EQ(format(*parse(text, diagnostics)), text);
+  CHECK(diagnostics.empty());
+  // `inout` is not a reserved word: it is one only in front of a name.
+  CHECK_ACCEPTS("let inout = 3;\nprint(inout + 1);");
+}

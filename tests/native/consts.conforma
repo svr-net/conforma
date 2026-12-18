@@ -1,0 +1,49 @@
+// Constants: names for values that never change, known in every function and handler.
+// A constant may be built from another one, whichever is written first.
+const MASK: U32 = 0xffff;
+
+const SHIFTED: U32 = MASK << 8;
+
+const BYTES_PER_CHUNK = KIB * 64;
+
+const KIB = 1024;
+
+const TWO: Float = 2;
+
+const NAME = "conforma";
+
+const DEBUG = false;
+
+const TAU = 2.0 * pi;
+
+const OFFSET: U64 = 0xcbf29ce484222325;
+
+const SMALL: I8 = -128;
+
+def chunk_count(bytes: Int) -> Int {
+  return (bytes + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK;
+}
+
+def low(x: U32) -> U32 {
+  return x & MASK;
+}
+
+actor Meter {
+  state total: Int = KIB;
+
+  on Add(n: Int) -> Int {
+    total += n * KIB;
+    return total;
+  }
+}
+
+def main() with actor_io {
+  print(MASK, SHIFTED, BYTES_PER_CHUNK, KIB, TWO, NAME, DEBUG, OFFSET, SMALL);
+  print(chunk_count(1), chunk_count(65536), chunk_count(65537));
+  print(low(0x12345678), TWO / 4);
+  let m = Meter("a");
+  print(await m ? Add(2));
+  if (!DEBUG) {
+    print("tau", TAU > 6.28 && TAU < 6.29);
+  }
+}

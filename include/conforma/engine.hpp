@@ -53,11 +53,12 @@ struct EngineOptions {
   std::optional<unsigned> threads;    ///< overrides `system { threads }`; 0 = replay mode
   bool trace = false;                 ///< collect the explain trace
   bool record_quantum = false;        ///< keep every executed instruction for export_qasm
-  /// Receives every printed line (without the newline). Default: stdout.
-  /// Called by the Console actor only.
+  /// Receives every printed line (without the newline), and what the program writes
+  /// to `stdout()`, as written. Default: stdout. Called by the Console actor only.
   std::function<void(std::string_view)> out;
   std::string snapshot_dir;           ///< non-empty: snapshots are files in this directory
   std::string wal_path;               ///< non-empty: user messages are logged to this file
+  std::vector<std::string> args;      ///< the program's own arguments: what `args()` gives
 };
 
 struct TraceEvent {
@@ -86,8 +87,18 @@ class Engine {
   /// the declarations, its code is the compiled one. Diagnostics as for `run`.
   bool run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics);
 
+  /// The same for a program already parsed: one read with load_program, which may be
+  /// several files (each diagnostic's span names its file).
+  bool run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics);
+
   /// Static part only: parse and check, nothing runs.
   static bool check(std::string_view source, std::vector<Diagnostic>& diagnostics);
+  static bool check(const ast::Program& program, std::vector<Diagnostic>& diagnostics);
+
+  /// What the program's `main` returned: its Int, 1 after an Err, 0 otherwise.
+  int exit_status() const noexcept;
+  /// The Err of a `main` that returns a Result<Unit, String>; empty when it returned Ok.
+  std::optional<std::string> exit_error() const;
 
   /// The trace collected since the last call (empty unless options.trace).
   std::vector<TraceEvent> take_trace();

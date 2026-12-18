@@ -63,6 +63,17 @@ std::string render(const Diagnostic& diagnostic, std::string_view source, std::s
   return out;
 }
 
+std::string render(const Diagnostic& diagnostic, const SourceSet& sources) {
+  const std::size_t file = static_cast<std::size_t>(diagnostic.span.file < 0 ? 0 : diagnostic.span.file);
+  if (file >= sources.files.size()) return render(diagnostic, {}, "<program>");
+  return render(diagnostic, sources.files[file].text, sources.files[file].name);
+}
+
+std::string to_json(const Diagnostic& diagnostic, const SourceSet& sources) {
+  const std::size_t file = static_cast<std::size_t>(diagnostic.span.file < 0 ? 0 : diagnostic.span.file);
+  return to_json(diagnostic, file < sources.files.size() ? std::string_view(sources.files[file].name) : std::string_view("<program>"));
+}
+
 std::string to_json(const Diagnostic& diagnostic, std::string_view filename) {
   std::string out = "{\"severity\":\"";
   out += severity_name(diagnostic.severity);
@@ -83,6 +94,7 @@ std::string effect_names(unsigned effects) {
   if ((effects & kActorIo) != 0) add("actor_io");
   if ((effects & kApproxRoute) != 0) add("approx_route");
   if ((effects & kQuantumStochastic) != 0) add("quantum_stochastic");
+  if ((effects & kIo) != 0) add("io");
   return out;
 }
 
@@ -95,24 +107,26 @@ bool parse_effect(std::string_view name, unsigned& effect) noexcept {
     effect = kApproxRoute;
   } else if (name == "quantum_stochastic") {
     effect = kQuantumStochastic;
+  } else if (name == "io") {
+    effect = kIo;
   } else {
     return false;
   }
   return true;
 }
 
-std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnostics) {
+std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnostics, int file) {
   std::vector<Token> tokens;
   std::vector<std::string> comments;
   std::size_t i = 0;
   int line = 1;
   int col = 1;
-  const auto error = [&diagnostics](int at_line, int at_col, int len, std::string code, std::string message,
-                                    std::string hint = {}) {
+  const auto error = [&diagnostics, file](int at_line, int at_col, int len, std::string code, std::string message,
+                                          std::string hint = {}) {
     Diagnostic d;
     d.code = std::move(code);
     d.message = std::move(message);
-    d.span = Span{at_line, at_col, len};
+    d.span = Span{at_line, at_col, len, file};
     d.hint = std::move(hint);
     diagnostics.push_back(std::move(d));
   };
@@ -148,7 +162,7 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
       continue;
     }
     Token token;
-    token.span = Span{line, col, 1};
+    token.span = Span{line, col, 1, file};
     if (std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_') {
       std::size_t end = i;
       while (end < source.size() && (std::isalnum(static_cast<unsigned char>(source[end])) != 0 || source[end] == '_')) {
@@ -297,7 +311,7 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
   }
   Token end;
   end.kind = Token::Kind::End;
-  end.span = Span{line, col, 1};
+  end.span = Span{line, col, 1, file};
   push(std::move(end));
   return tokens;
 }

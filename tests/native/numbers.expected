@@ -10,3 +10,4 @@ a 1 false true
 bc 2 true false
 [1, 2.5] 3.5 7.25
 true false false true true
+exit 0

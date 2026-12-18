@@ -1,0 +1,41 @@
+// Shapes and what can be asked of them. An import's path is taken from this file's
+// own directory.
+import "units.conforma";
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return pi * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+  }
+}
+
+def perimeter(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return 2.0 * pi * r;
+    }
+    Rect(w, h) => {
+      return 2.0 * (w + h);
+    }
+  }
+}
+
+def describe(s: Shape) -> String {
+  match (s) {
+    Circle(r) => {
+      return "a circle, " + str(to_feet(r)) + " ft across the radius";
+    }
+    Rect(w, h) => {
+      return "a rectangle of " + str(w) + " by " + str(h);
+    }
+  }
+}

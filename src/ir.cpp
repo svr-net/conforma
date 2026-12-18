@@ -113,6 +113,30 @@ class Lowerer {
 
   void ret(Reg value, Span span) { emit(OpCode::Return, span).a = value; }
 
+  /// The program's start: `main` is called, with the arguments if it takes them, and what
+  /// it returns becomes the exit status ($exit reads an Int or a Result<Unit, String>).
+  void start_main(const FuncDecl& decl, const FuncSig& sig) {
+    std::vector<Reg> args;
+    if (!sig.params.empty()) {
+      const Reg list = fresh();
+      Op& get = emit(OpCode::Call, decl.span);
+      get.dst = list;
+      get.name = "args";
+      args.push_back(list);
+    }
+    const Reg result = fresh();
+    Op& call = emit(OpCode::CallFn, decl.span);
+    call.dst = result;
+    call.name = "main";
+    call.args = std::move(args);
+    if (sig.ret.kind == Type::Kind::Unit) return;
+    Op& leave = emit(OpCode::Call, decl.span);
+    leave.dst = fresh();
+    leave.name = "$exit";
+    leave.args = {result};
+  }
+
+
  private:
   struct Slot {
     Reg reg = kNoReg;
@@ -412,13 +436,25 @@ class Lowerer {
     const std::string& fn = e.text;
     using Step = RoutePlan::Step;
     if (info_.funcs.count(fn) != 0) {
+      // Arguments left to right; of an `inout` one, the indexes and keys on the way to its place.
       std::vector<Reg> args;
-      for (const ExprPtr& a : e.args) args.push_back(expr(*a));
+      std::vector<int> lent;
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const Expr& a = *e.args[i];
+        if (a.kind == Expr::Kind::InOut) {
+          if (lent.empty()) lent.assign(e.args.size(), -1);
+          lent[i] = place(*a.args[0]);
+          args.push_back(kNoReg);
+        } else {
+          args.push_back(expr(a));
+        }
+      }
       const Reg dst = fresh();
       Op& op = emit(OpCode::CallFn, e.span);
       op.dst = dst;
       op.name = fn;
       op.args = std::move(args);
+      op.lent = std::move(lent);
       return dst;
     }
     if (info_.actors.count(fn) != 0) return unary_op(OpCode::ActorRef, fn, expr(*e.args[0]), e.span);
@@ -581,6 +617,10 @@ class Lowerer {
       case Expr::Kind::Angle: return constant(AngleV{e.number}, e.span);
       case Expr::Kind::Ident: {
         if (const Slot* slot = lookup(e.text)) return slot->reg;
+        // A constant is its value, written out where the name stands.
+        if (const auto found = info_.consts.find(e.text); found != info_.consts.end() && found->second.init != nullptr) {
+          return expr(*found->second.init);
+        }
         // `pi` and `self` are reserved names: the checker lets nothing else be called so.
         if (e.text == "pi") return constant(3.14159265358979323846, e.span);
         if (e.text == "self" && kind_ == Kind::Handler) {
@@ -655,6 +695,7 @@ class Lowerer {
         if (base.kind == Type::Kind::Struct) return part(expr(*e.args[0]), field_index(base, e.text), e.span);
         return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
       }
+      case Expr::Kind::InOut: return expr(*e.args[0]);  // only as an argument of a call: see call()
       case Expr::Kind::Try: {
         // The value inside a Some or an Ok; a None or an Err leaves the function as its result.
         const Type t = type_of(*e.args[0]);
@@ -739,6 +780,7 @@ class Lowerer {
             value = expr(*s.value);
           }
         }
+        if (s.name == "_" && s.kind == Stmt::Kind::Let && !is_affine) break;  // evaluated and not kept
         if (declares_global()) {
           Op& op = emit(OpCode::SetVar, s.span);
           op.a = value;
@@ -1141,6 +1183,16 @@ void print_function(const Function& fn, const Module& module, const std::string&
         line += " " + op.name + " " + print_place(module.places[static_cast<std::size_t>(op.index)]) +
                 (op.args.empty() ? "" : " (" + reg_list(op.args) + ")");
         break;
+      case OpCode::CallFn: {
+        line += " " + quoted(op.name) + " (";
+        for (std::size_t i = 0; i < op.args.size(); ++i) {
+          const bool is_lent = i < op.lent.size() && op.lent[i] >= 0;
+          line += (i == 0 ? "" : ", ") +
+                  (is_lent ? "inout " + print_place(module.places[static_cast<std::size_t>(op.lent[i])]) : reg_name(op.args[i]));
+        }
+        line += ")";
+        break;
+      }
       default:
         if (!op.name.empty()) line += " " + (op.code == OpCode::Unary || op.code == OpCode::Binary ? op.name : quoted(op.name));
         if (op.a != kNoReg) line += " " + reg_name(op.a);
@@ -1206,6 +1258,9 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
   lowerer.begin(module.main, Lowerer::Kind::Main);
   for (const Item& item : program.items) {
     if (item.kind == Item::Kind::Stmt) lowerer.statement(*item.stmt);
+  }
+  for (const Item& item : program.items) {
+    if (item.kind == Item::Kind::Func && item.func->name == "main") lowerer.start_main(*item.func, info.funcs.at("main"));
   }
   lowerer.finish(Span{});
   return module;

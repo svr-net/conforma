@@ -1,0 +1,10 @@
+def f(inout n: Int) {
+  n += 1;
+}
+
+var ages: Map<String, Int> = map();
+ages["ann"] = 31;
+f(inout ages["ann"]);
+print(ages["ann"]);
+f(inout ages["bob"]);
+print("not reached");

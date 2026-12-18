@@ -21,14 +21,10 @@
 
 namespace conforma::codegen {
 
-struct Options {
-  std::string source_name = "program.conforma";  ///< shown in run-time error messages
-};
-
 /// The translation unit of `program`. `info` is the Checker's own, taken after
-/// the successful check of exactly this program; `source` is its text (the
-/// executable carries it: its declarations are applied when it starts).
-std::string emit_cpp(const ast::Program& program, const ProgramInfo& info, std::string_view source,
-                     const Options& options = {});
+/// the successful check of exactly this program; `sources` are its files (the
+/// executable carries them: their declarations are applied when it starts, and
+/// a run-time error shows its line).
+std::string emit_cpp(const ast::Program& program, const ProgramInfo& info, const SourceSet& sources);
 
 }  // namespace conforma::codegen

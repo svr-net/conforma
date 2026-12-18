@@ -1,0 +1,126 @@
+// Files are read and written a piece at a time, of a size the program chooses: the
+// memory in use does not grow with the file. Errors are values (Result): `try` hands
+// one to the caller, nothing is thrown.
+const CHUNK = 4096;
+
+struct Scan {
+  bytes: Int,
+  lines: Int,
+  hash: U64,
+}
+
+// Writes numbered lines and gives the number of bytes written.
+def produce(path: String, lines: Int) -> Result<Int, String> with io {
+  let out = try create(path);
+  var written = 0;
+  for i in 0 .. lines {
+    let line = "line " + str(i) + " of the stream\n";
+    try write(out, line);
+    written += len(line);
+  }
+  try close(out);
+  return Ok(written);
+}
+
+// One pass over the file: its size, its lines and the FNV-1a hash of its bytes.
+def scan(path: String) -> Result<Scan, String> with io {
+  let f = try open(path);
+  var s = Scan(0, 0, 0xcbf29ce484222325);
+  while (true) {
+    let chunk = try read(f, CHUNK);
+    if (len(chunk) == 0) {
+      break;
+    }
+    s.bytes += len(chunk);
+    for b in chunk {
+      if (b == 10) {
+        s.lines += 1;
+      }
+      s.hash = (s.hash ^ u64(b)) * 0x100000001b3;
+    }
+  }
+  try close(f);
+  return Ok(s);
+}
+
+def copy(source: String, target: String) -> Result<Int, String> with io {
+  let src = try open(source);
+  let dst = try create(target);
+  var total = 0;
+  while (true) {
+    let chunk = try read(src, 1000);
+    if (len(chunk) == 0) {
+      break;
+    }
+    try write(dst, chunk);
+    total += len(chunk);
+  }
+  try close(dst);
+  try close(src);
+  return Ok(total);
+}
+
+def tail_from(path: String, at: Int) -> Result<String, String> with io {
+  let f = try open(path);
+  try seek(f, at);
+  let rest = try read(f, 64);
+  let here = try position(f);
+  try close(f);
+  return Ok(text(rest) + "|" + str(here));
+}
+
+def run(dir: String) -> Result<Unit, String> with io {
+  let a = dir + "/a.txt";
+  let b = dir + "/b.txt";
+  let written = try produce(a, 500);
+  let first = try scan(a);
+  print("written", written, "bytes", first.bytes, "lines", first.lines, "hash", first.hash);
+  let copied = try copy(a, b);
+  let second = try scan(b);
+  print("copied", copied, "same", first == second);
+  // Appending continues a file.
+  let more = try open_append(b);
+  try write(more, bytes("tail\n"));
+  try close(more);
+  let third = try scan(b);
+  print("after append", third.bytes, third.lines, third.hash != second.hash);
+  print(try tail_from(b, third.bytes - 5));
+  // Line by line.
+  let f = try open(a);
+  var n = 0;
+  var last = "";
+  while (true) {
+    match (try read_line(f)) {
+      Some(line) => {
+        n += 1;
+        last = line;
+      }
+      None => {
+        break;
+      }
+    }
+  }
+  print("lines", n, "last:", last);
+  // A closed file, a file opened the other way and a missing file answer with an error.
+  try close(f);
+  match (read(f, 1)) {
+    Ok(data) => {
+      print("read", len(data));
+    }
+    Err(e) => {
+      print("closed:", len(e) > 0);
+    }
+  }
+  let w = try create(dir + "/c.txt");
+  print("reading a file opened for writing:", is_err(read(w, 1)));
+  try close(w);
+  print("opening what is not there:", is_err(open(dir + "/none/x.txt")));
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) != 1) {
+    return Err("usage: files <directory>");
+  }
+  return run(args[0]);
+}

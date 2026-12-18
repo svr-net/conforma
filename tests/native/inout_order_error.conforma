@@ -1,0 +1,19 @@
+def set(inout xs: List<Int>, at: Int, v: Int) -> Int {
+  xs[at] = v;
+  return len(xs);
+}
+
+def first(inout a: Int, inout b: Int, n: Int) {
+  a = n;
+  b = n;
+}
+
+var xs: List<Int> = [1, 2, 3];
+let n = set(inout xs, 1, 20);
+print(n, xs);
+var ys: List<Int> = [7];
+let many = len(ys);
+first(inout xs[0], inout ys[0], 100 / many);
+print(xs, ys);
+first(inout xs[9], inout ys[9], 100 / (many - 1));
+print("not reached");

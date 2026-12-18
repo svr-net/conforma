@@ -2,7 +2,8 @@
 # Compiles programs ahead of time and compares the native executable with the
 # interpreter: the same standard output, the same messages on standard error, the
 # same exit status. Covered: every example, every program of the language
-# reference, and the programs in tests/native/ (run-time errors among them).
+# reference, and the programs in tests/native/ (run-time errors, programs of several
+# files, files and standard streams, arguments and exit statuses among them).
 # tests/native/compiled/ holds what only a compiled program does.
 #
 #   tests/native.sh <absolute path of conforma> <examples/> <docs/language.md> <tests/native/>
@@ -20,20 +21,30 @@ fail() {
   failures=$((failures + 1))
 }
 
-# compare <name> <file>: interpreter against native, in the file's own directory
+# compare <name> <file>: interpreter against native, in the file's own directory.
+# Beside the program, <name>.args holds its arguments (one line; @WORK@ is a directory
+# that is empty at the start of each run) and <name>.stdin its standard input.
 compare() {
   name=$1
   file=$2
   dir=$(dirname "$file")
   base=$(basename "$file")
-  (cd "$dir" && timeout 120 "$bin" run "$base" > "$tmp/i.out" 2> "$tmp/i.err")
+  input=/dev/null
+  if [ -f "${file%.conforma}.stdin" ]; then input="${file%.conforma}.stdin"; fi
+  set --
+  if [ -f "${file%.conforma}.args" ]; then
+    eval "set -- $(sed "s|@WORK@|$tmp/work|g" "${file%.conforma}.args")"
+  fi
+  rm -rf "$tmp/work" && mkdir -p "$tmp/work"
+  (cd "$dir" && timeout 120 "$bin" run "$base" -- "$@" < "$input" > "$tmp/i.out" 2> "$tmp/i.err")
   istatus=$?
   if ! (cd "$dir" && "$bin" build "$base" -o "$tmp/prog" > "$tmp/build.txt" 2>&1); then
     fail "build $name"
     head -n 30 "$tmp/build.txt"
     return
   fi
-  (cd "$dir" && timeout 120 "$tmp/prog" > "$tmp/n.out" 2> "$tmp/n.err")
+  rm -rf "$tmp/work" && mkdir -p "$tmp/work"
+  (cd "$dir" && timeout 120 "$tmp/prog" -- "$@" < "$input" > "$tmp/n.out" 2> "$tmp/n.err")
   nstatus=$?
   compared=$((compared + 1))
   if [ "$istatus" -ne "$nstatus" ]; then
@@ -70,6 +81,7 @@ for f in "$cases"/*.conforma; do
   expected="${f%.conforma}.expected"
   if [ -f "$expected" ]; then
     cat "$tmp/n.out" "$tmp/n.err" > "$tmp/all.txt"
+    echo "exit $nstatus" >> "$tmp/all.txt"
     if ! cmp -s "$tmp/all.txt" "$expected"; then
       fail "tests/native/$(basename "$f"): not the expected output"
       diff "$tmp/all.txt" "$expected" | head -n 20

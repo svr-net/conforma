@@ -1,0 +1,10 @@
+written 11390 bytes 11390 lines 500 hash 2126464062148925885
+copied 11390 same true
+after append 11395 501 true
+tail
+|11395
+lines 500 last: line 499 of the stream
+closed: true
+reading a file opened for writing: true
+opening what is not there: true
+exit 0

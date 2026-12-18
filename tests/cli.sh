@@ -76,6 +76,36 @@ has "42" "$tmp/out.txt" "run - reads standard input"
 "$bin" bench --n 300 --queries 10 > "$tmp/bench.txt" 2>&1 || fail "bench"
 has "recall@10=" "$tmp/bench.txt" "bench"
 
+# A program of several files, with its own arguments and an exit status.
+mkdir -p "$tmp/app/lib"
+printf 'import "lib/words.conforma";\n\ndef main(args: List<String>) -> Int {\n  print(greeting(args[0]), len(args));\n  return LIMIT;\n}\n' > "$tmp/app/main.conforma"
+printf 'const LIMIT = 7;\n\ndef greeting(name: String) -> String {\n  return "hello, " + name;\n}\n' > "$tmp/app/lib/words.conforma"
+"$bin" run "$tmp/app/main.conforma" world again -- -x --seed > "$tmp/out.txt" 2>&1
+status=$?
+has "hello, world 4" "$tmp/out.txt" "run: imports, and the program's own arguments"
+[ "$status" -eq 7 ] && echo "ok    run: the exit status is what main returns" || fail "run: main returned 7, the status was $status"
+"$bin" check "$tmp/app/main.conforma" > "$tmp/out.txt" 2>&1 || fail "check of a program of two files"
+has "no errors" "$tmp/out.txt" "check: a program of two files"
+"$bin" fmt --check "$tmp/app/main.conforma" > /dev/null 2>&1 && "$bin" fmt --check "$tmp/app/lib/words.conforma" > /dev/null 2>&1 \
+  && echo "ok    fmt keeps imports and constants" || fail "fmt changed an import or a constant"
+
+# An error in an imported file is shown in that file, with its line.
+printf 'const LIMIT = 7;\n\ndef greeting(name: String) -> String {\n  return len(name);\n}\n' > "$tmp/app/lib/words.conforma"
+if "$bin" check "$tmp/app/main.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted a wrong imported file"; fi
+has "lib/words.conforma:4:10: error\[E0309\]" "$tmp/out.txt" "check: an error names its own file"
+has "  return len(name);" "$tmp/out.txt" "check: and shows that file's line"
+"$bin" check --json "$tmp/app/main.conforma" > "$tmp/json.txt" 2>&1
+has 'lib/words.conforma","line":4' "$tmp/json.txt" "check --json: the file of each error"
+printf 'import "nowhere.conforma";\n' > "$tmp/app/alone.conforma"
+"$bin" check "$tmp/app/alone.conforma" > "$tmp/out.txt" 2>&1
+has "E0213" "$tmp/out.txt" "check: an import that cannot be read"
+
+# A main that returns an Err ends with the message and the status 1.
+printf 'def main() -> Result<Unit, String> {\n  return Err("nothing to do");\n}\n' | "$bin" run - > "$tmp/out.txt" 2>&1
+status=$?
+has "error: nothing to do" "$tmp/out.txt" "run: the Err of main is reported"
+[ "$status" -eq 1 ] && echo "ok    run: an Err of main exits with 1" || fail "run: an Err of main exited with $status"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

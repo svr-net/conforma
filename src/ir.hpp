@@ -47,7 +47,7 @@ enum class OpCode {
   Field,      ///< dst = a.name
   Call,       ///< dst = built-in `name`(args)
   Append,     ///< `x = push(x, a);` in place: x is the register dst, or the variable `name` when dst is kNoReg
-  CallFn,     ///< dst = user function `name`(args)
+  CallFn,     ///< dst = user function `name`(args); an `inout` argument is moved out of its place and back (lent)
   ActorRef,   ///< dst = actor type `name`, key a
   Tell,       ///< a ! name(args)
   Ask,        ///< dst = a ? name(args)   (a future)
@@ -84,6 +84,9 @@ struct Op {
   std::string name;
   int index = -1;
   int tag = 0;  ///< Record: the variant. Binary `<<` / `>>`: the width in bits of the left side (0 = 64)
+  /// CallFn with `inout` arguments: for each argument the place it is lent from (-1: passed by
+  /// value, read from args). Empty when no argument is lent.
+  std::vector<int> lent;
   Span span;
 };
 

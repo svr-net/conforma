@@ -1,6 +1,6 @@
 // conforma - command-line driver.
 //
-//   conforma run <file> [--seed N] [--threads N]
+//   conforma run <file> [--seed N] [--threads N] [--] [the program's arguments]
 //   conforma check <file> [--json]
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N]
@@ -35,7 +35,9 @@ using conforma::Diagnostic;
 const char* const kUsage =
     "usage: conforma <command> [arguments]\n"
     "\n"
-    "  run <file> [--seed N] [--threads N]       run a program (threads 0, the default, replays by seed)\n"
+    "  run <file> [--seed N] [--threads N] [--] [arguments]\n"
+    "                                            run a program (threads 0, the default, replays by seed); what\n"
+    "                                            follows the file, or `--`, are the program's own arguments\n"
     "  check <file> [--json]                     syntax, types, spaces, effects and qubit use; nothing runs\n"
     "  fmt <file> [--write | --check]            print the canonical form, rewrite the file, or compare\n"
     "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
@@ -50,7 +52,9 @@ const char* const kUsage =
     "                                            EC-HNSW recall@k, hops and latency against the exact scan\n"
     "  version\n"
     "\n"
-    "  <file> may be - for standard input.\n";
+    "  <file> may be - for standard input. A program may `import` other files: paths are taken from\n"
+    "  the directory of the file that holds the import. The exit status of `run` and of a built program\n"
+    "  is what its `main` returns, or 1 after an error.\n";
 
 struct Args {
   std::string command;
@@ -59,6 +63,7 @@ struct Args {
   std::string runtime;
   std::string cxx;
   std::string self;  ///< argv[0]
+  std::vector<std::string> program_args;  ///< run: what the program itself is given
   bool keep_cpp = false;
   std::optional<std::uint64_t> seed;
   std::optional<unsigned> threads;
@@ -89,8 +94,13 @@ Args parse_args(int argc, char** argv) {
   if (argc > 0) args.self = argv[0];
   if (argc < 2) return args;
   args.command = argv[1];
+  const bool runs = args.command == "run" || args.command == "explain" || args.command == "export-qasm";
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
+    if (runs && arg == "--") {  // everything after it is the program's
+      for (++i; i < argc; ++i) args.program_args.emplace_back(argv[i]);
+      break;
+    }
     const auto number = [&](std::uint64_t& out) {
       if (i + 1 >= argc || !parse_count(argv[i + 1], out)) {
         args.error = arg + " needs a number";
@@ -138,6 +148,8 @@ Args parse_args(int argc, char** argv) {
       args.error = "unknown option " + arg;
     } else if (args.file.empty()) {
       args.file = arg;
+    } else if (runs) {
+      args.program_args.push_back(arg);
     } else {
       args.error = "more than one file was given";
     }
@@ -152,20 +164,31 @@ bool read_source(const std::string& file, std::string& source) {
     return true;
   }
   std::ifstream in(file, std::ios::binary);
-  if (!in) {
-    std::fprintf(stderr, "conforma: cannot read %s\n", file.c_str());
-    return false;
-  }
+  if (!in) return false;
   source.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return true;
 }
 
-void report(const std::vector<Diagnostic>& diagnostics, const std::string& source, const std::string& file, bool json) {
+/// Reads the program: the file given and every file it imports. False (after saying so)
+/// when the file itself cannot be read; other problems are in `diagnostics`.
+std::unique_ptr<conforma::ast::Program> load(const Args& args, conforma::SourceSet& sources,
+                                             std::vector<Diagnostic>& diagnostics) {
+  if (args.file != "-") {
+    std::ifstream in(args.file, std::ios::binary);
+    if (!in) {
+      std::fprintf(stderr, "conforma: cannot read %s\n", args.file.c_str());
+      return nullptr;
+    }
+  }
+  return conforma::load_program(args.file, read_source, sources, diagnostics);
+}
+
+void report(const std::vector<Diagnostic>& diagnostics, const conforma::SourceSet& sources, bool json) {
   for (const Diagnostic& d : diagnostics) {
     if (json) {
-      std::printf("%s\n", conforma::to_json(d, file).c_str());
+      std::printf("%s\n", conforma::to_json(d, sources).c_str());
     } else {
-      std::fprintf(stderr, "%s", conforma::render(d, source, file).c_str());
+      std::fprintf(stderr, "%s", conforma::render(d, sources).c_str());
     }
   }
 }
@@ -180,38 +203,51 @@ conforma::EngineOptions options_of(const Args& args) {
   conforma::EngineOptions options;
   options.seed = args.seed;
   options.threads = args.threads;
+  options.args = args.program_args;
   return options;
 }
 
+/// The exit status of a finished run: 1 after an error, else what `main` returned.
+int status_of(conforma::Engine& engine, bool ok) {
+  if (!ok) return 1;
+  if (const auto error = engine.exit_error()) std::fprintf(stderr, "error: %s\n", error->c_str());
+  return engine.exit_status();
+}
+
 int cmd_run(const Args& args) {
-  std::string source;
-  if (!read_source(args.file, source)) return 2;
-  conforma::Engine engine(options_of(args));
+  conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
-  const bool ok = engine.run(source, diagnostics);
+  auto program = load(args, sources, diagnostics);
+  if (!program) return 2;
+  conforma::Engine engine(options_of(args));
+  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
   std::fflush(stdout);
-  report(diagnostics, source, args.file, args.json);
+  report(diagnostics, sources, args.json);
   report_failures(engine);
-  return ok ? 0 : 1;
+  return status_of(engine, ok);
 }
 
 int cmd_check(const Args& args) {
-  std::string source;
-  if (!read_source(args.file, source)) return 2;
+  conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
-  const bool ok = conforma::Engine::check(source, diagnostics);
-  report(diagnostics, source, args.file, args.json);
+  const auto program = load(args, sources, diagnostics);
+  if (!program) return 2;
+  const bool ok = !conforma::has_errors(diagnostics) && conforma::Engine::check(*program, diagnostics);
+  report(diagnostics, sources, args.json);
   if (ok && !args.json) std::printf("%s: no errors\n", args.file.c_str());
   return ok ? 0 : 1;
 }
 
 int cmd_fmt(const Args& args) {
   std::string source;
-  if (!read_source(args.file, source)) return 2;
+  if (!read_source(args.file, source)) {
+    std::fprintf(stderr, "conforma: cannot read %s\n", args.file.c_str());
+    return 2;
+  }
   std::vector<Diagnostic> diagnostics;
   const auto program = conforma::parse(source, diagnostics);
   if (conforma::has_errors(diagnostics)) {
-    report(diagnostics, source, args.file, args.json);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{args.file, source}}}, args.json);
     return 1;
   }
   const std::string formatted = conforma::format(*program);
@@ -235,14 +271,15 @@ int cmd_fmt(const Args& args) {
 }
 
 int cmd_explain(const Args& args) {
-  std::string source;
-  if (!read_source(args.file, source)) return 2;
+  conforma::SourceSet sources;
+  std::vector<Diagnostic> diagnostics;
+  auto program = load(args, sources, diagnostics);
+  if (!program) return 2;
   conforma::EngineOptions options = options_of(args);
   options.trace = true;
   options.out = [](std::string_view) {};  // printed lines appear in the trace, in order
   conforma::Engine engine(std::move(options));
-  std::vector<Diagnostic> diagnostics;
-  const bool ok = engine.run(source, diagnostics);
+  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
   if (args.ir && !args.json) std::printf("== ir ==\n%s\n== trace ==\n", engine.ir().c_str());
   for (const conforma::TraceEvent& event : engine.take_trace()) {
     if (args.json) {
@@ -253,21 +290,22 @@ int cmd_explain(const Args& args) {
     }
   }
   std::fflush(stdout);
-  report(diagnostics, source, args.file, args.json);
+  report(diagnostics, sources, args.json);
   report_failures(engine);
   return ok ? 0 : 1;
 }
 
 int cmd_export_qasm(const Args& args) {
-  std::string source;
-  if (!read_source(args.file, source)) return 2;
+  conforma::SourceSet sources;
+  std::vector<Diagnostic> diagnostics;
+  auto program = load(args, sources, diagnostics);
+  if (!program) return 2;
   conforma::EngineOptions options = options_of(args);
   options.record_quantum = true;
   if (args.output.empty()) options.out = [](std::string_view) {};  // keep standard output pure OpenQASM
   conforma::Engine engine(std::move(options));
-  std::vector<Diagnostic> diagnostics;
-  const bool ok = engine.run(source, diagnostics);
-  report(diagnostics, source, args.file, false);
+  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  report(diagnostics, sources, false);
   if (!ok) return 1;
   const std::string qasm = engine.export_qasm();
   if (args.output.empty()) {
@@ -285,17 +323,16 @@ int cmd_export_qasm(const Args& args) {
 
 /// Checks the program and gives its C++ translation unit; false after reporting its errors.
 bool translate(const Args& args, std::string& cpp) {
-  std::string source;
-  if (!read_source(args.file, source)) return false;
+  conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
-  const auto program = conforma::parse(source, diagnostics);
+  const auto program = load(args, sources, diagnostics);
+  if (!program) return false;
   conforma::Checker checker;
   if (!conforma::has_errors(diagnostics)) (void)checker.check(*program, diagnostics);
-  report(diagnostics, source, args.file, args.json);
+  report(diagnostics, sources, args.json);
   if (conforma::has_errors(diagnostics)) return false;
-  conforma::codegen::Options options;
-  options.source_name = args.file == "-" ? "<stdin>" : args.file;
-  cpp = conforma::codegen::emit_cpp(*program, checker.info(), source, options);
+  if (args.file == "-") sources.files[0].name = "<stdin>";
+  cpp = conforma::codegen::emit_cpp(*program, checker.info(), sources);
   return true;
 }
 
@@ -453,7 +490,7 @@ int cmd_repl(const Args& args) {
     std::vector<Diagnostic> diagnostics;
     (void)engine.run(chunk, diagnostics);
     std::fflush(stdout);
-    report(diagnostics, chunk, "<repl>", false);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{"<repl>", chunk}}}, false);
     report_failures(engine);
     chunk.clear();
   }

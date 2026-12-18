@@ -81,6 +81,7 @@ std::string Type::str() const {
       return "Result<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
     case Kind::Map:
       return "Map<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
+    case Kind::File: return "File";
   }
   return "?";
 }
@@ -203,10 +204,16 @@ struct Checker::Impl {
   /// The one expression that may be a mutating built-in (append, pop, clear, erase) in the
   /// statement being checked: the statement itself, or the whole value it stores or returns.
   const Expr* mutator_ok = nullptr;
+  /// The one expression that may be a call with an `inout` argument: the statement itself, the whole
+  /// value it stores, returns, tests or matches - or what a `try` in that place looks into.
+  const Expr* lend_ok = nullptr;
   std::string self_actor;
   /// Struct and enum names of the chunk being checked: a field may name its own type or a later one.
   std::set<std::string> declaring_structs;
   std::set<std::string> declaring_enums;
+  /// Every constant of the program (kept between REPL chunks), and those whose value is being checked.
+  std::map<std::string, const ConstDecl*> const_decls;
+  std::set<std::string> consts_in_work;
   /// One entry per loop being checked: the qubit states at each `break` and `continue` inside it.
   std::vector<std::vector<Scopes>> loop_exits;
 
@@ -240,6 +247,7 @@ struct Checker::Impl {
     if (info.variants.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0) {
       error(span, "E0305", "`" + name + "` is already the name of a struct, an enum or a variant");
     }
+    if (const_decls.count(name) != 0) error(span, "E0305", "`" + name + "` is already the name of a constant");
     if (name == "pi" || name == "self" || reserved_variant(name)) error(span, "E0305", "`" + name + "` is a reserved name");
     var.span = span;
     scopes.back()[name] = std::move(var);
@@ -273,7 +281,8 @@ struct Checker::Impl {
         {"String", K::String}, {"Angle", K::Angle},     {"Duration", K::Duration}, {"Stretch", K::Stretch},
         {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any},
         {"U8", K::U8},       {"U16", K::U16},           {"U32", K::U32},         {"U64", K::U64},
-        {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int}};
+        {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int},
+        {"File", K::File}};
     const auto it = simple.find(ref.name);
     if (it != simple.end()) return make(it->second);
     if (ref.name == "Bytes") return list_of(make(K::U8));
@@ -290,7 +299,7 @@ struct Checker::Impl {
       }
       Type ok = resolve(*ref.elem);
       Type err = resolve(*ref.elem2);
-      if (!data(ok) && ok.kind != K::Unit) error(ref.elem->span, "E0302", "a Result cannot hold a " + ok.str());
+      if (!data(ok) && ok.kind != K::Unit && ok.kind != K::File) error(ref.elem->span, "E0302", "a Result cannot hold a " + ok.str());
       if (!data(err)) error(ref.elem2->span, "E0302", "the error of a Result cannot be a " + err.str());
       return result_of(std::move(ok), std::move(err));
     }
@@ -337,7 +346,7 @@ struct Checker::Impl {
     error(ref.span, "E0300", "`" + ref.name + "` is not a type",
           "the types are Int, Float, Bool, String, Unit, U8, U16, U32, U64, I8, I16, I32, Bytes, List<T>, Map<K, V>, "
           "Option<T>, Result<T, E>, the structs and enums of the program, Angle, Duration, Stretch, Vec, Point<S>, "
-          "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A> and Future<T>");
+          "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A>, Future<T> and File");
     return make(K::Error);
   }
 
@@ -378,6 +387,7 @@ struct Checker::Impl {
       case K::Space:
       case K::Stretch:
       case K::Route:
+      case K::File:
       case K::Unit: return false;
       default: return (!t.elem || data(*t.elem)) && (!t.elem2 || data(*t.elem2));
     }
@@ -389,6 +399,7 @@ struct Checker::Impl {
       case K::QReg:
       case K::Future:
       case K::Space:
+      case K::File:
       case K::Stretch: return false;
       case K::List:
       case K::Option:
@@ -585,6 +596,14 @@ struct Checker::Impl {
   FuncSig signature(const FuncDecl& fn, unsigned default_effects) {
     FuncSig sig;
     for (const Param& p : fn.params) sig.params.emplace_back(p.name, resolve(p.type));
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      if (!fn.params[i].inout) continue;
+      sig.inout.resize(fn.params.size(), false);
+      sig.inout[i] = true;
+      if (affine(sig.params[i].second)) {
+        error(fn.params[i].span, "E0320", "a qubit is never `inout`: the function already works on the caller's own qubit");
+      }
+    }
     sig.ret = fn.ret.empty() ? make(K::Unit) : resolve(fn.ret);
     sig.effects = fn.has_effects ? fn.effects : default_effects;
     return sig;
@@ -622,6 +641,7 @@ struct Checker::Impl {
       }
       if (actor.state.count(s.name) != 0) error(s.span, "E0305", "the state variable `" + s.name + "` is declared twice");
       if (s.name == "pi" || s.name == "self") error(s.span, "E0305", "`" + s.name + "` is a reserved name");
+      if (const_decls.count(s.name) != 0) error(s.span, "E0305", "`" + s.name + "` is already the name of a constant");
       actor.state[s.name] = std::move(t);
     }
     for (const FuncDecl& h : decl.handlers) {
@@ -629,6 +649,11 @@ struct Checker::Impl {
         error(h.span, "E0305", "the actor `" + decl.name + "` handles `" + h.name + "` twice");
       }
       FuncSig sig = signature(h, kActorIo);
+      if (sig.lends_any()) {
+        error(h.span, "E0320", "the message `" + h.name + "` cannot take an `inout` parameter: a message carries copies",
+              "send the value and reply with the changed one");
+        sig.inout.clear();
+      }
       for (const auto& [name, type] : sig.params) {
         if (!sendable(type)) {
           error(h.span, "E0703", "the parameter `" + name + "` of the message `" + h.name + "` has type " + type.str() +
@@ -1132,12 +1157,39 @@ struct Checker::Impl {
     return false;
   }
 
+  /// The variable a place is in: `xs` for `xs[i].name`.
+  static std::string root_of(const Expr& e) {
+    if (e.kind == Expr::Kind::Ident) return e.text;
+    if ((e.kind == Expr::Kind::Index || e.kind == Expr::Kind::Field) && !e.args.empty()) return root_of(*e.args[0]);
+    return {};
+  }
+
+  /// Does the expression read the variable `name` anywhere?
+  static bool mentions(const Expr& e, const std::string& name) {
+    if (e.kind == Expr::Kind::Ident) return e.text == name;
+    for (const ExprPtr& a : e.args) {
+      if (a && mentions(*a, name)) return true;
+    }
+    return false;
+  }
+
+  /// Is `e` the whole value of the statement being checked (or what its `try` looks into)?
+  bool stands_alone(const Expr& e) const {
+    if (lend_ok == nullptr) return false;
+    if (lend_ok == &e) return true;
+    return lend_ok->kind == Expr::Kind::Try && !lend_ok->args.empty() && lend_ok->args[0].get() == &e;
+  }
+
   /// A place whose content can be changed where it is: a `var` (or actor state in its own
   /// handler), an item of a list in a place, a field of a struct in a place, an entry of a map.
   Type check_place(const Expr& e, const std::string& what) {
     switch (e.kind) {
       case Expr::Kind::Ident: {
         Var* var = find(e.text);
+        if (var == nullptr && const_decls.count(e.text) != 0) {
+          error(e.span, "E0307", "`" + e.text + "` is a constant: it is never changed");
+          return remember(e, make(K::Error));
+        }
         if (var == nullptr) {
           error(e.span, "E0300", "`" + e.text + "` is not declared", "declare it with `var " + e.text + " = ...;`");
           return remember(e, make(K::Error));
@@ -1254,9 +1306,46 @@ struct Checker::Impl {
         for (const ExprPtr& a : e.args) check_expr(*a);
         return sig.ret;
       }
+      if (sig.lends_any() && !stands_alone(e)) {
+        error(e.span, "E0320", "a call that changes an `inout` argument stands on its own",
+              "make it the statement, or the whole value of a `let`, an assignment, a `return`, an `if`, a `while` or a `match` (a `try` in front is fine)");
+      }
       std::set<std::string> lent;
       for (std::size_t i = 0; i < e.args.size(); ++i) {
         const Type& want = sig.params[i].second;
+        const std::string nth = "argument " + std::to_string(i + 1) + " of `" + fn + "`";
+        if (sig.lends(i)) {
+          if (arg(i).kind != Expr::Kind::InOut) {
+            check_expr(arg(i));
+            error(arg(i).span, "E0320", nth + " is changed by the function: write `inout` in front of the variable it may change",
+                  "`" + fn + "(inout " + format(arg(i)) + ")`");
+            continue;
+          }
+          const Expr& target = *arg(i).args[0];
+          const Type got = check_place(target, "an `inout` argument");
+          remember(arg(i), got);
+          if (got.kind != K::Error && want.kind != K::Error && !(got == want)) {
+            error(target.span, "E0302", nth + " is `inout` and needs a " + want.str() + " itself, found " + got.str());
+          }
+          // The function holds the variable for the length of the call: nothing else in the call reads it.
+          const std::string root = root_of(target);
+          for (std::size_t j = 0; j < e.args.size(); ++j) {
+            if (j == i || root.empty()) continue;
+            const Expr& other = e.args[j]->kind == Expr::Kind::InOut ? *e.args[j]->args[0] : *e.args[j];
+            if (mentions(other, root)) {
+              error(e.args[j]->span, "E0320",
+                    "`" + root + "` is lent to `" + fn + "` as " + nth + ": the same call cannot use it again",
+                    "copy what the other argument needs into a `let` first");
+              break;
+            }
+          }
+          continue;
+        }
+        if (arg(i).kind == Expr::Kind::InOut) {
+          check_place(*arg(i).args[0], "an `inout` argument");
+          error(arg(i).span, "E0320", "`" + fn + "` does not change its argument " + std::to_string(i + 1) + ": it is not declared `inout`");
+          continue;
+        }
         if (affine(want)) {
           // A qubit argument is lent for the call: it must be live, and lent once.
           const Type got = check_expr(arg(i));
@@ -1546,6 +1635,64 @@ struct Checker::Impl {
         if (e.args.size() == 2) expect_type(arg(1), make(K::String), "the message of `assert`");
       }
       return make(K::Unit);
+    }
+
+    // --- the program's arguments, files and the standard streams -----------------------------
+    if (fn == "args") {
+      (void)arity(e, 0, 0);
+      return list_of(make(K::String));
+    }
+    if (fn == "open" || fn == "create" || fn == "open_append") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the path");
+      return result_of(make(K::File), make(K::String));
+    }
+    if (fn == "stdin" || fn == "stdout" || fn == "stderr") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      (void)arity(e, 0, 0);
+      return make(K::File);
+    }
+    if (fn == "read") {
+      need(kIo, &e, e.span, "`read`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`read`");
+        expect_type(arg(1), make(K::Int), "the most bytes to read");
+      }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "read_line") {
+      need(kIo, &e, e.span, "`read_line`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`read_line`");
+      return result_of(option_of(make(K::String)), make(K::String));
+    }
+    if (fn == "write") {
+      need(kIo, &e, e.span, "`write`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`write`");
+        ++silent;
+        const Type first = check_expr(arg(1));
+        --silent;
+        expect_type(arg(1), first.kind == K::String ? make(K::String) : list_of(make(K::U8)), "what `write` writes (a String or Bytes)");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "flush" || fn == "close") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`" + fn + "`");
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "seek") {
+      need(kIo, &e, e.span, "`seek`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`seek`");
+        expect_type(arg(1), make(K::Int), "the position, in bytes from the start");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "position") {
+      need(kIo, &e, e.span, "`position`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`position`");
+      return result_of(make(K::Int), make(K::String));
     }
 
     // --- spaces ---------------------------------------------------------------------------
@@ -1934,6 +2081,7 @@ struct Checker::Impl {
       case Expr::Kind::Angle: return make(K::Angle);
       case Expr::Kind::Ident: {
         if (const Var* var = find(e.text)) return var->type;
+        if (const_decls.count(e.text) != 0) return const_type(e.text);
         if (e.text == "pi") return make(K::Float);
         if (e.text == "None") {
           error(e.span, "E0312", "the type of this `None` is not known here",
@@ -2120,6 +2268,11 @@ struct Checker::Impl {
         }
         return t.elem ? *t.elem : make(K::Any);
       }
+      case Expr::Kind::InOut: {
+        const Type t = check_expr(*e.args[0]);
+        error(e.span, "E0320", "`inout` stands only in front of an argument that a function declares `inout`");
+        return t;
+      }
       case Expr::Kind::DurationOf: {
         const bool saved = in_box;
         in_box = true;
@@ -2262,6 +2415,8 @@ struct Checker::Impl {
       const bool whole = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::Return ||
                          s.kind == Stmt::Kind::ExprStmt || (s.kind == Stmt::Kind::Assign && s.op.empty());
       mutator_ok = whole && s.value ? s.value.get() : nullptr;
+      const bool tested = s.kind == Stmt::Kind::If || s.kind == Stmt::Kind::While || s.kind == Stmt::Kind::Match;
+      lend_ok = (whole || tested) && s.value ? s.value.get() : nullptr;
     }
     switch (s.kind) {
       case Stmt::Kind::Let:
@@ -2297,6 +2452,8 @@ struct Checker::Impl {
           }
         }
         info.var_types[&s] = var.type;
+        // `let _ = ...;` says in so many words that the value is not wanted: nothing is declared.
+        if (s.name == "_" && s.kind == Stmt::Kind::Let && !affine(var.type)) break;
         declare(s.name, std::move(var), s.span);
         break;
       }
@@ -2308,6 +2465,11 @@ struct Checker::Impl {
           shown = format(*s.target);
         } else {
           Var* var = find(s.name);
+          if (var == nullptr && const_decls.count(s.name) != 0) {
+            check_expr(*s.value);
+            error(s.span, "E0307", "`" + s.name + "` is a constant: it is never changed");
+            break;
+          }
           if (var == nullptr) {
             check_expr(*s.value);
             error(s.span, "E0300", "`" + s.name + "` is not declared", "declare it with `var " + s.name + " = ...;`");
@@ -2489,7 +2651,15 @@ struct Checker::Impl {
         if (affine(got)) move_out(*s.value);
         break;
       }
-      case Stmt::Kind::ExprStmt: check_expr(*s.value); break;
+      case Stmt::Kind::ExprStmt: {
+        const Type got = check_expr(*s.value);
+        if (got.kind == K::Result) {
+          error(s.value->span, "E0316", "this " + got.str() + " is dropped: whether it failed is never looked at",
+                "pass a failure on with `try`, decide with `match`, stop the program on one with `unwrap(...)`, or say that "
+                "it is not wanted: `let _ = ...;`");
+        }
+        break;
+      }
       case Stmt::Kind::Tell: {
         need(kActorIo, nullptr, s.span, "a tell (`!`)");
         const Type target = check_expr(*s.value);
@@ -2603,6 +2773,7 @@ struct Checker::Impl {
       Var var;
       var.type = sig.params[i].second;
       var.q.owned = false;
+      var.is_mutable = sig.lends(i);  // an `inout` parameter is the caller's own variable
       declare(fn.params[i].name, std::move(var), fn.params[i].span);
     }
     scopes.emplace_back();
@@ -2784,6 +2955,83 @@ struct Checker::Impl {
     }
   }
 
+  // --- constants --------------------------------------------------------------------------
+  /// Is the expression built from literals, other constants, operators and the number
+  /// conversions only? Such a value is the same wherever it is written.
+  bool constant_value(const Expr& e) {
+    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int", "float"};
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::String:
+      case Expr::Kind::Bool:
+      case Expr::Kind::Duration:
+      case Expr::Kind::Angle: return true;
+      case Expr::Kind::Ident: return e.text == "pi" || const_decls.count(e.text) != 0;
+      case Expr::Kind::Unary:
+      case Expr::Kind::Binary: break;
+      case Expr::Kind::Call:
+        if (conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return false;
+        break;
+      default: return false;
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a && !constant_value(*a)) return false;
+    }
+    return true;
+  }
+
+  /// The type of a constant; checks its value the first time it is asked for, so
+  /// constants may be written in any order and in any file.
+  Type const_type(const std::string& name) {
+    if (const auto done = info.consts.find(name); done != info.consts.end()) return done->second.type;
+    const ConstDecl& decl = *const_decls.at(name);
+    if (!consts_in_work.insert(name).second) {
+      error(decl.span, "E0317", "the constant `" + name + "` is defined through itself");
+      return make(K::Error);
+    }
+    const Scopes saved_scopes = scopes;
+    const unsigned saved_allowed = allowed;
+    const std::string saved_name = body_name;
+    const std::string saved_kind = body_kind;
+    const Expr* const saved_mutator = mutator_ok;
+    const Expr* const saved_lend = lend_ok;
+    scopes.assign(1, {});
+    allowed = kPure;
+    body_name = "the constant `" + name + "`";
+    body_kind = "const";
+    mutator_ok = nullptr;
+    lend_ok = nullptr;
+    Type type = make(K::Error);
+    if (!constant_value(*decl.init)) {
+      error(decl.init->span, "E0318",
+            "the value of the constant `" + name + "` is built from literals, other constants, operators and number conversions",
+            "anything else is computed when the program runs: use a function");
+    } else {
+      const Type want = decl.type.empty() ? make(K::Error) : resolve(decl.type);
+      const Type got = decl.type.empty() ? check_expr(*decl.init) : flow(*decl.init, want);
+      if (!decl.type.empty() && got.kind != K::Error && want.kind != K::Error && !fits(got, want)) {
+        error(decl.init->span, "E0302", "the constant `" + name + "` is " + want.str() + ", but its value is " + got.str());
+      }
+      type = decl.type.empty() ? got : want;
+      const bool plain = type.integral() || type.kind == K::Float || type.kind == K::Bool || type.kind == K::String ||
+                         type.kind == K::Angle || type.kind == K::Duration || type.kind == K::Error;
+      if (!plain) {
+        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle or a duration, not " + type.str());
+        type = make(K::Error);
+      }
+    }
+    scopes = saved_scopes;
+    allowed = saved_allowed;
+    body_name = saved_name;
+    body_kind = saved_kind;
+    mutator_ok = saved_mutator;
+    lend_ok = saved_lend;
+    consts_in_work.erase(name);
+    info.consts[name] = ProgramInfo::ConstInfo{type, decl.init.get()};
+    return type;
+  }
+
   // --- the whole program ------------------------------------------------------------------
   void run(const Program& program) {
     if (scopes.empty()) scopes.emplace_back();
@@ -2815,7 +3063,7 @@ struct Checker::Impl {
       static const std::set<std::string> builtin_types = {
           "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
           "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
-          "Hit", "Route", "Actor", "QReg", "CReg"};
+          "Hit", "Route", "Actor", "QReg", "CReg", "File"};
       if (builtin_types.count(name) != 0 || reserved_variant(name)) {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||
@@ -2828,6 +3076,31 @@ struct Checker::Impl {
     for (const Item& item : program.items) {
       if (item.kind == Item::Kind::Struct) declare_struct(*item.record);
       if (item.kind == Item::Kind::Enum) declare_enum(*item.choice);
+    }
+    // Constants: the names now, the values once the functions are known (a value names none).
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Import) {
+        error(item.import->span, "E0213", "an import needs the program's files",
+              "run, check or build the program from its file; a single chunk of text has no place to import from");
+        continue;
+      }
+      if (item.kind != Item::Kind::Const) continue;
+      const std::string& name = item.constant->name;
+      if (const_decls.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 ||
+          info.variants.count(name) != 0 || info.spaces.count(name) != 0 || info.actors.count(name) != 0 ||
+          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0) {
+        error(item.constant->span, "E0305", "`" + name + "` is already declared");
+        continue;
+      }
+      if (name == "pi" || name == "self" || reserved_variant(name)) {
+        error(item.constant->span, "E0305", "`" + name + "` is a reserved name");
+        continue;
+      }
+      if (!scopes.empty() && scopes.front().count(name) != 0) {
+        error(item.constant->span, "E0305", "`" + name + "` is already the name of a variable");
+        continue;
+      }
+      const_decls[name] = item.constant.get();
     }
     for (const Item& item : program.items) {
       if (item.kind != Item::Kind::Struct) continue;
@@ -2855,12 +3128,40 @@ struct Checker::Impl {
       if (item.kind == Item::Kind::Func) {
         const FuncDecl& fn = *item.func;
         if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0 || info.structs.count(fn.name) != 0 ||
-            info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0) {
+            info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0 || const_decls.count(fn.name) != 0) {
           error(fn.span, "E0305", "`" + fn.name + "` is already declared");
         }
         if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");
         info.funcs[fn.name] = signature(fn, kPure);
         info.func_decls[fn.name] = &fn;
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Const && const_decls.count(item.constant->name) != 0 &&
+          const_decls.at(item.constant->name) == item.constant.get()) {
+        (void)const_type(item.constant->name);
+      }
+    }
+    // A program with `main` starts there.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Func || item.func->name != "main") continue;
+      const FuncSig& sig = info.funcs.at("main");
+      const bool takes_args = sig.params.size() == 1 && sig.params[0].second.kind == K::List && sig.params[0].second.elem &&
+                              sig.params[0].second.elem->kind == K::String;
+      if (sig.lends_any()) error(item.func->span, "E0319", "the arguments of `main` are not `inout`: nothing calls it with a variable");
+      if (!sig.params.empty() && !takes_args && (sig.params.size() != 1 || sig.params[0].second.kind != K::Error)) {
+        error(item.func->span, "E0319", "`main` takes nothing, or the program's arguments",
+              "write `def main()` or `def main(args: List<String>)`");
+      }
+      const Type& ret = sig.ret;
+      const bool result = ret.kind == K::Result && ret.elem && ret.elem->kind == K::Unit && ret.elem2 && ret.elem2->kind == K::String;
+      if (ret.kind != K::Unit && ret.kind != K::Int && ret.kind != K::Error && !result) {
+        error(item.func->span, "E0319", "`main` returns nothing, an Int (the exit status, 0 .. 255) or a Result<Unit, String>, not " + ret.str());
+      }
+      for (const Item& other : program.items) {
+        if (other.kind != Item::Kind::Stmt) continue;
+        error(other.stmt->span, "E0319", "a program with `main` starts there: nothing is written outside the declarations",
+              "move this statement into `main` or into a function it calls");
       }
     }
     // Bodies, and the top level in order.

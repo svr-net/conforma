@@ -3,7 +3,9 @@
 // Grammar (informal; the formatter prints exactly this shape):
 //
 //   program  := item*
-//   item     := space | actor | def | gate | defcal | config | struct | enum | stmt
+//   item     := import | const | space | actor | def | gate | defcal | config | struct | enum | stmt
+//   import   := "import" STRING ";"
+//   const    := "const" NAME [":" type] "=" expr ";"
 //   struct   := "struct" NAME "{" (NAME ":" type [","])* "}"
 //   enum     := "enum" NAME "{" (NAME ["(" type {"," type} ")"] [","])* "}"
 //   space    := "space" NAME "{" (KEY ":" expr [","|";"])* "}"
@@ -14,6 +16,7 @@
 //             | "on" ("activate" | "passivate") block
 //             | "on" "failure" "(" NAME "," NAME ")" block
 //   def      := "def" NAME "(" params ")" ["->" type] ["with" effects] block
+//   params   := [["inout"] NAME ":" type {"," ["inout"] NAME ":" type}]
 //   gate     := "gate" NAME "(" NAME [":" type] {"," ...} ")" block
 //   defcal   := "defcal" NAME ["(" NAME {"," NAME} ")"] "[" KEY ":" expr ... "]" (";" | block)
 //   stmt     := "let" NAME [":" type] ["=" expr] ";"  |  "var" NAME [":" type] "=" expr ";"
@@ -36,7 +39,7 @@
 //   bitor    := bitxor {"|" bitxor};  bitxor := bitand {"^" bitand};  bitand := shift {"&" shift}
 //   shift    := add {("<<" | ">>") add}
 //   add      := mul {("+" | "-") mul};  mul := unary {("*" | "/" | "%") unary}
-//   unary    := ("-" | "!" | "~") unary | "measure" unary | "await" unary | "try" unary | postfix
+//   unary    := ("-" | "!" | "~") unary | "measure" unary | "await" unary | "try" unary | "inout" place | postfix
 //   postfix  := primary {"(" callargs ")" | "[" expr "]" | "." NAME | "?" NAME "(" args ")"}
 //   callargs := [NAME ":"] expr {"," [NAME ":"] expr}
 //   primary  := literal | NAME | "(" expr ")" | "[" args "]" | "durationof" "(" block ")"
@@ -210,6 +213,23 @@ class Parser {
     } else if (is_word("actor")) {
       item.kind = Item::Kind::Actor;
       item.actor = parse_actor();
+    } else if (is_word("import") && peek(1).kind == Token::Kind::String) {
+      item.kind = Item::Kind::Import;
+      item.import = std::make_unique<ImportDecl>();
+      item.import->span = take().span;
+      item.import->path = take().text;
+      expect(";", "after the import");
+    } else if (is_word("const") && is_name(1) && (is_punct(":", 2) || is_punct("=", 2))) {
+      item.kind = Item::Kind::Const;
+      item.constant = std::make_unique<ConstDecl>();
+      (void)take();
+      const Token name = expect_name("a constant's name");
+      item.constant->name = name.text;
+      item.constant->span = name.span;
+      if (accept(":")) item.constant->type = parse_type();
+      expect("=", "a constant needs its value: `const " + name.text + " = ...;`");
+      item.constant->init = parse_expr();
+      expect(";", "after the constant");
     } else if (is_word("def")) {
       item.kind = Item::Kind::Func;
       item.func = std::make_unique<FuncDecl>(parse_func(true));
@@ -355,6 +375,12 @@ class Parser {
     expect("(", "to open the parameter list");
     while (!is_punct(")")) {
       Param p;
+      // `inout` is a word of its own only in front of a name: `inout xs: List<Int>`.
+      if (is_word("inout") && is_name(1)) {
+        if (!types_required) fail(peek(), "E0320", "only a function takes an `inout` parameter");
+        take();
+        p.inout = true;
+      }
       const Token name = expect_name("a parameter name");
       p.name = name.text;
       p.span = name.span;
@@ -378,7 +404,7 @@ class Parser {
       unsigned effect = kPure;
       if (!parse_effect(name.text, effect)) {
         fail(name, "E0205", "`" + name.text + "` is not an effect",
-             "the effects are pure, actor_io, approx_route and quantum_stochastic");
+             "the effects are pure, actor_io, approx_route, quantum_stochastic and io");
       }
       fn.effects |= effect;
     } while (accept(","));
@@ -865,6 +891,10 @@ class Parser {
       result = make(op.text == "measure" ? Expr::Kind::Measure : op.text == "await" ? Expr::Kind::Await : Expr::Kind::Try,
                     op.span);
       result->args.push_back(parse_unary());
+    } else if (is_word("inout") && is_name(1)) {  // `fill(inout buffer, 64)`: two names in a row are nothing else
+      const Token op = take();
+      result = make(Expr::Kind::InOut, op.span);
+      result->args.push_back(parse_postfix());
     } else {
       result = parse_postfix();
     }
@@ -1006,7 +1036,7 @@ constexpr int kPostfixLevel = 13;
 
 int precedence(const Expr& e) noexcept {
   if (e.kind == Expr::Kind::Unary || e.kind == Expr::Kind::Measure || e.kind == Expr::Kind::Await ||
-      e.kind == Expr::Kind::Try) {
+      e.kind == Expr::Kind::Try || e.kind == Expr::Kind::InOut) {
     return kUnaryLevel;
   }
   if (e.kind != Expr::Kind::Binary) return kPostfixLevel;
@@ -1047,7 +1077,9 @@ class Formatter {
     Item::Kind last = Item::Kind::Stmt;
     for (const Item& item : prog.items) {
       // A blank line around every declaration; statements stay together.
-      if (!first && (item.kind != Item::Kind::Stmt || last != Item::Kind::Stmt)) out_ += "\n";
+      const bool together = item.kind == last && (item.kind == Item::Kind::Stmt || item.kind == Item::Kind::Import ||
+                                                  item.kind == Item::Kind::Const);
+      if (!first && !together) out_ += "\n";
       first = false;
       last = item.kind;
       comments(item.comments);
@@ -1084,6 +1116,12 @@ class Formatter {
           break;
         }
         case Item::Kind::Stmt: stmt(*item.stmt); break;
+        case Item::Kind::Import: line("import " + quote(item.import->path) + ";"); break;
+        case Item::Kind::Const: {
+          const ConstDecl& c = *item.constant;
+          line("const " + c.name + (c.type.empty() ? std::string() : ": " + c.type.str()) + " = " + expr(*c.init) + ";");
+          break;
+        }
         case Item::Kind::Struct:
           line("struct " + item.record->name + " {");
           ++indent_;
@@ -1125,6 +1163,7 @@ class Formatter {
       case Expr::Kind::Measure: return "measure " + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Await: return "await " + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Try: return "try " + child(*e.args[0], kUnaryLevel, false);
+      case Expr::Kind::InOut: return "inout " + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Binary: {
         const int p = precedence(e);
         // Comparison and `~` do not chain: both sides need parentheses at equal precedence.
@@ -1189,7 +1228,7 @@ class Formatter {
   static std::string params(const std::vector<Param>& ps) {
     std::string out;
     for (std::size_t i = 0; i < ps.size(); ++i) {
-      out += (i > 0 ? ", " : "") + ps[i].name;
+      out += (i > 0 ? ", " : "") + std::string(ps[i].inout ? "inout " : "") + ps[i].name;
       if (!ps[i].type.empty()) out += ": " + ps[i].type.str();
     }
     return out;
@@ -1367,9 +1406,122 @@ class Formatter {
 
 }  // namespace
 
-std::unique_ptr<ast::Program> parse(std::string_view source, std::vector<Diagnostic>& diagnostics) {
-  Parser parser(lex(source, diagnostics), diagnostics);
+std::unique_ptr<ast::Program> parse(std::string_view source, std::vector<Diagnostic>& diagnostics, int file) {
+  Parser parser(lex(source, diagnostics, file), diagnostics);
   return parser.program();
+}
+
+namespace {
+
+/// The directory part of a path, with its last `/`; empty for a bare file name.
+std::string directory_of(const std::string& path) {
+  const std::size_t slash = path.find_last_of('/');
+  return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
+/// `a/b/../c/./d` -> `a/c/d`: one spelling per file, so a file imported twice is read once.
+std::string tidy_path(const std::string& path) {
+  std::vector<std::string> parts;
+  const bool rooted = !path.empty() && path[0] == '/';
+  std::size_t at = 0;
+  while (at <= path.size()) {
+    const std::size_t slash = std::min(path.find('/', at), path.size());
+    const std::string part = path.substr(at, slash - at);
+    at = slash + 1;
+    if (part.empty() || part == ".") continue;
+    if (part == ".." && !parts.empty() && parts.back() != "..") {
+      parts.pop_back();
+    } else if (part != ".." || !rooted) {
+      parts.push_back(part);
+    }
+  }
+  std::string out = rooted ? "/" : "";
+  for (std::size_t i = 0; i < parts.size(); ++i) out += (i == 0 ? "" : "/") + parts[i];
+  return out;
+}
+
+/// Moves the declarations of an imported file into the program; anything else is an error.
+void join(ast::Program& into, ast::Program&& file, bool imported, std::vector<Diagnostic>& diagnostics) {
+  for (Item& item : file.items) {
+    if (item.kind == Item::Kind::Import) continue;
+    if (imported && (item.kind == Item::Kind::Stmt || item.kind == Item::Kind::Config)) {
+      Diagnostic d;
+      d.code = "E0212";
+      d.message = "an imported file holds declarations only";
+      d.span = item.kind == Item::Kind::Stmt ? item.stmt->span : item.config->span;
+      d.hint = "statements and the `system` and `quantum` settings belong to the file the program starts in";
+      diagnostics.push_back(std::move(d));
+      continue;
+    }
+    into.items.push_back(std::move(item));
+  }
+  if (!imported) into.trailing_comments = std::move(file.trailing_comments);
+}
+
+}  // namespace
+
+std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
+                                           std::vector<Diagnostic>& diagnostics, const std::string& name) {
+  struct Pending {
+    std::string path;  ///< where the file is read from
+    Span from;         ///< the import that asked for it
+  };
+  std::vector<Pending> pending;
+  std::vector<std::string> paths;  ///< by file index
+  std::vector<std::unique_ptr<ast::Program>> parsed;
+  const auto failed = [&diagnostics](Span at, std::string message, std::string hint = {}) {
+    Diagnostic d;
+    d.code = "E0213";
+    d.message = std::move(message);
+    d.span = at;
+    d.hint = std::move(hint);
+    diagnostics.push_back(std::move(d));
+  };
+  pending.push_back({path, Span{}});
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    const Pending now = pending[next];
+    SourceFile file;
+    file.name = next == 0 && !name.empty() ? name : now.path;
+    const bool ok = read(now.path, file.text);
+    const int index = static_cast<int>(sources.files.size());
+    sources.files.push_back(std::move(file));
+    paths.push_back(now.path);
+    if (!ok) {
+      failed(now.from, "the file `" + now.path + "` cannot be read",
+             next == 0 ? "" : "an import's path is taken from the directory of the file that holds it");
+      parsed.push_back(std::make_unique<ast::Program>());
+      continue;
+    }
+    parsed.push_back(parse(sources.files.back().text, diagnostics, index));
+    for (const Item& item : parsed.back()->items) {
+      if (item.kind != Item::Kind::Import) continue;
+      const std::string& wanted = item.import->path;
+      if (wanted.empty()) {
+        failed(item.import->span, "an import names a file");
+        continue;
+      }
+      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(now.path) + wanted);
+      bool known = false;
+      for (const Pending& p : pending) known = known || tidy_path(p.path) == target;
+      if (!known) pending.push_back({target, item.import->span});
+    }
+  }
+  // The imported files first, the starting file last: its statements run after everything is declared.
+  auto program = std::make_unique<ast::Program>();
+  for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
+  join(*program, std::move(*parsed[0]), false, diagnostics);
+  return program;
+}
+
+std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vector<Diagnostic>& diagnostics) {
+  auto program = std::make_unique<ast::Program>();
+  std::vector<std::unique_ptr<ast::Program>> parsed;
+  for (std::size_t i = 0; i < sources.files.size(); ++i) {
+    parsed.push_back(parse(sources.files[i].text, diagnostics, static_cast<int>(i)));
+  }
+  for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
+  if (!parsed.empty()) join(*program, std::move(*parsed[0]), false, diagnostics);
+  return program;
 }
 
 std::string format(const ast::Program& program) { return Formatter().program(program); }

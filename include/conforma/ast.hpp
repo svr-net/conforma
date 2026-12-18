@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -23,10 +24,24 @@
 namespace conforma {
 
 /// 1-based line and column of the first character, and the length in characters.
+/// `file` is the place of the file in the program's SourceSet: 0 is the file the
+/// program starts in, the files it imports follow.
 struct Span {
   int line = 0;
   int col = 0;
   int len = 0;
+  int file = 0;
+};
+
+/// One source file of a program: the name it is reported under, and its text.
+struct SourceFile {
+  std::string name;
+  std::string text;
+};
+/// The files of one program. `files[0]` is the file it starts in; every file it
+/// imports, directly or through another, follows once.
+struct SourceSet {
+  std::vector<SourceFile> files;
 };
 
 struct Diagnostic {
@@ -42,6 +57,9 @@ struct Diagnostic {
 std::string render(const Diagnostic& diagnostic, std::string_view source, std::string_view filename);
 /// One JSON object: {"severity":..,"code":..,"message":..,"file":..,"line":..,"col":..,"len":..,"hint":..}.
 std::string to_json(const Diagnostic& diagnostic, std::string_view filename);
+/// The same for a program of several files: the diagnostic's own file is shown.
+std::string render(const Diagnostic& diagnostic, const SourceSet& sources);
+std::string to_json(const Diagnostic& diagnostic, const SourceSet& sources);
 bool has_errors(const std::vector<Diagnostic>& diagnostics) noexcept;
 
 // --- effects -------------------------------------------------------------------
@@ -53,7 +71,8 @@ enum Effect : unsigned {
   kActorIo = 1u << 0,           ///< sends, asks, awaits, space mutation, passivation
   kApproxRoute = 1u << 1,       ///< ~, cdist, omega, hop, refine, take, nearest, within, arc
   kQuantumStochastic = 1u << 2, ///< measure, reset, expect, channels, swap kernels
-  kAllEffects = kActorIo | kApproxRoute | kQuantumStochastic,
+  kIo = 1u << 3,                ///< files and the standard streams: open, create, read, write, ...
+  kAllEffects = kActorIo | kApproxRoute | kQuantumStochastic | kIo,
 };
 /// "pure", or the names joined by ", ".
 std::string effect_names(unsigned effects);
@@ -73,7 +92,7 @@ struct Token {
 
 /// Never fails: unknown characters become diagnostics and are skipped. The
 /// last token is always End (it carries any trailing comments).
-std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnostics);
+std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnostics, int file = 0);
 
 // --- syntax tree -----------------------------------------------------------------
 
@@ -109,6 +128,7 @@ struct Expr {
     Measure,     ///< measure args[0]
     DurationOf,  ///< durationof({ block })
     Try,         ///< try args[0]: the value inside an Ok or a Some; an Err or a None leaves the function
+    InOut,       ///< inout args[0]: an argument lent to a function, which changes it where it is
   };
   Kind kind = Kind::Int;
   Span span;
@@ -203,6 +223,7 @@ struct Param {
   std::string name;
   TypeRef type;
   Span span;
+  bool inout = false;  ///< `inout name: Type`: the function changes the caller's own value
 };
 
 struct KeyValue {
@@ -283,6 +304,22 @@ struct EnumDecl {
   Span span;
 };
 
+/// `import "geometry/shapes.conforma";`: the declarations of another file join the program.
+/// The path is taken from the directory of the file that holds the import.
+struct ImportDecl {
+  std::string path;
+  Span span;
+};
+
+/// `const LIMIT: Int = 64;`: a name for a value that never changes, known in every
+/// function, handler and file of the program.
+struct ConstDecl {
+  std::string name;
+  TypeRef type;  ///< may be empty: the value's own type
+  ExprPtr init;
+  Span span;
+};
+
 struct ActorDecl {
   std::string name;
   std::vector<KeyValue> options;
@@ -293,8 +330,10 @@ struct ActorDecl {
 };
 
 struct Item {
-  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum };
+  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum, Import, Const };
   Kind kind = Kind::Stmt;
+  std::unique_ptr<ImportDecl> import;
+  std::unique_ptr<ConstDecl> constant;
   std::unique_ptr<StructDecl> record;
   std::unique_ptr<EnumDecl> choice;
   std::unique_ptr<SpaceDecl> space;
@@ -317,7 +356,23 @@ struct Program {
 /// Recursive-descent parser. Always returns a Program (possibly partial);
 /// syntax errors are appended to `diagnostics` and parsing resumes at the
 /// next statement.
-std::unique_ptr<ast::Program> parse(std::string_view source, std::vector<Diagnostic>& diagnostics);
+/// `file` is the file's place in the program's SourceSet; every span carries it.
+std::unique_ptr<ast::Program> parse(std::string_view source, std::vector<Diagnostic>& diagnostics, int file = 0);
+
+/// Reads a file whole; false when it cannot be read.
+using FileReader = std::function<bool(const std::string& path, std::string& text)>;
+/// Reads the file a program starts in and every file it imports, directly or through
+/// another file, each once: `sources.files[0]` is `path`, the others follow in the order
+/// they are first met. An import's path is taken from the directory of the file that
+/// holds it. Returns the whole program: the declarations of the imported files, then the
+/// starting file. A file that cannot be read, or an imported file that holds anything but
+/// declarations, is an error; `sources` is filled either way, so the errors can be shown.
+/// `name` is how the starting file is reported (default: its path).
+std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
+                                           std::vector<Diagnostic>& diagnostics, const std::string& name = {});
+/// The same from files already read (a compiled program carries its sources): parses
+/// `sources.files` in order and joins them. Imports are not followed.
+std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vector<Diagnostic>& diagnostics);
 
 /// Canonical source text of a program (the `fmt` command). Comments are
 /// kept; a comment at the end of a line moves in front of the next statement.
@@ -332,7 +387,8 @@ struct Type {
     Error, Unit, Bool, Int, Float, String, Angle, Duration, Stretch, Vec, Point, Hit, Route, List,
     Qubit, QReg, CBit, CReg, Actor, Future, Space, Any,
     U8, U16, U32, U64, I8, I16, I32,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
-    Struct, Enum, Option, Result, Map
+    Struct, Enum, Option, Result, Map,
+    File  ///< an open file or a standard stream: a handle, shared by its copies
   };
   Kind kind = Kind::Error;
   std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum
@@ -364,8 +420,12 @@ struct Type {
 
 struct FuncSig {
   std::vector<std::pair<std::string, Type>> params;
+  /// One per parameter when any is `inout` (empty otherwise): the caller's value is changed where it is.
+  std::vector<bool> inout;
   Type ret;
   unsigned effects = kPure;
+  bool lends(std::size_t i) const noexcept { return i < inout.size() && inout[i]; }
+  bool lends_any() const noexcept { return !inout.empty(); }
 };
 
 struct ActorInfo {
@@ -414,6 +474,13 @@ struct ProgramInfo {
   /// value always has the type the checker gave it.
   std::set<const ast::Expr*> widen;
   std::map<std::string, Type> globals;  ///< top-level variables (kept between REPL chunks)
+  /// A constant: its type and the expression that gives its value. Both back ends put
+  /// the expression where the name is used.
+  struct ConstInfo {
+    Type type;
+    const ast::Expr* init = nullptr;
+  };
+  std::map<std::string, ConstInfo> consts;
 };
 
 /// Static checker: names and types, space safety (values of two spaces never

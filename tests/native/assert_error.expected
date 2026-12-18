@@ -1,3 +1,4 @@
 assert_error.conforma:6:1: error[E0900]: assertion failed: the loop ran four times
  6 | assert(n == 4, "the loop ran four times");
    | ^^^^^^
+exit 1

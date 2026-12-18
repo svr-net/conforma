@@ -132,7 +132,8 @@ struct Printer {
   std::string operator()(const RecordV& r) const {
     if (!r.type) return "<record>";
     const RecordType& t = *r.type;
-    std::string out = t.is_enum ? (r.tag < t.variants.size() ? t.variants[r.tag] : std::string("?")) : t.name;
+    // A struct made from one with type parameters (`Pair<Int, String>`) is shown as it is built: `Pair(...)`.
+    std::string out = t.is_enum ? (r.tag < t.variants.size() ? t.variants[r.tag] : std::string("?")) : t.name.substr(0, t.name.find('<'));
     if (t.is_enum && r.fields.empty()) return out;
     out += "(";
     for (std::size_t i = 0; i < r.fields.size(); ++i) {

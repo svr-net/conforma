@@ -1819,6 +1819,82 @@ print(seen, grid);
   CHECK_EQ(out.lines[2], std::string("{3: 2, 1: 2, 4: 2} 64"));
 }
 
+TEST(engine, a_struct_and_an_enum_with_type_parameters_hold_the_types_they_are_used_with) {
+  const Outcome out = run_ok(R"(struct Pair<A, B> {
+  first: A,
+  second: B,
+}
+enum Tree<T> {
+  Leaf,
+  Node(Tree<T>, T, Tree<T>),
+}
+struct Stack<T> {
+  items: List<T>,
+}
+def Stack.new<T>() -> Stack<T> {
+  return Stack([]);
+}
+def Stack.push<T>(inout stack: Stack<T>, item: T) {
+  stack.items.append(item);
+}
+def Tree.insert<T>(tree: Tree<T>, value: T) -> Tree<T> {
+  match (tree) {
+    Leaf => {
+      return Node(Leaf, value, Leaf);
+    }
+    Node(left, here, right) => {
+      if (value < here) {
+        return Node(left.insert(value), here, right);
+      }
+      return Node(left, here, right.insert(value));
+    }
+  }
+}
+def walk<T>(tree: Tree<T>, inout out: List<T>) {
+  match (tree) {
+    Leaf => {
+    }
+    Node(left, here, right) => {
+      walk(left, inout out);
+      out.append(here);
+      walk(right, inout out);
+    }
+  }
+}
+def zip<A, B>(xs: List<A>, ys: List<B>) -> List<Pair<A, B>> {
+  var out: List<Pair<A, B>> = [];
+  var i = 0;
+  while (i < len(xs) && i < len(ys)) {
+    out.append(Pair(xs[i], ys[i]));
+    i += 1;
+  }
+  return out;
+}
+var numbers: Tree<Int> = Leaf;
+let picks: List<Int> = [5, 2, 8, 1];
+for x in picks {
+  numbers = numbers.insert(x);
+}
+var sorted: List<Int> = [];
+walk(numbers, inout sorted);
+print(sorted, numbers);
+var words: Tree<String> = Leaf;
+words = words.insert("pear").insert("fig");
+print(words, words == Node(Node(Leaf, "fig", Leaf), "pear", Leaf), numbers == Leaf);
+var stack: Stack<Pair<String, Float>> = Stack.new();
+stack.push(Pair("a", 1));
+stack.push(Pair(first: "b", second: 2.5));
+print(stack, stack.items[1].second + 1);
+let table = zip(["weir", "lock"], picks);
+print(table, table[1].second, pack(table).len());
+)");
+  CHECK_EQ(out.lines.size(), std::size_t{4});
+  CHECK_EQ(out.lines[0], std::string("[1, 2, 5, 8] Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 5, Node(Leaf, 8, Leaf))"));
+  CHECK_EQ(out.lines[1], std::string("Node(Node(Leaf, fig, Leaf), pear, Leaf) true false"));
+  CHECK_EQ(out.lines[2], std::string("Stack(items: [Pair(first: a, second: 1), Pair(first: b, second: 2.5)]) 3.5"));
+  CHECK_EQ(out.lines[3], std::string("[Pair(first: weir, second: 5), Pair(first: lock, second: 2)] 2 13"));
+}
+
 TEST(engine, a_function_of_a_type_changes_the_value_in_front_where_it_sits) {
   const Outcome out = run_ok(R"(struct Tally {
   count: Int,

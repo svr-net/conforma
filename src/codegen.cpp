@@ -129,6 +129,37 @@ std::string span(Span s) {
          (s.file != 0 ? ", " + std::to_string(s.file) : std::string()) + "}";
 }
 
+/// A name the checker made (`first<Int>`, `Pair<Int, String>`, `fn#2`) as part of a C++
+/// name: letters and digits as they are, every other character as `_` and its two hex digits.
+std::string spelled(const std::string& name) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  for (const char c : name) {
+    const auto u = static_cast<unsigned char>(c);
+    if ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z')) {
+      out += c;
+    } else {
+      out += '_';
+      out += kHex[u >> 4];
+      out += kHex[u & 15];
+    }
+  }
+  return out;
+}
+
+/// The C++ name of a struct or an enum. One made from a struct or an enum with type
+/// parameters (`Pair<Int, String>`) is spelled out.
+std::string type_name(const std::string& name) {
+  return name.find('<') == std::string::npos ? "T_" + name : "Tg_" + spelled(name);
+}
+
+/// The C++ name of what a variant holds. A variant's name is declared once in a program;
+/// the variants of an enum made from one with type parameters carry the enum's types.
+std::string variant_name(const std::string& owner, const std::string& variant) {
+  const std::size_t types = owner.find('<');
+  return types == std::string::npos ? "V_" + variant : "Vg_" + spelled(variant + owner.substr(types));
+}
+
 /// The C++ type that holds a value of the Conforma type `t`. The engine's own
 /// types, and anything not known statically, are a boxed Value.
 std::string ctype(const Type& t) {
@@ -142,7 +173,7 @@ std::string ctype(const Type& t) {
     case K::Vec: return "std::vector<double>";
     case K::List: return "std::vector<" + part(t.elem) + ">";
     case K::Struct:
-    case K::Enum: return "T_" + t.name;
+    case K::Enum: return type_name(t.name);
     case K::Option: return "cf::Option<" + part(t.elem) + ">";
     case K::Result: return "cf::Result<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Map: return "cf::Map<" + part(t.elem) + ", " + part(t.elem2) + ">";
@@ -199,25 +230,10 @@ bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" ||
 /// The C++ name of a user function. A function of a type (`Tally.note`) carries the
 /// length of the type's name, so no two functions share a name.
 std::string fn_name(const std::string& name) {
-  if (name.find_first_of("<#") != std::string::npos) {
-    // Made by the checker - from a function with type parameters or one that takes
-    // functions (`first<Int>`, `Tally.pick<List<U8>>`, `keep<Int, fn#2>`), or from a `fn`
-    // written in place (`fn#2`): letters and digits as they are, every other character
-    // as `_` and its two hex digits.
-    static const char kHex[] = "0123456789abcdef";
-    std::string out = "fg_";
-    for (const char c : name) {
-      const auto u = static_cast<unsigned char>(c);
-      if ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z')) {
-        out += c;
-      } else {
-        out += '_';
-        out += kHex[u >> 4];
-        out += kHex[u & 15];
-      }
-    }
-    return out;
-  }
+  // Made by the checker - from a function with type parameters or one that takes
+  // functions (`first<Int>`, `Tally.pick<List<U8>>`, `keep<Int, fn#2>`), or from a `fn`
+  // written in place (`fn#2`).
+  if (name.find_first_of("<#") != std::string::npos) return "fg_" + spelled(name);
   const std::size_t dot = name.find('.');
   if (dot == std::string::npos) return "fn_" + name;
   return "fm_" + std::to_string(dot) + name.substr(0, dot) + "_" + name.substr(dot + 1);
@@ -498,24 +514,25 @@ class Generator {
     for (const std::string& name : names) visit(name);
 
     out_ += "namespace {\n\n";
-    for (const std::string& name : order) line("struct T_" + name + ";");
+    for (const std::string& name : order) line("struct " + type_name(name) + ";");
     out_ += "\n";
     for (const std::string& name : order) {
-      const std::string self = "T_" + name;
+      const std::string self = type_name(name);
       std::string alternatives;
       if (const auto en = info_.enums.find(name); en != info_.enums.end()) {
         // What each variant holds is a type of its own, complete before the enum that
         // lists it (a variant's name is declared once in a program).
         for (const VariantInfo& v : en->second.variants) {
-          line("struct V_" + v.name + " {");
+          const std::string held = variant_name(name, v.name);
+          line("struct " + held + " {");
           ++indent_;
           for (std::size_t i = 0; i < v.fields.size(); ++i) {
             line(member_type(v.fields[i], name + "." + v.name + "." + std::to_string(i)) + " p" + std::to_string(i) + "{};");
           }
-          line("friend bool operator==(const V_" + v.name + "&, const V_" + v.name + "&) = default;");
+          line("friend bool operator==(const " + held + "&, const " + held + "&) = default;");
           --indent_;
           line("};");
-          alternatives += (alternatives.empty() ? "" : ", ") + ("V_" + v.name);
+          alternatives += (alternatives.empty() ? "" : ", ") + held;
         }
       }
       line("struct " + self + " {");
@@ -537,7 +554,7 @@ class Generator {
     // Boxing: the form a value has in a message, in an actor's snapshot and for `print`.
     out_ += "namespace conforma::native {\n\n";
     for (const std::string& name : order) {
-      const std::string self = "T_" + name;
+      const std::string self = type_name(name);
       line("template <>");
       line("struct Boxer<" + self + "> {");
       line("  static const std::shared_ptr<const RecordType>& type();");
@@ -547,7 +564,7 @@ class Generator {
     }
     out_ += "\n";
     for (const std::string& name : order) {
-      const std::string self = "T_" + name;
+      const std::string self = type_name(name);
       const std::string boxer = "Boxer<" + self + ">";
       const auto* fields = struct_fields(name);
       std::vector<std::string> shown;
@@ -606,7 +623,7 @@ class Generator {
             parts += (i == 0 ? "" : ", ") + ("cf::unbox<" + ctype(v.fields[i]) + ">(as_record(v, " + std::to_string(v.fields.size()) + ").fields[" +
                                              std::to_string(i) + "])");
           }
-          line("if (r.tag == " + std::to_string(tag) + ") return " + self + "{V_" + v.name + "{" + parts + "}};");
+          line("if (r.tag == " + std::to_string(tag) + ") return " + self + "{" + variant_name(name, v.name) + "{" + parts + "}};");
         }
         line("throw std::runtime_error(" + quote("this value is not a variant of `" + name + "`") + ");");
       }
@@ -728,8 +745,8 @@ class Generator {
           return {"(" + value.text + ")", value.effect};
         }
         if (e.text == "None" && t.kind == K::Option) return {ctype(t) + "()", false};
-        if (t.kind == K::Enum && info_.variants.count(e.text) != 0) {
-          return {"T_" + t.name + "{V_" + e.text + "{}}", false};
+        if (t.kind == K::Enum && info_.variants.count(e.text) != 0) {  // `t`: also the enum made for this use, if from a pattern
+          return {type_name(t.name) + "{" + variant_name(t.name, e.text) + "{}}", false};
         }
         return {"Value()", false};
       }
@@ -1122,17 +1139,20 @@ class Generator {
       for (const Code& c : codes) out.push_back(c.text);
       return out;
     };
-    if (const auto* fields = struct_fields(fn)) {
+    // What is built from a struct or an enum with type parameters is the struct or enum made
+    // for this use: the type of the expression names it.
+    const std::string built = info_.patterns.count(fn) != 0 ? t.name : fn;
+    if (const auto* fields = struct_fields(built)) {
       std::vector<Code> args;
       for (std::size_t i = 0; i < n && i < fields->size(); ++i) args.push_back(as(arg(i), (*fields)[i].second));
-      return {"T_" + fn + "{" + join(texts_of(args)) + "}", any_effect(args)};  // braces: left to right
+      return {type_name(built) + "{" + join(texts_of(args)) + "}", any_effect(args)};  // braces: left to right
     }
     if (const auto found = info_.variants.find(fn); found != info_.variants.end()) {
-      const std::string& owner = found->second.first;
+      const std::string owner = info_.patterns.count(found->second.first) != 0 ? t.name : found->second.first;
       const VariantInfo& variant = info_.enums.at(owner).variants[static_cast<std::size_t>(found->second.second)];
       std::vector<Code> args;
       for (std::size_t i = 0; i < n && i < variant.fields.size(); ++i) args.push_back(as(arg(i), variant.fields[i]));
-      return {"T_" + owner + "{V_" + fn + "{" + join(texts_of(args)) + "}}", any_effect(args)};
+      return {type_name(owner) + "{" + variant_name(owner, variant.name) + "{" + join(texts_of(args)) + "}}", any_effect(args)};
     }
     if (fn == "Some" && n == 1 && t.kind == K::Option) {
       const Code x = as(arg(0), t.elem ? *t.elem : make(K::Any));

@@ -218,6 +218,21 @@ struct Checker::Impl {
   std::map<std::string, const ConstDecl*> const_decls;
   /// Functions with type parameters, by name: patterns that calls make ordinary functions from.
   std::map<std::string, const FuncDecl*> generics;
+  /// Structs and enums with type parameters: patterns. One ordinary struct or enum is made
+  /// from a pattern for each set of types it is used with, named as that use is written
+  /// (`Pair<Int, String>`); the back ends see only those.
+  std::map<std::string, const StructDecl*> generic_structs;
+  std::map<std::string, const EnumDecl*> generic_enums;
+  struct MadeType {
+    std::string pattern;
+    std::vector<Type> args;
+  };
+  std::map<std::string, MadeType> made_types;  ///< `Pair<Int, String>` -> `Pair` and [Int, String]
+  /// The call whose result goes to a place of a known type, and that type: read by
+  /// `instantiate` when it is asked for that very call.
+  const Expr* wanted_for = nullptr;
+  Type wanted;
+  std::vector<std::string> made_structs_now;   ///< the structs made in this run: checked for a value that never ends
   /// The functions made from patterns during this check whose bodies are still to be checked.
   std::vector<std::unique_ptr<FuncDecl>>* fresh = nullptr;
   /// While the body of such a function is checked: its name, added to what is reported there.
@@ -304,7 +319,7 @@ struct Checker::Impl {
     if (info.spaces.count(name) != 0 || info.actors.count(name) != 0) {
       error(span, "E0305", "`" + name + "` is already the name of a space or an actor");
     }
-    if (info.variants.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0) {
+    if (info.variants.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || is_pattern_type(name)) {
       error(span, "E0305", "`" + name + "` is already the name of a struct, an enum or a variant");
     }
     if (const_decls.count(name) != 0) error(span, "E0305", "`" + name + "` is already the name of a constant");
@@ -346,6 +361,16 @@ struct Checker::Impl {
     if (ref.is_fn) {
       error(ref.span, "E0323", "a function type stands only as the type of a parameter of a `def`",
             "a function is handed to a function, not kept in a variable, a field or a message");
+      return make(K::Error);
+    }
+    if (const auto g = generic_structs.find(ref.name); g != generic_structs.end()) return use_pattern(ref, g->second->type_params, true);
+    if (const auto g = generic_enums.find(ref.name); g != generic_enums.end()) return use_pattern(ref, g->second->type_params, false);
+    if (!ref.args.empty()) {  // `Fact<Int>` where `Fact` has no type parameters
+      TypeRef plain = ref;
+      plain.args.clear();
+      if (resolve(plain).kind != K::Error) {
+        error(ref.span, "E0302", "`" + ref.name + "` has no type parameters", "write `" + ref.name + "` alone");
+      }
       return make(K::Error);
     }
     const auto it = simple.find(ref.name);
@@ -413,6 +438,68 @@ struct Checker::Impl {
           "Option<T>, Result<T, E>, the structs and enums of the program, Angle, Duration, Stretch, Vec, Point<S>, "
           "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A>, Future<T> and File");
     return make(K::Error);
+  }
+
+  bool is_pattern_type(const std::string& name) const { return generic_structs.count(name) != 0 || generic_enums.count(name) != 0; }
+
+  /// `Pair<Int, String>` where `Pair` is a struct or an enum with type parameters: the struct
+  /// or enum made from it for these types.
+  Type use_pattern(const TypeRef& ref, const std::vector<std::string>& names, bool is_struct) {
+    if (ref.args.size() != names.size()) {
+      std::string example = ref.name;
+      for (std::size_t i = 0; i < names.size(); ++i) example += (i == 0 ? "<" : ", ") + names[i];
+      error(ref.span, "E0302",
+            "`" + ref.name + "` is used with " + std::to_string(names.size()) + (names.size() == 1 ? " type" : " types") + ", as in `" +
+                example + ">`" + (ref.args.empty() ? std::string() : ", found " + std::to_string(ref.args.size())));
+      return make(K::Error);
+    }
+    std::vector<Type> args;
+    bool ok = true;
+    for (const TypeRef& a : ref.args) {
+      Type t = resolve(a);
+      if (t.kind == K::Error) {
+        ok = false;
+      } else if (!data(t) || !stands_for(t)) {
+        error(a.span, "E0302", "`" + ref.name + "` cannot be used with a " + t.str(),
+              affine(t) ? "a qubit lives in the quantum executor; a struct and an enum hold classical data" : "");
+        ok = false;
+      }
+      args.push_back(std::move(t));
+    }
+    return ok ? made_type(ref.name, args, ref.span, is_struct) : make(K::Error);
+  }
+
+  /// The struct or enum made from the pattern `pattern` for `args`: declared the first time it is asked for.
+  Type made_type(const std::string& pattern, const std::vector<Type>& args, Span span, bool is_struct) {
+    std::string name = pattern;
+    for (std::size_t i = 0; i < args.size(); ++i) name += (i == 0 ? "<" : ", ") + args[i].str();
+    name += ">";
+    const K kind = is_struct ? K::Struct : K::Enum;
+    if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || declaring_structs.count(name) != 0 ||
+        declaring_enums.count(name) != 0) {
+      return make(kind, name);
+    }
+    if (++instances_made > 2000 || name.size() > 1024) {
+      error(span, "E0322", "`" + pattern + "` is used with types that keep growing, or with more than 2000 sets of types",
+            "a type that holds itself with a larger type each time would never be finished");
+      return make(K::Error);
+    }
+    const std::vector<std::string>& names = is_struct ? generic_structs.at(pattern)->type_params : generic_enums.at(pattern)->type_params;
+    std::map<std::string, Type> bound;
+    for (std::size_t i = 0; i < names.size(); ++i) bound[names[i]] = args[i];
+    made_types[name] = MadeType{pattern, args};
+    const std::string saved_note = instance_note;
+    instance_note = "`" + (name.size() > 80 ? name.substr(0, 60) + "..." : name) + "`";
+    if (is_struct) {
+      declaring_structs.insert(name);
+      declare_struct(*generic_structs.at(pattern), name, &bound);
+      made_structs_now.push_back(name);
+    } else {
+      declaring_enums.insert(name);
+      declare_enum(*generic_enums.at(pattern), name, &bound);
+    }
+    instance_note = saved_note;
+    return make(kind, name);
   }
 
   /// Can a value of type `from` be used where `to` is expected?
@@ -733,35 +820,39 @@ struct Checker::Impl {
     info.actors[decl.name] = std::move(actor);
   }
 
-  void declare_struct(const StructDecl& decl) {
-    StructInfo st;
-    st.decl = &decl;
+  /// What holds for a struct whatever types it is used with: it has fields, each named once.
+  void check_fields(const StructDecl& decl) {
     std::set<std::string> names;
     if (decl.fields.empty()) error(decl.span, "E0314", "the struct `" + decl.name + "` needs at least one field");
     for (const Param& field : decl.fields) {
-      Type t = resolve(field.type);
+      if (!names.insert(field.name).second) error(field.span, "E0305", "the field `" + field.name + "` is declared twice");
+    }
+  }
+
+  /// `name` and `bound`: for a struct made from a pattern, its name (`Pair<Int, String>`) and
+  /// the types the pattern's names stand for.
+  void declare_struct(const StructDecl& decl, const std::string& name, const std::map<std::string, Type>* bound) {
+    StructInfo st;
+    st.decl = &decl;
+    for (const Param& field : decl.fields) {
+      TypeRef type = field.type;
+      if (bound != nullptr) put_types(type, *bound);
+      Type t = resolve(type);
       if (!data(t)) {
         error(field.span, "E0314", "the field `" + field.name + "` has type " + t.str() + ", which a struct cannot hold",
               affine(t) ? "a qubit lives in the quantum executor; a struct holds classical data" : "");
       }
-      if (!names.insert(field.name).second) error(field.span, "E0305", "the field `" + field.name + "` is declared twice");
       st.fields.emplace_back(field.name, std::move(t));
     }
-    info.structs[decl.name] = std::move(st);
+    info.structs[name] = std::move(st);
   }
 
-  void declare_enum(const EnumDecl& decl) {
-    EnumInfo en;
-    en.decl = &decl;
+  /// The variants of an enum, each a name of the whole program. Those of an enum with type
+  /// parameters lead to the pattern: which enum a use builds is the type of that expression.
+  void declare_variants(const EnumDecl& decl) {
     if (decl.variants.empty()) error(decl.span, "E0314", "the enum `" + decl.name + "` needs at least one variant");
+    int tag = 0;
     for (const VariantDecl& v : decl.variants) {
-      VariantInfo variant;
-      variant.name = v.name;
-      for (const TypeRef& ref : v.fields) {
-        Type t = resolve(ref);
-        if (!data(t)) error(ref.span, "E0314", "the variant `" + v.name + "` cannot hold a " + t.str());
-        variant.fields.push_back(std::move(t));
-      }
       const auto other = info.variants.find(v.name);
       if (reserved_variant(v.name)) {
         error(v.span, "E0305", "`" + v.name + "` is a variant of the built-in Option or Result");
@@ -770,13 +861,30 @@ struct Checker::Impl {
               "variant names are used without their enum's name, so each one is declared once");
       } else if (info.structs.count(v.name) != 0 || declaring_structs.count(v.name) != 0 || info.enums.count(v.name) != 0 ||
                  declaring_enums.count(v.name) != 0 || info.funcs.count(v.name) != 0 || info.actors.count(v.name) != 0 ||
-                 declaring_actors.count(v.name) != 0 || info.spaces.count(v.name) != 0) {
+                 declaring_actors.count(v.name) != 0 || info.spaces.count(v.name) != 0 || is_pattern_type(v.name)) {
         error(v.span, "E0305", "`" + v.name + "` is already declared");
       }
-      info.variants[v.name] = {decl.name, static_cast<int>(en.variants.size())};
+      info.variants[v.name] = {decl.name, tag++};
+    }
+  }
+
+  /// As for a struct.
+  void declare_enum(const EnumDecl& decl, const std::string& name, const std::map<std::string, Type>* bound) {
+    EnumInfo en;
+    en.decl = &decl;
+    for (const VariantDecl& v : decl.variants) {
+      VariantInfo variant;
+      variant.name = v.name;
+      for (const TypeRef& ref : v.fields) {
+        TypeRef type = ref;
+        if (bound != nullptr) put_types(type, *bound);
+        Type t = resolve(type);
+        if (!data(t)) error(ref.span, "E0314", "the variant `" + v.name + "` cannot hold a " + t.str());
+        variant.fields.push_back(std::move(t));
+      }
       en.variants.push_back(std::move(variant));
     }
-    info.enums[decl.name] = std::move(en);
+    info.enums[name] = std::move(en);
   }
 
   /// Does every value of the struct `name` hold a value of the struct `target` directly
@@ -902,10 +1010,13 @@ struct Checker::Impl {
   // --- methods ------------------------------------------------------------------------
   /// The name a type's own functions are declared under (`def Tally.note`, `def Int.half`);
   /// empty for a type that has none of its own (a List<T>, a Map<K, V>, an Option<T>, ...).
-  static std::string owner_name(const Type& t) {
+  std::string owner_name(const Type& t) const {
     switch (t.kind) {
       case K::Struct:
-      case K::Enum: return t.name;
+      case K::Enum: {  // the functions of a `Pair<Int, String>` are those declared on `Pair`
+        const auto made = made_types.find(t.name);
+        return made != made_types.end() ? made->second.pattern : t.name;
+      }
       case K::Bool:
       case K::Int:
       case K::Float:
@@ -928,7 +1039,7 @@ struct Checker::Impl {
   bool owns_functions(const std::string& name) const {
     static const std::set<std::string> simple = {"Bool", "Int", "Float", "String", "Angle", "Duration", "Vec", "U8", "U16",
                                                  "U32",  "U64", "I8",    "I16",    "I32",   "File",     "Bytes"};
-    return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0;
+    return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0 || is_pattern_type(name);
   }
   /// A variable, a constant, a literal, or a field or an item of one: checking it changes nothing.
   static bool plain_read(const Expr& e) {
@@ -1011,13 +1122,16 @@ struct Checker::Impl {
                                                    "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
                                                    "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
                                                    "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg"};
-    return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0;
+    return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0 ||
+           is_pattern_type(name);
   }
-  /// The type as it is written in a program: `resolve` gives the type back.
-  static TypeRef written(const Type& t, Span span) {
+  /// The type as it is written in a program: `resolve` gives the type back. (Also in a
+  /// program that is checked again from the start, with the functions made for it: a struct
+  /// made from a pattern is written as the pattern and its types, which make it again.)
+  TypeRef written(const Type& t, Span span) const {
     TypeRef ref;
     ref.span = span;
-    const auto inner = [span](const std::shared_ptr<Type>& part) {
+    const auto inner = [span, this](const std::shared_ptr<Type>& part) {
       return part ? std::make_shared<TypeRef>(written(*part, span)) : std::shared_ptr<TypeRef>();
     };
     switch (t.kind) {
@@ -1033,7 +1147,14 @@ struct Checker::Impl {
       case K::QReg: ref.name = "QReg"; ref.n = t.n; break;
       case K::CReg: ref.name = "CReg"; ref.n = t.n; break;
       case K::Struct:
-      case K::Enum: ref.name = t.name; break;
+      case K::Enum:
+        if (const auto made = made_types.find(t.name); made != made_types.end()) {
+          ref.name = made->second.pattern;
+          for (const Type& arg : made->second.args) ref.args.push_back(written(arg, span));
+        } else {
+          ref.name = t.name;
+        }
+        break;
       default: ref.name = t.str(); break;
     }
     return ref;
@@ -1044,37 +1165,54 @@ struct Checker::Impl {
     if ((t.kind == K::QReg || t.kind == K::CReg) && t.n < 0) return false;
     return (!t.elem || stands_for(*t.elem)) && (!t.elem2 || stands_for(*t.elem2));
   }
-  static bool is_param(const FuncDecl& pattern, const TypeRef& ref) {
-    return !ref.elem && !ref.elem2 && ref.arg.empty() &&
-           std::find(pattern.type_params.begin(), pattern.type_params.end(), ref.name) != pattern.type_params.end();
+  /// `names`: the names that stand for types in a pattern (a function, a struct or an enum).
+  static bool is_param(const std::vector<std::string>& names, const TypeRef& ref) {
+    return !ref.elem && !ref.elem2 && ref.arg.empty() && ref.args.empty() &&
+           std::find(names.begin(), names.end(), ref.name) != names.end();
   }
-  static bool mentions_param(const FuncDecl& pattern, const TypeRef& ref) {
+  static bool is_param(const FuncDecl& pattern, const TypeRef& ref) { return is_param(pattern.type_params, ref); }
+  static bool mentions_param(const std::vector<std::string>& names, const TypeRef& ref) {
     for (const TypeRef& p : ref.fn_params) {
-      if (mentions_param(pattern, p)) return true;
+      if (mentions_param(names, p)) return true;
     }
-    return is_param(pattern, ref) || (ref.elem && mentions_param(pattern, *ref.elem)) || (ref.elem2 && mentions_param(pattern, *ref.elem2));
+    for (const TypeRef& p : ref.args) {
+      if (mentions_param(names, p)) return true;
+    }
+    return is_param(names, ref) || (ref.elem && mentions_param(names, *ref.elem)) || (ref.elem2 && mentions_param(names, *ref.elem2));
   }
+  static bool mentions_param(const FuncDecl& pattern, const TypeRef& ref) { return mentions_param(pattern.type_params, ref); }
   /// What the type of an argument says about the names in the parameter's type. The first
   /// argument that names a type decides it; the later ones are then checked against it.
-  static void bind(const FuncDecl& pattern, const TypeRef& ref, const Type& got, std::map<std::string, Type>& bound) {
-    if (is_param(pattern, ref)) {
+  void bind(const std::vector<std::string>& names, const TypeRef& ref, const Type& got, std::map<std::string, Type>& bound) const {
+    if (is_param(names, ref)) {
       if (bound.count(ref.name) == 0 && stands_for(got)) bound[ref.name] = got;
       return;
     }
     if (ref.name == "List" && ref.elem && got.kind == K::Vec) {
-      bind(pattern, *ref.elem, make(K::Float), bound);
+      bind(names, *ref.elem, make(K::Float), bound);
+      return;
+    }
+    // `Pair<A, B>` against a `Pair<Int, String>`: each name takes the type in its place.
+    if (!ref.args.empty() && (got.kind == K::Struct || got.kind == K::Enum)) {
+      const auto made = made_types.find(got.name);
+      if (made == made_types.end() || made->second.pattern != ref.name || made->second.args.size() != ref.args.size()) return;
+      for (std::size_t i = 0; i < ref.args.size(); ++i) bind(names, ref.args[i], made->second.args[i], bound);
       return;
     }
     const bool one = (ref.name == "List" && got.kind == K::List) || (ref.name == "Future" && got.kind == K::Future) ||
                      (ref.name == "Option" && got.kind == K::Option);
     const bool two = (ref.name == "Result" && got.kind == K::Result) || (ref.name == "Map" && got.kind == K::Map);
-    if ((one || two) && ref.elem && got.elem) bind(pattern, *ref.elem, *got.elem, bound);
-    if (two && ref.elem2 && got.elem2) bind(pattern, *ref.elem2, *got.elem2, bound);
+    if ((one || two) && ref.elem && got.elem) bind(names, *ref.elem, *got.elem, bound);
+    if (two && ref.elem2 && got.elem2) bind(names, *ref.elem2, *got.elem2, bound);
   }
-  static void put_types(TypeRef& ref, const std::map<std::string, Type>& bound) {
+  void bind(const FuncDecl& pattern, const TypeRef& ref, const Type& got, std::map<std::string, Type>& bound) const {
+    bind(pattern.type_params, ref, got, bound);
+  }
+  void put_types(TypeRef& ref, const std::map<std::string, Type>& bound) const {
     if (ref.empty()) return;
     for (TypeRef& p : ref.fn_params) put_types(p, bound);
-    if (const auto it = bound.find(ref.name); it != bound.end() && !ref.elem && !ref.elem2 && ref.arg.empty()) {
+    for (TypeRef& p : ref.args) put_types(p, bound);
+    if (const auto it = bound.find(ref.name); it != bound.end() && !ref.elem && !ref.elem2 && ref.arg.empty() && ref.args.empty()) {
       ref = written(it->second, ref.span);
       return;
     }
@@ -1089,7 +1227,7 @@ struct Checker::Impl {
       ref.elem2 = std::move(inner);
     }
   }
-  static void put_types(Expr& e, const std::map<std::string, Type>& bound) {
+  void put_types(Expr& e, const std::map<std::string, Type>& bound) const {
     for (ExprPtr& a : e.args) {
       if (a) put_types(*a, bound);
     }
@@ -1100,7 +1238,7 @@ struct Checker::Impl {
       put_types(e.lambda->body, bound);
     }
   }
-  static void put_types(Block& block, const std::map<std::string, Type>& bound) {
+  void put_types(Block& block, const std::map<std::string, Type>& bound) const {
     for (auto& held : block.stmts) {
       Stmt& s = *held;
       put_types(s.type, bound);
@@ -1520,6 +1658,10 @@ struct Checker::Impl {
   bool instantiate(const Expr& written_call, const FuncDecl& pattern) {
     Expr& e = const_cast<Expr&>(written_call);  // the tree is the caller's own; see settle_call
     const bool method = e.method == 2;
+    // What the place this call's result goes to says about it (see flow); none for most calls.
+    const bool has_want = wanted_for == &e;
+    const Type want_result = has_want ? wanted : make(K::Error);
+    wanted_for = nullptr;
     if (e.args.size() != pattern.params.size()) {
       error(e.span, "E0303",
             "`" + pattern.name + "` takes " + std::to_string(pattern.params.size() - (method ? 1 : 0)) + " argument(s)" +
@@ -1545,6 +1687,9 @@ struct Checker::Impl {
         bind(pattern, pattern.params[i].type, got, bound);
       }
     }
+    // A name no argument told: the place the result goes to tells it, when the result names it
+    // (`var s: Stack<Int> = Stack.new();`).
+    if (has_want && !pattern.ret.empty()) bind(pattern, pattern.ret, want_result, bound);
     // The functions handed in, in order: each may tell types the later ones need.
     std::vector<FnValue> handed(pattern.params.size());
     bool hands_functions = false;
@@ -1559,7 +1704,8 @@ struct Checker::Impl {
       const auto it = bound.find(pattern.type_params[i]);
       if (it == bound.end()) {
         error(e.span, "E0322", "this call does not say what `" + pattern.type_params[i] + "` of `" + pattern.name + "` is",
-              "a type is told by an argument whose parameter names it; an empty list, a `None` or a `map()` alone does not say");
+              "a type is told by an argument whose parameter names it, or by the place the result goes to when the result names "
+              "it; an empty list, a `None` or a `map()` alone does not say");
         return false;
       }
       name += sep + it->second.str();
@@ -1746,7 +1892,118 @@ struct Checker::Impl {
     if (want.fixed() && literal_only(e)) return true;
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
+    if (!built_pattern(e).empty()) return true;
     return e.kind == Expr::Kind::List;
+  }
+
+  // --- structs and enums with type parameters, where one is built ----------------------------
+  /// The pattern a value is built from: `Pair(...)` of a struct with type parameters,
+  /// `Node(...)` or `Leaf` of such an enum. Empty for anything else.
+  std::string built_pattern(const Expr& e) const {
+    if (e.kind == Expr::Kind::Call && generic_structs.count(e.text) != 0) return e.text;
+    if (e.kind != Expr::Kind::Call && e.kind != Expr::Kind::Ident) return {};
+    const auto found = info.variants.find(e.text);
+    return found != info.variants.end() && generic_enums.count(found->second.first) != 0 ? found->second.first : std::string();
+  }
+
+  /// The struct or enum a use of a pattern builds (`Pair<Int, String>`, `Tree<Int>`); empty
+  /// when the use does not say, which is reported. The place the value goes to says it
+  /// (see flow); otherwise the values tell.
+  std::string made_for_use(const Expr& e, const std::string& pattern) {
+    const bool has_want = wanted_for == &e;
+    const Type want = has_want ? wanted : make(K::Error);
+    wanted_for = nullptr;
+    if (want.kind == K::Struct || want.kind == K::Enum) {
+      const auto made = made_types.find(want.name);
+      if (made != made_types.end() && made->second.pattern == pattern) return want.name;
+    }
+    return build_inferred(e, pattern);
+  }
+
+  /// Nothing says which one: the values tell. The first value that names a type decides it,
+  /// a bare number last, as for a function with type parameters.
+  std::string build_inferred(const Expr& e, const std::string& pattern) {
+    const bool is_struct = generic_structs.count(pattern) != 0;
+    std::vector<const TypeRef*> fields;
+    const std::vector<std::string>* names = nullptr;
+    if (is_struct) {
+      const StructDecl& decl = *generic_structs.at(pattern);
+      names = &decl.type_params;
+      for (const Param& field : decl.fields) fields.push_back(&field.type);
+      if (e.args.size() != fields.size()) {
+        std::string list;
+        for (const Param& field : decl.fields) list += (list.empty() ? "" : ", ") + field.name;
+        error(e.span, "E0303",
+              "the struct `" + pattern + "` has " + std::to_string(fields.size()) + " field(s) (" + list + "), found " +
+                  std::to_string(e.args.size()) + " value(s)");
+        return {};
+      }
+    } else {
+      const EnumDecl& decl = *generic_enums.at(pattern);
+      names = &decl.type_params;
+      const VariantDecl& variant = decl.variants[static_cast<std::size_t>(info.variants.at(e.text).second)];
+      for (const TypeRef& ref : variant.fields) fields.push_back(&ref);
+      if (e.args.size() != fields.size()) {
+        error(e.span, "E0303",
+              e.kind == Expr::Kind::Ident
+                  ? "the variant `" + e.text + "` holds " + std::to_string(fields.size()) + " value(s): write `" + e.text + "(...)`"
+                  : "the variant `" + e.text + "` holds " + std::to_string(fields.size()) + " value(s), found " + std::to_string(e.args.size()));
+        return {};
+      }
+    }
+    std::map<std::string, Type> bound;
+    for (int pass = 0; pass < 2; ++pass) {
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const Expr& a = *e.args[i];
+        if ((pass == 1) != literal_only(a) || !mentions_param(*names, *fields[i])) continue;
+        Type got;
+        ++silent;
+        if (plain_read(a)) {
+          got = expr_type(a);
+        } else {
+          const Scopes saved = scopes;
+          got = expr_type(a);
+          scopes = saved;
+        }
+        --silent;
+        bind(*names, *fields[i], got, bound);
+      }
+    }
+    std::vector<Type> args;
+    for (const std::string& name : *names) {
+      const auto it = bound.find(name);
+      if (it == bound.end()) {
+        std::string example = pattern;
+        for (std::size_t i = 0; i < names->size(); ++i) example += (i == 0 ? "<" : ", ") + (bound.count((*names)[i]) != 0 ? bound.at((*names)[i]).str() : std::string("Int"));
+        error(e.span, "E0322", "this `" + e.text + "` does not say what `" + name + "` of `" + pattern + "` is",
+              "a value that names the type tells it, or the place the value goes to: `let x: " + example + "> = ...`");
+        return {};
+      }
+      args.push_back(it->second);
+    }
+    const Type made = made_type(pattern, args, e.span, is_struct);
+    return made.kind == K::Error ? std::string() : made.name;
+  }
+
+  /// `Node(left, 3, right)`, `Leaf`: a value of the enum `owner`, built from its variant `tag`.
+  Type build_variant(const Expr& e, const std::string& owner, int tag) {
+    const VariantInfo& variant = info.enums.at(owner).variants[static_cast<std::size_t>(tag)];
+    if (e.kind == Expr::Kind::Ident) {
+      if (!variant.fields.empty()) {
+        error(e.span, "E0303", "the variant `" + variant.name + "` holds " + std::to_string(variant.fields.size()) +
+                                   " value(s): write `" + variant.name + "(...)`");
+      }
+    } else if (e.args.size() != variant.fields.size()) {
+      error(e.span, "E0303",
+            "the variant `" + variant.name + "` holds " + std::to_string(variant.fields.size()) + " value(s), found " +
+                std::to_string(e.args.size()));
+      for (const ExprPtr& a : e.args) check_expr(*a);
+    } else {
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        expect_type(*e.args[i], variant.fields[i], "value " + std::to_string(i + 1) + " of `" + variant.name + "`");
+      }
+    }
+    return make(K::Enum, owner);
   }
 
   /// The two sides of a comparison or an operator: a side that takes its type from the other one gets it.
@@ -1755,7 +2012,7 @@ struct Checker::Impl {
     std::uint64_t magnitude = 0;
     const bool open_l = (lhs.kind == Expr::Kind::Ident && lhs.text == "None") ||
                         (lhs.kind == Expr::Kind::Call && (lhs.text == "Ok" || lhs.text == "Err" || lhs.text == "map")) ||
-                        int_literal(lhs, negative, magnitude) || literal_only(lhs);
+                        int_literal(lhs, negative, magnitude) || literal_only(lhs) || !built_pattern(lhs).empty();
     if (open_l) {
       b = check_expr(rhs);
       a = takes_type(lhs, b) ? flow(lhs, b) : check_expr(lhs);
@@ -1771,6 +2028,13 @@ struct Checker::Impl {
 
   Type flow(const Expr& e, const Type& want) {
     if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
+    // What the value is to be may tell what the values alone do not: which struct or enum of
+    // a pattern is built (`let t: Tree<Int> = Leaf;`), or a type of a function with type
+    // parameters that no argument names (`var s: Stack<Int> = Stack.new();`).
+    if (!built_pattern(e).empty() || (e.kind == Expr::Kind::Call && generics.count(e.text) != 0 && info.funcs.count(e.text) == 0)) {
+      wanted_for = &e;
+      wanted = want;
+    }
     if (adapt_literal(e, want)) return want;
     if (want.fixed() && literal_only(e)) return flow_literals(e, want);
     if (e.kind == Expr::Kind::Ident && e.text == "None" && want.kind == K::Option && find("None") == nullptr) {
@@ -2163,6 +2427,17 @@ struct Checker::Impl {
     if (e.method == 1) settle_call(e);
     const std::string& fn = e.text;
     const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
+    // A struct or an enum with type parameters: the one made for the types of this use.
+    if (const std::string pattern = built_pattern(e); !pattern.empty()) {
+      const std::string made = made_for_use(e, pattern);
+      if (made.empty()) {
+        for (const ExprPtr& a : e.args) check_expr(*a);
+        return make(K::Error);
+      }
+      if (const auto st = info.structs.find(made); st != info.structs.end()) return construct_struct(e, made, st->second);
+      if (!e.names.empty()) error(e.span, "E0303", "only a struct is built with named values; `" + fn + "` takes its values in order");
+      return build_variant(e, made, info.variants.at(fn).second);
+    }
     if (!e.names.empty() && info.structs.count(fn) == 0) {
       error(e.span, "E0303", "only a struct is built with named values; `" + fn + "` takes its arguments in order");
     }
@@ -2309,17 +2584,7 @@ struct Checker::Impl {
     // --- structs, variants, Option and Result -----------------------------------------------
     if (const auto st = info.structs.find(fn); st != info.structs.end()) return construct_struct(e, fn, st->second);
     if (const auto found = info.variants.find(fn); found != info.variants.end()) {
-      const VariantInfo& variant = info.enums.at(found->second.first).variants[static_cast<std::size_t>(found->second.second)];
-      if (e.args.size() != variant.fields.size()) {
-        error(e.span, "E0303",
-              "the variant `" + fn + "` holds " + std::to_string(variant.fields.size()) + " value(s), found " + std::to_string(e.args.size()));
-        for (const ExprPtr& a : e.args) check_expr(*a);
-      } else {
-        for (std::size_t i = 0; i < e.args.size(); ++i) {
-          expect_type(arg(i), variant.fields[i], "value " + std::to_string(i + 1) + " of `" + fn + "`");
-        }
-      }
-      return make(K::Enum, found->second.first);
+      return build_variant(e, found->second.first, found->second.second);
     }
     if (fn == "Some") {
       if (!arity(e, 1, 1)) return make(K::Error);
@@ -3080,12 +3345,12 @@ struct Checker::Impl {
           return make(K::Error);
         }
         if (const auto found = info.variants.find(e.text); found != info.variants.end()) {
-          const VariantInfo& variant = info.enums.at(found->second.first).variants[static_cast<std::size_t>(found->second.second)];
-          if (!variant.fields.empty()) {
-            error(e.span, "E0303", "the variant `" + e.text + "` holds " + std::to_string(variant.fields.size()) +
-                                       " value(s): write `" + e.text + "(...)`");
+          std::string owner = found->second.first;
+          if (generic_enums.count(owner) != 0) {  // of an enum with type parameters: the one made for this use
+            owner = made_for_use(e, owner);
+            if (owner.empty()) return make(K::Error);
           }
-          return make(K::Enum, found->second.first);
+          return build_variant(e, owner, found->second.second);
         }
         if (e.text == "self" && !self_actor.empty()) return make(K::Actor, self_actor);
         if (info.spaces.count(e.text) != 0) {
@@ -4043,6 +4308,8 @@ struct Checker::Impl {
     std::vector<std::unique_ptr<FuncDecl>> made;  // functions made from patterns, bodies to check
     fresh = &made;
     instance_reports.clear();
+    made_structs_now.clear();
+    wanted_for = nullptr;
     // Declarations first, so that order in the file does not matter for them.
     for (const Item& item : program.items) {
       switch (item.kind) {
@@ -4076,14 +4343,52 @@ struct Checker::Impl {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||
                  info.actors.count(name) != 0 || declaring_actors.count(name) != 0 || info.funcs.count(name) != 0 ||
-                 info.variants.count(name) != 0 || declaring_structs.count(name) != 0 || declaring_enums.count(name) != 0) {
+                 info.variants.count(name) != 0 || declaring_structs.count(name) != 0 || declaring_enums.count(name) != 0 ||
+                 is_pattern_type(name) || generics.count(name) != 0) {
         error(span, "E0305", "`" + name + "` is already declared");
+        if (is_pattern_type(name)) continue;  // the first declaration stands
       }
-      (item.kind == Item::Kind::Struct ? declaring_structs : declaring_enums).insert(name);
+      // With type parameters it is a pattern: structs and enums are made from it where it is used.
+      if (item.kind == Item::Kind::Struct && !item.record->type_params.empty()) {
+        generic_structs[name] = item.record.get();
+        info.patterns.insert(name);
+      } else if (item.kind == Item::Kind::Enum && !item.choice->type_params.empty()) {
+        generic_enums[name] = item.choice.get();
+        info.patterns.insert(name);
+      } else {
+        (item.kind == Item::Kind::Struct ? declaring_structs : declaring_enums).insert(name);
+      }
     }
+    const auto stand_for_types = [this](const std::vector<std::string>& names, Span span) {
+      for (const std::string& name : names) {
+        if (names_a_type(name) || declaring_structs.count(name) != 0 || declaring_enums.count(name) != 0) {
+          error(span, "E0305", "`" + name + "` is already the name of a type, so it cannot stand for one");
+        }
+      }
+    };
     for (const Item& item : program.items) {
-      if (item.kind == Item::Kind::Struct) declare_struct(*item.record);
-      if (item.kind == Item::Kind::Enum) declare_enum(*item.choice);
+      if (item.kind == Item::Kind::Struct) {
+        const StructDecl& decl = *item.record;
+        const auto pattern = generic_structs.find(decl.name);
+        if (pattern != generic_structs.end() && pattern->second != &decl) continue;  // a second declaration of the name
+        check_fields(decl);
+        if (decl.type_params.empty()) {
+          declare_struct(decl, decl.name, nullptr);
+        } else {
+          stand_for_types(decl.type_params, decl.span);
+        }
+      }
+      if (item.kind == Item::Kind::Enum) {
+        const EnumDecl& decl = *item.choice;
+        const auto pattern = generic_enums.find(decl.name);
+        if (pattern != generic_enums.end() && pattern->second != &decl) continue;
+        declare_variants(decl);
+        if (decl.type_params.empty()) {
+          declare_enum(decl, decl.name, nullptr);
+        } else {
+          stand_for_types(decl.type_params, decl.span);
+        }
+      }
     }
     // Constants: the names now, the values once the functions are known (a value names none).
     for (const Item& item : program.items) {
@@ -4096,7 +4401,7 @@ struct Checker::Impl {
       const std::string& name = item.constant->name;
       if (const_decls.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 ||
           info.variants.count(name) != 0 || info.spaces.count(name) != 0 || info.actors.count(name) != 0 ||
-          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0) {
+          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0 || is_pattern_type(name)) {
         error(item.constant->span, "E0305", "`" + name + "` is already declared");
         continue;
       }
@@ -4110,12 +4415,14 @@ struct Checker::Impl {
       }
       const_decls[name] = item.constant.get();
     }
+    std::set<std::string> never_ending;  // the structs already told so
     for (const Item& item : program.items) {
-      if (item.kind != Item::Kind::Struct) continue;
+      if (item.kind != Item::Kind::Struct || !item.record->type_params.empty()) continue;
       std::set<std::string> visited;
       if (struct_holds(item.record->name, item.record->name, visited)) {
         error(item.record->span, "E0314", "the struct `" + item.record->name + "` holds a value of its own type in every value",
               "such a value would never end: put the inner one in an Option or a List");
+        never_ending.insert(item.record->name);
       }
     }
     for (const Item& item : program.items) {
@@ -4126,7 +4433,7 @@ struct Checker::Impl {
           error(item.actor->span, "E0305", "`" + item.actor->name + "` is an actor type of the engine itself");
         } else if (info.actors.count(item.actor->name) != 0 || info.spaces.count(item.actor->name) != 0 ||
                    info.structs.count(item.actor->name) != 0 || info.enums.count(item.actor->name) != 0 ||
-                   info.variants.count(item.actor->name) != 0) {
+                   info.variants.count(item.actor->name) != 0 || is_pattern_type(item.actor->name)) {
           error(item.actor->span, "E0305", "`" + item.actor->name + "` is already declared");
         }
         declare_actor(*item.actor);
@@ -4137,7 +4444,7 @@ struct Checker::Impl {
         const FuncDecl& fn = *item.func;
         if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0 || info.structs.count(fn.name) != 0 ||
             info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0 || const_decls.count(fn.name) != 0 ||
-            generics.count(fn.name) != 0) {
+            generics.count(fn.name) != 0 || is_pattern_type(fn.name)) {
           // The first declaration stands; this one is not looked at further (its body
           // would be checked against the other's parameters).
           std::string where;
@@ -4262,6 +4569,17 @@ struct Checker::Impl {
       }
     }
     fresh = nullptr;
+    // A struct made from a pattern that holds itself in every value: told once, at the pattern.
+    // (One that only does so through a struct of the program was told there.)
+    std::set<std::string> told;
+    for (const std::string& name : made_structs_now) {
+      std::set<std::string> visited = never_ending;
+      const std::string& pattern = made_types.at(name).pattern;
+      if (!struct_holds(name, name, visited) || !told.insert(pattern).second) continue;
+      error(generic_structs.at(pattern)->span, "E0314", "the struct `" + name + "` holds a value of its own type in every value",
+            "such a value would never end: put the inner one in an Option or a List");
+    }
+    made_structs_now.clear();
     // Supervisors must be declared actor types.
     for (const Item& item : program.items) {
       if (item.kind != Item::Kind::Actor) continue;

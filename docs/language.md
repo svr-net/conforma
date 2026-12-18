@@ -1683,9 +1683,10 @@ the two commands that make it). The result is two files: `program.wasm`, the mod
 `program.js`, which loads and starts it. `node program.js` takes the program's arguments
 and `--seed N` as the executable does, reads standard input, writes standard output and
 standard error, and ends with the status `main` returns. Files are the files of the
-machine, under the names the program gives. A run-time error is reported with its line,
-and so are calls nested too deep: the module's stack is as large as the stack of a native
-program's main thread (8 MiB).
+machine, under the names the program gives, and the two clocks are the machine's:
+`clock_ns()` never goes back, `unix_ms()` is the time of day. A run-time error is
+reported with its line, and so are calls nested too deep: the module's stack is as large
+as the stack of a native program's main thread (8 MiB).
 
 A WebAssembly program runs on one thread. Its actors take their messages in the order the
 seed gives, as with `threads: 0`. A pool of threads is refused: `system { threads: 4 }`

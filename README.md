@@ -364,7 +364,8 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - The simulators are the only quantum backends. `export-qasm` writes the instructions
   that ran, with the branches that were taken - not the program with its `if`s.
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.
-- The AVX2 kernel (`-DCONFORMA_SIMD=ON`) and the WebAssembly flags (`-DCONFORMA_WASM=ON`)
-  of the library exist as build options and have not been verified.
+- The AVX2 kernel (`-DCONFORMA_SIMD=ON`) and the CMake option `-DCONFORMA_WASM=ON` of the
+  library exist as build options and have not been verified. (`--target wasm` does not
+  use that option: its runtime is built by the two commands of the `wasm` docker target.)
 - Not measured: recall after large changes to the field, message overhead per search,
   fairness of the pool under load.

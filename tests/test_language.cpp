@@ -755,7 +755,7 @@ TEST(checker, a_match_covers_every_variant) {
   CHECK_REJECTS(decl + "match (s) { Square(a) => { } _ => { } }", "E0311");
   CHECK_REJECTS(decl + "match (s) { Empty => { } Empty => { } _ => { } }", "E0311");
   CHECK_REJECTS(decl + "match (s) { Circle(r) => { r = 2.0; } _ => { } }", "E0307");
-  CHECK_REJECTS(decl + "match (3) { _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (3.5) { _ => { } }", "E0311");
   CHECK_REJECTS(decl + "let c = Circle(1, 2);", "E0303");
   CHECK_REJECTS(decl + "let c = Circle(\"a\");", "E0302");
   CHECK_REJECTS(decl + "let c: Shape = 3;", "E0302");
@@ -764,7 +764,83 @@ TEST(checker, a_match_covers_every_variant) {
   CHECK_REJECTS("enum E { A }\nenum F { A }", "E0305");
   CHECK_REJECTS("enum E { Some(Int) }", "E0305");
   CHECK_REJECTS("enum E { A(Qubit) }", "E0314");
-  CHECK_REJECTS("def f(e: Int) -> Int { match (e) { _ => { return 1; } } }", "E0311");
+  CHECK_REJECTS("def f(e: Float) -> Int { match (e) { _ => { return 1; } } }", "E0311");
+}
+
+TEST(checker, a_match_takes_numbers_strings_and_bools_by_value) {
+  CHECK_ACCEPTS("def f(n: Int) -> Int { match (n) { 0 => { return 1; } 1 | 2 => { return 2; } 3 .. 10 => { return 3; } _ => { return 4; } } }\n"
+                "print(f(2));");
+  CHECK_ACCEPTS("def f(b: U8) -> Bool { match (b) { 48 .. 58 | 0x41 => { return true; } _ => { return false; } } }\nprint(f(50));");
+  CHECK_ACCEPTS("def f(s: String) -> Int { match (s) { \"a\" | \"b\" => { return 1; } _ => { return 0; } } }\nprint(f(\"a\"));");
+  CHECK_ACCEPTS("def f(b: Bool) -> Int { match (b) { true => { return 1; } false => { return 0; } } }\nprint(f(true));");
+  CHECK_ACCEPTS("def f(n: Int) -> Int { match (n) { -3 .. 0 => { return -1; } _ => { return 1; } } }\nprint(f(-1));");
+  CHECK_ACCEPTS("match (3) { _ => { } }");
+  // Several variants in one case, when it names none of the values they hold.
+  CHECK_ACCEPTS("enum E { A(Int), B, C }\ndef f(e: E) -> Int { match (e) { A | B => { return 1; } C => { return 2; } } }\nprint(f(B));");
+  CHECK_REJECTS("enum E { A(Int), B, C }\ndef f(e: E) -> Int { match (e) { A(x) | B => { return 1; } C => { return 2; } } }", "E0311");
+  CHECK_REJECTS("enum E { A(Int), B, C }\ndef f(e: E) -> Int { match (e) { A | B => { return 1; } } }", "E0311");
+  CHECK_REJECTS("enum E { A(Int), B, C }\ndef f(e: E) -> Int { match (e) { A | A => { return 1; } _ => { return 2; } } }", "E0311");
+  // A number or a string has more values than cases: `_` takes the rest. A Bool has two.
+  CHECK_REJECTS("def f(n: Int) { match (n) { 0 => { } 1 => { } } }", "E0311");
+  CHECK_REJECTS("def f(s: String) { match (s) { \"a\" => { } } }", "E0311");
+  CHECK_REJECTS("def f(b: Bool) { match (b) { true => { } } }", "E0311");
+  CHECK_REJECTS("def f(n: Int) { match (n) { _ => { } 0 => { } } }", "E0311");
+  CHECK_REJECTS("def f(n: Int) { match (n) { _ | 1 => { } } }", "E0311");
+  // A value has one case, however it is written; a range holds something.
+  CHECK_REJECTS("def f(n: Int) { match (n) { 16 => { } 0x10 => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(s: String) { match (s) { \"a\" | \"a\" => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(n: Int) { match (n) { 5 .. 5 => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(n: Int) { match (n) { 7 .. -2 => { } _ => { } } }", "E0311");
+  // A case is of the type the `match` is on.
+  CHECK_REJECTS("def f(n: Int) { match (n) { \"x\" => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(s: String) { match (s) { 1 => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(s: String) { match (s) { \"a\" .. \"c\" => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(b: U8) { match (b) { 300 => { } _ => { } } }", "E0102");
+  CHECK_REJECTS("const LIMIT = 3;\ndef f(n: Int) { match (n) { LIMIT => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("enum E { A, B }\ndef f(e: E) { match (e) { 1 => { } _ => { } } }", "E0311");
+  CHECK_REJECTS("def f(n: Int) { match (n) { 1.5 => { } _ => { } } }", "E0201");
+  CHECK_REJECTS("def f(xs: List<Int>) { match (xs) { _ => { } } }", "E0311");
+}
+
+TEST(checker, a_match_gives_a_value_where_one_is_used) {
+  CHECK_ACCEPTS("def f(n: Int) -> String { return match (n) { 0 => \"none\", 1 => \"one\", _ => \"many\", }; }\nprint(f(1));");
+  CHECK_ACCEPTS("def f(n: Int) -> String { return match (n) { 0 => \"none\", _ => \"many\" }; }\nprint(f(1));");
+  // The place the value goes to says what each case is to be.
+  CHECK_ACCEPTS("def f(n: Int) -> Option<Int> { return match (n) { 0 => None, _ => Some(n), }; }\nprint(f(1));");
+  CHECK_ACCEPTS("let n = 2;\nlet x: Float = match (n) { 0 => 1, _ => 2.5, };\nprint(x);");
+  CHECK_ACCEPTS("let n = 2;\nlet xs: List<Int> = match (n) { 0 => [], _ => [n], };\nprint(xs);");
+  CHECK_ACCEPTS("let n = 2;\nvar label = \"\";\nlabel = match (n) { 0 => \"none\", _ => \"some\", };\nprint(label);");
+  // Where no place says it, the case that says its own type best does.
+  CHECK_ACCEPTS("let n = 2;\nlet x = match (n) { 0 => None, _ => Some(n), };\nprint(x);");
+  CHECK_ACCEPTS("let n = 2;\nlet x = match (n) { 0 => None, _ => Some(1), };\nprint(x);");
+  CHECK_ACCEPTS("let b: U8 = 7;\nlet x: U8 = match (b) { 0 => 1, _ => b, };\nprint(x);");
+  CHECK_ACCEPTS("let b: U8 = 7;\nlet x = match (b) { 0 => 1, _ => b, };\nlet y: U8 = x;\nprint(y);");
+  // Inside a larger expression, one inside another, with the names of a variant.
+  CHECK_ACCEPTS("let n = 2;\nprint(1 + match (n) { 0 => 10, _ => 20, } * 2);");
+  CHECK_ACCEPTS("enum S { Circle(Float), Dot }\ndef area(s: S) -> Float { return match (s) { Circle(r) => 3.0 * r * r, Dot => 0, }; }\n"
+                "print(area(Dot));");
+  CHECK_ACCEPTS("let o: Option<Int> = Some(2);\n"
+                "let t = match (o) { Some(v) => match (v) { 1 => \"one\", _ => \"more\", }, None => \"none\", };\nprint(t);");
+  CHECK_ACCEPTS("struct P { x: Int }\ndef P.twice(p: P) -> Int { return p.x * 2; }\nlet o: Option<P> = Some(P(3));\n"
+                "print(match (o) { Some(p) => p.twice(), None => 0, });");
+  CHECK_ACCEPTS("import \"std:list\";\nlet n = 1;\nlet xs: List<Int> = [1, 2, 3];\n"
+                "print(match (n) { 0 => xs, _ => keep(xs, fn(x) => x > n), });");
+  CHECK_ACCEPTS("def g(n: Int) -> Option<Int> { if (n > 0) { return Some(n); } return None; }\n"
+                "def f(n: Int) -> Option<Int> { let v = match (n) { 0 => 1, _ => try g(n - 5), }; return Some(v); }\nprint(f(3), f(9));");
+  // All cases give one type, and each gives a value.
+  CHECK_REJECTS("def f(n: Int) -> Int { return match (n) { 0 => 1, _ => \"two\", }; }", "E0302");
+  CHECK_REJECTS("let n = 1;\nlet x = match (n) { 0 => 1, _ => \"two\", };", "E0302");
+  CHECK_REJECTS("let n = 1;\nlet x = match (n) { 0 => print(\"a\"), _ => print(\"b\"), };", "E0302");
+  CHECK_REJECTS("let n = 1;\nlet x = match (n) { 0 => None, _ => None, };", "E0312");
+  // The cases take every value, as in a statement.
+  CHECK_REJECTS("def f(n: Int) -> Int { return match (n) { 0 => 1, 1 => 2, }; }", "E0311");
+  CHECK_REJECTS("enum E { A, B }\ndef f(e: E) -> Int { return match (e) { A => 1, }; }", "E0311");
+  // A block is the case of a statement, an expression the case of a value.
+  CHECK_REJECTS("def f(n: Int) -> Int { return match (n) { 0 => { return 1; } _ => 2, }; }", "E0210");
+  CHECK_REJECTS("def f(n: Int) { match (n) { 0 => print(\"a\"), _ => print(\"b\"), } }", "E0201");
+  CHECK_REJECTS("let n = 1;\nlet x = match (n) { 0 => 1 _ => 2 };", "E0201");
+  // A name of a case ends with the case.
+  CHECK_REJECTS("let o: Option<Int> = Some(2);\nlet t = match (o) { Some(v) => v, None => 0, } + v;", "E0300");
 }
 
 TEST(checker, option_and_result_take_their_type_from_the_place) {
@@ -1524,6 +1600,18 @@ TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
   CHECK_REJECTS("private space S { dim: 3 }", "E0214");
   CHECK_REJECTS("private def main() { }", "E0214");
   CHECK_REJECTS("private const K = 1;\nlet K = 2;", "E0305");
+}
+
+TEST(format, a_match_is_printed_with_a_case_on_each_line) {
+  const std::string text =
+      "def kind(b: U8) -> String {\n  return match (b) {\n    48 .. 58 => \"digit\",\n    65 .. 91 | 97 .. 123 => \"letter\",\n"
+      "    // white space\n    9 | 10 | 32 => \"space\",\n    _ => \"other\",\n  };\n}\n\n"
+      "def word(n: Int) -> String {\n  match (n) {\n    0 => {\n      return \"zero\";\n    }\n    -1 | 1 => {\n      return \"one\";\n    }\n"
+      "    _ => {\n      return \"many\";\n    }\n  }\n}\n\n"
+      "let t = match (kind(55)) {\n  \"digit\" => match (word(1)) {\n    \"one\" => true,\n    _ => false,\n  },\n  _ => false,\n};\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("let x = match (n) { 0 => 1, _ => 2 };\n"), std::string("let x = match (n) {\n  0 => 1,\n  _ => 2,\n};\n"));
+  CHECK_EQ(formatted("match (e) { A|B => { } C(x) => { } }\n"), std::string("match (e) {\n  A | B => {\n  }\n  C(x) => {\n  }\n}\n"));
 }
 
 TEST(format, private_declarations_and_named_imports_are_printed_as_they_are_written) {

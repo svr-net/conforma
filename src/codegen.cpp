@@ -838,6 +838,39 @@ class Generator {
         return {"ctx.qmeasure(" + target.text + ", " + sp + ")", true};
       }
       case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
+      case Expr::Kind::Match: {
+        // An expression of its own in C++: a function written in place and called there,
+        // whose cases each return their value.
+        const Type subject = type_of(*e.args[0]);
+        const Code x = gen(*e.args[0]);
+        const std::string root = root_name(*e.args[0]);
+        const bool in_place = x.stable && !root.empty() && lookup(root) != nullptr;
+        const std::string m = temp("m");
+        const std::string body = capture([&] {
+          ++indent_;
+          line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
+          for (std::size_t i = 0; i < e.arms.size(); ++i) {
+            const MatchArm& arm = e.arms[i];
+            std::vector<std::pair<std::string, Type>> held;
+            const std::string cond = arm.takes_all() ? std::string() : case_cond(arm, subject, m, held);
+            // The checker saw that the cases take every value: the last one needs no test.
+            if (arm.takes_all() || i + 1 == e.arms.size()) {
+              line(i == 0 ? "{" : "} else {");
+            } else {
+              line((i == 0 ? "if (" : "} else if (") + cond + ") {");
+            }
+            scopes_.emplace_back();
+            ++indent_;
+            bind_held(arm, held);
+            line("return " + as(*arm.value, t).text + ";");
+            --indent_;
+            scopes_.pop_back();
+          }
+          line("}");
+          --indent_;
+        });
+        return {"[&]() -> " + ctype(t) + " {\n" + body + std::string(static_cast<std::size_t>(indent_) * 2, ' ') + "}()", true};
+      }
       case Expr::Kind::DurationOf: {
         std::string saved = std::move(out_);
         out_.clear();
@@ -853,6 +886,57 @@ class Generator {
       }
     }
     return {"Value()", false};
+  }
+
+  /// When a case takes the value `m` of type `subject`: the test, in C++. For a case with
+  /// names, `held` gets what its variant holds: how each value is read, and its type.
+  std::string case_cond(const MatchArm& arm, const Type& subject, const std::string& m, std::vector<std::pair<std::string, Type>>& held) {
+    const bool names = arm.alts.size() == 1;
+    const Code value{m, false, true};
+    std::string cond;
+    for (const Pattern& p : arm.alts) {
+      std::string one;
+      if (!p.variant.empty() && subject.kind == K::Enum) {
+        const EnumInfo& en = info_.enums.at(subject.name);
+        std::size_t tag = 0;
+        while (tag < en.variants.size() && en.variants[tag].name != p.variant) ++tag;
+        one = m + ".v.index() == " + std::to_string(tag);
+        for (std::size_t i = 0; names && tag < en.variants.size() && i < en.variants[tag].fields.size(); ++i) {
+          std::string read = "std::get_if<" + std::to_string(tag) + ">(&" + m + ".v)->p" + std::to_string(i);
+          if (boxed_.count(subject.name + "." + p.variant + "." + std::to_string(i)) != 0) read = "(*" + read + ")";
+          held.emplace_back(read, en.variants[tag].fields[i]);
+        }
+      } else if (!p.variant.empty() && subject.kind == K::Option) {
+        one = std::string(p.variant == "Some" ? "" : "!") + m + ".has_value()";
+        if (names && p.variant == "Some") held.emplace_back("(*" + m + ")", subject.elem ? *subject.elem : make(K::Any));
+      } else if (!p.variant.empty()) {
+        one = std::string(p.variant == "Ok" ? "" : "!") + m + ".is_ok()";
+        if (names && p.variant == "Ok") {
+          held.emplace_back(m + ".value()", subject.elem ? *subject.elem : make(K::Any));
+        } else if (names) {
+          held.emplace_back(m + ".error()", subject.elem2 ? *subject.elem2 : make(K::Any));
+        }
+      } else if (p.upto) {  // a range: not below its start, and below its end
+        const Code from = operate(">=", value, subject, gen(*p.value), type_of(*p.value), make(K::Bool), p.span);
+        const Code upto = operate("<", value, subject, gen(*p.upto), type_of(*p.upto), make(K::Bool), p.span);
+        one = "(" + from.text + " && " + upto.text + ")";
+      } else {  // a value written out: what `==` is for the type
+        one = operate("==", value, subject, gen(*p.value), type_of(*p.value), make(K::Bool), p.span).text;
+      }
+      cond += (cond.empty() ? "" : " || ") + (names ? one : "(" + one + ")");
+    }
+    return cond;
+  }
+
+  /// The names of a case, each bound to the value its variant holds.
+  void bind_held(const MatchArm& arm, const std::vector<std::pair<std::string, Type>>& held) {
+    for (std::size_t i = 0; i < arm.binds.size() && i < held.size(); ++i) {
+      if (arm.binds[i] == "_") continue;
+      const std::string c = ctype(held[i].second);
+      const std::string name = fresh(arm.binds[i]);
+      line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + held[i].first + ";");
+      bind(arm.binds[i], name, held[i].second, false, true);
+    }
   }
 
   Code binary(const Expr& e) {
@@ -1610,48 +1694,16 @@ class Generator {
         line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
         bool first = true;
         for (const MatchArm& arm : s.arms) {
-          std::string cond;
-          std::vector<std::pair<std::string, Type>> held;  // what the variant holds: how it is read, and its type
-          if (arm.variant != "_") {
-            if (subject.kind == K::Enum) {
-              const EnumInfo& en = info_.enums.at(subject.name);
-              std::size_t tag = 0;
-              while (tag < en.variants.size() && en.variants[tag].name != arm.variant) ++tag;
-              cond = m + ".v.index() == " + std::to_string(tag);
-              if (tag < en.variants.size()) {
-                for (std::size_t i = 0; i < en.variants[tag].fields.size(); ++i) {
-                  std::string read = "std::get_if<" + std::to_string(tag) + ">(&" + m + ".v)->p" + std::to_string(i);
-                  if (boxed_.count(subject.name + "." + arm.variant + "." + std::to_string(i)) != 0) read = "(*" + read + ")";
-                  held.emplace_back(read, en.variants[tag].fields[i]);
-                }
-              }
-            } else if (subject.kind == K::Option) {
-              cond = std::string(arm.variant == "Some" ? "" : "!") + m + ".has_value()";
-              if (arm.variant == "Some") held.emplace_back("(*" + m + ")", subject.elem ? *subject.elem : make(K::Any));
-            } else {
-              cond = std::string(arm.variant == "Ok" ? "" : "!") + m + ".is_ok()";
-              if (arm.variant == "Ok") {
-                held.emplace_back(m + ".value()", subject.elem ? *subject.elem : make(K::Any));
-              } else {
-                held.emplace_back(m + ".error()", subject.elem2 ? *subject.elem2 : make(K::Any));
-              }
-            }
-          }
-          if (arm.variant == "_") {
+          std::vector<std::pair<std::string, Type>> held;
+          if (arm.takes_all()) {
             line(first ? "{" : "} else {");
           } else {
-            line((first ? "if (" : "} else if (") + cond + ") {");
+            line((first ? "if (" : "} else if (") + case_cond(arm, subject, m, held) + ") {");
           }
           first = false;
           scopes_.emplace_back();
           ++indent_;
-          for (std::size_t i = 0; i < arm.binds.size() && i < held.size(); ++i) {
-            if (arm.binds[i] == "_") continue;
-            const std::string c = ctype(held[i].second);
-            const std::string name = fresh(arm.binds[i]);
-            line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + held[i].first + ";");
-            bind(arm.binds[i], name, held[i].second, false, true);
-          }
+          bind_held(arm, held);
           if (arm.body) {
             for (const auto& inner : arm.body->stmts) stmt(*inner);
           }

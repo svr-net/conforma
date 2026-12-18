@@ -848,6 +848,45 @@ TEST(engine, a_session_keeps_the_names_its_chunks_import_and_declare) {
   }
 }
 
+TEST(engine, a_match_runs_the_first_case_that_takes_the_value) {
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> d;
+  CHECK(engine.run("enum Shape { Circle(Float), Rect(Float, Float), Dot, Empty }\n"
+                   "def kind(b: U8) -> String {\n"
+                   "  return match (b) { 48 .. 58 => \"digit\", 65 .. 91 | 97 .. 123 => \"letter\", 9 | 10 | 32 => \"space\", _ => \"other\", };\n"
+                   "}\n"
+                   "def area(s: Shape) -> Float { return match (s) { Circle(r) => 3.0 * r * r, Rect(w, h) => w * h, Dot | Empty => 0, }; }\n"
+                   "def word(n: Int) -> String {\n"
+                   "  match (n) { 0 => { return \"zero\"; } -2 .. 0 | 1 | 2 => { return \"few\"; } 3 .. 10 => { return \"some\"; } _ => { return \"many\"; } }\n"
+                   "}\n"
+                   "def colour(name: String) -> Option<Int> { return match (name) { \"red\" => Some(1), \"green\" | \"lime\" => Some(2), _ => None, }; }\n",
+                   d));
+  CHECK(engine.run("print(kind(48), kind(57), kind(58), kind(90), kind(91), kind(122), kind(10), kind(0));\n"
+                   "print(area(Circle(2.0)), area(Rect(2.0, 3.5)), area(Dot), area(Empty));\n"
+                   "print(word(0), word(-2), word(-3), word(2), word(3), word(9), word(10));\n"
+                   "print(colour(\"red\"), colour(\"lime\"), colour(\"blue\"));\n",
+                   d));
+  // The first case that takes the value runs, also when a later one would; a value is worked out once.
+  CHECK(engine.run("def next() -> Int { return 7; }\n"
+                   "let n = 5;\nlet first = match (n) { 0 .. 10 => \"range\", 5 => \"five\", _ => \"other\", };\n"
+                   "var total = 0;\nfor i in 0 .. 6 { total += match (i) { 0 | 1 => 1, 2 .. 4 => 10, _ => 100, }; }\n"
+                   "let yes = match (n > 3) { true => \"yes\", false => \"no\", };\n"
+                   "print(first, total, yes, 1 + match (next()) { 7 => 10, _ => 20, } * 2);\n",
+                   d));
+  CHECK_MSG(d.empty(), "unexpected: " << (d.empty() ? std::string() : d[0].message));
+  CHECK_EQ(sink.lines.size(), 5u);
+  if (sink.lines.size() == 5) {
+    CHECK_EQ(sink.lines[0], std::string("digit digit other letter other letter space other"));
+    CHECK_EQ(sink.lines[1], std::string("12 7 0 0"));
+    CHECK_EQ(sink.lines[2], std::string("zero few many few some some many"));
+    CHECK_EQ(sink.lines[3], std::string("Some(1) Some(2) None"));
+    CHECK_EQ(sink.lines[4], std::string("range 222 yes 21"));
+  }
+}
+
 TEST(engine, a_chunk_that_fails_while_running_declares_nothing) {
   Sink sink;
   EngineOptions options;

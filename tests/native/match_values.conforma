@@ -1,0 +1,94 @@
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Dot,
+  Empty,
+}
+
+def kind(b: U8) -> String {
+  return match (b) {
+    48 .. 58 => "digit",
+    65 .. 91 | 97 .. 123 => "letter",
+    32 | 9 | 10 => "space",
+    _ => "other",
+  };
+}
+
+def area(s: Shape) -> Float {
+  return match (s) {
+    Circle(r) => 3.0 * r * r,
+    Rect(w, h) => w * h,
+    Dot | Empty => 0,
+  };
+}
+
+def sign(n: Int) -> Int {
+  return match (n) {
+    -9223372036854775807 .. 0 => -1,
+    0 => 0,
+    _ => 1,
+  };
+}
+
+def word(n: Int) -> String {
+  match (n) {
+    0 => {
+      return "zero";
+    }
+    1 | 2 | 3 => {
+      return "few";
+    }
+    4 .. 10 => {
+      return "some";
+    }
+    _ => {
+      return "many";
+    }
+  }
+}
+
+def colour(name: String) -> Option<Int> {
+  let code: Option<Int> = match (name) {
+    "red" => Some(1),
+    "green" | "lime" => Some(2),
+    _ => None,
+  };
+  return code;
+}
+
+def yes(b: Bool) -> String {
+  return match (b) {
+    true => "yes",
+    false => "no",
+  };
+}
+
+def main() {
+  print(kind(55), kind(70), kind(104), kind(32), kind(200));
+  print(area(Circle(2.0)), area(Rect(2.0, 3.5)), area(Dot), area(Empty));
+  print(sign(-5), sign(0), sign(12));
+  print(word(0), word(2), word(7), word(10), word(-1));
+  print(colour("red"), colour("lime"), colour("blue"));
+  print(yes(true), yes(1 > 2));
+  let n = 3;
+  let label = "n is " + match (n % 2) {
+    0 => "even",
+    _ => "odd",
+  };
+  print(label);
+  let nested = match (colour("green")) {
+    Some(c) => match (c) {
+      1 => "one",
+      2 => "two",
+      _ => "?",
+    },
+    None => "none",
+  };
+  print(nested);
+  let xs: List<Int> = [1, 2, 3];
+  let total = match (len(xs)) {
+    0 => 0,
+    _ => xs[0] + xs[len(xs) - 1],
+  };
+  print(total);
+}

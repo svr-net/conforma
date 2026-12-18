@@ -25,6 +25,13 @@ notes of a release are its section here (see `.github/release.sh`).
   `shapes.area(c)`, `shapes.Circle(r: 1.5)`, the type `shapes.Circle` - without joining
   them to the names every file knows. The library too: with `import "std:list" as list;`
   a program has a `sort` of its own and calls `list.sort(inout xs)`.
+- `match` takes whole numbers, strings and Bools by the value written out: `0 => { ... }`,
+  `"red" => { ... }`, `true => { ... }`. A case takes several values or variants with `|`
+  between them (`9 | 10 | 32`, `Space | Newline`) and ranges of whole numbers
+  (`48 .. 58`, the end not part of it). A `match` on a number or a string ends with `_`.
+  Before, `match` took enums, `Option` and `Result` only.
+- `match` gives a value where one is used: `let kind = match (b) { 48 .. 58 => "digit",
+  _ => "other", };`. Each case is an expression, and all cases give one type.
 
 ## 0.1.0
 

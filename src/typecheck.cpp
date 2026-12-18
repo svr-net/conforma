@@ -1284,6 +1284,9 @@ struct Checker::Impl {
       put_types(e.lambda->ret, bound);
       put_types(e.lambda->body, bound);
     }
+    for (MatchArm& arm : e.arms) {
+      if (arm.value) put_types(*arm.value, bound);
+    }
   }
   void put_types(Block& block, const std::map<std::string, Type>& bound) const {
     for (auto& held : block.stmts) {
@@ -1321,6 +1324,9 @@ struct Checker::Impl {
     }
     if (e.block) each_expr(*e.block, visit);
     if (e.lambda) each_expr(e.lambda->body, visit);
+    for (MatchArm& arm : e.arms) {
+      if (arm.value) each_expr(*arm.value, visit);
+    }
   }
   template <typename Visit>
   static void each_expr(Block& block, const Visit& visit) {
@@ -1356,6 +1362,12 @@ struct Checker::Impl {
       std::set<std::string> inner = own;
       for (const Param& p : e.lambda->params) inner.insert(p.name);
       outside_names(e.lambda->body, std::move(inner), used);
+    }
+    for (const MatchArm& arm : e.arms) {
+      if (!arm.value) continue;
+      std::set<std::string> inner = own;
+      for (const std::string& name : arm.binds) inner.insert(name);
+      outside_names(*arm.value, inner, used);
     }
   }
   static void outside_names(const Block& block, std::set<std::string> own, std::vector<std::string>& used) {
@@ -1452,6 +1464,12 @@ struct Checker::Impl {
       std::set<std::string> inner = own;
       for (const Param& p : e.lambda->params) inner.insert(p.name);
       outside_changes(e.lambda->body, std::move(inner), changed);
+    }
+    for (const MatchArm& arm : e.arms) {
+      if (!arm.value) continue;
+      std::set<std::string> inner = own;
+      for (const std::string& name : arm.binds) inner.insert(name);
+      outside_changes(*arm.value, inner, changed);
     }
   }
   void outside_changes(const Block& block, std::set<std::string> own, std::set<std::string>& changed) {
@@ -1936,6 +1954,12 @@ struct Checker::Impl {
   /// A value whose type comes from where it is used: `None`, `Ok(x)`, `Err(e)`, `[]`, `map()`,
   /// and integer literals next to a fixed-width integer.
   bool takes_type(const Expr& e, const Type& want) const {
+    if (e.kind == Expr::Kind::Match) {  // when one of its cases does
+      for (const MatchArm& arm : e.arms) {
+        if (arm.value && takes_type(*arm.value, want)) return true;
+      }
+      return false;
+    }
     if (want.fixed() && literal_only(e)) return true;
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
@@ -2075,6 +2099,10 @@ struct Checker::Impl {
 
   Type flow(const Expr& e, const Type& want) {
     if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
+    // A `match` gives what the place it goes to takes: each case is checked as that.
+    if (e.kind == Expr::Kind::Match && concrete(want) && want.kind != K::Unit) {
+      return remember(e, check_match(*e.args[0], e.arms, e.span, true, &want));
+    }
     // What the value is to be may tell what the values alone do not: which struct or enum of
     // a pattern is built (`let t: Tree<Int> = Leaf;`), or a type of a function with type
     // parameters that no argument names (`var s: Stack<Int> = Stack.new();`).
@@ -2335,6 +2363,221 @@ struct Checker::Impl {
     return false;
   }
 
+  /// How far a value says its own type: 2 when it has one (a variable, a call, a string);
+  /// 1 when it has one unless the place it is used says another (a bare whole number, a
+  /// `Some` of one); 0 when only that place can say (`None`, `Ok(...)`, `Err(...)`, `[]`,
+  /// `map()`). A `match` says what the most telling of its cases says.
+  int says_type(const Expr& e) {
+    if (literal_only(e)) return 1;
+    if (e.kind == Expr::Kind::Ident && e.text == "None" && find("None") == nullptr) return 0;
+    if (e.kind == Expr::Kind::List) return e.args.empty() ? 0 : 2;
+    if (e.kind == Expr::Kind::Call && info.funcs.count(e.text) == 0) {
+      if (e.text == "Ok" || e.text == "Err" || (e.text == "map" && e.args.empty())) return 0;
+      if (e.text == "Some" && e.args.size() == 1) return says_type(*e.args[0]);
+    }
+    if (e.kind == Expr::Kind::Match) {
+      int most = 0;
+      for (const MatchArm& arm : e.arms) {
+        if (arm.value) most = std::max(most, says_type(*arm.value));
+      }
+      return most;
+    }
+    return built_pattern(e).empty() ? 2 : 1;
+  }
+
+  /// A whole number a case is written with: its value as text, however it is written
+  /// (`0x10` and `16` are one value).
+  static bool case_number(const Expr& e, std::string& text, bool& negative, std::uint64_t& magnitude) {
+    if (!int_literal(e, negative, magnitude)) return false;
+    if (magnitude == 0) negative = false;
+    text = (negative ? "-" : "") + std::to_string(magnitude);
+    return true;
+  }
+
+  /// The cases of a `match`: of a statement (each case is a block), or of one that gives a
+  /// value (`gives`: each case is an expression; `want`, when there is one, is the type the
+  /// value is to be). Gives the type of the value; nothing for a statement.
+  Type check_match(const Expr& on, const std::vector<MatchArm>& arms, Span span, bool gives, const Type* want) {
+    const Type subject = check_expr(on);
+    std::vector<VariantInfo> variants;
+    const bool by_variant = variants_of(subject, variants);
+    const bool whole = subject.kind == K::Int || subject.fixed();
+    const bool by_value = whole || subject.kind == K::String || subject.kind == K::Bool;
+    if (!by_variant && !by_value && subject.kind != K::Error) {
+      error(on.span, "E0311",
+            "`match` takes a value of an enum, an Option, a Result, a whole number, a String or a Bool, found " + subject.str(),
+            subject.kind == K::Any     ? "give the value a type first: `let v: Option<Int> = ...;`"
+            : subject.kind == K::Float ? "a Float has no cases: compare it with `<` and `>=`"
+                                       : "");
+    }
+    std::set<std::string> seen;  // the variants, or the values, that have a case
+    bool wildcard = false;
+    std::vector<std::vector<Type>> held(arms.size());  // what the variant of a case with names holds
+    std::vector<char> known(arms.size(), 0);
+    const auto fits_case = [&](const Expr& value) {
+      const Type got = flow(value, subject);
+      if (fits(got, subject)) return true;
+      error(value.span, "E0311", "the `match` is on " + subject.str() + ", but this case is " + got.str());
+      return false;
+    };
+    const auto patterns = [&](std::size_t i) {
+      const MatchArm& arm = arms[i];
+      if (wildcard) error(arm.span, "E0311", "this case is never reached: the `_` before it takes every value");
+      for (const Pattern& p : arm.alts) {
+        if (p.variant == "_") {
+          wildcard = true;
+          if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
+          if (arm.alts.size() > 1) error(p.span, "E0311", "`_` takes every value: nothing stands beside it in a case");
+          continue;
+        }
+        if (!p.variant.empty()) {
+          if (by_value) {
+            error(p.span, "E0311",
+                  "the `match` is on " + subject.str() + ": a case is a value written out or `_`, found `" + p.variant + "`",
+                  "a value that has a name is compared with `==`");
+            continue;
+          }
+          const VariantInfo* found = nullptr;
+          for (const VariantInfo& v : variants) {
+            // The value's type says which enum this is, so a case names a variant as it is
+            // written, also where the enum is another file's own (`Circle$2`).
+            if (v.name != p.variant && plain_name(v.name) != p.variant) continue;
+            if (v.name != p.variant) const_cast<Pattern&>(p).variant = v.name;
+            found = &v;
+          }
+          if (found == nullptr) {
+            if (!variants.empty()) {
+              std::string all;
+              for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
+              error(p.span, "E0311", "`" + p.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
+            }
+          } else if (!seen.insert(p.variant).second) {
+            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already");
+          } else if (arm.alts.size() == 1) {
+            known[i] = 1;
+            held[i] = found->fields;
+            if (arm.binds.size() != found->fields.size()) {
+              error(arm.span, "E0311",
+                    "`" + p.variant + "` holds " + std::to_string(found->fields.size()) + " value(s), but this case names " +
+                        std::to_string(arm.binds.size()),
+                    "name each one, or write `_` for a value the case does not use");
+            }
+          }
+          continue;
+        }
+        // A value written out, or a range of whole numbers.
+        if (by_variant) {
+          error(p.span, "E0311", "the `match` is on " + subject.str() + ": a case names one of its variants, found " + format(*p.value));
+          continue;
+        }
+        if (!by_value || !fits_case(*p.value)) continue;
+        std::string from;
+        bool from_negative = false;
+        std::uint64_t from_size = 0;
+        if (whole) (void)case_number(*p.value, from, from_negative, from_size);
+        if (p.upto) {
+          if (!whole) {
+            error(p.span, "E0311", "a range is of whole numbers, and the `match` is on " + subject.str());
+            continue;
+          }
+          if (!fits_case(*p.upto)) continue;
+          std::string to;
+          bool to_negative = false;
+          std::uint64_t to_size = 0;
+          (void)case_number(*p.upto, to, to_negative, to_size);
+          const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
+          if (!rises) {
+            error(p.span, "E0311", "the range " + format(*p.value) + " .. " + format(*p.upto) + " holds no value",
+                  "a range runs up to its end, which is not part of it");
+          }
+          continue;
+        }
+        if (!seen.insert(whole ? from : format(*p.value)).second) {
+          error(p.span, "E0311", "the value " + format(*p.value) + " has a case already");
+        }
+      }
+    };
+    const Scopes before = scopes;
+    Scopes joined;
+    bool first = true;
+    Type result = want != nullptr ? *want : make(K::Error);
+    bool typed = want != nullptr;
+    const auto body = [&](std::size_t i) {
+      const MatchArm& arm = arms[i];
+      scopes = before;
+      scopes.emplace_back();
+      for (std::size_t b = 0; b < arm.binds.size(); ++b) {
+        if (arm.binds[b] == "_") continue;
+        Var var;
+        var.type = known[i] != 0 && b < held[i].size() ? held[i][b] : make(K::Error);
+        declare(arm.binds[b], std::move(var), arm.span);
+      }
+      if (!gives) {
+        check_block(*arm.body);
+      } else if (!typed) {
+        result = check_expr(*arm.value);
+        typed = true;
+        if (result.kind == K::Unit) {
+          error(arm.value->span, "E0302", "this case gives no value",
+                "a `match` whose cases only do something is a statement: `=> { ... }`");
+        }
+      } else {
+        const Type got = flow(*arm.value, result);
+        if (!fits(got, result)) {
+          error(arm.value->span, "E0302",
+                want != nullptr ? "this `match` is to give " + result.str() + ", but this case gives " + got.str()
+                                : "the cases of a `match` give one type: " + result.str() + " here, but this case gives " + got.str());
+        }
+      }
+      scopes.pop_back();
+      if (first) {
+        joined = scopes;
+        first = false;
+      } else {
+        join_scopes(joined, scopes);
+      }
+    };
+    if (gives && !typed) {
+      // Nothing says what the value is to be: the case whose value says its type best
+      // says it, the first of them (a `None`, a `[]` or a bare number takes it from the others).
+      for (std::size_t i = 0; i < arms.size(); ++i) patterns(i);
+      std::size_t decides = 0;
+      for (std::size_t i = 1; i < arms.size(); ++i) {
+        if (says_type(*arms[i].value) > says_type(*arms[decides].value)) decides = i;
+      }
+      if (!arms.empty()) body(decides);
+      for (std::size_t i = 0; i < arms.size(); ++i) {
+        if (i != decides) body(i);
+      }
+    } else {
+      for (std::size_t i = 0; i < arms.size(); ++i) {
+        patterns(i);
+        body(i);
+      }
+    }
+    if (!wildcard) {
+      const std::string other = gives ? "`_ => value,`" : "`_ => { }`";
+      std::string missing;
+      if (by_variant) {
+        for (const VariantInfo& v : variants) {
+          if (seen.count(v.name) == 0) missing += (missing.empty() ? "" : ", ") + v.name;
+        }
+      } else if (subject.kind == K::Bool) {
+        for (const char* value : {"true", "false"}) {
+          if (seen.count(value) == 0) missing += (missing.empty() ? "" : ", ") + std::string(value);
+        }
+      }
+      if (!missing.empty()) {
+        error(span, "E0311", "this `match` has no case for: " + missing, "add the missing cases, or " + other + " for every other value");
+      } else if (by_value && subject.kind != K::Bool) {
+        error(span, "E0311", std::string("this `match` has no case for every other ") + (whole ? "number" : "String"),
+              "add " + other + " for every other value");
+      }
+    }
+    scopes = first ? before : joined;
+    return gives ? result : make(K::Unit);
+  }
+
   /// The variable a place is in: `xs` for `xs[i].name`.
   static std::string root_of(const Expr& e) {
     if (e.kind == Expr::Kind::Ident) return e.text;
@@ -2347,6 +2590,9 @@ struct Checker::Impl {
     if (e.kind == Expr::Kind::Ident) return e.text == name;
     for (const ExprPtr& a : e.args) {
       if (a && mentions(*a, name)) return true;
+    }
+    for (const MatchArm& arm : e.arms) {
+      if (arm.value && mentions(*arm.value, name)) return true;
     }
     return false;
   }
@@ -3581,6 +3827,7 @@ struct Checker::Impl {
         error(e.span, "E0323", "a `fn` is written where a function takes one: as the argument for a parameter of type `Fn(...)`",
               "a function is handed to a function, not kept in a variable, a field or a message");
         return make(K::Error);
+      case Expr::Kind::Match: return check_match(*e.args[0], e.arms, e.span, true, nullptr);
       case Expr::Kind::DurationOf: {
         const bool saved = in_box;
         in_box = true;
@@ -3826,77 +4073,9 @@ struct Checker::Impl {
         }
         break;
       }
-      case Stmt::Kind::Match: {
-        const Type subject = check_expr(*s.value);
-        std::vector<VariantInfo> variants;
-        if (!variants_of(subject, variants) && subject.kind != K::Error) {
-          error(s.value->span, "E0311", "`match` takes a value of an enum, an Option or a Result, found " + subject.str(),
-                subject.kind == K::Any ? "give the value a type first: `let v: Option<Int> = ...;`" : "");
-        }
-        std::set<std::string> seen;
-        bool wildcard = false;
-        const Scopes before = scopes;
-        Scopes joined;
-        bool first = true;
-        for (const MatchArm& arm : s.arms) {
-          scopes = before;
-          std::vector<Type> fields;
-          bool known = false;
-          if (wildcard) error(arm.span, "E0311", "this case is never reached: the `_` before it takes every value");
-          if (arm.variant == "_") {
-            wildcard = true;
-            if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
-          } else {
-            for (const VariantInfo& v : variants) {
-              // The value's type says which enum this is, so a case names a variant as it is
-              // written, also where the enum is another file's own (`Circle$2`).
-              if (v.name != arm.variant && plain_name(v.name) != arm.variant) continue;
-              if (v.name != arm.variant) const_cast<MatchArm&>(arm).variant = v.name;
-              known = true;
-              fields = v.fields;
-            }
-            if (!known && !variants.empty()) {
-              std::string all;
-              for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
-              error(arm.span, "E0311", "`" + arm.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
-            } else if (known && !seen.insert(arm.variant).second) {
-              error(arm.span, "E0311", "the variant `" + arm.variant + "` has a case already");
-            } else if (known && arm.binds.size() != fields.size()) {
-              error(arm.span, "E0311",
-                    "`" + arm.variant + "` holds " + std::to_string(fields.size()) + " value(s), but this case names " +
-                        std::to_string(arm.binds.size()),
-                    "name each one, or write `_` for a value the case does not use");
-            }
-          }
-          scopes.emplace_back();
-          for (std::size_t i = 0; i < arm.binds.size(); ++i) {
-            if (arm.binds[i] == "_") continue;
-            Var var;
-            var.type = known && i < fields.size() ? fields[i] : make(K::Error);
-            declare(arm.binds[i], std::move(var), arm.span);
-          }
-          check_block(*arm.body);
-          scopes.pop_back();
-          if (first) {
-            joined = scopes;
-            first = false;
-          } else {
-            join_scopes(joined, scopes);
-          }
-        }
-        if (!wildcard && !variants.empty()) {
-          std::string missing;
-          for (const VariantInfo& v : variants) {
-            if (seen.count(v.name) == 0) missing += (missing.empty() ? "" : ", ") + v.name;
-          }
-          if (!missing.empty()) {
-            error(s.span, "E0311", "this `match` has no case for: " + missing,
-                  "add the missing cases, or `_ => { }` for every other value");
-          }
-        }
-        scopes = first ? before : joined;
+      case Stmt::Kind::Match:
+        (void)check_match(*s.value, s.arms, s.span, false, nullptr);
         break;
-      }
       case Stmt::Kind::If: {
         const Type cond = check_expr(*s.value);
         if (!fits(cond, make(K::Bool))) {

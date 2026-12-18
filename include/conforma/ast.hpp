@@ -148,6 +148,29 @@ struct Expr;
 struct FuncDecl;
 using ExprPtr = std::unique_ptr<Expr>;
 
+/// What a case of a `match` takes: a variant (`Circle`), every value (`_`), a value written
+/// out (`3`, `-1`, `"red"`, `true`), or a range of whole numbers (`0 .. 10`, the end not in it).
+struct Pattern {
+  std::string variant;  ///< a variant's name, or "_"; empty for a value or a range
+  ExprPtr value;        ///< the value written out; the start of a range
+  ExprPtr upto;         ///< the end of a range
+  Span span;
+};
+
+/// One case of a `match`: `Circle(r) => { ... }`, `Empty | Dot => { ... }`, `0 | 1 => { ... }`,
+/// `_ => { ... }`. Where the `match` gives a value the case holds an expression: `0 => "none",`.
+struct MatchArm {
+  std::vector<Pattern> alts;       ///< what the case takes: one, or several with `|` between them
+  std::vector<std::string> binds;  ///< one name per value the variant holds; "_" leaves one unnamed
+  bool has_binds = false;          ///< parentheses were written
+  std::unique_ptr<Block> body;     ///< the case of a `match` statement
+  ExprPtr value;                   ///< the case of a `match` that gives a value
+  Span span;
+  std::vector<std::string> comments;
+  /// `_`: the case that takes every other value.
+  bool takes_all() const noexcept { return alts.size() == 1 && alts[0].variant == "_"; }
+};
+
 struct Expr {
   enum class Kind {
     Int, Float, String, Bool, Duration, Angle,
@@ -165,6 +188,7 @@ struct Expr {
     Try,         ///< try args[0]: the value inside an Ok or a Some; an Err or a None leaves the function
     InOut,       ///< inout args[0]: an argument lent to a function, which changes it where it is
     Lambda,      ///< fn(a, b) => a < b, fn(x: Int) -> Int { ... }: a function written where one is taken (`lambda`)
+    Match,       ///< match (args[0]) { arms }: the value of the case that takes args[0]
   };
   Kind kind = Kind::Int;
   Span span;
@@ -181,6 +205,7 @@ struct Expr {
   std::uint8_t method = 0;
   std::unique_ptr<Block> block;
   std::unique_ptr<FuncDecl> lambda;  ///< Lambda: its parameters (types may be left out), result and body
+  std::vector<MatchArm> arms;        ///< Match: its cases, each with a value
   /// A call that hands functions to a function: the call as it was written. The checker
   /// turns the call itself into one of the function made for these functions.
   ExprPtr written;
@@ -208,16 +233,6 @@ struct Modifier {
 };
 
 struct Stmt;
-
-/// One arm of a `match`: `Circle(r) => { ... }`, `Empty => { ... }`, `_ => { ... }`.
-struct MatchArm {
-  std::string variant;             ///< "_" for the arm that takes every other case
-  std::vector<std::string> binds;  ///< one name per value the variant holds; "_" leaves one unnamed
-  bool has_binds = false;          ///< parentheses were written
-  std::unique_ptr<Block> body;
-  Span span;
-  std::vector<std::string> comments;
-};
 
 struct Stmt {
   enum class Kind {

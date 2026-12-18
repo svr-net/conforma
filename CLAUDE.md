@@ -1,0 +1,61 @@
+# Rules for working on Conforma
+
+Read `HANDOVER.md` first: it says what the owner asked for, where the work stands and
+what comes next. These are the rules that do not change.
+
+## From the owner (verbatim)
+
+- "Use docker build"
+- "No mutex no locks. Only spin-wait and compare-exchange."
+- "Conforma should address the issues the meaning engine facing now not to enforce them.
+  The idea is to develop programming language to provide basis to build on it. Address
+  Conforma limitations to become modern non-scrpting  programming language with native
+  aot capabilities."
+- "Open PR and merge it on green. Start making releases at some point."
+
+## Build and test
+
+- Build and test only with `docker build` and the targets of the `Dockerfile`. No
+  `docker run ... g++`, no compiler or CMake on the host. A binary exported by the `cli`
+  target may be run on the host to try a program.
+- While writing a change: build the `cli` target and try programs with it.
+- Before pushing: the `test` and `native` targets pass on the exact tree that is
+  committed.
+- The pull request runs all six targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
+  `direct`). Nothing merges unless all are green there.
+- Warnings are errors with g++ and clang++.
+
+## Code
+
+- No mutexes and no locks anywhere, in the runtime or in generated code.
+- A feature comes with unit tests, a section in `docs/language.md` with a program that
+  runs and its output after the word `prints`, a bullet under `## Unreleased` in
+  `CHANGELOG.md`, and a program in `tests/native/` with its `.expected` file where it
+  reaches the compiled back end. When it removes a limit, the list "What it is not yet"
+  in `README.md` is edited too.
+- Tests are never skipped, disabled or weakened. A test that locks in behaviour the
+  language is moving away from is rewritten to test the new behaviour, and every such
+  test is listed in the pull request with the reason.
+- Comments say what the code is for, in plain words. Keep the style of the code around.
+
+## Reporting and git
+
+- Report only what was measured; say "not verified" for anything else.
+- One pull request per finished item; merge commit; never push to `main`; no force push.
+- No personal names, e-mail addresses or model names in code, comments, docs, commit
+  messages or pull requests, apart from the attribution lines the session itself gives.
+- Nothing about the owner or the project goes into a request to an outside service.
+
+## Facts of the language that trip people up
+
+- `if (cond) {` needs the parentheses. `match` is the conditional expression:
+  `let x = match (n) { 0 => "none", _ => "some", };`.
+- An untyped list of numbers is a `Vec` of Floats: write `let ns: List<Int> = [1, 2];`.
+- `self` is a reserved word. `for i in a .. b` does not include `b`.
+- A call that lends (`inout`) stands alone as a statement (E0320): `sort(inout ns);` or
+  `ns.sort();`.
+- Functions do not see top-level variables.
+- A function with type parameters is made, and checked, once for each set of types it is
+  used with.
+- Library modules are Conforma text in `src/stdlib.cpp`, in the form `conforma fmt`
+  prints; `conforma lib std:list` prints one.

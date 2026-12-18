@@ -1,0 +1,78 @@
+// Structs and enums: a list of shapes measured by `match`, and bodies whose fields
+// are changed where they are.
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Tri(Float, Float, Float),
+  Dot,
+}
+
+struct Body {
+  x: Float,
+  v: Float,
+  hits: Int,
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return 3.141592653589793 * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Tri(a, b, c) => {
+      let p = (a + b + c) / 2.0;
+      return sqrt(p * (p - a) * (p - b) * (p - c));
+    }
+    Dot => {
+      return 0.0;
+    }
+  }
+}
+
+def shapes(n: Int) -> List<Shape> {
+  var out: List<Shape> = [];
+  for i in 0 .. n {
+    let k = float(i % 97) + 1.0;
+    if (i % 4 == 0) {
+      append(out, Circle(k));
+    } else if (i % 4 == 1) {
+      append(out, Rect(k, k + 2.0));
+    } else if (i % 4 == 2) {
+      append(out, Tri(k + 3.0, k + 4.0, k + 5.0));
+    } else {
+      append(out, Dot);
+    }
+  }
+  return out;
+}
+
+let all = shapes(400000);
+var sum = 0.0;
+for round in 0 .. 10 {
+  for s in all {
+    sum += area(s);
+  }
+}
+
+var bodies: List<Body> = [];
+for i in 0 .. 1000 {
+  append(bodies, Body(float(i), float(i % 7) - 3.0, 0));
+}
+for step in 0 .. 2000 {
+  for i in 0 .. len(bodies) {
+    bodies[i].x += bodies[i].v * 0.01;
+    if (bodies[i].x < 0.0 || bodies[i].x > 1000.0) {
+      bodies[i].v = 0.0 - bodies[i].v;
+      bodies[i].hits += 1;
+    }
+  }
+}
+var hits = 0;
+var reach = 0.0;
+for b in bodies {
+  hits += b.hits;
+  reach += b.x;
+}
+print(round(sum), hits, round(reach));

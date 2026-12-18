@@ -1,0 +1,18 @@
+36 0577617465720309020377657405636c65617201000000000000f83f0000000000000040
+Fact(subject: water, relation: 3, weight: -5, tags: [wet, clear], shape: Rect(1.5, 2)) true -5
+1 1 2 2 6 1 1 8
+0106 03000000000000f03f00000000000000400000000000000840 02 020161026263
+15 true c
+105 true true
+{one: 1, minus: -64} Some(me) -128 18446744073709551615 [0.5, 1.5] raw Fact(subject: ice, relation: 7, weight: 300, tags: [], shape: Empty) true -0.25
+Err(cannot unpack: the data ends inside a Float (it is 33 bytes long))
+Err(cannot unpack: the data ends inside a number (it is 0 bytes long))
+Err(cannot unpack: 1 byte(s) are left over after the value)
+Err(cannot unpack: the variant 9 at byte 19 is not one of Shape: it has 3)
+Err(cannot unpack: the count 200 at byte 0 is more than the 0 bytes that follow can hold)
+Err(cannot unpack: the number at byte 0 is not in its shortest form)
+Err(cannot unpack: byte 0 is 2 where a Bool has 0 or 1)
+Err(cannot unpack: the number 128 at byte 0 does not fit an I8)
+Err(cannot unpack: the key a at byte 4 is in the map twice)
+Ok({a: 0, b: -2})
+exit 0

@@ -1,0 +1,5 @@
+4
+unwrap_err_error.conforma:9:7: error[E0900]: unwrap of Err(odd: 7)
+ 9 | print(unwrap(half(7)));
+   |       ^^^^^^
+exit 1

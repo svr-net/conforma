@@ -1,0 +1,1502 @@
+# The Conforma language
+
+This is the reference for the language in this repository. Every program on this page is
+run by `tests/test_engine.cpp` (`docs.the_programs_in_the_reference_run`) and compiled
+ahead of time and compared with the interpreter by `tests/native.sh`, so what is written
+here is what both back ends do.
+
+- [A program](#a-program)
+- [Values and types](#values-and-types)
+- [Statements](#statements)
+- [Functions and effects](#functions-and-effects)
+- [Structs and enums](#structs-and-enums)
+- [Missing values and errors](#missing-values-and-errors)
+- [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
+- [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
+- [Functions of a type](#functions-of-a-type)
+- [Functions with type parameters](#functions-with-type-parameters)
+- [Functions handed to functions](#functions-handed-to-functions)
+- [Several files, constants, main](#several-files-constants-main)
+- [The library](#the-library)
+- [Files and streams](#files-and-streams)
+- [Packed records](#packed-records)
+- [Compiling ahead of time](#compiling-ahead-of-time)
+- [Spaces](#spaces)
+- [Actors](#actors)
+- [Quantum operations](#quantum-operations)
+- [Diagnostics](#diagnostics)
+- [Command line](#command-line)
+
+## A program
+
+A program is a list of declarations (`import`, `const`, `struct`, `enum`, `space`,
+`quantum`, `system`, `actor`, `def`, `gate`, `defcal`) and statements. Statements at the
+top level run in order; a program that declares `main` starts there instead and has no
+statements of its own (see [main](#several-files-constants-main)). Comments start with
+`//` and run to the end of the line.
+
+```conforma
+space Words { dim: 3, model: elliptic }
+
+insert(Words, "north", [0.0, 1.0, 0.0]);
+insert(Words, "east", [1.0, 0.0, 0.0]);
+
+let q = point(Words, [0.2, 0.9, 0.1]);
+for hit in nearest(Words, q, 2) {
+  print(hit.name, round(hit.dist, 3));
+}
+```
+
+prints
+
+```
+north 0.244
+east 1.353
+```
+
+A run has four stages: the lexer and the parser build the syntax tree; the checker
+verifies types, spaces, effects, qubit use and messages; the program is lowered to an
+intermediate form in which every search is a route plan and every run of quantum
+statements is one scheduled block; the engine executes it on the actor runtime. A program
+with a static error does not start. `conforma build` takes the same checked program and
+makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
+
+## Values and types
+
+| Type | Values |
+|---|---|
+| `Int`, `Float`, `Bool`, `String`, `Unit` | `42`, `0.5`, `true`, `"text"`, the value of a function that returns nothing |
+| `Angle` | `90deg`, `1.5rad`; `pi` is a Float, `deg(x)` and `rad(x)` make an angle from a number |
+| `Duration` | `50ns`, `20us`, `3ms`, `2s`, and `4dt` (steps of the device clock, see `quantum { dt }`) |
+| `Stretch` | a duration the scheduler chooses, see [timing](#timing) |
+| `I8 I16 I32 I64`, `U8 U16 U32 U64` | integers of a fixed width, see [integers](#integers-of-a-fixed-width-bytes); `Int` is `I64` |
+| `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
+| `List<T>` | `["a", "b"]`, a list of hits, ... |
+| `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
+| `Map<K, V>` | `map()`: keys of an integer type, `Bool` or `String`, in the order they were first set |
+| a `struct`, an `enum` | declared by the program, see [structs and enums](#structs-and-enums) |
+| `Option<T>`, `Result<T, E>` | `Some(v)` or `None`; `Ok(v)` or `Err(e)`, see [errors](#missing-values-and-errors) |
+| `File` | an open file or a standard stream, see [files](#files-and-streams) |
+| `Point<S>` | a point of the space `S` (a unit vector) |
+| `Hit<S>` | one search result: `.name`, `.dist`, `.label`, `.entity` |
+| `Route<S>` | the state of a search between stages: `.layer`, `.size`, `.refined` |
+| `Qubit`, `QReg<N>` | one qubit, a register of `N` qubits |
+| `CBit`, `CReg<N>` | the result of measuring a qubit, a register |
+| `Actor<A>` | a reference to an actor of the declared type `A` |
+| `Future<T>` | the pending reply of an ask |
+
+In a string, `\n` `\t` `\r` `\0` are a line end, a tab, a carriage return and a zero
+byte; `\\` and `\"` a backslash and a quote; `\xHH` is one byte given by two hexadecimal
+digits, and `\u{20AC}` a character given by its number, stored as UTF-8. Any other
+character after a backslash is an error (E0105). A string holds bytes: `len` counts them.
+
+A list literal whose items are all numbers is a `Vec`, and its items are `Float`, unless
+the place it goes to says otherwise: `var xs: List<Int> = [1, 2];`, or an argument of a
+parameter declared `List<Int>`. `let` infers the type; a type may be written
+(`let n: Int = 3;`).
+
+Every value is a value: assigning a list, a map or a struct, passing it to a function or
+sending it in a message gives the receiver its own. Nothing is shared, so nothing changes
+behind a name. Where a copy would cost, a function takes the caller's own value with
+[`inout`](#maps-and-changing-a-value-where-it-is).
+
+```conforma
+let quarter = 90deg;
+let wait = 1us + 500ns;
+print(quarter / 1deg, wait, 10ns / 5ns, int(2us));
+print([1, 2, 3], len("abc"), "a" + "b", 7 / 2, 7.0 / 2, 7 % 3);
+```
+
+prints
+
+```
+90 1.5us 2 2000
+[1, 2, 3] 3 ab 3 3.5 1
+```
+
+Dividing two angles or two durations gives a number; `int(d)` is a duration in
+nanoseconds. `print` writes its arguments separated by one space, numbers with six
+significant digits.
+
+Operators, loosest first: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`, `~` (conformal
+proximity of two points), `|`, `^`, `&`, `<<` `>>`, `+` `-`, `*` `/` `%`, unary `-` `!`
+`~` and `try`, then calls, `[index]`, `.field`, and the ask `actor ? Message(...)`. The
+`..` of a `for` takes a whole expression on each side. `&&` and `||` do not evaluate
+their right side when the left side decides. `==` and `!=` compare whole values: lists item by item, structs field by field,
+maps entry by entry.
+
+Built-in functions on plain values: `sqrt sin cos tan asin acos atan exp log abs floor
+ceil`, `round(x)` (an Int) and `round(x, decimals)` (a Float), `min max pow`, `int float
+str len`, `deg rad`, `dot norm normalize` on vectors, `push(list, item)` (a new list with
+the item added), `slice(list or string, from, to)`, `assert(condition, message)` and
+`fail(message)`.
+
+## Statements
+
+```conforma
+let fixed = 3;         // cannot be assigned again
+var total = 0;         // can
+for i in 0 .. 5 {      // 0, 1, 2, 3, 4
+  total = total + i;
+}
+while (total < 20) {
+  total = total * 2;
+}
+if (total == 20) {
+  print("twenty");
+} else {
+  print(total, fixed);
+}
+for word in ["a", "b"] {
+  print(word);
+}
+```
+
+`if` and `while` take their condition in parentheses. A block opens a scope; a name
+declared in it ends with it. `break` leaves the nearest loop, `continue` goes to its next
+round. `x += 1;` and the other `op=` forms (`-= *= /= %= &= |= ^= <<= >>=`) change a
+variable, a field, an item or a map entry where it is; `let _ = value;` computes a value
+and drops it. A `for` over a list or a map's `keys` walks the list as it was when the
+loop started, so the body may change the variable it came from.
+
+## Functions and effects
+
+```conforma
+space Map { dim: 3 }
+
+def halfway(a: Point<Map>, b: Point<Map>) -> Float {
+  return dist(a, b) / 2;
+}
+
+def closest(q: Point<Map>) -> String with approx_route {
+  return nearest(Map, q, 1)[0].name;
+}
+
+def coin() -> Int with quantum_stochastic {
+  let q = qubit();
+  h q;
+  return int(measure q);
+}
+
+def place(name: String, v: Vec) -> Int with actor_io {
+  return insert(Map, name, v);
+}
+
+place("x", [1.0, 0.0, 0.0]);
+place("y", [0.0, 1.0, 0.0]);
+let p = point(Map, [0.9, 0.2, 0.0]);
+print(round(halfway(p, lookup(Map, "x")), 3), closest(p), coin() < 2);
+```
+
+A function's effects are part of its signature. There are four:
+
+| Effect | What needs it |
+|---|---|
+| (none: the function is pure) | arithmetic, exact geometry (`dist`, `angle`, `point`), gates, `qubit()`, `print` |
+| `approx_route` | anything that reads the conformal field or routes through the index: `~`, `cdist`, `pathdist`, `omega`, `hop`, `refine`, `take`, `nearest`, `within`, `arc` |
+| `quantum_stochastic` | a random draw: `measure`, `reset`, `expect`, `prob`, `channel`, `q_angle_sim`, `q_swap_kernel` |
+| `actor_io` | messages (`!`, `?`, `await`) and everything owned by an actor: `insert`, `update`, `remove`, `lookup`, `exact`, `embed`, `anchor`, `zoom`, `adapt`, `size`, ... |
+| `io` | files and the standard streams: `open`, `create`, `read`, `write`, `stdin`, `file_size`, ... |
+
+A `def` without `with` is pure. A function may only do what its effects allow, including
+through the functions it calls; the checker reports the first thing that goes beyond
+them (E0401) and says what to add. A handler of an actor has `actor_io` unless it
+declares its own list. The top level may do everything.
+
+A function sees its parameters, its own variables, the constants, the declared spaces,
+functions and actors - not the variables of the top level. A pure function's answer
+therefore depends on its arguments alone.
+
+## Structs and enums
+
+A `struct` is a record with named fields. It is built by position or by name, read and
+changed field by field, compared with `==`, and copied when it is assigned.
+
+An `enum` is a value that is one of its variants; a variant may hold values. `match`
+takes a value apart, and must have a case for every variant (or `_` for the rest): a
+variant added later is an error at every `match` that forgot it (E0311), not a surprise
+at run time. `match` also works on `Option` and `Result`.
+
+```conforma
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int
+}
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return pi * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Empty => {
+      return 0;
+    }
+  }
+}
+
+var f = Fact("water", 3, 5);
+f.weight += 10;
+let g = Fact(subject: "ice", relation: 3, weight: 9);
+print(f, g.subject, f == g);
+print(area(Rect(3, 4.5)), round(area(Circle(1)), 3), Empty);
+```
+
+prints
+
+```
+Fact(subject: water, relation: 3, weight: 15) ice false
+13.5 3.142 Empty
+```
+
+A field is of any type that holds data - numbers, strings, lists, maps, other structs
+and enums, `Option` - but not a qubit, a file or an actor's future (E0314). A struct may
+hold its own type where the chain can end: in a `List`, a `Map` or an `Option`. An enum
+may hold itself directly (`Add(Expr, Expr)`). Structs and enums travel in messages and
+live in actor state like any other value.
+
+## Missing values and errors
+
+Nothing is thrown and nothing is null. A value that may be missing is an `Option<T>`:
+`Some(v)` or `None`. Something that may fail gives a `Result<T, E>`: `Ok(v)` or
+`Err(e)`. The caller sees both in the signature and has to look.
+
+`try` in front of an `Option` or a `Result` gives the value inside, or leaves the
+function at once with the `None` or the `Err`. The function must itself return an
+`Option`, or a `Result` with the same type of error (E0313).
+
+```conforma
+def digit(c: String) -> Result<Int, String> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for i in 0 .. 10 {
+    if (digits[i] == c) {
+      return Ok(i);
+    }
+  }
+  return Err("not a digit: " + c);
+}
+
+def number(cs: List<String>) -> Result<Int, String> {
+  var n = 0;
+  for c in cs {
+    let d = try digit(c);
+    n = n * 10 + d;
+  }
+  return Ok(n);
+}
+
+def first_even(ns: List<Int>) -> Option<Int> {
+  for n in ns {
+    if (n % 2 == 0) {
+      return Some(n);
+    }
+  }
+  return None;
+}
+
+print(number(["4", "0", "7"]), number(["4", "x"]));
+print(first_even([3, 8, 5]), unwrap_or(first_even([3, 5]), -1));
+match (number(["1", "2"])) {
+  Ok(n) => {
+    print("twice:", n * 2);
+  }
+  Err(why) => {
+    print(why);
+  }
+}
+```
+
+prints
+
+```
+Ok(407) Err(not a digit: x)
+Some(8) -1
+twice: 24
+```
+
+A `Result` cannot be dropped without a look (E0316): a call whose result is a `Result`
+is not a statement by itself. `try f();` passes a failure on, `let _ = f();` says the
+outcome does not matter. `is_some is_none is_ok is_err` ask which case a value is,
+`unwrap_or(value, otherwise)` gives the inside or the second argument, and `unwrap` and
+`unwrap_err` stop the program with an error when the value is the other case. `Ok()` is
+the success of a `Result<Unit, E>`.
+
+What still stops a program while it runs is a fault of the program, not of its input: an
+index outside a list, a key that a map does not have, a division by zero, `unwrap` of
+the wrong case, `assert` and `fail`. It is reported as E0900 with the line, and the
+exit status is 1.
+
+## Integers of a fixed width, bytes
+
+`I8 I16 I32 I64` and `U8 U16 U32 U64` wrap in their own width: `U8` 250 plus 10 is 4.
+`Int` is `I64`. A literal takes the type the place asks for (`var h: U64 = 0xcbf2...;`),
+`u8(x) ... i64(x)` convert and wrap, and two different widths do not mix without a
+conversion. `& | ^ ~ << >>` work on the bits; `>>` of a signed integer keeps the sign.
+Literals may be written in hexadecimal.
+
+`Bytes` is `List<U8>`. `bytes(text)` gives the UTF-8 bytes of a string, `text(bytes)`
+the string of them, `slice(data, from, to)` a part.
+
+```conforma
+def fnv1a(data: Bytes) -> U64 {
+  var h: U64 = 0xcbf29ce484222325;
+  for b in data {
+    h = (h ^ u64(b)) * 0x100000001b3;
+  }
+  return h;
+}
+
+var small: U8 = 250;
+small += 10;
+let wide: U32 = 0xdeadbeef;
+print(small, wide >> 16, wide & 0xff, ~u8(1), 1 << 40);
+print(fnv1a(bytes("hello")), text(slice(bytes("conformal"), 0, 4)));
+```
+
+prints
+
+```
+4 57005 239 254 1099511627776
+11831194018420276491 conf
+```
+
+## Maps, and changing a value where it is
+
+`Map<K, V>` maps keys (an integer type, `Bool` or `String`) to values. `m[k] = v` sets an
+entry, `m[k]` reads one that is there (a missing key stops the program; ask first with
+`has(m, k)`, or use `get(m, k)`, which gives an `Option`), `erase(m, k)` removes one and
+says whether it was there, `keys(m)` and `values(m)` are lists, `len(m)` the number of
+entries. Entries keep the order in which their keys were first set, in both back ends,
+so a program prints the same on every run.
+
+Lists and maps are changed where they are: `append(list, item)`, `pop(list)` (the last
+item), `clear(list or map)`, `erase(map, key)`, and assignment to an item, a field or an
+entry at any depth (`shelf.facts[0].weight += 10;`). These take a variable, a field, an
+item or an entry as their first argument, and stand alone in their statement (E0315).
+
+A function that should change the caller's value declares the parameter `inout`; the
+call says `inout` too. The function then works on the caller's own list, map, struct or
+number: nothing is copied in, nothing is copied back.
+
+```conforma
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+var seen: Map<String, Tally> = map();
+for word in ["b", "a", "b"] {
+  if (!has(seen, word)) {
+    seen[word] = Tally(0, []);
+  }
+  note(inout seen[word], word);
+}
+print(seen["b"], len(seen), keys(seen), get(seen, "z"));
+let gone = erase(seen, "a");
+print(gone, has(seen, "a"));
+```
+
+prints
+
+```
+Tally(count: 2, names: [b, b]) 2 [b, a] None
+true false
+```
+
+The rules of `inout` (E0320) keep one owner at a time: the argument is a variable, a
+field, an item or an entry; one call does not hold the same variable twice; a call with
+an `inout` argument is the statement, or the whole value of a `let`, an assignment, a
+`return` or a condition; messages never carry `inout` (an actor's state is changed by
+its own handlers only). The interpreter moves the value into the call and back, a
+compiled program passes a reference.
+
+Reading never copies the container either: `m[k]`, `has(m, k)`, `len(xs)`, `xs[i].field`
+and a value passed to a function that only reads it are served where the value sits.
+What is copied is what the program asks for: `let ys = xs;`.
+
+## Functions of a type
+
+A function can belong to a type: `def Account.deposit(...)` is the function `deposit` of
+`Account`. It is called on a value, `a.deposit(1250)`, and the value in front is its
+first argument. When the first parameter is `inout`, the call changes the value in front
+where it is; that value is then a variable, a field, an item or an entry, as for any
+`inout` argument. A function with nothing in front (`def Account.open(owner: String)`)
+is called on the type: `Account.open("ada")`. Every function of a type can be called
+that way: `a.deposit(5)` is `Account.deposit(inout a, 5)`.
+
+The types that own functions are the structs, the enums, and the built-in types that
+take no parameter: `Int`, `Float`, `Bool`, `String`, `Bytes`, `Vec`, `Angle`,
+`Duration`, `File` and the integers of a fixed width (E0321).
+
+`x.name(args)` is also a way to write `name(x, args)`: when the type of `x` has no
+function `name` of its own, the function or the built-in of that name is called with `x`
+first. So `xs.len()`, `m.has(key)`, `xs.append(3)` and `text.slice(0, 3).len()` read
+from left to right. A type's own function comes before a built-in of the same name.
+
+```conforma
+struct Account {
+  owner: String,
+  cents: Int,
+  log: List<String>
+}
+
+def Account.open(owner: String) -> Account {
+  return Account(owner, 0, []);
+}
+
+def Account.deposit(inout a: Account, cents: Int) {
+  a.cents += cents;
+  a.log.append("in " + cents.str());
+}
+
+def Account.withdraw(inout a: Account, cents: Int) -> Result<Int, String> {
+  if (cents > a.cents) {
+    return Err(a.owner + " has only " + a.cents.str());
+  }
+  a.cents -= cents;
+  a.log.append("out " + cents.str());
+  return Ok(a.cents);
+}
+
+def Account.rich(a: Account) -> Bool {
+  return a.cents >= 1000;
+}
+
+def Int.euros(cents: Int) -> String {
+  return (cents / 100).str() + "." + (cents % 100 + 100).str().slice(1, 3);
+}
+
+var a = Account.open("ada");
+a.deposit(1250);
+let left = a.withdraw(300);
+let refused = a.withdraw(5000);
+print(left, refused);
+print(a.cents.euros(), a.rich(), a.log.len(), a.log);
+
+var book: Map<String, Account> = map();
+book["bo"] = Account.open("bo");
+book["bo"].deposit(75);
+Account.deposit(inout book["bo"], 5);
+print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());
+```
+
+prints
+
+```
+Ok(950) Err(ada has only 950)
+9.50 false 2 [in 1250, out 300]
+0.80 true 1
+```
+
+Nothing is hidden in such a call: there is no implicit receiver, no inheritance and
+nothing looked up while the program runs. The checker settles which function a call
+means from the type of the value in front, and both back ends call that function
+directly.
+
+## Functions with type parameters
+
+A function can leave types open: `def largest<T>(xs: List<T>, least: T) -> T` works on
+a list of anything, and gives back one of its items. The names between `<` and `>` stand
+for types in the parameters, the result and the body.
+
+A call does not write the types: they are told from the arguments. The first argument
+whose parameter names a type decides it (a bare number comes last, so `largest(raw, 0)`
+on `Bytes` is a call with `U8`); the other arguments are then checked against it like
+those of any function. A call whose arguments leave a name open - an empty list alone, a
+function whose type parameter appears only in its result - is an error (E0322).
+
+For each set of types a function is used with, the checker makes one ordinary function:
+a copy with the types put in, named after them (`largest<U8>`, `get_or<String, Int>`).
+That copy is checked like a function written by hand, so the body may do whatever the
+types it is used with can do - compare with `<`, add, index - and a use with a type that
+cannot is an error at the line of the body, naming the copy, with a note at the call
+that asked for it. Both back ends then run or compile ordinary functions: a compiled
+`largest<U8>` works on bytes, not on boxed values.
+
+```conforma
+def largest<T>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sort<T>(inout xs: List<T>) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && xs[j] < xs[j - 1]) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {
+  if (m.has(key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+var words = ["pear", "apple", "fig"];
+words.sort();
+var raw: Bytes = bytes("conforma");
+sort(inout raw);
+var ages: Map<String, Int> = map();
+ages["ada"] = 36;
+print(words, largest(words, ""), raw[0], largest(raw, 0), largest([2.5, 9.25], 0.0));
+print(ages.get_or("ada", 0), get_or(ages, "zed", -1));
+```
+
+prints
+
+```
+[apple, fig, pear] pear 97 114 9.25
+36 -1
+```
+
+A function of a type takes type parameters in the same way (`def Tally.pick<T>(...)`),
+and `xs.sort()` is the call `sort(inout xs)`. A generic function that is never called is
+read but not checked. Types with parameters of their own (a `struct Pair<A, B>`) are not
+part of the language.
+
+## Functions handed to functions
+
+A parameter can take a function: `def keep<T>(xs: List<T>, test: Fn(T) -> Bool)`. The
+type `Fn(A, B) -> R` says what the function is called with and what it gives; without
+`-> R` it gives nothing. Inside, the parameter is called like any function: `test(x)`.
+
+What is handed in is one of three things:
+
+- the name of a function: `keep(readings, is_high)`, or `Reading.place_of` for a function
+  of a type;
+- a `fn` written in place: `fn(r) => r.level < floor` gives the value of one expression,
+  `fn(r: Reading) -> Bool { ... }` has a body with statements and `return`. Types left
+  out are taken from the parameter the `fn` is given to; the result of a `=>` form may
+  be what tells an open type (`collect(xs, fn(x) => x.str())` gives a `List<String>`);
+- a function parameter of the function around the call, handed on.
+
+A `fn` reads the variables of the function around it. It takes a copy of each when the
+call is made, so it cannot change them (E0307): what it works out is given back through
+the function it is handed to, as `fold` does below. It may do what the function around
+it may do, and a function made for an `io` function needs `io` from its caller like any
+other (E0401).
+
+Functions are settled before the program runs. For each function handed in, the checker
+makes one copy of the function that takes it, with every call of the parameter turned
+into a direct call (`keep<Reading, is_high>`); the copies a `fn` took travel as ordinary
+arguments. Neither back end has a function value: the interpreter runs plain calls, and
+the compiled program calls typed C++ functions the C++ compiler can put in line. The
+other side of that is what a function type is not: it stands only as the type of a
+parameter of a `def`. A function is not kept in a variable, a field, a list or a message,
+is not given back by a function, and is not handed in with `inout` parameters (E0323).
+
+```conforma
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
+  var acc = start;
+  for x in xs {
+    acc = step(acc, x);
+  }
+  return acc;
+}
+
+def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && less(xs[j], xs[j - 1])) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def Reading.place_of(r: Reading) -> String {
+  return r.place;
+}
+
+def is_high(r: Reading) -> Bool {
+  return r.level > 40;
+}
+
+var readings = [Reading("dam", 71), Reading("weir", 18), Reading("lock", 44)];
+let floor = 20;
+print(readings.keep(is_high).collect(Reading.place_of), readings.keep(fn(r) => r.level < floor).len());
+readings.sort_by(fn(a, b) => a.level < b.level);
+print(readings.collect(fn(r) => r.place + ":" + r.level.str()));
+print(fold(readings, 0, fn(sum, r) => sum + r.level), fold(readings, "", fn(text: String, r: Reading) -> String {
+  if (text == "") {
+    return r.place;
+  }
+  return text + "," + r.place;
+}));
+```
+
+prints
+
+```
+[dam, lock] 1
+[weir:18, lock:44, dam:71]
+133 weir,lock,dam
+```
+
+A function with open types of its own is handed in through a `fn` that calls it:
+`collect(rows, fn(row) => largest(row, 0))`. Like any function with type parameters, one
+that takes functions is checked where it is used.
+
+## Several files, constants, main
+
+`import "path.conforma";` joins another file's declarations to the program. The path is
+taken from the directory of the file that holds the import; a file imported from several
+places is read once. An imported file holds declarations only (E0212). Declarations are
+known in every file, in whatever order they are written, and every diagnostic names its
+own file and line.
+
+```
+// main.conforma
+import "lib/geometry.conforma";
+
+def main() -> Int {
+  print(area(Rect(3.0, 4.0)), LIMIT);
+  return 0;
+}
+```
+
+`const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
+an angle or a duration that never changes. Its value is built from literals, other
+constants, operators and number conversions (E0318), and it is known in every function,
+handler and file.
+
+A program that declares `main` starts there. `main` takes nothing or the program's
+arguments (`args: List<String>`), and returns nothing, an `Int` - the exit status,
+0 .. 255 - or a `Result<Unit, String>`: an `Err` is reported on standard error and the
+status is 1. `args()` gives the arguments anywhere.
+
+```conforma
+const KIB = 1024;
+const CHUNK = 64 * KIB;
+
+def chunks(bytes: Int) -> Int {
+  return (bytes + CHUNK - 1) / CHUNK;
+}
+
+def main(args: List<String>) -> Int {
+  print(len(args), chunks(1), chunks(CHUNK + 1));
+  return 0;
+}
+```
+
+prints
+
+```
+0 1 2
+```
+
+## The library
+
+The language comes with modules written in Conforma itself. `import "std:list";` joins
+one to a program, from a file or from a single piece of text, exactly as a file of the
+program's own would be joined: its functions are checked with the program, run by the
+interpreter and compiled by `conforma build` like any others. A program that imports
+nothing holds nothing of it; `conforma lib` lists the modules and `conforma lib std:list`
+prints the source of one.
+
+`std:list` works on lists. Every function has type parameters, so it is made for the
+types - and the functions - a program uses it with, and a call costs what the loop
+written by hand costs.
+
+| Function | Gives |
+|---|---|
+| `each(xs, f)` | nothing: calls `f` with each item, first to last |
+| `collect(xs, f)` | a list of what `f` gives for each item |
+| `keep(xs, test)` | a list of the items `test` holds for |
+| `fold(xs, start, step)` | one value: `step(step(start, xs[0]), xs[1])` and so on |
+| `any(xs, test)`, `all(xs, test)`, `count(xs, test)` | whether `test` holds for one item, for every item; for how many |
+| `find(xs, test)`, `find_index(xs, test)` | the first item `test` holds for, as an `Option`; where it stands |
+| `contains(xs, item)`, `index_of(xs, item)` | whether an item equal to `item` is there; where the first stands |
+| `first(xs)`, `last(xs)`, `largest(xs)`, `smallest(xs)` | an `Option`: `None` of an empty list; the last two compare with `<` |
+| `concat(a, b)`, `reversed(xs)`, `range(from, to)` | new lists; `range` the integers from `from` up to, not including, `to` |
+| `reverse(inout xs)` | nothing: turns the caller's list around |
+| `sort(inout xs)`, `sort_by(inout xs, less)` | nothing: sorts the caller's list, by `<` or by `less(a, b)`. A merge sort: n log n comparisons, and items that compare the same keep their order |
+| `sorted(xs)`, `sorted_by(xs, less)` | the same as new lists |
+| `is_sorted(xs)` | whether no item is smaller than the one before |
+| `lower_bound(xs, item)`, `binary_search(xs, item)` | in a sorted list, by halving: where the first item not smaller than `item` stands; where an equal one stands, as an `Option` |
+| `dedup(xs)` | the list without items that repeat the one before: of a sorted list, each value once |
+
+`std:text` works on strings. Positions and lengths count bytes, as `len` and `slice` do;
+`upper`, `lower` and `trim` know the ASCII letters and spaces and leave other bytes alone.
+
+| Function | Gives |
+|---|---|
+| `starts_with(s, head)`, `ends_with(s, tail)` | a `Bool` |
+| `find_text(s, part)`, `find_from(s, part, from)`, `contains_text(s, part)` | where `part` first stands, as an `Option`; the same from a position on; whether it does |
+| `split(s, sep)` | the parts between each `sep`: `"a,,b"` gives `a`, an empty string and `b` |
+| `lines(s)` | the lines of a text, without their ends; a carriage return before a line end goes too |
+| `join(parts, sep)` | the parts with `sep` between them |
+| `replace(s, from, to)`, `repeat(s, times)` | new strings |
+| `trim(s)`, `trim_start(s)`, `trim_end(s)` | `s` without the spaces, tabs and line ends at its ends |
+| `upper(s)`, `lower(s)` | `s` with its ASCII letters in the other case |
+| `pad_left(s, width, fill)`, `pad_right(s, width, fill)` | `s` filled up to `width` bytes with the byte `fill` |
+| `parse_int(s)` | the `Int` a string of digits writes, with a sign if it has one; `None` for anything else, a number outside `Int` included |
+| `is_space(b)`, `is_digit(b)`, `is_letter(b)` | a `Bool` for one byte |
+
+```conforma
+import "std:list";
+import "std:text";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def reading_of(line: String) -> Option<Reading> {
+  let parts = split(line, "=");
+  if (len(parts) != 2) {
+    return None;
+  }
+  let level = parse_int(trim(parts[1]));
+  if (is_none(level)) {
+    return None;
+  }
+  return Some(Reading(trim(parts[0]), unwrap(level)));
+}
+
+var readings: List<Reading> = [];
+for line in lines("dam = 71\nweir = 18\n\nlock = 44\nsluice = high\n") {
+  let r = reading_of(line);
+  if (is_some(r)) {
+    readings.append(unwrap(r));
+  }
+}
+readings.sort_by(fn(a, b) => a.level > b.level);
+print(join(readings.collect(fn(r) => upper(r.place) + ":" + pad_left(r.level.str(), 3, "0")), " "));
+print(readings.collect(fn(r) => r.level).fold(0, fn(sum, n) => sum + n), readings.find(fn(r) => r.level < 20).is_some());
+```
+
+prints
+
+```
+DAM:071 LOCK:044 WEIR:018
+133 true
+```
+
+The names of a module are the program's names once it is imported: a program that
+imports `std:list` does not declare a `sort` of its own (E0305), and one that does not
+import it is free to. A mistake that shows only inside a module - sorting a list of
+structs with `sort`, which compares with `<` - is reported at the module's line, under
+the module's name, and a note points to the call in the program that asked for the
+function (`sort<Row>` is made for this call).
+
+## Files and streams
+
+A file is read and written a piece at a time, of a size the program chooses, so the
+memory a program uses does not grow with the file it works on. Every operation needs the
+`io` effect and answers with a `Result`, whose error is a sentence naming the file and
+what the operating system said.
+
+| Call | Gives |
+|---|---|
+| `open(path)`, `create(path)`, `open_append(path)` | `Result<File, String>`: for reading; for writing, emptied first; for writing at the end |
+| `stdin()`, `stdout()`, `stderr()` | the `File` of a standard stream |
+| `read(f, most)` | `Result<Bytes, String>`: at most `most` bytes, none at the end of the file |
+| `read_line(f)` | `Result<Option<String>, String>`: the next line without its end, `None` at the end of the file |
+| `write(f, data)` | `data` is a `String` or `Bytes`; `Result<Unit, String>` |
+| `flush(f)`, `sync(f)`, `close(f)` | hands what was written to the operating system; forces it to the device; ends the use of the file |
+| `seek(f, at)`, `position(f)` | moves to a byte position from the start; tells the position |
+| `file_exists(path)`, `file_size(path)` | a `Bool`; `Result<Int, String>` |
+| `rename_file(from, to)`, `remove_file(path)` | `Result<Unit, String>`; a rename within one file system replaces `to` in one step |
+
+```conforma
+def save(path: String, lines: Int) -> Result<Unit, String> with io {
+  let part = path + ".part";
+  let out = try create(part);
+  for i in 0 .. lines {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try sync(out);
+  try close(out);
+  return rename_file(part, path);
+}
+
+def count(path: String) -> Result<Int, String> with io {
+  let f = try open(path);
+  var newlines = 0;
+  while (true) {
+    let chunk = try read(f, 4096);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      if (b == 10) {
+        newlines += 1;
+      }
+    }
+  }
+  try close(f);
+  return Ok(newlines);
+}
+
+def main() -> Result<Unit, String> with io {
+  let path = "language_example.txt";
+  try save(path, 1000);
+  print(try count(path), try file_size(path), is_err(open("no/such/file")));
+  return remove_file(path);
+}
+```
+
+prints
+
+```
+1000 8890 true
+```
+
+`save` is how a file is replaced safely: written under another name, forced to the
+device, then given its name. A reader sees the old file or the new one, never half of
+one. A `File` stays in the function or handler that opened it, or goes to a function as
+an argument; it is not a field, not an item of a map and not part of a message.
+
+## Packed records
+
+`pack(value)` gives the bytes of a value; `unpack(bytes)` gives the value back, as a
+`Result`. The bytes hold no names and no type descriptions: the layout is the type,
+which both sides know from the program. A record is therefore as small as its content,
+and there is no text to parse.
+
+```conforma
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int,
+  shape: Shape
+}
+
+def read(data: Bytes) -> Result<Fact, String> {
+  return unpack(data);
+}
+
+def main() -> Result<Unit, String> {
+  let f = Fact("water", 3, -5, Rect(1.5, 2));
+  let data = pack(f);
+  let back = try read(data);
+  print(len(data), back == f, back);
+  print(read(slice(data, 0, 10)));
+  return Ok();
+}
+```
+
+prints
+
+```
+25 true Fact(subject: water, relation: 3, weight: -5, shape: Rect(1.5, 2))
+Err(cannot unpack: the data ends inside a Float (it is 10 bytes long))
+```
+
+`unpack` reads the type that the place it goes to names: a `let` with a type, a
+`return`, an argument - or, behind `try`, the type of the value (`let f: Fact = try
+unpack(data);`). Where nothing names it, that is an error (E0312).
+
+| Type | Packed as |
+|---|---|
+| `Int`, `I8`, `I16`, `I32` | a varint of the zigzag form: -64 .. 63 take one byte |
+| `U16`, `U32`, `U64` | a varint: seven bits a byte, low bits first |
+| `U8`, `Bool` | one byte |
+| `Float` | eight bytes, IEEE 754, low byte first |
+| `String`, `Bytes` | the length in bytes as a varint, then the bytes |
+| `Vec`, `List<T>` | the count as a varint, then the items (a `Vec` item is eight bytes) |
+| `Map<K, V>` | the count as a varint, then key and value of each entry, in the map's order |
+| `Option<T>` | one byte, 0 for `None` or 1 for `Some`, then the value |
+| `Result<T, E>` | one byte, 0 for `Ok` or 1 for `Err`, then the value |
+| a struct | its fields, in the order they are declared |
+| an enum | the number of the variant as a varint, then what it holds |
+
+Everything else - a point, a qubit, a file, an actor, an angle - has no packed form
+(E0302). A value has one packed form, so equal values are equal bytes, on every machine.
+
+`unpack` trusts nothing. A count larger than the bytes that follow, a number that does
+not fit its type or is not in its shortest form, a variant that the enum does not have,
+a key twice in a map, bytes left over, data nested more than 512 deep: each is an `Err`
+that says what and at which byte, and none of them makes the program reserve memory for
+what is not there.
+
+The layout is the type: a field added to a struct changes the bytes. A program that has
+to read what an older version wrote keeps the older struct and converts, or packs a
+version number first.
+
+## Compiling ahead of time
+
+```
+conforma build program.conforma -o program
+./program first second
+```
+
+`build` checks the program and translates it to one C++20 translation unit with static
+types - an `Int` is a 64-bit integer in a register, a struct is a struct, a
+`List<Fact>` is a vector of structs, `match` is a switch - and compiles that with the
+system's C++ compiler at `-O2`, linked with the runtime library for actors, spaces and
+the quantum simulators. `conforma emit-cpp` prints the translation unit. There is no
+interpreter and no program text in the executable; it starts in `main` (or at the first
+statement), takes its arguments from the command line, and exits with the status `main`
+returns.
+
+The compiler needs a C++20 compiler on the machine that builds (`--cxx`, `$CXX` or
+`c++`) and the runtime (`--runtime DIR`, `$CONFORMA_HOME`, or beside the `conforma`
+binary). The machine that runs the executable needs neither. Conforma does not emit
+machine code itself.
+
+Both back ends are held to the same behaviour: every program on this page, every
+example and every program of `tests/native/` is run by the interpreter and as a compiled
+executable, and standard output, standard error and the exit status are compared.
+Measured times are in the [README](../README.md#measured).
+
+## Spaces
+
+```conforma
+space Docs {
+  dim: 16,              // coordinates of a point (required)
+  model: elliptic,      // elliptic: u and -u are one point; spherical: they differ
+  kappa: 1.0,           // curvature; the radius is 1/sqrt(kappa)
+  omega0: 1.0,          // the conformal scale where no anchor acts
+  M: 8,                 // links per node on the upper layers
+  ef_construction: 64,  // beam width while inserting
+  ef_search: 32,        // beam width while searching
+  seed: 7,              // seed of the index (layer assignment)
+  embedding: hash,      // how embed(Docs, text) places a text
+}
+
+for title in ["curved space", "actor mailbox", "qubit register"] {
+  insert(Docs, title, embed(Docs, title));
+}
+print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), layers(Docs) >= 1);
+```
+
+All settings: `dim`, `kappa`, `model`, `omega0`, `M`, `M_max` (links on layer 0),
+`ef_construction`, `ef_search`, `alpha` (how strongly a large conformal scale lifts a
+point to upper layers), `gamma` and `min_angle_deg` and `prune_mode` (`point` or `edge`)
+and `backfill` (neighbour selection), `max_level`, `seed`, `metric` (`midpoint`, `path`,
+or a registered plugin), `path_steps`, `embedding` (`hash` or a registered plugin).
+
+### Points and distances
+
+A position is a `Vec` of `dim` coordinates; it is normalised to a unit vector. Where a
+function takes a position, a `Vec` or a `Point<S>` may be given. Points of two spaces
+never mix (E0301), and a literal of the wrong length is an error (E0308).
+
+```conforma
+space S { dim: 3, model: elliptic }
+
+let u = point(S, [1.0, 2.0, 2.0]);
+let v = point(S, [-1.0, -2.0, -2.0]);
+print(u == v, dist(u, v));                 // antipodes are one point
+
+let a = point(S, [1.0, 0.0, 0.0]);
+let b = point(S, [1.0, 1.0, 0.0]);
+print(round(dist(a, b), 4), angle(a, b) / 1deg);
+
+let id = anchor(S, a, 2.0, 0.5);           // the field: weight 2, width 0.5, centred on a
+print(omega(a), round(omega(b), 4));
+print(round(a ~ b, 4), round(dist(a, b), 4));
+zoom(S, 2.0);
+print(round(a ~ b, 4));
+```
+
+prints
+
+```
+true 0
+0.7854 45
+3 1.5824
+1.7995 0.7854
+3.599
+```
+
+- `dist(a, b)` is the geodesic distance, `acos(|<a, b>|) / sqrt(kappa)` in an elliptic
+  space (without the absolute value in a spherical one). It is exact and pure.
+- `omega(p)` is the conformal scale at `p`: `omega0` plus one Gaussian bump per anchor,
+  times the zoom.
+- `a ~ b`, also written `cdist(a, b)`, is the conformal distance
+  `(omega(a) + omega(b)) / 2 * dist(a, b)`. `pathdist(a, b, steps)` integrates the scale
+  along the arc instead. Neither is a metric; see [trade-offs](tradeoffs.md).
+- `anchor(S, position, weight, width)` adds a bump and returns its index;
+  `set_anchor(S, index, weight, width)` changes it; `zoom(S, factor)` scales the whole
+  field; `adapt(S, position, target, rate)` moves the field at a position towards a
+  target value and returns the new value.
+
+### Searching
+
+```conforma
+space S { dim: 4, M: 6, ef_search: 32, seed: 3 }
+
+for i in 0 .. 200 {
+  let t = float(i);
+  insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+let q = point(S, [0.3, 0.5, -0.2, 0.7]);
+
+let found = nearest(S, q, 5);                   // approximate
+let truth = exact(S, q, 5);                     // the full scan
+print(recall(found, truth));
+
+let coarse = hop(S, q, 1);                      // descend to layer 1
+let fine = refine(coarse, 32);                  // beam search on layer 0
+let staged = take(fine, 5);                     // the best five
+print(coarse.layer, fine.refined, staged[0].name == found[0].name);
+
+print(len(within(S, q, 0.3)) <= 200, len(arc(S, q, lookup(S, "p7"), 4, 1)) >= 1);
+```
+
+| Call | Result |
+|---|---|
+| `nearest(S, q, k)` | the `k` nearest by conformal distance, found through the index: approximate |
+| `exact(S, q, k)` | the same by scanning every point: exact, and costs a pass over the space |
+| `hop(S, q, layer)` | a `Route`: greedy descent from the top layer down to `layer` |
+| `refine(route, ef)` | the route continued down to layer 0 with a beam of `ef` |
+| `take(route, k)` | the best `k` hits of a route |
+| `within(S, q, radius)` | every point found within a conformal radius |
+| `arc(S, a, b, steps, k)` | the `k` nearest to each of `steps + 1` points along the arc from `a` to `b`, without repeats |
+| `recall(found, truth)` | the share of `truth` that is in `found` |
+
+`nearest(S, q, k)` is `take(refine(hop(S, q, 1), ef_search), k)`. Entities are managed
+with `insert(S, name, position)`, `update(S, name, position)`, `remove(S, name)`,
+`lookup(S, name)`, `size(S)`, `layers(S)`, `layer(S, name)`; `repair(S)` relinks around
+removed entries and `compact(S)` drops them.
+
+### Entities
+
+Every inserted name is also a virtual actor, reached through a hit's `.entity`:
+
+```conforma
+space S { dim: 3 }
+
+insert(S, "a", [1.0, 0.0, 0.0]);
+let e = nearest(S, [1.0, 0.1, 0.0], 1)[0].entity;
+print(is_active(e));                         // nothing has been created yet
+e ! Set("colour", "red");
+print(await e ? Get("colour"), await e ? Name(), await e ? Touch(), is_active(e));
+```
+
+prints
+
+```
+false
+red a 1 true
+```
+
+An entity answers `Vector()`, `Name()`, `Space()`, `Touch()` (how often it was touched),
+`Set(key, value)` and `Get(key)`. It is created by its first message, passivated when
+idle (`system { entity_idle: 30s }`) and restored with its data by the next message.
+
+## Actors
+
+```conforma
+actor Account [idle: 5s] {
+  state balance: Int = 0;
+
+  on activate {
+    print("  activated", self.key);
+  }
+
+  on Deposit(amount: Int) -> Int {
+    balance = balance + amount;
+    return balance;
+  }
+
+  on Withdraw(amount: Int) -> Int {
+    assert(amount <= balance, "not enough money");
+    balance = balance - amount;
+    return balance;
+  }
+}
+
+actor Teller {
+  on Move(source: Actor<Account>, target: Actor<Account>, amount: Int) -> Int {
+    let left = await source ? Withdraw(amount);
+    target ! Deposit(amount);
+    return left;
+  }
+}
+
+let alice = Account("alice");                // a reference; no actor exists yet
+alice ! Deposit(100);                        // tell: send and go on
+let left = await Teller("desk") ? Move(alice, Account("bob"), 30);   // ask: wait for the reply
+settle();                                    // let every sent message be handled
+print(left, await Account("bob") ? Deposit(0));
+```
+
+prints
+
+```
+  activated alice
+  activated bob
+70 30
+```
+
+- `Name("key")` is a reference to the actor of type `Name` with that key. An actor always
+  exists; its object is created by the first message it handles (`on activate` runs
+  then) and removed again when it is passivated (`on passivate` runs then). Its `state`
+  survives passivation as a snapshot.
+- `actor ! Message(args)` sends without waiting. `actor ? Message(args)` gives a
+  `Future`; `await` waits for it. An actor handles one message at a time, in the order
+  they arrive, and nothing but its own handlers can read or write its state.
+- Messages are checked against the handlers of the actor type: an unknown message is
+  E0701, wrong arguments are E0702. Qubits cannot be sent (E0703).
+- `self` is the running actor (`self.key`, `self.type`).
+
+Options, in brackets after the name: `idle` (passivate after this long without a
+message), `on_failure` (`restart`, `stop` or `escalate`), `max_restarts`, `mailbox` (the
+most messages that may wait), `pinned` (never passivated), `restore` (whether a restart
+starts from the last snapshot), `supervisor`.
+
+### Failure and supervision
+
+A handler fails when it reaches a run-time error (`assert`, `fail`, a wrong index, ...).
+The asker, if there is one, gets the error; the actor then follows its policy.
+
+```conforma
+actor Office {
+  state seen: Int = 0;
+
+  on failure(child, error) {
+    seen = seen + 1;
+    if (seen > 2) {
+      return "stop";
+    }
+    return "restart";
+  }
+
+  on Seen() -> Int {
+    return seen;
+  }
+}
+
+actor Clerk [supervisor: Office("main"), max_restarts: 10] {
+  state done: Int = 0;
+
+  on Work(n: Int) -> Int {
+    assert(n >= 0, "negative work");
+    done = done + n;
+    checkpoint();                 // the state a restart returns to
+    return done;
+  }
+}
+
+let clerk = Clerk("c");
+print(await clerk ? Work(5));
+clerk ! Work(-1);
+settle();
+print(restarts(clerk), await clerk ? Work(1));
+clerk ! Work(-1);
+clerk ! Work(-1);
+settle();
+print(state_of(clerk), await Office("main") ? Seen());
+```
+
+prints
+
+```
+5
+1 6
+stopped 3
+```
+
+- `restart` (the default): the actor starts again from its last snapshot - the last
+  `checkpoint()` or passivation - or from its initial state when there is none. After
+  `max_restarts` restarts it is stopped.
+- `stop`: the actor is stopped; messages to it are refused.
+- `escalate`: the supervisor's `on failure(child, error)` handler decides by returning
+  `"restart"`, `"stop"` or `"escalate"`. Naming a `supervisor` implies this policy.
+
+Built-ins about actors: `is_active(a)`, `state_of(a)` (`idle`, `active`, `passive`,
+`stopped`), `activations(a)`, `passivations(a)`, `restarts(a)`, `passivate(a)`,
+`checkpoint()` (inside a handler), `settle()` (top level: run until no message is left),
+`sweep()` (passivate what has been idle long enough; returns how many), `advance(d)`
+(move the clock of a deterministic run).
+
+### The system
+
+```conforma
+system {
+  seed: 42,          // seed of the schedule, the index seeds and the measurements
+  threads: 0,        // 0: one thread, replayed exactly by seed; N: a pool of N threads
+  ask_timeout: 5s,   // how long an await waits
+  entity_idle: 30s,  // idle time after which an entity is passivated
+}
+
+print("configured");
+```
+
+With `threads: 0` the same seed gives the same run: the same order of messages, the
+same index, the same measurement results. See [concurrency](concurrency.md).
+
+## Quantum operations
+
+```conforma
+quantum { seed: 5 }
+
+gate bell(a, b) {
+  h a;
+  cx a, b;
+}
+
+let pair = qreg(2);
+bell pair[0], pair[1];
+print(round(expect("ZZ", pair), 6), round(expect("XX", pair), 6), prob(pair[0]));
+
+let bits = measure pair;         // collapses the pair
+print(bits[0] == bits[1]);
+reset pair;                      // usable again
+
+let c = qubit();
+let t = qubit();
+x c;
+ctrl @ x c, t;                   // controlled: fires because c is 1
+negctrl @ x c, t;                // fires when the control is 0: not here
+inv @ s t;                       // the inverse gate
+pow(0.5) @ x t;                  // a power of a gate: twice makes one x
+pow(0.5) @ x t;
+ctrl(2) @ z c, t, pair[0];       // two controls
+print(round(prob(t), 6));
+```
+
+prints
+
+```
+1 1 0.5
+true
+0
+```
+
+- `qubit()` and `qreg(n)` allocate qubits in state 0. They are released at the end of
+  their scope, and also when a function, a handler or a top-level chunk ends in an
+  error.
+- Gates are statements: `h x y z s sdg t tdg id`, `rx(a) ry(a) rz(a) p(a)`, `u(a, b, c)`,
+  `cx` (also `cnot`), `cz`, `swap`, `iswap`, `ccx` (also `toffoli`), `gphase(a)`, and the
+  gates a program declares with `gate name(parameters, qubits) { ... }`. A gate takes
+  single qubits (`r[0]`); `measure`, `reset`, `delay`, `barrier` and `expect` also take a
+  whole register.
+- Modifiers stand before a gate and combine: `ctrl @`, `ctrl(n) @`, `negctrl @`, `inv @`,
+  `pow(k) @`. The controls are the first operands.
+- `measure q` gives a `CBit` (compare it with `0` or `1`, or use `int(...)`), `measure r`
+  a `CReg`. The result can steer what happens next (`if (bit == 1) { x t; }`).
+- `prob(q)` is the probability of reading 1; `expect("ZZ", r)` is the expectation value
+  of a Pauli string. Both are read from the simulated state, so they are exact numbers
+  (of a noisy state, when noise is configured).
+
+### Qubits are affine
+
+A qubit is a resource with one owner; the checker follows each one:
+
+- after `measure` a qubit must be `reset` before a gate touches it again (E0501);
+- `let b = a;` moves the qubit: `a` no longer names it (E0502);
+- one qubit cannot be two operands of the same gate (E0503);
+- a function that takes a qubit borrows it and must leave it usable: it cannot return
+  with the parameter measured (E0504);
+- a qubit measured on one branch of an `if`, or in an earlier pass of a loop, counts as
+  "maybe measured" afterwards (E0505);
+- a qubit cannot be put in a list or printed (E0506), nor sent in a message (E0703).
+
+Indices the checker cannot follow (`r[i]` with a computed `i`) are checked when the
+program runs, with the same rules.
+
+### Timing
+
+```conforma
+defcal h [duration: 30ns];
+
+let q = qubit();
+let p = qubit();
+print(durationof({ h q; }), durationof({ h q; cx q, p; }));
+
+let pad: Stretch;
+box [duration: 400ns] {
+  delay[pad] q;
+  h q;
+  delay[pad] q;
+}
+delay[100ns] q;
+barrier q, p;
+print("scheduled");
+```
+
+prints
+
+```
+30ns 330ns
+scheduled
+```
+
+Each run of quantum statements is scheduled as soon as possible per qubit. Durations
+come from the timing model (50 ns for a one-qubit gate, 300 ns for two qubits, 600 ns
+for three, 1 us for measure and reset) unless a `defcal` gives a gate its own.
+`delay[d] q;` idles a qubit, `barrier` aligns its operands, `box [duration: d] { }`
+fixes the length of a block - a `Stretch` delay in it takes up the slack, and a box
+that is too short for its content is an error. `durationof({ ... })` gives the length
+of a block without running it.
+
+### Noise
+
+```conforma
+quantum {
+  backend: density,       // noise needs the density-matrix backend
+  seed: 9,
+  depolarizing: 0.01,     // after every gate, per qubit
+  readout_p01: 0.02,      // a 0 read as 1
+  readout_p10: 0.03,      // a 1 read as 0
+  t1: 50us,               // relaxation while a qubit idles
+  t2: 70us,               // dephasing while a qubit idles
+}
+
+let r = qreg(2);
+h r[0];
+cx r[0], r[1];
+print(expect("ZZ", r) < 1.0);
+delay[20us] r;
+channel amplitude_damping(0.1) r[0];
+print(expect("ZZ", r) < 0.9);
+```
+
+`channel name(p) q;` applies one of the channels `depolarizing`, `amplitude_damping` and
+`phase_damping` with strength `p`. The statevector backend (the default) holds pure
+states only, so it refuses them instead of ignoring them: a `channel` statement is
+E0604 at check time, and noise settings stop the program when it starts.
+A `defcal` can also give one gate its own noise:
+`defcal cx(a, b) [duration: 220ns, depolarizing: 0.02];`.
+
+### Quantum kernels
+
+```conforma
+space S { dim: 4 }
+quantum { seed: 3, shots: 2000 }
+
+let u = point(S, [0.5, 0.1, 0.8, 0.2]);
+let v = point(S, [0.6, 0.0, 0.7, 0.3]);
+let estimate = q_swap_kernel(u, v, S);
+print(abs(estimate - cos(dist(u, v)) * cos(dist(u, v))) < 0.1);
+```
+
+`q_swap_kernel(u, v, S)` encodes two points as quantum states and estimates their
+overlap `|<u|v>|^2` with a swap test; in an elliptic space that is `cos^2` of their
+geodesic distance, so `u` and `-u` have kernel 1. `q_angle_sim(a, b)` does the same for
+two registers of equal size. With `shots: 0` (the default) the value is the exact
+probability; with `shots: N` it is an estimate from `N` runs.
+
+## Diagnostics
+
+Every problem is reported with a code, the place, and usually a hint:
+
+```
+space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Images`, but the operation works in `Words`
+ 14 | insert(Words, "picture", i);
+    |                          ^
+    = hint: values of two spaces never mix; convert explicitly with point(Words, ...) from coordinates
+```
+
+`conforma check --json` prints one JSON object per diagnostic (`severity`, `code`,
+`message`, `file`, `line`, `col`, `len`, `hint`).
+
+| Codes | Meaning |
+|---|---|
+| E0101 - E0105 | characters, numbers and strings the lexer cannot read; an escape a string does not know |
+| E0201 - E0211 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned |
+| E0212, E0213 | an imported file with statements; an import that cannot be read, or a module the library does not have |
+| E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
+| E0310 | `break` or `continue` outside a loop |
+| E0311 | `match`: not an enum, a variant without a case, a case that is never reached |
+| E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
+| E0314 | a struct or an enum that cannot hold what it declares, or never ends |
+| E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |
+| E0316 | a `Result` dropped without a look |
+| E0317, E0318 | a constant defined through itself; a constant whose value is not known before the run |
+| E0319 | a `main` of the wrong shape, or statements beside it |
+| E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
+| E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
+| E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
+| E0323 | a function used as a value: kept in a variable or a field, given back, a function type outside a `def` parameter, a `fn` not handed to a function, a value handed in where a function belongs |
+| E0301, E0308 | a value of another space; the wrong number of coordinates |
+| E0306 | a setting that does not exist or has a wrong value |
+| E0401 | an effect that the signature does not declare |
+| E0501 - E0506 | qubit use: measured and not reset, moved, used twice, not handed back, maybe measured, put in a list |
+| E0601 - E0606 | gates, their operands, boxes and stretches, channels and backends, register indices, observables |
+| E0701 - E0705 | messages: unknown actor type or message, wrong arguments, a qubit in a message, state types, misplaced `await`/`settle`/`checkpoint` |
+| E0900 | an error while the program runs, with the line it happened on |
+
+## Command line
+
+```
+conforma run <file> [--seed N] [--threads N] [--] [arguments]
+                                                run a program; what follows the file are its own arguments
+conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
+                                                compile ahead of time to a native executable
+conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
+conforma check <file> [--json]                  report problems; nothing runs
+conforma fmt <file> [--write | --check]         the canonical form
+conforma explain <file> [--ir] [--json]         run and print the trace
+conforma export-qasm <file> [-o out.qasm]       run and write the executed circuit as OpenQASM 3
+conforma repl [--seed N]                        one statement or declaration at a time
+conforma lib [module]                           the modules of the library, or the source of one
+conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
+```
+
+`explain` prints, in order, every route (the plan, each layer with its hops and distance
+evaluations, the result and whether it is approximate), every quantum block as it was
+scheduled, every actor's activation, passivation and failure, every message and every
+printed line. `explain --ir` prints the lowered program first. The exit status is 0 on
+success, 1 when the program has errors, 2 for a wrong command line; `run` and a built
+program exit with what `main` returns.
+
+In the `repl`, each statement or declaration is checked and run on its own, and sees
+everything before it. One that has a static error changes nothing. One that fails while
+running declares no variables and gives back its qubits; what it had already done to
+spaces and actors, and assignments to earlier variables, stay.

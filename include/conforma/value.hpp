@@ -1,0 +1,227 @@
+// Conforma - RuntimeValue: the typed value that travels in actor messages,
+// replies, snapshots and the interpreter's registers.
+//
+// A RuntimeValue is a self-contained value: copying it copies everything it
+// holds (the one exception is OpaqueV, which shares an immutable payload).
+// Messages therefore never give two actors access to the same mutable state.
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include "conforma/map.hpp"
+
+namespace conforma {
+
+/// Identity of a virtual actor: its registered type plus a key.
+struct ActorId {
+  std::string type;
+  std::string key;
+  std::string str() const { return type + "/" + key; }
+  friend bool operator==(const ActorId&, const ActorId&) = default;
+  friend auto operator<=>(const ActorId&, const ActorId&) = default;
+};
+
+/// Base of immutable structured payloads exchanged by the engine's own
+/// actors. Messages only ever hold a pointer-to-const to one.
+struct MessagePayload {
+  virtual ~MessagePayload() = default;
+  virtual std::string describe() const { return "<payload>"; }
+};
+
+struct RuntimeValue;
+using ValueList = std::vector<RuntimeValue>;
+
+struct UnitV {
+  friend bool operator==(const UnitV&, const UnitV&) = default;
+};
+struct AngleV {
+  double rad = 0.0;
+  friend bool operator==(const AngleV&, const AngleV&) = default;
+};
+struct DurationV {
+  double seconds = 0.0;
+  friend bool operator==(const DurationV&, const DurationV&) = default;
+};
+/// A point of a declared space (unit vector).
+struct PointV {
+  std::string space;
+  std::vector<double> v;
+  friend bool operator==(const PointV&, const PointV&) = default;
+};
+/// One query result: an entity actor and its routing distance.
+struct HitV {
+  std::string space;
+  ActorId entity;
+  std::uint64_t label = 0;
+  double dist = 0.0;
+  friend bool operator==(const HitV&, const HitV&) = default;
+};
+/// Intermediate routing state produced by `hop` / `refine`.
+struct RouteV {
+  std::string space;
+  std::vector<double> query;
+  int layer = 0;
+  bool refined = false;
+  std::vector<HitV> candidates;
+  friend bool operator==(const RouteV&, const RouteV&) = default;
+};
+struct QubitV {
+  std::uint32_t index = 0;
+  friend bool operator==(const QubitV&, const QubitV&) = default;
+};
+struct QRegV {
+  std::vector<std::uint32_t> indices;
+  friend bool operator==(const QRegV&, const QRegV&) = default;
+};
+/// A classical bit (one entry) or classical register (bit 0 first).
+struct BitsV {
+  std::vector<std::uint8_t> bits;
+  bool is_register = false;
+  std::uint64_t to_uint() const noexcept;
+  friend bool operator==(const BitsV&, const BitsV&) = default;
+};
+struct ReplyCell;  // defined below, once RuntimeValue is complete
+/// The reading end of one reply: the value an `ask` will be answered with,
+/// or the error it failed with. Copies share the same reply, and it is taken
+/// once. No lock stands behind it: the cell is a state word changed by
+/// compare-exchange, and a thread that waits sleeps on that word.
+class Reply {
+ public:
+  Reply() = default;
+  explicit Reply(std::shared_ptr<ReplyCell> cell) noexcept : cell_(std::move(cell)) {}
+  /// A reply that already holds `value` / that already failed with `error`.
+  static Reply of(RuntimeValue value);
+  static Reply failed(std::exception_ptr error);
+
+  /// False for an empty handle and after `get`.
+  bool valid() const noexcept;
+  /// True once the value or the error is there.
+  bool ready() const noexcept;
+  /// Waits until the reply is ready; false when `at_most` passed first.
+  bool wait_for(std::chrono::nanoseconds at_most) const noexcept;
+  /// Waits, then hands out the value or throws the error. Once per reply.
+  RuntimeValue get();
+
+  friend bool operator==(const Reply& a, const Reply& b) noexcept { return a.cell_.get() == b.cell_.get(); }
+
+ private:
+  std::shared_ptr<ReplyCell> cell_;
+};
+/// Pending reply of an `ask`. Not serialisable and not sendable.
+struct FutureV {
+  Reply reply;
+  ActorId from;  ///< the actor that will answer (lets a waiting handler run exactly that actor)
+  friend bool operator==(const FutureV& a, const FutureV& b) noexcept { return a.reply == b.reply; }
+};
+struct OpaqueV {
+  std::shared_ptr<const MessagePayload> payload;
+  friend bool operator==(const OpaqueV& a, const OpaqueV& b) { return a.payload == b.payload; }
+};
+/// A List<U8> (the language's Bytes): one byte per item.
+struct BytesV {
+  std::vector<std::uint8_t> data;
+  friend bool operator==(const BytesV&, const BytesV&) = default;
+};
+/// What a value of a `struct` or an `enum` is: its type's name, and the names
+/// that `print` shows. Shared by every value of the type and never changed.
+struct RecordType {
+  std::string name;
+  bool is_enum = false;
+  std::vector<std::string> variants;  ///< enum: the variants, by tag
+  std::vector<std::string> fields;    ///< struct: the field names, in order
+};
+/// A struct value (tag 0, one item per field) or an enum value (the variant's
+/// tag and what the variant holds). Option and Result are enums: None / Some,
+/// Ok / Err.
+struct RecordV {
+  std::shared_ptr<const RecordType> type;
+  std::uint32_t tag = 0;
+  ValueList fields;
+  friend bool operator==(const RecordV& a, const RecordV& b);
+};
+/// Keys of a Map: Int and the fixed-width integers, String, Bool.
+struct ValueKeyHash {
+  std::size_t operator()(const RuntimeValue& key) const;
+};
+struct MapV {
+  OrderedMap<RuntimeValue, RuntimeValue, ValueKeyHash> entries;
+  friend bool operator==(const MapV& a, const MapV& b);
+};
+
+struct RuntimeValue {
+  // The order is part of the snapshot format: new kinds go at the end.
+  using Variant = std::variant<UnitV, bool, std::int64_t, double, std::string, AngleV, DurationV,
+                               std::vector<double>, ValueList, ActorId, PointV, HitV, RouteV, QubitV, QRegV,
+                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV>;
+  Variant v;
+
+  RuntimeValue() = default;
+  template <class T>
+    requires(!std::same_as<std::remove_cvref_t<T>, RuntimeValue>) && std::constructible_from<Variant, T>
+  RuntimeValue(T&& value) : v(std::forward<T>(value)) {}  // NOLINT: implicit by design
+
+  template <class T>
+  bool is() const noexcept {
+    return std::holds_alternative<T>(v);
+  }
+  /// Throws std::runtime_error naming both types on a mismatch.
+  template <class T>
+  const T& as() const {
+    if (const T* p = std::get_if<T>(&v)) return *p;
+    throw_type_error();
+  }
+  template <class T>
+  T& as() {
+    if (T* p = std::get_if<T>(&v)) return *p;
+    throw_type_error();
+  }
+  bool is_number() const noexcept { return is<std::int64_t>() || is<double>(); }
+  /// Int or Float as double; throws otherwise.
+  double number() const;
+  const char* type_name() const noexcept;
+  /// Human-readable rendering (what `print` shows). Deterministic.
+  std::string to_string() const;
+
+  friend bool operator==(const RuntimeValue& a, const RuntimeValue& b);
+
+ private:
+  [[noreturn]] void throw_type_error() const;
+};
+
+/// The slot behind a Reply. Whoever answers writes it once: the first of
+/// `set_value` / `set_error` wins (by compare-exchange on the state word) and
+/// the others return false.
+struct ReplyCell {
+  std::atomic<std::uint32_t> state{0};
+  RuntimeValue value;
+  std::exception_ptr error;
+
+  bool set_value(RuntimeValue v) noexcept;
+  bool set_error(std::exception_ptr e) noexcept;
+  bool answered() const noexcept;
+};
+
+/// The shared descriptors of the two built-in enums.
+const std::shared_ptr<const RecordType>& option_type();  ///< None (tag 0), Some (tag 1)
+const std::shared_ptr<const RecordType>& result_type();  ///< Ok (tag 0), Err (tag 1)
+
+/// Binary serialisation used by snapshots and the write-ahead log. Futures,
+/// qubits and opaque payloads are not serialisable: std::runtime_error.
+void serialize(const RuntimeValue& value, std::string& out);
+std::string serialize(const ValueList& values);
+/// Consumes one value from the front of `in`.
+RuntimeValue deserialize(std::string_view& in);
+ValueList deserialize_list(std::string_view in);
+
+}  // namespace conforma

@@ -1,0 +1,51 @@
+# Changes
+
+A version is released when its number changes on `main` and every check has passed; the
+notes of a release are its section here (see `.github/release.sh`).
+
+## 0.1.0
+
+The first release: the language, its checker, an interpreter, an ahead-of-time compiler,
+the actor runtime, and a small library.
+
+**Language**
+
+- Static types, checked before a program starts: `Int`, `Float`, `Bool`, `String`,
+  integers of a fixed width (`I8` ... `I64`, `U8` ... `U64`), `Bytes`, `List`, `Map`
+  (insertion order kept), `Option`, `Result` with `try`, `struct`, and `enum` with a
+  `match` that must cover every case. No null and no exceptions.
+- Functions with effects in the signature (`approx_route`, `quantum_stochastic`,
+  `actor_io`, `io`); `inout` parameters that change the caller's value where it is;
+  functions of a type (`def Tally.note(...)`, `t.note("a")`); functions with type
+  parameters (`def largest<T>(...)`); functions handed to functions (`Fn(T) -> Bool`
+  parameters, `fn(x) => ...`). Type parameters and handed functions are settled by the
+  checker: nothing is dispatched or boxed at run time.
+- Programs of several files (`import`), constants, `main` with arguments and an exit
+  status, files and standard streams read a piece at a time, `pack` and `unpack` of typed
+  records as bytes.
+- A library written in Conforma, held by the compiler: `import "std:list";` and
+  `import "std:text";` (`conforma lib` lists them).
+- Built in: points in elliptic and spherical spaces with a conformal scale field and an
+  approximate nearest-neighbour index (EC-HNSW); virtual actors with mailboxes,
+  passivation, snapshots and supervision; quantum gates, measurement, timing and noise on
+  built-in simulators.
+
+**Tools**
+
+- `conforma run`, `check`, `fmt`, `explain`, `export-qasm`, `repl`, `lib`, `bench`.
+- `conforma build` compiles a program ahead of time to a native executable by way of
+  generated C++ (`emit-cpp` shows it); it needs a C++20 compiler on the machine that
+  builds. The tests compile every example and every program of the reference and compare
+  each with the interpreter: standard output, standard error and exit status.
+- The actor runtime holds no mutex: compare-exchange and spin-wait, and a parked wait on
+  the Linux futex.
+
+**Not in this release**
+
+Generic types written by the user, traits, functions as values, private and qualified
+names in modules, `match` on numbers and strings, a WebAssembly target, a network
+transport for actors. `README.md` has the full list under "What it is not yet" and what
+was measured under "Measured".
+
+This release is the source: no built binaries are attached. `docker build --target cli -o out .`
+builds the `conforma` binary.

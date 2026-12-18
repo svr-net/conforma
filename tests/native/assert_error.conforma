@@ -1,0 +1,6 @@
+var n = 0;
+while (n < 3) {
+  n = n + 1;
+}
+assert(n == 3, "the loop ran three times");
+assert(n == 4, "the loop ran four times");

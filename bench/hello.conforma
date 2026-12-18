@@ -1,0 +1,2 @@
+// Start-up: what a program pays before its first statement.
+print("hello");

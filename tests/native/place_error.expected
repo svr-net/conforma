@@ -1,0 +1,7 @@
+eval row 5
+eval column 0
+eval value 1
+place_error.conforma:7:1: error[E0900]: index 5 is outside 0 .. 2 (exclusive)
+ 7 | rows[say("row", 5)][say("column", 0)] = say("value", 1);
+   | ^^^^
+exit 1

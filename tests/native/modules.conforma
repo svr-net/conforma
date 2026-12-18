@@ -1,0 +1,13 @@
+// A program of three files: this one and two it imports, one of them from both.
+// Declarations are known everywhere, in whatever file and order they are written.
+import "lib/geometry.conforma";
+import "lib/units.conforma";
+
+def main() -> Int {
+  let r = Rect(3.0, 4.0);
+  print("area", area(r), "perimeter", perimeter(r));
+  print("in feet", to_feet(perimeter(r)));
+  print(describe(Circle(1.0)));
+  print(describe(r), LIMIT, GREETING);
+  return 0;
+}

@@ -1,0 +1,8 @@
+// The program's own arguments, and an exit status computed from them.
+def main(args: List<String>) -> Int {
+  print(len(args), "arguments");
+  for a in args {
+    print("-", a);
+  }
+  return len(args) * 10 + 2;
+}

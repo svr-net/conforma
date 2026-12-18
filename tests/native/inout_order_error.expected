@@ -1,0 +1,6 @@
+3 [1, 20, 3]
+[100, 20, 3] [100]
+inout_order_error.conforma:18:33: error[E0900]: division by zero
+ 18 | first(inout xs[9], inout ys[9], 100 / (many - 1));
+    |                                 ^^^^^^^^^^^^^^^
+exit 1

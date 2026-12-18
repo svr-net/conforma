@@ -1,0 +1,247 @@
+// `inout`: a function changes the caller's own list, map, struct or number where it is.
+system {
+  seed: 5,
+  threads: 0,
+}
+
+const SIDE = 4;
+
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+struct Grid {
+  cells: List<List<Int>>,
+  flags: List<Bool>,
+  data: Bytes
+}
+
+enum Step {
+  Push(Int),
+  Drop,
+  Stop
+}
+
+def fill(inout xs: List<Int>, n: Int) -> Int {
+  for i in 0 .. n {
+    append(xs, i * i);
+  }
+  return len(xs);
+}
+
+def bump(inout n: Int) -> Int {
+  n += 1;
+  return n;
+}
+
+def more(inout n: Int, limit: Int) -> Bool {
+  n += 1;
+  return n < limit;
+}
+
+def swap(inout a: Int, inout b: Int) {
+  let t = a;
+  a = b;
+  b = t;
+}
+
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+def grow(inout m: Map<String, Int>, key: String) {
+  if (has(m, key)) {
+    m[key] += 1;
+  } else {
+    m[key] = 1;
+  }
+}
+
+def same(inout xs: List<Int>) -> List<Int> {
+  append(xs, 7);
+  return xs;
+}
+
+def flip(inout b: Bool) {
+  b = !b;
+}
+
+def lower(inout data: Bytes) {
+  for i in 0 .. len(data) {
+    if (data[i] >= 65 && data[i] <= 90) {
+      data[i] += 32;
+    }
+  }
+}
+
+def wrap(inout b: U8, by: U8) -> U8 {
+  b += by;
+  return b;
+}
+
+def scale(inout x: Float, by: Int) {
+  x *= float(by);
+}
+
+def apply(inout stack: List<Int>, step: Step) -> Bool {
+  match (step) {
+    Push(n) => {
+      append(stack, n);
+    }
+    Drop => {
+      if (len(stack) > 0) {
+        let gone = pop(stack);
+      }
+    }
+    Stop => {
+      return false;
+    }
+  }
+  return true;
+}
+
+def checked(inout xs: List<Int>, n: Int) -> Result<Int, String> {
+  if (n < 0) {
+    return Err("negative");
+  }
+  append(xs, n);
+  return Ok(len(xs));
+}
+
+def all(inout xs: List<Int>) -> Result<Int, String> {
+  try checked(inout xs, 1);
+  let n = try checked(inout xs, -1);
+  return Ok(n);
+}
+
+def diagonal(inout g: Grid) {
+  for i in 0 .. SIDE {
+    g.cells[i][i] = i + 1;
+    flip(inout g.flags[i]);
+  }
+  lower(inout g.data);
+  let total = fill(inout g.cells[SIDE - 1], 2);
+}
+
+def next(inout at: Int, limit: Int) -> Option<Int> {
+  if (at >= limit) {
+    return None;
+  }
+  at += 1;
+  return Some(at * 10);
+}
+
+def add(inout total: Int, n: Int) {
+  total += n;
+}
+
+def keep(inout seen: List<Int>, n: Int) {
+  append(seen, n);
+}
+
+actor Counter {
+  state total: Int = 0;
+  state seen: List<Int> = [];
+
+  on Add(n: Int) -> Int {
+    add(inout total, n);
+    keep(inout seen, n);
+    return total;
+  }
+
+  on Seen() -> List<Int> {
+    return seen;
+  }
+}
+
+def main() -> Int with actor_io {
+  var xs: List<Int> = [];
+  let n = fill(inout xs, 4);
+  print(n, xs);
+
+  var k = 0;
+  while (more(inout k, 3)) {
+  }
+  var a = 1;
+  var b = 2;
+  swap(inout a, inout b);
+  print(k, a, b);
+
+  var t = Tally(0, []);
+  note(inout t, "x");
+  note(inout t, "y");
+  print(t);
+
+  var rows: List<List<Int>> = [[1], [2, 3]];
+  let m = fill(inout rows[len(rows) - 1], 2);
+  print(m, rows);
+
+  var counts: Map<String, Int> = map();
+  grow(inout counts, "a");
+  grow(inout counts, "a");
+  grow(inout counts, "b");
+  let c = bump(inout counts["a"]);
+  print(c, counts);
+
+  let copy = same(inout xs);
+  print(copy, xs);
+  for x in xs {
+    if (x == 4) {
+      let more = fill(inout xs, 1);
+    }
+  }
+  print(xs);
+
+  let row: List<Int> = [0, 0, 0, 0];
+  var grid = Grid([row, row, row, row], [true, false, true, false], bytes("Hello, World"));
+  diagonal(inout grid);
+  print(grid.cells, grid.flags, text(grid.data));
+
+  var small: U8 = 250;
+  let w = wrap(inout small, 10);
+  var ratio = 1.5;
+  scale(inout ratio, 4);
+  print(w, small, ratio);
+
+  var stack: List<Int> = [];
+  let steps: List<Step> = [Push(1), Push(2), Drop, Push(3), Stop, Push(4)];
+  var done = 0;
+  for s in steps {
+    if (apply(inout stack, s)) {
+      done += 1;
+    } else {
+      break;
+    }
+  }
+  print(done, stack);
+
+  var ys: List<Int> = [5];
+  match (all(inout ys)) {
+    Ok(v) => {
+      print("ok", v);
+    }
+    Err(e) => {
+      print("err", e, ys);
+    }
+  }
+
+  var at = 0;
+  var seen: List<Int> = [];
+  while (true) {
+    match (next(inout at, 3)) {
+      Some(v) => {
+        append(seen, v);
+      }
+      None => {
+        break;
+      }
+    }
+  }
+  print(at, seen);
+
+  let counter = Counter("one");
+  print(await counter ? Add(5), await counter ? Add(7), await counter ? Seen());
+  return len(xs);
+}

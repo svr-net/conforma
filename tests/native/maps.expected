@@ -1,0 +1,15 @@
+{b: 2, a: 3, c: 1} 3 [b, a, c] [2, 3, 1]
+3 true false Some(2) None 0
+true false {b: 2, c: 1} 2
+{b: 2, c: 10, a: 7} [b, c, a]
+{3: [one, two, six], 5: [three], 4: [four, five]} [one, two, six] 2
+six [one, two]
+{x: Tally(count: 2, names: [first]), y: Tally(count: 9, names: [first])}
+{true: 6, false: 2} 6 [6, 2]
+{18446744073709551615: max, 0: zero} [18446744073709551615, 0] true false
+true 0
+false
+{k: 1, j: 2} {j: 2, k: 1} true
+{} 0
+665 1335 21376834 0 1917 1999
+exit 0

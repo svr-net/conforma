@@ -1,0 +1,14 @@
+Some(20) None true false false true
+20 20 -1 true true false
+Some(21) None None
+Ok(407) Err(not a digit: x)
+ok 12 error: not a digit: ?
+Ok(15) Err(not a digit: y) Err(not a digit: z)
+true false false true 7 0
+Ok(6) Err(negative: -2) Ok Err(negative: -1)
+fine
+nothing
+None
+late 3
+Some(None) true None
+exit 0

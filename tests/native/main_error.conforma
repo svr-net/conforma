@@ -1,0 +1,15 @@
+// A `main` that returns a Result: its Err ends the program with the message and the
+// exit status 1. The error travelled up through two `try`s as a value.
+def size(path: String) -> Result<Int, String> with io {
+  let f = try open(path);
+  let data = try read(f, 16);
+  try close(f);
+  return Ok(len(data));
+}
+
+def main() -> Result<Unit, String> with io {
+  print("before");
+  let n = try size("no-such-file.txt");
+  print("never", n);
+  return Ok();
+}

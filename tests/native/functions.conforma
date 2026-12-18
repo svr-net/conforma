@@ -1,0 +1,122 @@
+// Functions handed to functions. A parameter of type `Fn(...)` takes the name of a function
+// or a `fn` written in place; one function is made for each function handed in, so every
+// call is a direct call.
+struct Pair {
+  name: String,
+  score: Int,
+}
+
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def filter<T>(xs: List<T>, keep: Fn(T) -> Bool) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    if (keep(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
+  var acc = start;
+  for x in xs {
+    acc = step(acc, x);
+  }
+  return acc;
+}
+
+def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && less(xs[j], xs[j - 1])) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def any<T>(xs: List<T>, test: Fn(T) -> Bool) -> Bool {
+  for x in xs {
+    if (test(x)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A function handed in is handed on.
+def count_if<T>(xs: List<T>, test: Fn(T) -> Bool) -> Int {
+  return filter(xs, test).len();
+}
+
+// No open types: one function per function handed in.
+def twice(n: Int, f: Fn(Int) -> Int) -> Int {
+  return f(f(n));
+}
+
+def double(n: Int) -> Int {
+  return n * 2;
+}
+
+def is_even(n: Int) -> Bool {
+  return n % 2 == 0;
+}
+
+def by_score(a: Pair, b: Pair) -> Bool {
+  return a.score < b.score;
+}
+
+def Pair.label(p: Pair) -> String {
+  return p.name + "=" + p.score.str();
+}
+
+def show(line: String) with io {
+  let out = stdout();
+  let done = write(out, line + "\n");
+}
+
+def report(names: List<String>) with io {
+  each(names, show);
+  names.each(fn(n) => show("- " + n));
+}
+
+def main() -> Int with io {
+  let ints: List<Int> = [1, 2, 3, 4, 5, 6];
+  print(collect(ints, double), ints.collect(fn(n) => n * n), collect(ints, fn(n) => n.str() + "!"));
+  print(filter(ints, is_even), ints.filter(fn(n) => n > 4), count_if(ints, is_even));
+  print(fold(ints, 0, fn(sum, n) => sum + n), fold(ints, "", fn(text, n) => text + n.str()), twice(5, double));
+  // A `fn` reads the variables around it: copies travel with it.
+  let limit = 3;
+  let suffix = "?";
+  print(ints.filter(fn(n) => n > limit), ints.collect(fn(n) => n.str() + suffix), any(ints, fn(n) => n > limit * 2));
+  print(twice(1, fn(n) => n + limit), count_if(ints, fn(n) => n != limit));
+  var pairs = [Pair("ada", 36), Pair("bo", 12), Pair("cy", 25)];
+  pairs.sort_by(by_score);
+  print(pairs.collect(Pair.label));
+  pairs.sort_by(fn(a, b) => a.name > b.name);
+  print(collect(pairs, fn(p) => p.name), fold(pairs, 0, fn(sum: Int, p: Pair) -> Int {
+    return sum + p.score;
+  }));
+  var words = ["pear", "fig", "apple"];
+  sort_by(inout words, fn(a, b) => a.len() < b.len());
+  print(words, words.any(fn(w) => w == "fig"), words.collect(fn(w) => w.len()));
+  report(words);
+  return 0;
+}

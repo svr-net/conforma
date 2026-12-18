@@ -1,0 +1,16 @@
+// Arithmetic in a loop: integer multiply and remainder, a branch, a running Float.
+def run(n: Int) -> Float {
+  var hash = 7;
+  var total = 0.0;
+  for i in 0 .. n {
+    hash = (hash * 48271 + i) % 2147483647;
+    if (hash % 3 == 0) {
+      total = total + sqrt(float(hash));
+    } else {
+      total = total - 0.5;
+    }
+  }
+  return total + hash;
+}
+
+print(round(run(20000000), 3));

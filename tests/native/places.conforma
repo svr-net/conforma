@@ -1,0 +1,89 @@
+// Values are changed where they are. Indexes and keys are worked out left to right,
+// then the new value, then the place is checked and written.
+struct Cell {
+  tags: List<String>,
+  hits: Map<String, Int>
+}
+
+def say(label: String, value: Int) -> Int {
+  print("eval", label, value);
+  return value;
+}
+
+var rows: List<List<Int>> = [[1, 2, 3], [4, 5, 6]];
+rows[say("row", 1)][say("column", 2)] = say("value", 60);
+rows[say("row", 0)][say("column", 0)] += say("more", 9);
+print(rows);
+append(rows[say("row", 1)], say("item", 7));
+append(rows, [8]);
+let three = pop(rows[0]);
+print(three, rows);
+let taken = pop(rows);
+print(taken, rows, len(rows));
+
+var cells: List<Cell> = [];
+append(cells, Cell([], map()));
+append(cells, Cell(["x"], map()));
+append(cells[0].tags, "first");
+cells[1].hits["a"] = 1;
+cells[1].hits["a"] += 41;
+cells[0] = cells[1];
+append(cells[0].tags, "copy");
+cells[0].hits["b"] = 2;
+print(cells);
+clear(cells[1].tags);
+clear(cells[0].hits);
+let gone = erase(cells[1].hits, "a");
+let again = erase(cells[1].hits, "a");
+print(cells, gone, again);
+
+var text = "a";
+for i in 0 .. 3 {
+  text += str(i);
+}
+var parts: List<String> = ["x", "y"];
+parts[1] += text;
+parts[0] = parts[1] + parts[0];
+print(text, parts);
+
+var vec = [1.0, 2.0, 3.0];
+vec[1] = 20;
+vec[2] *= 2;
+append(vec, 4);
+let four = pop(vec);
+print(four, vec);
+
+var squares: List<Int> = [];
+var i = 0;
+while (true) {
+  i += 1;
+  if (i % 2 == 0) {
+    continue;
+  }
+  if (i > 9) {
+    break;
+  }
+  append(squares, i * i);
+}
+for row in rows {
+  for x in row {
+    if (x == 2) {
+      continue;
+    }
+    if (x > 4) {
+      break;
+    }
+    append(squares, x);
+  }
+}
+print(squares, i);
+
+var matrix: List<List<Float>> = [[0, 0], [0, 0]];
+for r in 0 .. 2 {
+  for c in 0 .. 2 {
+    matrix[r][c] = r * 2 + c;
+  }
+}
+matrix[1] = matrix[0];
+matrix[0][0] = 9;
+print(matrix);

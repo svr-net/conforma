@@ -1,0 +1,5 @@
+32
+inout_error.conforma:9:1: error[E0900]: the map has no entry for the key bob
+ 9 | f(inout ages["bob"]);
+   | ^
+exit 1

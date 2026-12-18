@@ -1,0 +1,6 @@
+def shifted(x: U32, n: Int) -> U32 {
+  return x << n;
+}
+
+print(shifted(1, 31));
+print(shifted(1, 32));

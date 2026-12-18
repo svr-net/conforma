@@ -1,0 +1,84 @@
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def any<T>(xs: List<T>, test: Fn(T) -> Bool) -> Bool {
+  for x in xs {
+    if (test(x)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Calls itself, handing the function on.
+def walk(n: Int, f: Fn(Int) -> Int) -> Int {
+  if (n == 0) {
+    return 0;
+  }
+  return f(n) + walk(n - 1, f);
+}
+
+// A `fn` inside a function that was handed a function: the function goes along.
+def twice_each<T>(xs: List<T>, f: Fn(T) -> T) -> List<T> {
+  return collect(xs, fn(x) => f(f(x)));
+}
+
+def shifted(xs: List<Int>, by: Int, f: Fn(Int) -> Int) -> List<Int> {
+  return collect(xs, fn(x) => apply(x + by, f));
+}
+
+def apply(n: Int, f: Fn(Int) -> Int) -> Int {
+  return f(n);
+}
+
+struct Box {
+  items: List<Int>,
+}
+
+def Box.total(b: Box, weigh: Fn(Int) -> Int) -> Int {
+  var sum = 0;
+  for x in b.items {
+    sum += weigh(x);
+  }
+  return sum;
+}
+
+def Box.has(b: Box, test: Fn(Int) -> Bool) -> Bool {
+  return b.items.any(test);
+}
+
+def square(n: Int) -> Int {
+  return n * n;
+}
+
+def main() -> Int {
+  let ints: List<Int> = [1, 2, 3];
+  let k = 10;
+  print(walk(3, square), walk(3, fn(n) => n + k));
+  print(twice_each(ints, square), twice_each(ints, fn(n) => n + k), twice_each(["a"], fn(s) => s + "!"));
+  print(shifted(ints, 1, square), shifted(ints, k, fn(n) => n - k));
+  // A `fn` inside a `fn`: the inner one takes what it reads from the outer one.
+  let rows: List<List<Int>> = [[1, 2], [3, 4], [5]];
+  print(collect(rows, fn(row) => collect(row, fn(x) => x * k)), any(rows, fn(row) => any(row, fn(x) => x == k / 2)));
+  let crate = Box([1, 2, 3]);
+  print(crate.total(square), crate.total(fn(n) => n * k), crate.has(fn(n) => n > 2), Box.has(crate, fn(n) => n > k));
+  each(ints, fn(n) {
+    // statements, with a comment inside
+    let twice = n * 2;
+    if (twice > 2) {
+      print(twice, k);
+    }
+  });
+  return 0;
+}

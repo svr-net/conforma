@@ -1,0 +1,4143 @@
+// Conforma - static checker.
+//
+// What is checked before anything runs
+// ------------------------------------
+//  * Names and types, with Int -> Float as the only implicit conversion.
+//  * Space safety: Point<S>, Hit<S> and Route<S> carry their space; values of
+//    two spaces never meet in `~`, `cdist`, `==`, a search or a kernel, and a
+//    literal vector must have the space's dimension.
+//  * Capabilities / effects: a `def` is pure unless it says `with ...`; a
+//    handler has actor_io unless it says otherwise; the top level has every
+//    effect. Using an operation, or calling a function, that needs an effect
+//    the enclosing body does not have is an error. The split follows the
+//    specification: exact math is pure (this includes dist and angle, the
+//    geodesic distance and angle of the manifold itself); `~`, cdist,
+//    pathdist, omega, hop, refine, take, nearest, within and arc read the
+//    conformal field or the index and are approx_route; measure, reset,
+//    expect, prob, channels and the swap kernels are quantum_stochastic;
+//    sends, asks, awaits, space mutation, embeddings and exact scans through
+//    the actors are actor_io.
+//  * Affine qubits: a qubit is never copied (`let b = a;` moves it), never
+//    appears twice in one gate, cannot be used after `measure` until `reset`,
+//    cannot be stored in actor state or sent in a message, and a function
+//    must hand back the qubits it borrowed unmeasured. Branches are joined
+//    conservatively ("may have been measured"); loop bodies are checked
+//    against the state after any number of iterations.
+//  * Messages: the target's actor type must declare the message, with the
+//    right number and types of arguments; only values that can be
+//    serialised may travel.
+//
+// What is deliberately dynamic: list element types of mixed literals (Any),
+// replies of built-in entity actors, and the size of a register allocated
+// with a non-literal count.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <set>
+
+#include "conforma/ast.hpp"
+#include "conforma/quantum.hpp"
+
+#include "pack.hpp"
+
+namespace conforma {
+
+using namespace ast;
+
+std::string Type::str() const {
+  switch (kind) {
+    case Kind::Error: return "<error>";
+    case Kind::Unit: return "Unit";
+    case Kind::Bool: return "Bool";
+    case Kind::Int: return "Int";
+    case Kind::Float: return "Float";
+    case Kind::String: return "String";
+    case Kind::Angle: return "Angle";
+    case Kind::Duration: return "Duration";
+    case Kind::Stretch: return "Stretch";
+    case Kind::Vec: return "Vec";
+    case Kind::Point: return "Point<" + name + ">";
+    case Kind::Hit: return "Hit<" + name + ">";
+    case Kind::Route: return "Route<" + name + ">";
+    case Kind::List: return "List<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::Qubit: return "Qubit";
+    case Kind::QReg: return n >= 0 ? "QReg<" + std::to_string(n) + ">" : "QReg";
+    case Kind::CBit: return "CBit";
+    case Kind::CReg: return n >= 0 ? "CReg<" + std::to_string(n) + ">" : "CReg";
+    case Kind::Actor: return "Actor<" + name + ">";
+    case Kind::Future: return "Future<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::Space: return "Space<" + name + ">";
+    case Kind::Any: return "Any";
+    case Kind::U8: return "U8";
+    case Kind::U16: return "U16";
+    case Kind::U32: return "U32";
+    case Kind::U64: return "U64";
+    case Kind::I8: return "I8";
+    case Kind::I16: return "I16";
+    case Kind::I32: return "I32";
+    case Kind::Struct:
+    case Kind::Enum: return name;
+    case Kind::Option: return "Option<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::Result:
+      return "Result<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
+    case Kind::Map:
+      return "Map<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
+    case Kind::File: return "File";
+  }
+  return "?";
+}
+
+bool operator==(const Type& a, const Type& b) {
+  if (a.kind != b.kind || a.name != b.name) return false;
+  if ((a.kind == Type::Kind::QReg || a.kind == Type::Kind::CReg) && a.n >= 0 && b.n >= 0 && a.n != b.n) return false;
+  if (a.elem && b.elem && !(*a.elem == *b.elem)) return false;
+  return !a.elem2 || !b.elem2 || *a.elem2 == *b.elem2;
+}
+
+namespace {
+
+using K = Type::Kind;
+
+Type make(K kind, std::string name = {}) {
+  Type t;
+  t.kind = kind;
+  t.name = std::move(name);
+  return t;
+}
+Type list_of(Type elem) {
+  Type t = make(K::List);
+  t.elem = std::make_shared<Type>(std::move(elem));
+  return t;
+}
+Type future_of(Type elem) {
+  Type t = make(K::Future);
+  t.elem = std::make_shared<Type>(std::move(elem));
+  return t;
+}
+Type sized(K kind, int n) {
+  Type t = make(kind);
+  t.n = n;
+  return t;
+}
+Type option_of(Type elem) {
+  Type t = make(K::Option);
+  t.elem = std::make_shared<Type>(std::move(elem));
+  return t;
+}
+Type result_of(Type ok, Type err) {
+  Type t = make(K::Result);
+  t.elem = std::make_shared<Type>(std::move(ok));
+  t.elem2 = std::make_shared<Type>(std::move(err));
+  return t;
+}
+Type map_of(Type key, Type value) {
+  Type t = make(K::Map);
+  t.elem = std::make_shared<Type>(std::move(key));
+  t.elem2 = std::make_shared<Type>(std::move(value));
+  return t;
+}
+
+/// Names the language keeps for the two built-in enums.
+bool reserved_variant(const std::string& name) noexcept {
+  return name == "Some" || name == "None" || name == "Ok" || name == "Err";
+}
+
+/// The range of a fixed-width integer type, for messages.
+std::string range_text(const Type& t) {
+  const int bits = t.bits();
+  if (t.is_unsigned()) return "0 to " + std::to_string(bits == 64 ? ~0ULL : (1ULL << bits) - 1);
+  return "-" + std::to_string(1ULL << (bits - 1)) + " to " + std::to_string((1ULL << (bits - 1)) - 1);
+}
+
+/// The built-in actor type of every indexed entity.
+const char* const kEntityActor = "Entity";
+
+enum class QState { Live, Measured, Moved, MaybeMeasured, MaybeMoved };
+
+struct QInfo {
+  QState whole = QState::Live;
+  std::map<int, QState> elems;  ///< elements whose state differs from `whole`
+  bool owned = true;            ///< false for borrowed parameters
+};
+
+QState join(QState a, QState b) noexcept {
+  if (a == b) return a;
+  if (a == QState::Moved || b == QState::Moved || a == QState::MaybeMoved || b == QState::MaybeMoved) {
+    return QState::MaybeMoved;
+  }
+  return QState::MaybeMeasured;
+}
+
+struct Var {
+  Type type;
+  bool is_mutable = false;
+  bool is_state = false;
+  bool taken = false;  ///< a copy a `fn` took with it from the function around it
+  QInfo q;
+  Span span;
+};
+
+using Scopes = std::vector<std::map<std::string, Var>>;
+
+const std::set<std::string>& space_keys() {
+  static const std::set<std::string> keys = {"dim", "kappa", "model", "omega0", "M", "M_max", "ef_construction",
+                                            "ef_search", "alpha", "gamma", "min_angle_deg", "prune_mode", "backfill",
+                                            "seed", "max_level", "metric", "path_steps", "embedding"};
+  return keys;
+}
+
+}  // namespace
+
+struct Checker::Impl {
+  ProgramInfo info;
+  std::string quantum_backend = "statevector";
+
+  // --- state of one check() call --------------------------------------------
+  std::vector<Diagnostic>* diags = nullptr;
+  int silent = 0;
+  Scopes scopes;
+  unsigned allowed = kAllEffects;   ///< effects of the body being checked
+  std::string body_name = "the top level";
+  std::string body_kind = "top";    ///< "top", "def", "handler", "gate"
+  /// Actor types of the chunk being checked: a signature may name its own type or a later one.
+  std::set<std::string> declaring_actors;
+  Type ret_type = make(K::Unit);
+  bool in_box = false;
+  /// The one expression that may be a mutating built-in (append, pop, clear, erase) in the
+  /// statement being checked: the statement itself, or the whole value it stores or returns.
+  const Expr* mutator_ok = nullptr;
+  /// The one expression that may be a call with an `inout` argument: the statement itself, the whole
+  /// value it stores, returns, tests or matches - or what a `try` in that place looks into.
+  const Expr* lend_ok = nullptr;
+  std::string self_actor;
+  /// Struct and enum names of the chunk being checked: a field may name its own type or a later one.
+  std::set<std::string> declaring_structs;
+  std::set<std::string> declaring_enums;
+  /// Every constant of the program (kept between REPL chunks), and those whose value is being checked.
+  std::map<std::string, const ConstDecl*> const_decls;
+  /// Functions with type parameters, by name: patterns that calls make ordinary functions from.
+  std::map<std::string, const FuncDecl*> generics;
+  /// The functions made from patterns during this check whose bodies are still to be checked.
+  std::vector<std::unique_ptr<FuncDecl>>* fresh = nullptr;
+  /// While the body of such a function is checked: its name, added to what is reported there.
+  std::string instance_note;
+  std::set<std::string> instance_reports;  ///< one report per place and code, however many types a pattern is used with
+  int instances_made = 0;
+  /// What a parameter of type `Fn(...)` stands for in one function made from a pattern: the
+  /// function to call, and the variables that go with every call of it (what a `fn` written
+  /// in place reads from the function around it).
+  struct FnValue {
+    std::string target;
+    std::vector<std::string> extras;
+  };
+  std::map<std::string, std::map<std::string, FnValue>> fn_bindings;  ///< by the name of the function made
+  std::map<std::string, FnValue> fn_now;                              ///< those of the function being checked
+  std::map<std::string, std::set<std::string>> taken_by;              ///< the variables each `fn` took with it
+  /// For each function made: the made function whose body asked for it ("" for the
+  /// program's own code), and where.
+  std::map<std::string, std::pair<std::string, Span>> made_for;
+  std::string instance_name;  ///< the made function whose body is being checked
+  int lambdas_made = 0;
+  std::set<std::string> consts_in_work;
+  /// One entry per loop being checked: the qubit states at each `break` and `continue` inside it.
+  std::vector<std::vector<Scopes>> loop_exits;
+
+  // --- diagnostics --------------------------------------------------------------
+  void error(Span span, std::string code, std::string message, std::string hint = {}) {
+    if (silent > 0) return;
+    if (!instance_note.empty()) {
+      const std::string key = std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col) + ":" + code;
+      if (!instance_reports.insert(key).second) return;
+      if (message.find(instance_note) == std::string::npos) message += " (in " + instance_note + ")";
+    }
+    // A `fn` written in place has a number in its made name; a reader sees `fn`.
+    for (std::size_t at = message.find("fn#"); at != std::string::npos; at = message.find("fn#", at + 2)) {
+      std::size_t end = at + 3;
+      while (end < message.size() && message[end] >= '0' && message[end] <= '9') ++end;
+      message.erase(at + 2, end - at - 2);
+    }
+    Diagnostic d;
+    d.code = std::move(code);
+    d.message = std::move(message);
+    d.span = span;
+    d.hint = std::move(hint);
+    diags->push_back(std::move(d));
+    // A mistake inside a function made from a pattern: the place in the program's own code
+    // that asked for it, however many made functions lie between.
+    if (instance_note.empty() || instance_name.empty()) return;
+    std::string root = instance_name;
+    for (int depth = 0; depth < 64; ++depth) {
+      const auto up = made_for.find(root);
+      if (up == made_for.end() || up->second.first.empty()) break;
+      root = up->second.first;
+    }
+    const auto asked = made_for.find(root);
+    if (asked == made_for.end() || root.rfind("fn#", 0) == 0) return;  // a `fn` of the program's own: the mistake is at its line
+    Diagnostic note;
+    note.severity = Diagnostic::Severity::Note;
+    note.code = diags->back().code;
+    note.message = "`" + (root.size() > 80 ? root.substr(0, 60) + "..." : root) + "` is made for this call";
+    for (std::size_t at = note.message.find("fn#"); at != std::string::npos; at = note.message.find("fn#", at + 2)) {
+      std::size_t end = at + 3;
+      while (end < note.message.size() && note.message[end] >= '0' && note.message[end] <= '9') ++end;
+      note.message.erase(at + 2, end - at - 2);
+    }
+    note.span = asked->second.second;
+    diags->push_back(std::move(note));
+  }
+
+  // --- scopes -------------------------------------------------------------------
+  Var* find(const std::string& name) {
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+      const auto found = it->find(name);
+      if (found != it->end()) return &found->second;
+    }
+    return nullptr;
+  }
+
+  void declare(const std::string& name, Var var, Span span) {
+    if (scopes.back().count(name) != 0) {
+      error(span, "E0305", "`" + name + "` is already declared in this scope");
+    }
+    if (info.spaces.count(name) != 0 || info.actors.count(name) != 0) {
+      error(span, "E0305", "`" + name + "` is already the name of a space or an actor");
+    }
+    if (info.variants.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0) {
+      error(span, "E0305", "`" + name + "` is already the name of a struct, an enum or a variant");
+    }
+    if (const_decls.count(name) != 0) error(span, "E0305", "`" + name + "` is already the name of a constant");
+    if (name == "pi" || name == "self" || reserved_variant(name)) error(span, "E0305", "`" + name + "` is a reserved name");
+    var.span = span;
+    scopes.back()[name] = std::move(var);
+  }
+
+  static void join_scopes(Scopes& into, const Scopes& other) {
+    for (std::size_t i = 0; i < into.size() && i < other.size(); ++i) {
+      for (auto& [name, var] : into[i]) {
+        const auto found = other[i].find(name);
+        if (found == other[i].end()) continue;
+        const QInfo& b = found->second.q;
+        QInfo& a = var.q;
+        std::set<int> indices;
+        for (const auto& [index, state] : a.elems) indices.insert(index);
+        for (const auto& [index, state] : b.elems) indices.insert(index);
+        for (const int index : indices) {
+          const QState sa = a.elems.count(index) != 0 ? a.elems[index] : a.whole;
+          const auto bi = b.elems.find(index);
+          const QState sb = bi != b.elems.end() ? bi->second : b.whole;
+          a.elems[index] = join(sa, sb);
+        }
+        a.whole = join(a.whole, b.whole);
+      }
+    }
+  }
+
+  // --- types ---------------------------------------------------------------------
+  Type resolve(const TypeRef& ref) {
+    static const std::map<std::string, K> simple = {
+        {"Unit", K::Unit},   {"Bool", K::Bool},         {"Int", K::Int},         {"Float", K::Float},
+        {"String", K::String}, {"Angle", K::Angle},     {"Duration", K::Duration}, {"Stretch", K::Stretch},
+        {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any},
+        {"U8", K::U8},       {"U16", K::U16},           {"U32", K::U32},         {"U64", K::U64},
+        {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int},
+        {"File", K::File}};
+    if (ref.is_fn) {
+      error(ref.span, "E0323", "a function type stands only as the type of a parameter of a `def`",
+            "a function is handed to a function, not kept in a variable, a field or a message");
+      return make(K::Error);
+    }
+    const auto it = simple.find(ref.name);
+    if (it != simple.end()) return make(it->second);
+    if (ref.name == "Bytes") return list_of(make(K::U8));
+    if (ref.name == "Option") {
+      if (!ref.elem) error(ref.span, "E0302", "`Option` needs the type it may hold, as in `Option<Int>`");
+      Type inner = ref.elem ? resolve(*ref.elem) : make(K::Error);
+      if (!data(inner)) error(ref.elem->span, "E0302", "an Option cannot hold a " + inner.str());
+      return option_of(std::move(inner));
+    }
+    if (ref.name == "Result") {
+      if (!ref.elem || !ref.elem2) {
+        error(ref.span, "E0302", "`Result` needs its two types, as in `Result<Int, String>`");
+        return make(K::Error);
+      }
+      Type ok = resolve(*ref.elem);
+      Type err = resolve(*ref.elem2);
+      if (!data(ok) && ok.kind != K::Unit && ok.kind != K::File) error(ref.elem->span, "E0302", "a Result cannot hold a " + ok.str());
+      if (!data(err)) error(ref.elem2->span, "E0302", "the error of a Result cannot be a " + err.str());
+      return result_of(std::move(ok), std::move(err));
+    }
+    if (ref.name == "Map") {
+      if (!ref.elem || !ref.elem2) {
+        error(ref.span, "E0302", "`Map` needs its key and value types, as in `Map<String, Int>`");
+        return make(K::Error);
+      }
+      Type key = resolve(*ref.elem);
+      if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error) {
+        error(ref.elem->span, "E0302", "a map's key is an integer, a String or a Bool, not " + key.str());
+      }
+      Type held = resolve(*ref.elem2);
+      if (!data(held)) error(ref.elem2->span, "E0302", "a map cannot hold a " + held.str());
+      return map_of(std::move(key), std::move(held));
+    }
+    if (info.structs.count(ref.name) != 0 || declaring_structs.count(ref.name) != 0) return make(K::Struct, ref.name);
+    if (info.enums.count(ref.name) != 0 || declaring_enums.count(ref.name) != 0) return make(K::Enum, ref.name);
+    if (ref.name == "QReg" || ref.name == "CReg") {
+      if (ref.n < 0) {
+        error(ref.span, "E0302", "`" + ref.name + "` needs its size, as in `" + ref.name + "<3>`");
+      }
+      return sized(ref.name == "QReg" ? K::QReg : K::CReg, ref.n);
+    }
+    if (ref.name == "Point" || ref.name == "Hit" || ref.name == "Route") {
+      if (info.spaces.count(ref.arg) == 0) {
+        error(ref.span, "E0300", "`" + ref.name + "<" + ref.arg + ">` names no declared space",
+              "declare it first: `space " + (ref.arg.empty() ? std::string("S") : ref.arg) + " { dim: 3 }`");
+        return make(K::Error);
+      }
+      return make(ref.name == "Point" ? K::Point : ref.name == "Hit" ? K::Hit : K::Route, ref.arg);
+    }
+    if (ref.name == "Actor") {
+      if (info.actors.count(ref.arg) == 0 && declaring_actors.count(ref.arg) == 0 && ref.arg != kEntityActor) {
+        error(ref.span, "E0701", "`Actor<" + ref.arg + ">` names no declared actor type");
+        return make(K::Error);
+      }
+      return make(K::Actor, ref.arg);
+    }
+    if (ref.name == "List" || ref.name == "Future") {
+      Type elem = ref.elem ? resolve(*ref.elem) : make(K::Any);
+      return ref.name == "List" ? list_of(std::move(elem)) : future_of(std::move(elem));
+    }
+    error(ref.span, "E0300", "`" + ref.name + "` is not a type",
+          "the types are Int, Float, Bool, String, Unit, U8, U16, U32, U64, I8, I16, I32, Bytes, List<T>, Map<K, V>, "
+          "Option<T>, Result<T, E>, the structs and enums of the program, Angle, Duration, Stretch, Vec, Point<S>, "
+          "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A>, Future<T> and File");
+    return make(K::Error);
+  }
+
+  /// Can a value of type `from` be used where `to` is expected?
+  static bool fits(const Type& from, const Type& to) {
+    if (from.kind == K::Int && to.kind == K::Float) return true;
+    return same_shape(from, to);
+  }
+
+  /// As `fits` without the Int -> Float conversion: what holds inside a list
+  /// or a future, whose items are not converted one by one. A Vec and a
+  /// List<Float> are one thing.
+  static bool same_shape(const Type& from, const Type& to) {
+    if (from.kind == K::Error || to.kind == K::Error || to.kind == K::Any || from.kind == K::Any) return true;
+    const bool container = from.kind == K::List || from.kind == K::Future || from.kind == K::Option ||
+                           from.kind == K::Result || from.kind == K::Map;
+    if (container && to.kind == from.kind) {
+      return (!from.elem || !to.elem || same_shape(*from.elem, *to.elem)) &&
+             (!from.elem2 || !to.elem2 || same_shape(*from.elem2, *to.elem2));
+    }
+    if (from.kind == K::Vec && to.kind == K::List) return !to.elem || same_shape(make(K::Float), *to.elem);
+    if (from.kind == K::List && to.kind == K::Vec) return !from.elem || same_shape(*from.elem, make(K::Float));
+    return from == to;
+  }
+
+  static bool concrete(const Type& t) {
+    if (t.kind == K::Any || t.kind == K::Error) return false;
+    return (!t.elem || concrete(*t.elem)) && (!t.elem2 || concrete(*t.elem2));
+  }
+
+  /// May a struct field, a variant, an Option, a Result or a Map hold a value of this type?
+  /// Plain data only: what a snapshot can keep and a message can carry.
+  static bool data(const Type& t) {
+    switch (t.kind) {
+      case K::Qubit:
+      case K::QReg:
+      case K::Future:
+      case K::Space:
+      case K::Stretch:
+      case K::Route:
+      case K::File:
+      case K::Unit: return false;
+      default: return (!t.elem || data(*t.elem)) && (!t.elem2 || data(*t.elem2));
+    }
+  }
+
+  static bool sendable(const Type& t) {
+    switch (t.kind) {
+      case K::Qubit:
+      case K::QReg:
+      case K::Future:
+      case K::Space:
+      case K::File:
+      case K::Stretch: return false;
+      case K::List:
+      case K::Option:
+      case K::Result:
+      case K::Map: return (!t.elem || sendable(*t.elem)) && (!t.elem2 || sendable(*t.elem2));
+      default: return true;
+    }
+  }
+
+  static bool affine(const Type& t) { return t.kind == K::Qubit || t.kind == K::QReg; }
+
+  // --- effects ---------------------------------------------------------------------
+  void need(unsigned effects, const Expr* expr, Span span, const std::string& what) {
+    if (expr != nullptr) info.expr_effects[expr] |= effects;
+    const unsigned missing = effects & ~allowed;
+    if (missing == 0) return;
+    std::string hint;
+    if (body_kind == "def" || body_kind == "handler") {
+      hint = "add `with " + effect_names(allowed | effects) + "` to " + body_name +
+             ", or move this out of it";
+    }
+    error(span, "E0401",
+          what + " needs the effect " + effect_names(missing) + ", but " + body_name + " is " +
+              (allowed == kPure ? std::string("pure") : "declared with " + effect_names(allowed) + " only"),
+          hint);
+  }
+
+  // --- constant expressions (settings) -------------------------------------------------
+  static bool constant(const Expr& e, double& out) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Duration:
+      case Expr::Kind::Angle: out = e.kind == Expr::Kind::Int ? static_cast<double>(e.integer) : e.number; return true;
+      case Expr::Kind::Ident:
+        if (e.text == "pi") {
+          out = 3.14159265358979323846;
+          return true;
+        }
+        return false;
+      case Expr::Kind::Unary: {
+        double v = 0.0;
+        if (e.text != "-" || !constant(*e.args[0], v)) return false;
+        out = -v;
+        return true;
+      }
+      case Expr::Kind::Binary: {
+        double a = 0.0;
+        double b = 0.0;
+        if (!constant(*e.args[0], a) || !constant(*e.args[1], b)) return false;
+        if (e.text == "+") out = a + b;
+        else if (e.text == "-") out = a - b;
+        else if (e.text == "*") out = a * b;
+        else if (e.text == "/" && b != 0.0) out = a / b;
+        else return false;
+        return true;
+      }
+      default: return false;
+    }
+  }
+
+  void check_number_setting(const KeyValue& kv, double lo, double hi, bool integer) {
+    double v = 0.0;
+    if (!constant(*kv.value, v)) {
+      error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a constant number");
+      return;
+    }
+    if (v < lo || v > hi || (integer && std::floor(v) != v)) {
+      error(kv.value->span, "E0306",
+            "the setting `" + kv.key + "` is out of range (" + format_number(lo) + " to " + format_number(hi) +
+                (integer ? ", whole numbers" : "") + ")");
+    }
+  }
+
+  static std::string format_number(double v) {
+    if (v >= 1e300) return "any";
+    if (v == std::floor(v) && std::fabs(v) < 1e15) return std::to_string(static_cast<long long>(v));
+    char buffer[32];
+    std::snprintf(buffer, sizeof buffer, "%g", v);
+    return buffer;
+  }
+
+  void check_word_setting(const KeyValue& kv, std::initializer_list<const char*> words) {
+    std::string all;
+    for (const char* w : words) {
+      if (kv.value->kind == Expr::Kind::Ident && kv.value->text == w) return;
+      all += (all.empty() ? "" : ", ") + std::string(w);
+    }
+    error(kv.value->span, "E0306", "the setting `" + kv.key + "` must be one of: " + all);
+  }
+
+  void check_bool_setting(const KeyValue& kv) {
+    if (kv.value->kind != Expr::Kind::Bool) error(kv.value->span, "E0306", "the setting `" + kv.key + "` must be true or false");
+  }
+
+  void check_duration_setting(const KeyValue& kv) {
+    if (kv.value->kind != Expr::Kind::Duration) {
+      error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a duration such as 50ms");
+    }
+  }
+
+  void check_space(const SpaceDecl& decl) {
+    bool has_dim = false;
+    std::set<std::string> seen;
+    for (const KeyValue& kv : decl.props) {
+      if (!seen.insert(kv.key).second) error(kv.span, "E0306", "the setting `" + kv.key + "` is given twice");
+      if (space_keys().count(kv.key) == 0) {
+        error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a space",
+              "the settings are dim, kappa, model, omega0, M, M_max, ef_construction, ef_search, alpha, gamma, "
+              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps and embedding");
+        continue;
+      }
+      if (kv.key == "dim") {
+        has_dim = true;
+        check_number_setting(kv, 2, 4096, true);
+      } else if (kv.key == "kappa") {
+        double v = 0.0;
+        if (!constant(*kv.value, v) || !(v > 0.0)) {
+          error(kv.value->span, "E0306", "the curvature kappa must be a constant greater than 0",
+                "an elliptic or spherical space has positive curvature; its radius is 1/sqrt(kappa)");
+        }
+      } else if (kv.key == "model") {
+        check_word_setting(kv, {"elliptic", "spherical"});
+      } else if (kv.key == "prune_mode") {
+        check_word_setting(kv, {"point", "edge"});
+      } else if (kv.key == "metric" || kv.key == "embedding") {
+        // midpoint, path, or the name of a registered plugin (checked when the space is created).
+        if (kv.value->kind != Expr::Kind::Ident) {
+          error(kv.value->span, "E0306", "the setting `" + kv.key + "` needs a name",
+                kv.key == "metric" ? "midpoint, path, or the name of a registered metric plugin"
+                                   : "hash, or the name of a registered embedding plugin");
+        }
+      } else if (kv.key == "backfill") {
+        check_bool_setting(kv);
+      } else if (kv.key == "omega0") {
+        check_number_setting(kv, 1e-6, 1e9, false);
+      } else if (kv.key == "alpha" || kv.key == "gamma") {
+        check_number_setting(kv, 0.0, 1e6, false);
+      } else if (kv.key == "min_angle_deg") {
+        check_number_setting(kv, 0.0, 90.0, false);
+      } else if (kv.key == "seed") {
+        check_number_setting(kv, 0, 9e15, true);
+      } else {
+        check_number_setting(kv, 1, 100000, true);
+      }
+    }
+    if (!has_dim) {
+      error(decl.span, "E0306", "the space `" + decl.name + "` needs its dimension",
+            "add `dim: 3` (the number of coordinates of its unit vectors)");
+    }
+  }
+
+  void check_config(const ConfigDecl& decl) {
+    for (const KeyValue& kv : decl.props) {
+      if (decl.section == "quantum") {
+        if (kv.key == "backend") {
+          // statevector, density, or the name of a registered backend plugin.
+          if (kv.value->kind == Expr::Kind::Ident) {
+            quantum_backend = kv.value->text;
+          } else {
+            error(kv.value->span, "E0306", "the setting `backend` needs a name",
+                  "statevector, density, or the name of a registered backend plugin");
+          }
+        } else if (kv.key == "seed") {
+          check_number_setting(kv, 0, 9e15, true);
+        } else if (kv.key == "max_qubits") {
+          check_number_setting(kv, 1, 24, true);
+        } else if (kv.key == "shots") {
+          check_number_setting(kv, 0, 1000000, true);
+        } else if (kv.key == "depolarizing" || kv.key == "readout_p01" || kv.key == "readout_p10") {
+          check_number_setting(kv, 0.0, 1.0, false);
+        } else if (kv.key == "t1" || kv.key == "t2" || kv.key == "dt") {
+          check_duration_setting(kv);
+        } else {
+          error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `quantum`",
+                "the settings are backend, seed, max_qubits, shots, depolarizing, readout_p01, readout_p10, t1, t2 and dt");
+        }
+      } else {
+        if (kv.key == "seed") {
+          check_number_setting(kv, 0, 9e15, true);
+        } else if (kv.key == "threads") {
+          check_number_setting(kv, 0, 256, true);
+        } else if (kv.key == "ask_timeout" || kv.key == "sweep" || kv.key == "entity_idle") {
+          check_duration_setting(kv);
+        } else {
+          error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `system`",
+                "the settings are seed, threads, ask_timeout, sweep and entity_idle");
+        }
+      }
+    }
+  }
+
+  // --- declarations --------------------------------------------------------------------
+  FuncSig signature(const FuncDecl& fn, unsigned default_effects) {
+    FuncSig sig;
+    for (const Param& p : fn.params) sig.params.emplace_back(p.name, resolve(p.type));
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      if (!fn.params[i].inout) continue;
+      sig.inout.resize(fn.params.size(), false);
+      sig.inout[i] = true;
+      if (affine(sig.params[i].second)) {
+        error(fn.params[i].span, "E0320", "a qubit is never `inout`: the function already works on the caller's own qubit");
+      }
+    }
+    sig.ret = fn.ret.empty() ? make(K::Unit) : resolve(fn.ret);
+    sig.effects = fn.has_effects ? fn.effects : default_effects;
+    return sig;
+  }
+
+  void declare_actor(const ActorDecl& decl) {
+    ActorInfo actor;
+    actor.decl = &decl;
+    for (const KeyValue& kv : decl.options) {
+      if (kv.key == "idle") {
+        check_duration_setting(kv);
+      } else if (kv.key == "on_failure") {
+        check_word_setting(kv, {"restart", "stop", "escalate"});
+      } else if (kv.key == "max_restarts") {
+        check_number_setting(kv, 0, 1000000, true);
+      } else if (kv.key == "mailbox") {
+        check_number_setting(kv, 0, 1000000, true);
+      } else if (kv.key == "pinned" || kv.key == "restore") {
+        check_bool_setting(kv);
+      } else if (kv.key == "supervisor") {
+        const Expr& e = *kv.value;
+        if (e.kind != Expr::Kind::Call || e.args.size() != 1 || e.args[0]->kind != Expr::Kind::String) {
+          error(e.span, "E0306", "the supervisor is written as an actor reference, e.g. `Guardian(\"root\")`");
+        }
+      } else {
+        error(kv.span, "E0306", "`" + kv.key + "` is not an option of an actor",
+              "the options are idle, on_failure, max_restarts, mailbox, pinned, restore and supervisor");
+      }
+    }
+    for (const StateDecl& s : decl.state) {
+      Type t = resolve(s.type);
+      if (!sendable(t) || t.kind == K::Route) {
+        error(s.span, "E0704", "the state variable `" + s.name + "` has type " + t.str() + ", which cannot be kept in a snapshot",
+              affine(t) ? "a qubit lives in the quantum executor; an actor can only hold classical values" : "");
+      }
+      if (actor.state.count(s.name) != 0) error(s.span, "E0305", "the state variable `" + s.name + "` is declared twice");
+      if (s.name == "pi" || s.name == "self") error(s.span, "E0305", "`" + s.name + "` is a reserved name");
+      if (const_decls.count(s.name) != 0) error(s.span, "E0305", "`" + s.name + "` is already the name of a constant");
+      actor.state[s.name] = std::move(t);
+    }
+    for (const FuncDecl& h : decl.handlers) {
+      if (actor.handlers.count(h.name) != 0) {
+        error(h.span, "E0305", "the actor `" + decl.name + "` handles `" + h.name + "` twice");
+      }
+      FuncSig sig = signature(h, kActorIo);
+      if (sig.lends_any()) {
+        error(h.span, "E0320", "the message `" + h.name + "` cannot take an `inout` parameter: a message carries copies",
+              "send the value and reply with the changed one");
+        sig.inout.clear();
+      }
+      for (const auto& [name, type] : sig.params) {
+        if (!sendable(type)) {
+          error(h.span, "E0703", "the parameter `" + name + "` of the message `" + h.name + "` has type " + type.str() +
+                                     ", which cannot travel in a message");
+        }
+      }
+      if (!sendable(sig.ret)) {
+        error(h.span, "E0703", "the reply of `" + h.name + "` has type " + sig.ret.str() + ", which cannot travel in a message");
+      }
+      actor.handlers[h.name] = std::move(sig);
+    }
+    info.actors[decl.name] = std::move(actor);
+  }
+
+  void declare_struct(const StructDecl& decl) {
+    StructInfo st;
+    st.decl = &decl;
+    std::set<std::string> names;
+    if (decl.fields.empty()) error(decl.span, "E0314", "the struct `" + decl.name + "` needs at least one field");
+    for (const Param& field : decl.fields) {
+      Type t = resolve(field.type);
+      if (!data(t)) {
+        error(field.span, "E0314", "the field `" + field.name + "` has type " + t.str() + ", which a struct cannot hold",
+              affine(t) ? "a qubit lives in the quantum executor; a struct holds classical data" : "");
+      }
+      if (!names.insert(field.name).second) error(field.span, "E0305", "the field `" + field.name + "` is declared twice");
+      st.fields.emplace_back(field.name, std::move(t));
+    }
+    info.structs[decl.name] = std::move(st);
+  }
+
+  void declare_enum(const EnumDecl& decl) {
+    EnumInfo en;
+    en.decl = &decl;
+    if (decl.variants.empty()) error(decl.span, "E0314", "the enum `" + decl.name + "` needs at least one variant");
+    for (const VariantDecl& v : decl.variants) {
+      VariantInfo variant;
+      variant.name = v.name;
+      for (const TypeRef& ref : v.fields) {
+        Type t = resolve(ref);
+        if (!data(t)) error(ref.span, "E0314", "the variant `" + v.name + "` cannot hold a " + t.str());
+        variant.fields.push_back(std::move(t));
+      }
+      const auto other = info.variants.find(v.name);
+      if (reserved_variant(v.name)) {
+        error(v.span, "E0305", "`" + v.name + "` is a variant of the built-in Option or Result");
+      } else if (other != info.variants.end()) {
+        error(v.span, "E0305", "`" + v.name + "` is already a variant of the enum `" + other->second.first + "`",
+              "variant names are used without their enum's name, so each one is declared once");
+      } else if (info.structs.count(v.name) != 0 || declaring_structs.count(v.name) != 0 || info.enums.count(v.name) != 0 ||
+                 declaring_enums.count(v.name) != 0 || info.funcs.count(v.name) != 0 || info.actors.count(v.name) != 0 ||
+                 declaring_actors.count(v.name) != 0 || info.spaces.count(v.name) != 0) {
+        error(v.span, "E0305", "`" + v.name + "` is already declared");
+      }
+      info.variants[v.name] = {decl.name, static_cast<int>(en.variants.size())};
+      en.variants.push_back(std::move(variant));
+    }
+    info.enums[decl.name] = std::move(en);
+  }
+
+  /// Does every value of the struct `name` hold a value of the struct `target` directly
+  /// (through struct fields alone: a list, an option, a map or an enum can be empty or end)?
+  bool struct_holds(const std::string& name, const std::string& target, std::set<std::string>& visited) const {
+    if (!visited.insert(name).second) return false;
+    const auto st = info.structs.find(name);
+    if (st == info.structs.end()) return false;
+    for (const auto& [field, type] : st->second.fields) {
+      if (type.kind != K::Struct) continue;
+      if (type.name == target || struct_holds(type.name, target, visited)) return true;
+    }
+    return false;
+  }
+
+  // --- qubit states -----------------------------------------------------------------
+  struct QRef {
+    Var* var = nullptr;
+    std::string name;
+    int index = -1;       ///< constant element index, or -1
+    bool whole = true;    ///< the variable itself (a qubit, or all of a register)
+    bool dynamic = false; ///< element with a non-constant index
+  };
+
+  /// Resolves `q`, `r[2]` or `r[i]` to a variable; nullopt-like (var == nullptr) otherwise.
+  QRef qref(const Expr& e) {
+    QRef ref;
+    const Expr* base = &e;
+    if (e.kind == Expr::Kind::Index) {
+      base = e.args[0].get();
+      ref.whole = false;
+      if (e.args[1]->kind == Expr::Kind::Int) {
+        ref.index = static_cast<int>(e.args[1]->integer);
+      } else {
+        ref.dynamic = true;
+      }
+    }
+    if (base->kind != Expr::Kind::Ident) return ref;
+    ref.name = base->text;
+    ref.var = find(base->text);
+    if (ref.var != nullptr && !affine(ref.var->type)) ref.var = nullptr;
+    return ref;
+  }
+
+  static QState state_of(const QRef& ref) {
+    const QInfo& q = ref.var->q;
+    if (!ref.whole && !ref.dynamic) {
+      const auto it = q.elems.find(ref.index);
+      return it != q.elems.end() ? it->second : q.whole;
+    }
+    // An element reached through a computed index: only what is known of the
+    // whole register can be said here. The engine checks the element itself
+    // when the program runs (the same rule, reported as a run-time error).
+    if (ref.dynamic) return q.whole;
+    QState s = q.whole;  // the variable as a whole: the worst of its parts
+    for (const auto& [index, state] : q.elems) {
+      if (state != QState::Live) s = s == QState::Live ? state : join(s, state);
+    }
+    return s;
+  }
+
+  static void set_state(const QRef& ref, QState s) {
+    QInfo& q = ref.var->q;
+    if (!ref.whole && !ref.dynamic) {
+      q.elems[ref.index] = s;
+    } else if (ref.dynamic) {
+      // Unknown element: nothing is recorded statically (see state_of).
+    } else {
+      q.whole = s;
+      q.elems.clear();
+    }
+  }
+
+  std::string describe(const Expr& e) { return "`" + format(e) + "`"; }
+
+  /// A gate, delay or barrier touches the qubit: it must be live.
+  void use_qubit(const Expr& e, const std::string& what) {
+    const QRef ref = qref(e);
+    if (ref.var == nullptr) return;
+    const QState s = state_of(ref);
+    const std::string fix = "add `reset " + format(e) + ";` before this, or keep the measurement for last";
+    switch (s) {
+      case QState::Live: break;
+      case QState::Measured:
+        error(e.span, "E0501", describe(e) + " was measured and not reset, so " + what + " cannot use it", fix);
+        break;
+      case QState::MaybeMeasured:
+        error(e.span, "E0505",
+              describe(e) + " may have been measured on another path (a branch or an earlier loop pass), so " + what +
+                  " cannot use it",
+              fix);
+        break;
+      case QState::Moved:
+        error(e.span, "E0502", describe(e) + " was moved away and no longer names a qubit");
+        break;
+      case QState::MaybeMoved:
+        error(e.span, "E0502", describe(e) + " may have been moved away on another path");
+        break;
+    }
+  }
+
+  void move_out(const Expr& e) {
+    const QRef ref = qref(e);
+    if (ref.var == nullptr) return;
+    if (!ref.whole) {
+      error(e.span, "E0506", "a single qubit cannot be moved out of its register",
+            "use " + describe(e) + " where it is needed; registers are moved whole");
+      return;
+    }
+    const QState s = state_of(ref);
+    if (s == QState::Moved || s == QState::MaybeMoved) {
+      error(e.span, "E0502", describe(e) + " was already moved away; a qubit cannot be copied");
+      return;
+    }
+    if (!ref.var->q.owned) {
+      error(e.span, "E0506", describe(e) + " is borrowed from the caller and cannot be moved",
+            "a function may use its qubit parameters, not keep or return them");
+      return;
+    }
+    set_state(ref, QState::Moved);
+  }
+
+  // --- methods ------------------------------------------------------------------------
+  /// The name a type's own functions are declared under (`def Tally.note`, `def Int.half`);
+  /// empty for a type that has none of its own (a List<T>, a Map<K, V>, an Option<T>, ...).
+  static std::string owner_name(const Type& t) {
+    switch (t.kind) {
+      case K::Struct:
+      case K::Enum: return t.name;
+      case K::Bool:
+      case K::Int:
+      case K::Float:
+      case K::String:
+      case K::Angle:
+      case K::Duration:
+      case K::Vec:
+      case K::U8:
+      case K::U16:
+      case K::U32:
+      case K::U64:
+      case K::I8:
+      case K::I16:
+      case K::I32:
+      case K::File: return t.str();
+      case K::List: return t.elem && t.elem->kind == K::U8 ? "Bytes" : "";
+      default: return "";
+    }
+  }
+  bool owns_functions(const std::string& name) const {
+    static const std::set<std::string> simple = {"Bool", "Int", "Float", "String", "Angle", "Duration", "Vec", "U8", "U16",
+                                                 "U32",  "U64", "I8",    "I16",    "I32",   "File",     "Bytes"};
+    return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0;
+  }
+  /// A variable, a constant, a literal, or a field or an item of one: checking it changes nothing.
+  static bool plain_read(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::String:
+      case Expr::Kind::Bool:
+      case Expr::Kind::Ident: return true;
+      case Expr::Kind::Field: return plain_read(*e.args[0]);
+      case Expr::Kind::Index: return plain_read(*e.args[0]) && plain_read(*e.args[1]);
+      default: return false;
+    }
+  }
+
+  /// `x.name(args)`: settles what is called, once, and writes it into the call.
+  /// `Tally.name(args)` with a type in front is the function `Tally.name` itself. With a
+  /// value in front it is the function `name` of the value's type when the type has one,
+  /// otherwise the function or built-in `name`; either way the value is the first argument,
+  /// and it is lent (`inout`) when the function changes its first parameter.
+  /// The tree belongs to whoever asked for the check and is never a constant object.
+  void settle_call(const Expr& written) {
+    Expr& e = const_cast<Expr&>(written);
+    e.method = 2;
+    const Expr& first = *e.args[0];
+    if (first.kind == Expr::Kind::Ident && find(first.text) == nullptr && const_decls.count(first.text) == 0 &&
+        owns_functions(first.text)) {
+      e.text = first.text + "." + e.text;
+      e.args.erase(e.args.begin());
+      if (!e.names.empty()) e.names.erase(e.names.begin());
+      e.method = 0;
+      return;
+    }
+    Type type;
+    ++silent;
+    if (plain_read(first)) {
+      type = expr_type(first);
+    } else {  // a measurement in front must not count twice
+      const Scopes saved = scopes;
+      type = expr_type(first);
+      scopes = saved;
+    }
+    --silent;
+    const std::string owner = owner_name(type);
+    if (!owner.empty() && (info.funcs.count(owner + "." + e.text) != 0 || generics.count(owner + "." + e.text) != 0)) {
+      e.text = owner + "." + e.text;
+    }
+    const auto fn = info.funcs.find(e.text);
+    const auto pattern = generics.find(e.text);
+    if (fn != info.funcs.end() ? fn->second.lends(0)
+                               : pattern != generics.end() && !pattern->second->params.empty() && pattern->second->params[0].inout) {
+      auto lent = std::make_unique<Expr>();
+      lent->kind = Expr::Kind::InOut;
+      lent->span = first.span;
+      lent->args.push_back(std::move(e.args[0]));
+      e.args[0] = std::move(lent);
+    }
+  }
+  /// Settles every method call of an expression, the inner ones first.
+  void settle(const Expr& e) {
+    for (const ExprPtr& a : e.args) {
+      if (a) settle(*a);
+    }
+    if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
+  }
+  void settle(const Stmt& s) {
+    if (s.value) settle(*s.value);
+    if (s.value2) settle(*s.value2);
+    if (s.target) settle(*s.target);
+    for (const ExprPtr& a : s.args) settle(*a);
+    for (const ExprPtr& a : s.operands) settle(*a);
+    for (const Modifier& m : s.mods) {
+      if (m.arg) settle(*m.arg);
+    }
+  }
+
+  // --- generic functions ----------------------------------------------------------------
+  bool names_a_type(const std::string& name) const {
+    static const std::set<std::string> built_in = {"Unit",   "Bool",  "Int",    "Float", "String", "Angle", "Duration", "Stretch", "Vec",
+                                                   "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
+                                                   "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
+                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg"};
+    return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0;
+  }
+  /// The type as it is written in a program: `resolve` gives the type back.
+  static TypeRef written(const Type& t, Span span) {
+    TypeRef ref;
+    ref.span = span;
+    const auto inner = [span](const std::shared_ptr<Type>& part) {
+      return part ? std::make_shared<TypeRef>(written(*part, span)) : std::shared_ptr<TypeRef>();
+    };
+    switch (t.kind) {
+      case K::List: ref.name = "List"; ref.elem = inner(t.elem); break;
+      case K::Future: ref.name = "Future"; ref.elem = inner(t.elem); break;
+      case K::Option: ref.name = "Option"; ref.elem = inner(t.elem); break;
+      case K::Result: ref.name = "Result"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
+      case K::Map: ref.name = "Map"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
+      case K::Point: ref.name = "Point"; ref.arg = t.name; break;
+      case K::Hit: ref.name = "Hit"; ref.arg = t.name; break;
+      case K::Route: ref.name = "Route"; ref.arg = t.name; break;
+      case K::Actor: ref.name = "Actor"; ref.arg = t.name; break;
+      case K::QReg: ref.name = "QReg"; ref.n = t.n; break;
+      case K::CReg: ref.name = "CReg"; ref.n = t.n; break;
+      case K::Struct:
+      case K::Enum: ref.name = t.name; break;
+      default: ref.name = t.str(); break;
+    }
+    return ref;
+  }
+  /// A type a name may stand for: one that is fully known and can be written.
+  static bool stands_for(const Type& t) {
+    if (!concrete(t) || t.kind == K::Space || t.kind == K::Stretch || t.kind == K::Unit) return false;
+    if ((t.kind == K::QReg || t.kind == K::CReg) && t.n < 0) return false;
+    return (!t.elem || stands_for(*t.elem)) && (!t.elem2 || stands_for(*t.elem2));
+  }
+  static bool is_param(const FuncDecl& pattern, const TypeRef& ref) {
+    return !ref.elem && !ref.elem2 && ref.arg.empty() &&
+           std::find(pattern.type_params.begin(), pattern.type_params.end(), ref.name) != pattern.type_params.end();
+  }
+  static bool mentions_param(const FuncDecl& pattern, const TypeRef& ref) {
+    for (const TypeRef& p : ref.fn_params) {
+      if (mentions_param(pattern, p)) return true;
+    }
+    return is_param(pattern, ref) || (ref.elem && mentions_param(pattern, *ref.elem)) || (ref.elem2 && mentions_param(pattern, *ref.elem2));
+  }
+  /// What the type of an argument says about the names in the parameter's type. The first
+  /// argument that names a type decides it; the later ones are then checked against it.
+  static void bind(const FuncDecl& pattern, const TypeRef& ref, const Type& got, std::map<std::string, Type>& bound) {
+    if (is_param(pattern, ref)) {
+      if (bound.count(ref.name) == 0 && stands_for(got)) bound[ref.name] = got;
+      return;
+    }
+    if (ref.name == "List" && ref.elem && got.kind == K::Vec) {
+      bind(pattern, *ref.elem, make(K::Float), bound);
+      return;
+    }
+    const bool one = (ref.name == "List" && got.kind == K::List) || (ref.name == "Future" && got.kind == K::Future) ||
+                     (ref.name == "Option" && got.kind == K::Option);
+    const bool two = (ref.name == "Result" && got.kind == K::Result) || (ref.name == "Map" && got.kind == K::Map);
+    if ((one || two) && ref.elem && got.elem) bind(pattern, *ref.elem, *got.elem, bound);
+    if (two && ref.elem2 && got.elem2) bind(pattern, *ref.elem2, *got.elem2, bound);
+  }
+  static void put_types(TypeRef& ref, const std::map<std::string, Type>& bound) {
+    if (ref.empty()) return;
+    for (TypeRef& p : ref.fn_params) put_types(p, bound);
+    if (const auto it = bound.find(ref.name); it != bound.end() && !ref.elem && !ref.elem2 && ref.arg.empty()) {
+      ref = written(it->second, ref.span);
+      return;
+    }
+    if (ref.elem) {
+      auto inner = std::make_shared<TypeRef>(*ref.elem);
+      put_types(*inner, bound);
+      ref.elem = std::move(inner);
+    }
+    if (ref.elem2) {
+      auto inner = std::make_shared<TypeRef>(*ref.elem2);
+      put_types(*inner, bound);
+      ref.elem2 = std::move(inner);
+    }
+  }
+  static void put_types(Expr& e, const std::map<std::string, Type>& bound) {
+    for (ExprPtr& a : e.args) {
+      if (a) put_types(*a, bound);
+    }
+    if (e.block) put_types(*e.block, bound);
+    if (e.lambda) {
+      for (Param& p : e.lambda->params) put_types(p.type, bound);
+      put_types(e.lambda->ret, bound);
+      put_types(e.lambda->body, bound);
+    }
+  }
+  static void put_types(Block& block, const std::map<std::string, Type>& bound) {
+    for (auto& held : block.stmts) {
+      Stmt& s = *held;
+      put_types(s.type, bound);
+      if (s.value) put_types(*s.value, bound);
+      if (s.value2) put_types(*s.value2, bound);
+      if (s.target) put_types(*s.target, bound);
+      for (ExprPtr& a : s.args) put_types(*a, bound);
+      for (ExprPtr& a : s.operands) put_types(*a, bound);
+      for (Modifier& m : s.mods) {
+        if (m.arg) put_types(*m.arg, bound);
+      }
+      for (MatchArm& arm : s.arms) {
+        if (arm.body) put_types(*arm.body, bound);
+      }
+      if (s.body) put_types(*s.body, bound);
+      if (s.orelse) put_types(*s.orelse, bound);
+    }
+  }
+
+  /// How a function made by the checker is named in what is reported inside it.
+  static std::string note_for(const FuncDecl& made) {
+    if (made.name.rfind("fn#", 0) == 0) return "the `fn` on line " + std::to_string(made.span.line);
+    return "`" + (made.name.size() > 80 ? made.name.substr(0, 60) + "..." : made.name) + "`";
+  }
+
+  // --- functions handed to functions ------------------------------------------------------
+  /// Every expression of a block, the inner ones included (also inside a `fn`).
+  template <typename Visit>
+  static void each_expr(Expr& e, const Visit& visit) {
+    visit(e);
+    for (ExprPtr& a : e.args) {
+      if (a) each_expr(*a, visit);
+    }
+    if (e.block) each_expr(*e.block, visit);
+    if (e.lambda) each_expr(e.lambda->body, visit);
+  }
+  template <typename Visit>
+  static void each_expr(Block& block, const Visit& visit) {
+    for (auto& held : block.stmts) {
+      Stmt& s = *held;
+      if (s.value) each_expr(*s.value, visit);
+      if (s.value2) each_expr(*s.value2, visit);
+      if (s.target) each_expr(*s.target, visit);
+      for (ExprPtr& a : s.args) each_expr(*a, visit);
+      for (ExprPtr& a : s.operands) each_expr(*a, visit);
+      for (Modifier& m : s.mods) {
+        if (m.arg) each_expr(*m.arg, visit);
+      }
+      for (MatchArm& arm : s.arms) {
+        if (arm.body) each_expr(*arm.body, visit);
+      }
+      if (s.body) each_expr(*s.body, visit);
+      if (s.orelse) each_expr(*s.orelse, visit);
+    }
+  }
+  /// The names a block reads or assigns that it does not declare itself, in the order they
+  /// are met: what a `fn` takes with it from the function around it.
+  static void outside_names(const Expr& e, std::set<std::string>& own, std::vector<std::string>& used) {
+    if (e.kind == Expr::Kind::Ident && own.count(e.text) == 0 && std::find(used.begin(), used.end(), e.text) == used.end()) {
+      used.push_back(e.text);
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a) outside_names(*a, own, used);
+    }
+    if (e.block) outside_names(*e.block, own, used);
+    if (e.lambda) {
+      for (const Param& p : e.lambda->params) own.insert(p.name);
+      outside_names(e.lambda->body, own, used);
+    }
+  }
+  static void outside_names(const Block& block, std::set<std::string>& own, std::vector<std::string>& used) {
+    for (const auto& held : block.stmts) {
+      const Stmt& s = *held;
+      if (s.value) outside_names(*s.value, own, used);
+      if (s.value2) outside_names(*s.value2, own, used);
+      if (s.target) outside_names(*s.target, own, used);
+      for (const ExprPtr& a : s.args) outside_names(*a, own, used);
+      for (const ExprPtr& a : s.operands) outside_names(*a, own, used);
+      for (const Modifier& m : s.mods) {
+        if (m.arg) outside_names(*m.arg, own, used);
+      }
+      const bool declares = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn;
+      if (declares) {
+        own.insert(s.name);
+      } else if (s.kind == Stmt::Kind::Assign && !s.target && own.count(s.name) == 0 &&
+                 std::find(used.begin(), used.end(), s.name) == used.end()) {
+        used.push_back(s.name);
+      }
+      for (const MatchArm& arm : s.arms) {
+        for (const std::string& name : arm.binds) own.insert(name);
+        if (arm.body) outside_names(*arm.body, own, used);
+      }
+      if (s.body) outside_names(*s.body, own, used);
+      if (s.orelse) outside_names(*s.orelse, own, used);
+    }
+  }
+
+  /// A `fn` written in place becomes a function of its own. Its parameters take the types
+  /// written, or those the parameter it is given to names; the variables it reads from the
+  /// function around it become further parameters (copies: it cannot change them); it may
+  /// do what the function around it may do.
+  bool lift(const Expr& a, const FuncDecl& pattern, const Param& param, std::map<std::string, Type>& bound, FnValue& out) {
+    const FuncDecl& lam = *a.lambda;
+    const TypeRef& want = param.type;
+    if (lam.params.size() != want.fn_params.size()) {
+      error(a.span, "E0303",
+            "this `fn` takes " + std::to_string(lam.params.size()) + " value(s), but `" + param.name + "` of `" + pattern.name +
+                "` is called with " + std::to_string(want.fn_params.size()) + ": " + want.str());
+      return false;
+    }
+    auto made = std::make_unique<FuncDecl>();
+    do {
+      made->name = "fn#" + std::to_string(++lambdas_made);
+    } while (info.funcs.count(made->name) != 0);  // a program checked before holds those made then
+    made->instance = true;
+    made->span = lam.span;
+    std::set<std::string> own;
+    for (std::size_t j = 0; j < lam.params.size(); ++j) {
+      Param p = lam.params[j];
+      if (p.type.empty()) {
+        TypeRef type = want.fn_params[j];
+        put_types(type, bound);
+        if (mentions_param(pattern, type)) {
+          error(p.span, "E0322", "the type of `" + p.name + "` is not known here: the arguments before this `fn` do not tell it",
+                "write it: `fn(" + p.name + ": Int) ...`");
+          return false;
+        }
+        type.span = p.span;
+        p.type = std::move(type);
+      }
+      own.insert(p.name);
+      made->params.push_back(std::move(p));
+    }
+    std::vector<std::string> used;
+    outside_names(lam.body, own, used);
+    // A function the function around it was handed, handed on inside the `fn`: it goes
+    // along, and so does what travels with it.
+    std::map<std::string, FnValue> inner;
+    for (std::size_t k = 0; k < used.size(); ++k) {
+      const std::string name = used[k];
+      const auto handed = fn_now.find(name);
+      if (find(name) != nullptr || handed == fn_now.end()) continue;
+      inner[name] = handed->second;
+      for (const std::string& extra : handed->second.extras) {
+        if (std::find(used.begin(), used.end(), extra) == used.end()) used.push_back(extra);
+      }
+    }
+    for (const std::string& name : used) {
+      const Var* var = find(name);
+      if (var == nullptr) continue;  // a constant, a function, or a mistake the check of the body reports
+      if (affine(var->type) || !stands_for(var->type)) {
+        error(a.span, "E0323", "a `fn` cannot take `" + name + "` (" + var->type.str() + ") with it",
+              "it takes copies of the variables it reads; hand this one to the function as an argument");
+        return false;
+      }
+      Param p;
+      p.name = name;
+      p.type = written(var->type, a.span);
+      p.span = a.span;
+      made->params.push_back(std::move(p));
+      out.extras.push_back(name);
+      taken_by[made->name].insert(name);
+    }
+    made->body = std::move(copy(lam)->body);
+    bool gives_nothing = false;
+    if (!lam.ret.empty()) {
+      made->ret = lam.ret;
+    } else if (!want.elem) {
+      gives_nothing = true;
+    } else {
+      TypeRef type = *want.elem;
+      put_types(type, bound);
+      if (!mentions_param(pattern, type)) {
+        made->ret = std::move(type);
+      } else if (lam.arrow && made->body.stmts.size() == 1 && made->body.stmts[0]->value) {
+        // The value it gives tells the type: checked once, quietly, with the parameters in scope.
+        const Scopes saved = scopes;
+        const std::map<std::string, FnValue> saved_fns = fn_now;
+        fn_now = inner;
+        scopes.assign(1, {});
+        scopes.emplace_back();
+        ++silent;
+        for (const Param& p : made->params) {
+          Var var;
+          var.type = resolve(p.type);
+          scopes.back()[p.name] = std::move(var);
+        }
+        const Type gives = expr_type(*made->body.stmts[0]->value);
+        --silent;
+        scopes = saved;
+        fn_now = saved_fns;
+        if (!stands_for(gives)) {
+          error(a.span, "E0322", "the type of what this `fn` gives is not known here", "write it: `fn(...) -> Int => ...`");
+          return false;
+        }
+        made->ret = written(gives, a.span);
+      } else {
+        error(a.span, "E0322", "the type of what this `fn` gives is not known here", "write it: `fn(...) -> Int { ... }`");
+        return false;
+      }
+    }
+    // `fn(x) => print(x)` where nothing is expected back: the value is computed and dropped.
+    if (gives_nothing && lam.arrow && made->body.stmts.size() == 1) made->body.stmts[0]->kind = Stmt::Kind::ExprStmt;
+    made->effects = allowed;
+    made->has_effects = true;
+    out.target = made->name;
+    made_for[made->name] = {instance_name, a.span};
+    if (!inner.empty()) fn_bindings[made->name] = std::move(inner);
+    const std::string saved_note = instance_note;
+    instance_note = note_for(*made);
+    info.funcs[made->name] = signature(*made, kPure);
+    instance_note = saved_note;
+    info.func_decls[made->name] = made.get();
+    fresh->push_back(std::move(made));
+    return true;
+  }
+
+  /// Whether an argument is a function rather than a value: a `fn`, or the name of one.
+  bool names_function(const Expr& a) {
+    if (a.kind == Expr::Kind::Lambda) return true;
+    std::string name;
+    if (a.kind == Expr::Kind::Ident) {
+      name = a.text;
+    } else if (a.kind == Expr::Kind::Field && a.args[0]->kind == Expr::Kind::Ident && find(a.args[0]->text) == nullptr) {
+      name = a.args[0]->text + "." + a.text;
+    }
+    return !name.empty() && find(name) == nullptr && (info.funcs.count(name) != 0 || generics.count(name) != 0 || fn_now.count(name) != 0);
+  }
+
+  /// The argument for a parameter of type `Fn(...)`: the name of a function, a function the
+  /// current function was handed itself, or a `fn` written in place. What the function
+  /// takes and gives tells the pattern's open types.
+  bool function_argument(const Expr& a, const FuncDecl& pattern, const Param& param, std::map<std::string, Type>& bound, FnValue& out) {
+    const TypeRef& want = param.type;
+    std::string name;
+    if (a.kind == Expr::Kind::Ident) {
+      name = a.text;
+    } else if (a.kind == Expr::Kind::Field && a.args[0]->kind == Expr::Kind::Ident && find(a.args[0]->text) == nullptr &&
+               owns_functions(a.args[0]->text)) {
+      name = a.args[0]->text + "." + a.text;  // Tally.size
+    }
+    if (a.kind == Expr::Kind::Lambda) {
+      if (fresh == nullptr || !lift(a, pattern, param, bound, out)) return false;
+    } else if (a.kind == Expr::Kind::Ident && find(name) == nullptr && fn_now.count(name) != 0) {
+      out = fn_now.at(name);
+    } else if (!name.empty() && find(name) == nullptr && info.funcs.count(name) != 0) {
+      out.target = name;
+    } else {
+      // A value where a function belongs. A mistake in the value itself (a name that is not
+      // declared) is reported by the caller, and is enough.
+      const Scopes saved = scopes;
+      ++silent;
+      const Type got = generics.count(name) != 0 ? make(K::Unit) : expr_type(a.kind == Expr::Kind::InOut ? *a.args[0] : a);
+      --silent;
+      scopes = saved;
+      if (got.kind != K::Error) {
+        error(a.span, "E0323", "`" + param.name + "` of `" + pattern.name + "` takes a function: " + want.str(),
+              generics.count(name) != 0 ? "`" + name + "` has open types of its own: wrap it, `fn(x) => " + name + "(x)`"
+                                        : "give the name of a function, or write one in place: `fn(x) => x + 1`");
+      }
+      return false;
+    }
+    const FuncSig& sig = info.funcs.at(out.target);
+    const std::size_t takes = want.fn_params.size();
+    if (sig.params.size() != takes + out.extras.size()) {
+      error(a.span, "E0303",
+            "`" + out.target + "` takes " + std::to_string(sig.params.size() - out.extras.size()) + " argument(s), but `" + param.name +
+                "` of `" + pattern.name + "` is called with " + std::to_string(takes) + ": " + want.str());
+      return false;
+    }
+    for (std::size_t j = 0; j < takes; ++j) {
+      if (sig.lends(j)) {
+        error(a.span, "E0323", "`" + out.target + "` changes its argument " + std::to_string(j + 1) + " (`inout`): a function handed to a function takes values");
+        return false;
+      }
+      bind(pattern, want.fn_params[j], sig.params[j].second, bound);
+    }
+    if (want.elem) bind(pattern, *want.elem, sig.ret, bound);
+    return true;
+  }
+
+  /// A call of a pattern - a function with type parameters, or with parameters that take
+  /// functions: tells the types from the arguments, makes the function for these types and
+  /// functions if this is their first use, and turns the call into a call of it. From
+  /// there on it is a call of an ordinary function.
+  bool instantiate(const Expr& written_call, const FuncDecl& pattern) {
+    Expr& e = const_cast<Expr&>(written_call);  // the tree is the caller's own; see settle_call
+    const bool method = e.method == 2;
+    if (e.args.size() != pattern.params.size()) {
+      error(e.span, "E0303",
+            "`" + pattern.name + "` takes " + std::to_string(pattern.params.size() - (method ? 1 : 0)) + " argument(s)" +
+                (method ? " after the value in front" : "") + ", found " + std::to_string(e.args.size() - (method ? 1 : 0)));
+      return false;
+    }
+    std::map<std::string, Type> bound;
+    for (int pass = 0; pass < 2; ++pass) {  // a bare number last: `largest(xs, 0)` takes the type of the list's items
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const Expr& a = e.args[i]->kind == Expr::Kind::InOut ? *e.args[i]->args[0] : *e.args[i];
+        if (pattern.params[i].type.is_fn) continue;  // after the values: see below
+        if ((pass == 1) != literal_only(a) || !mentions_param(pattern, pattern.params[i].type)) continue;
+        Type got;
+        ++silent;
+        if (plain_read(a)) {
+          got = expr_type(a);
+        } else {
+          const Scopes saved = scopes;
+          got = expr_type(a);
+          scopes = saved;
+        }
+        --silent;
+        bind(pattern, pattern.params[i].type, got, bound);
+      }
+    }
+    // The functions handed in, in order: each may tell types the later ones need.
+    std::vector<FnValue> handed(pattern.params.size());
+    bool hands_functions = false;
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      if (!pattern.params[i].type.is_fn) continue;
+      hands_functions = true;
+      if (!function_argument(*e.args[i], pattern, pattern.params[i], bound, handed[i])) return false;
+    }
+    std::string name = pattern.name + "<";
+    std::string sep;
+    for (std::size_t i = 0; i < pattern.type_params.size(); ++i) {
+      const auto it = bound.find(pattern.type_params[i]);
+      if (it == bound.end()) {
+        error(e.span, "E0322", "this call does not say what `" + pattern.type_params[i] + "` of `" + pattern.name + "` is",
+              "a type is told by an argument whose parameter names it; an empty list, a `None` or a `map()` alone does not say");
+        return false;
+      }
+      name += sep + it->second.str();
+      sep = ", ";
+    }
+    // Each function is what its parameter says, now that the types are known.
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      if (!pattern.params[i].type.is_fn) continue;
+      TypeRef want = pattern.params[i].type;
+      put_types(want, bound);
+      const FuncSig& sig = info.funcs.at(handed[i].target);
+      const bool written_in_place = e.args[i]->kind == Expr::Kind::Lambda;
+      const std::string who = written_in_place ? "this `fn`" : "`" + handed[i].target + "`";
+      bool fits_it = true;
+      for (std::size_t j = 0; j < want.fn_params.size(); ++j) {
+        const Type takes = resolve(want.fn_params[j]);
+        if (takes.kind != K::Error && sig.params[j].second.kind != K::Error && !(takes == sig.params[j].second)) {
+          error(e.args[i]->span, "E0302",
+                who + " takes a " + sig.params[j].second.str() + " as argument " + std::to_string(j + 1) + ", but `" +
+                    pattern.params[i].name + "` of `" + pattern.name + "` is called with a " + takes.str());
+          fits_it = false;
+        }
+      }
+      const Type gives = want.elem ? resolve(*want.elem) : make(K::Unit);
+      if (gives.kind != K::Error && sig.ret.kind != K::Error && !(gives == sig.ret)) {
+        error(e.args[i]->span, "E0302",
+              who + " gives " + (sig.ret.kind == K::Unit ? std::string("nothing") : "a " + sig.ret.str()) + ", but `" +
+                  pattern.params[i].name + "` of `" + pattern.name + "` is to give " +
+                  (gives.kind == K::Unit ? std::string("nothing") : "a " + gives.str()));
+        fits_it = false;
+      }
+      if (!fits_it) return false;
+      name += sep + handed[i].target;
+      sep = ", ";
+    }
+    name += ">";
+    if (info.funcs.count(name) == 0) {
+      if (fresh == nullptr || ++instances_made > 2000 || name.size() > 1024) {
+        error(e.span, "E0322", "`" + pattern.name + "` is used with types that keep growing, or with more than 2000 sets of types",
+              "a function that calls itself with a larger type each time would never be finished");
+        return false;
+      }
+      std::unique_ptr<FuncDecl> made = copy(pattern);
+      made->name = name;
+      made->type_params.clear();
+      made->instance = true;
+      for (Param& p : made->params) put_types(p.type, bound);
+      put_types(made->ret, bound);
+      put_types(made->body, bound);
+      if (hands_functions) {
+        // The parameters that took functions go; what travels with each function comes
+        // after the others. Calls of such a parameter become calls of the function.
+        std::map<std::string, FnValue> inner;
+        std::vector<Param> kept;
+        unsigned effects = pattern.has_effects ? pattern.effects : kPure;
+        for (std::size_t i = 0; i < pattern.params.size(); ++i) {
+          if (!pattern.params[i].type.is_fn) kept.push_back(made->params[i]);
+        }
+        for (std::size_t i = 0; i < pattern.params.size(); ++i) {
+          if (!pattern.params[i].type.is_fn) continue;
+          const FuncSig& sig = info.funcs.at(handed[i].target);
+          const std::size_t takes = pattern.params[i].type.fn_params.size();
+          FnValue in;
+          in.target = handed[i].target;
+          for (std::size_t k = 0; k < handed[i].extras.size(); ++k) {
+            Param p;
+            p.name = pattern.params[i].name + "__" + std::to_string(k);
+            p.type = written(sig.params[takes + k].second, pattern.params[i].span);
+            p.span = pattern.params[i].span;
+            in.extras.push_back(p.name);
+            kept.push_back(std::move(p));
+          }
+          effects |= sig.effects;
+          inner[pattern.params[i].name] = std::move(in);
+        }
+        made->params = std::move(kept);
+        made->effects = effects;
+        made->has_effects = true;
+        each_expr(made->body, [&inner](Expr& x) {
+          if (x.kind != Expr::Kind::Call) return;
+          const auto it = inner.find(x.text);
+          if (it == inner.end()) return;
+          x.text = it->second.target;
+          if (x.method == 1) x.method = 2;  // `v.f()`: the function handed in, with `v` first; no function of v's type is looked for
+          for (const std::string& extra : it->second.extras) {
+            auto with = std::make_unique<Expr>();
+            with->kind = Expr::Kind::Ident;
+            with->span = x.span;
+            with->text = extra;
+            x.args.push_back(std::move(with));
+            if (!x.names.empty()) x.names.emplace_back();
+          }
+        });
+        fn_bindings[name] = std::move(inner);
+      }
+      made_for[name] = {instance_name, e.span};
+      const std::string saved_note = instance_note;
+      instance_note = note_for(*made);
+      info.funcs[name] = signature(*made, kPure);
+      instance_note = saved_note;
+      info.func_decls[name] = made.get();
+      fresh->push_back(std::move(made));
+    }
+    if (hands_functions) {
+      // The call keeps its values; what travels with each function follows them.
+      e.written = copy(e);
+      std::vector<ExprPtr> args;
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        if (!pattern.params[i].type.is_fn) args.push_back(std::move(e.args[i]));
+      }
+      for (std::size_t i = 0; i < handed.size(); ++i) {
+        if (!pattern.params[i].type.is_fn) continue;
+        for (const std::string& extra : handed[i].extras) {
+          auto with = std::make_unique<Expr>();
+          with->kind = Expr::Kind::Ident;
+          with->span = e.span;
+          with->text = extra;
+          args.push_back(std::move(with));
+        }
+      }
+      e.args = std::move(args);
+      if (!e.names.empty()) e.names.resize(e.args.size());
+    }
+    e.text = name;
+    return true;
+  }
+
+  // --- expressions --------------------------------------------------------------------
+  Type remember(const Expr& e, Type t) {
+    info.expr_types[&e] = t;
+    return t;
+  }
+
+  Type check_expr(const Expr& e) { return remember(e, expr_type(e)); }
+
+  /// Checks `e` where a value of type `want` is expected. A list literal takes
+  /// the expected list type, and an Int that becomes a Float is noted (widen).
+  /// An integer literal where a fixed-width integer is expected is a constant of that type.
+  bool adapt_literal(const Expr& e, const Type& want) {
+    bool negative = false;
+    std::uint64_t magnitude = 0;
+    if (!want.fixed() || !int_literal(e, negative, magnitude)) return false;
+    const int bits = want.bits();
+    bool ok = false;
+    if (want.is_unsigned()) {
+      ok = (!negative || magnitude == 0) && (bits == 64 || magnitude < (1ULL << bits));
+    } else {
+      const std::uint64_t limit = 1ULL << (bits - 1);
+      ok = negative ? magnitude <= limit : magnitude < limit;
+    }
+    if (!ok) {
+      error(e.span, "E0102", "the value " + format(e) + " does not fit in a " + want.str() + " (" + range_text(want) + ")");
+    }
+    info.expr_types[&e] = want;
+    if (e.kind == Expr::Kind::Unary) info.expr_types[e.args[0].get()] = want;
+    return true;
+  }
+
+  /// An expression made of integer literals only: `1 << 3`, `-(2 + 4)`, `~0xff`. Next to an
+  /// integer of a fixed width it is a constant of that type, as a single literal is.
+  static bool literal_only(const Expr& e) {
+    bool negative = false;
+    std::uint64_t magnitude = 0;
+    if (int_literal(e, negative, magnitude)) return true;
+    if (e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "~")) return literal_only(*e.args[0]);
+    if (e.kind == Expr::Kind::Binary) {
+      static const std::set<std::string> ops = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"};
+      return ops.count(e.text) != 0 && literal_only(*e.args[0]) && literal_only(*e.args[1]);
+    }
+    return false;
+  }
+
+  /// Gives every part of a literal-only expression the fixed-width type `want`
+  /// (the count of a shift stays a number of its own).
+  Type flow_literals(const Expr& e, const Type& want) {
+    if (adapt_literal(e, want)) return want;
+    flow_literals(*e.args[0], want);
+    if (e.kind == Expr::Kind::Binary) {
+      if (e.text == "<<" || e.text == ">>") {
+        check_expr(*e.args[1]);
+      } else {
+        flow_literals(*e.args[1], want);
+      }
+    }
+    return remember(e, want);
+  }
+
+  /// A value whose type comes from where it is used: `None`, `Ok(x)`, `Err(e)`, `[]`, `map()`,
+  /// and integer literals next to a fixed-width integer.
+  bool takes_type(const Expr& e, const Type& want) const {
+    if (want.fixed() && literal_only(e)) return true;
+    if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
+    if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
+    return e.kind == Expr::Kind::List;
+  }
+
+  /// The two sides of a comparison or an operator: a side that takes its type from the other one gets it.
+  void pair_types(const Expr& lhs, const Expr& rhs, Type& a, Type& b) {
+    bool negative = false;
+    std::uint64_t magnitude = 0;
+    const bool open_l = (lhs.kind == Expr::Kind::Ident && lhs.text == "None") ||
+                        (lhs.kind == Expr::Kind::Call && (lhs.text == "Ok" || lhs.text == "Err" || lhs.text == "map")) ||
+                        int_literal(lhs, negative, magnitude) || literal_only(lhs);
+    if (open_l) {
+      b = check_expr(rhs);
+      a = takes_type(lhs, b) ? flow(lhs, b) : check_expr(lhs);
+    } else {
+      a = check_expr(lhs);
+      b = takes_type(rhs, a) ? flow(rhs, a) : check_expr(rhs);
+    }
+  }
+
+  bool is_unpack(const Expr& e) const {
+    return e.kind == Expr::Kind::Call && e.text == "unpack" && e.args.size() == 1 && e.names.empty() && info.funcs.count("unpack") == 0;
+  }
+
+  Type flow(const Expr& e, const Type& want) {
+    if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
+    if (adapt_literal(e, want)) return want;
+    if (want.fixed() && literal_only(e)) return flow_literals(e, want);
+    if (e.kind == Expr::Kind::Ident && e.text == "None" && want.kind == K::Option && find("None") == nullptr) {
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::Call && e.args.size() == 1 && e.names.empty() && info.funcs.count(e.text) == 0) {
+      const Type* inner = nullptr;
+      if (e.text == "Some" && want.kind == K::Option) inner = want.elem.get();
+      if (e.text == "Ok" && want.kind == K::Result) inner = want.elem.get();
+      if (e.text == "Err" && want.kind == K::Result) inner = want.elem2.get();
+      if (inner != nullptr) {
+        const Type got = flow(*e.args[0], *inner);
+        if (!fits(got, *inner)) {
+          error(e.args[0]->span, "E0302", "`" + e.text + "` of a " + want.str() + " holds " + inner->str() + ", found " + got.str());
+        }
+        return remember(e, want);
+      }
+    }
+    if (e.kind == Expr::Kind::Call && e.text == "map" && e.args.empty() && want.kind == K::Map && info.funcs.count("map") == 0) {
+      return remember(e, want);
+    }
+    // `Ok()`: the success of a Result<Unit, E>, which holds nothing.
+    if (e.kind == Expr::Kind::Call && e.text == "Ok" && e.args.empty() && e.names.empty() && want.kind == K::Result && want.elem &&
+        want.elem->kind == K::Unit && info.funcs.count("Ok") == 0) {
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::List && want.kind == K::List && want.elem && concrete(*want.elem)) {
+      for (const ExprPtr& item : e.args) {
+        const Type got = flow(*item, *want.elem);
+        if (affine(got)) {
+          error(item->span, "E0506", "a qubit cannot be put in a list; use a register (qreg)");
+        } else if (!fits(got, *want.elem)) {
+          error(item->span, "E0302", "the list holds " + want.elem->str() + ", found " + got.str());
+        }
+      }
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::List && e.args.empty() && want.kind == K::Vec) return remember(e, want);
+    // `unpack(bytes)` reads the type that the place it goes to names; behind a `try`, that
+    // place names the inside and the function's own result names the error.
+    if (is_unpack(e) && want.kind == K::Result && want.elem && want.elem2) {
+      std::string why;
+      if (want.elem2->kind != K::String) {
+        error(e.span, "E0302", "`unpack` says what is wrong with the bytes in a String: it gives a Result<..., String>, not a " + want.str());
+      } else if (!packable(*want.elem, info, why)) {
+        error(e.span, "E0302", "a " + want.elem->str() + " has no packed form" + (why == want.elem->str() ? std::string() : ": it holds a " + why));
+      }
+      expect_type(*e.args[0], list_of(make(K::U8)), "the bytes `unpack` reads");
+      return remember(e, want);
+    }
+    if (e.kind == Expr::Kind::Try && e.args.size() == 1 && is_unpack(*e.args[0]) && ret_type.kind == K::Result && ret_type.elem2 &&
+        concrete(want)) {
+      (void)flow(*e.args[0], result_of(want, *ret_type.elem2));
+    }
+    const Type got = check_expr(e);
+    if (got.kind == K::Int && want.kind == K::Float) info.widen.insert(&e);
+    return got;
+  }
+
+  Type expect_type(const Expr& e, const Type& want, const std::string& where) {
+    Type got = flow(e, want);
+    if (!fits(got, want)) {
+      error(e.span, "E0302", where + " needs " + want.str() + ", found " + got.str());
+    }
+    return got;
+  }
+
+  bool space_arg(const Expr& e, std::string& space, const std::string& fn) {
+    if (e.kind == Expr::Kind::Ident && info.spaces.count(e.text) != 0 && find(e.text) == nullptr) {
+      space = e.text;
+      info.expr_types[&e] = make(K::Space, e.text);
+      return true;
+    }
+    error(e.span, "E0300", "the first argument of `" + fn + "` must be a declared space, found " + describe(e));
+    return false;
+  }
+
+  int space_dim(const std::string& space) const {
+    const auto it = info.spaces.find(space);
+    if (it == info.spaces.end()) return -1;
+    for (const KeyValue& kv : it->second->props) {
+      double v = 0.0;
+      if (kv.key == "dim" && constant(*kv.value, v)) return static_cast<int>(v);
+    }
+    return -1;
+  }
+
+  /// A Vec or a Point<space> where a position in `space` is expected.
+  void position_arg(const Expr& e, const std::string& space, const std::string& where) {
+    const Type t = check_expr(e);
+    if (t.kind == K::Point) {
+      if (t.name != space) {
+        error(e.span, "E0301",
+              where + " is a point of the space `" + t.name + "`, but the operation works in `" + space + "`",
+              "values of two spaces never mix; convert explicitly with point(" + space + ", ...) from coordinates");
+      }
+      return;
+    }
+    if (t.kind == K::Vec || t.kind == K::Error || t.kind == K::Any) {
+      const int dim = space_dim(space);
+      if (e.kind == Expr::Kind::List && dim > 0 && static_cast<int>(e.args.size()) != dim) {
+        error(e.span, "E0308",
+              where + " has " + std::to_string(e.args.size()) + " coordinates, but the space `" + space + "` has dim " +
+                  std::to_string(dim));
+      }
+      return;
+    }
+    error(e.span, "E0302", where + " needs a Vec or a Point<" + space + ">, found " + t.str());
+  }
+
+  /// Two points that must share a space; returns the space (empty on error).
+  std::string same_space(const Expr& a, const Expr& b, const std::string& op) {
+    const Type ta = check_expr(a);
+    const Type tb = check_expr(b);
+    const std::pair<const Expr*, const Type*> sides[] = {{&a, &ta}, {&b, &tb}};
+    for (const auto& [expr, type] : sides) {
+      if (type->kind != K::Point && type->kind != K::Error && type->kind != K::Any) {
+        error(expr->span, "E0302", "`" + op + "` works on points of a space, found " + type->str(),
+              "make a point with point(S, [x, y, z])");
+        return {};
+      }
+    }
+    if (ta.kind == K::Point && tb.kind == K::Point && ta.name != tb.name) {
+      error(a.span, "E0301",
+            "`" + op + "` mixes the spaces `" + ta.name + "` and `" + tb.name + "`: " + describe(a) + " is a " + ta.str() +
+                " and " + describe(b) + " is a " + tb.str(),
+            "a distance is only defined inside one space");
+      return {};
+    }
+    return ta.kind == K::Point ? ta.name : tb.name;
+  }
+
+  Type numeric_result(const Type& a, const Type& b) {
+    return a.kind == K::Int && b.kind == K::Int ? make(K::Int) : make(K::Float);
+  }
+
+  Type binary_type(const Expr& e) {
+    const std::string& op = e.text;
+    const Expr& lhs = *e.args[0];
+    const Expr& rhs = *e.args[1];
+    if (op == "~") {
+      need(kApproxRoute, &e, e.span, "`~` (conformal proximity)");
+      same_space(lhs, rhs, "~");
+      return make(K::Float);
+    }
+    if (op == "&&" || op == "||") {
+      expect_type(lhs, make(K::Bool), "the left side of `" + op + "`");
+      expect_type(rhs, make(K::Bool), "the right side of `" + op + "`");
+      return make(K::Bool);
+    }
+    if (op == "==" || op == "!=") {
+      // Exact equality. Points compare inside one space only.
+      Type a;
+      Type b;
+      pair_types(lhs, rhs, a, b);
+      if (a.kind == K::Point && b.kind == K::Point) {
+        if (a.name != b.name) {
+          error(e.span, "E0301", "`" + op + "` compares points of the spaces `" + a.name + "` and `" + b.name + "`",
+                "points of two spaces are never equal or unequal: they are not comparable");
+        }
+        return make(K::Bool);
+      }
+      const bool bits_a = a.kind == K::CBit || a.kind == K::CReg;
+      const bool bits_b = b.kind == K::CBit || b.kind == K::CReg;
+      const bool ok = fits(a, b) || fits(b, a) || (bits_a && (b.kind == K::Int || bits_b)) || (bits_b && a.kind == K::Int);
+      if (!ok) error(e.span, "E0302", "`" + op + "` cannot compare " + a.str() + " with " + b.str());
+      if (affine(a) || affine(b)) error(e.span, "E0506", "qubits cannot be compared; measure them first");
+      return make(K::Bool);
+    }
+    Type a;
+    Type b;
+    if (op == "<<" || op == ">>") {  // the count is its own number, not a value of the left side's type
+      a = check_expr(lhs);
+      b = check_expr(rhs);
+    } else {
+      pair_types(lhs, rhs, a, b);
+    }
+    return operator_type(op, a, b, e.span);
+  }
+
+  /// The type of `a op b` for an arithmetic, bit or ordering operator.
+  Type operator_type(const std::string& op, const Type& a, const Type& b, Span span) {
+    if (a.kind == K::Error || b.kind == K::Error) return make(K::Error);
+    const bool ordering = op == "<" || op == "<=" || op == ">" || op == ">=";
+    if (a.kind == K::Any || b.kind == K::Any) return ordering ? make(K::Bool) : make(K::Any);
+    const bool shift = op == "<<" || op == ">>";
+    const bool bits = op == "&" || op == "|" || op == "^";
+    if (shift) {
+      if (!a.integral() || !b.integral()) {
+        error(span, "E0302", "`" + op + "` shifts an integer by a whole number of bits, found " + a.str() + " and " + b.str());
+        return make(K::Error);
+      }
+      return a;
+    }
+    if (a.integral() && b.integral() && (a.fixed() || b.fixed() || bits)) {
+      if (a.kind != b.kind) {
+        error(span, "E0302", "`" + op + "` needs two integers of one type, found " + a.str() + " and " + b.str(),
+              "integers of different widths never mix by themselves: convert one side, e.g. with u32(...) or int(...)");
+        return ordering ? make(K::Bool) : make(K::Error);
+      }
+      return ordering ? make(K::Bool) : a;
+    }
+    if (bits) {
+      error(span, "E0302", "`" + op + "` works on integers, found " + a.str() + " and " + b.str());
+      return make(K::Error);
+    }
+    if (a.fixed() || b.fixed()) {
+      error(span, "E0302", "`" + op + "` cannot mix " + a.str() + " and " + b.str(),
+            "convert explicitly: int(...) or float(...) on the " + (a.fixed() ? a.str() : b.str()));
+      return ordering ? make(K::Bool) : make(K::Error);
+    }
+    if (ordering) {
+      const bool ok = (a.numeric() && b.numeric()) || (a.kind == b.kind && (a.kind == K::Duration || a.kind == K::Angle || a.kind == K::String));
+      if (!ok) error(span, "E0302", "`" + op + "` cannot order " + a.str() + " and " + b.str());
+      return make(K::Bool);
+    }
+    if (a.numeric() && b.numeric()) {
+      if (op == "%" && !(a.kind == K::Int && b.kind == K::Int)) {
+        error(span, "E0302", "`%` needs two Int values, found " + a.str() + " and " + b.str());
+      }
+      return numeric_result(a, b);
+    }
+    if (op == "+" && a.kind == K::String && b.kind == K::String) return make(K::String);
+    if ((op == "+" || op == "-") && a.kind == b.kind && (a.kind == K::Angle || a.kind == K::Duration || a.kind == K::Vec)) {
+      return a;
+    }
+    if ((op == "*" || op == "/") && (a.kind == K::Angle || a.kind == K::Duration || a.kind == K::Vec) && b.numeric()) return a;
+    if (op == "*" && a.numeric() && (b.kind == K::Angle || b.kind == K::Duration || b.kind == K::Vec)) return b;
+    if (op == "/" && a.kind == b.kind && (a.kind == K::Angle || a.kind == K::Duration)) return make(K::Float);
+    error(span, "E0302", "`" + op + "` is not defined for " + a.str() + " and " + b.str());
+    return make(K::Error);
+  }
+
+  /// The variants of an enum, an Option or a Result, by tag. False for any other type.
+  bool variants_of(const Type& t, std::vector<VariantInfo>& out) const {
+    if (t.kind == K::Enum) {
+      const auto it = info.enums.find(t.name);
+      if (it == info.enums.end()) return false;
+      out = it->second.variants;
+      return true;
+    }
+    if (t.kind == K::Option) {
+      out = {VariantInfo{"None", {}}, VariantInfo{"Some", {t.elem ? *t.elem : make(K::Any)}}};
+      return true;
+    }
+    if (t.kind == K::Result) {
+      out = {VariantInfo{"Ok", {t.elem ? *t.elem : make(K::Any)}}, VariantInfo{"Err", {t.elem2 ? *t.elem2 : make(K::Any)}}};
+      if (t.elem && t.elem->kind == K::Unit) out[0].fields.clear();  // the Ok of a Result<Unit, E> holds nothing
+      return true;
+    }
+    return false;
+  }
+
+  /// The variable a place is in: `xs` for `xs[i].name`.
+  static std::string root_of(const Expr& e) {
+    if (e.kind == Expr::Kind::Ident) return e.text;
+    if ((e.kind == Expr::Kind::Index || e.kind == Expr::Kind::Field) && !e.args.empty()) return root_of(*e.args[0]);
+    return {};
+  }
+
+  /// Does the expression read the variable `name` anywhere?
+  static bool mentions(const Expr& e, const std::string& name) {
+    if (e.kind == Expr::Kind::Ident) return e.text == name;
+    for (const ExprPtr& a : e.args) {
+      if (a && mentions(*a, name)) return true;
+    }
+    return false;
+  }
+
+  /// Is `e` the whole value of the statement being checked (or what its `try` looks into)?
+  bool stands_alone(const Expr& e) const {
+    if (lend_ok == nullptr) return false;
+    if (lend_ok == &e) return true;
+    return lend_ok->kind == Expr::Kind::Try && !lend_ok->args.empty() && lend_ok->args[0].get() == &e;
+  }
+
+  /// A place whose content can be changed where it is: a `var` (or actor state in its own
+  /// handler), an item of a list in a place, a field of a struct in a place, an entry of a map.
+  Type check_place(const Expr& e, const std::string& what) {
+    switch (e.kind) {
+      case Expr::Kind::Ident: {
+        Var* var = find(e.text);
+        if (var == nullptr && const_decls.count(e.text) != 0) {
+          error(e.span, "E0307", "`" + e.text + "` is a constant: it is never changed");
+          return remember(e, make(K::Error));
+        }
+        if (var == nullptr) {
+          error(e.span, "E0300", "`" + e.text + "` is not declared", "declare it with `var " + e.text + " = ...;`");
+          return remember(e, make(K::Error));
+        }
+        if (!var->is_mutable && var->taken) {
+          error(e.span, "E0307", "`" + e.text + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
+                "give the new value back and assign it outside the `fn`");
+        } else if (!var->is_mutable) {
+          error(e.span, "E0307", "`" + e.text + "` cannot be changed by " + what + ": it is not a `var`",
+                "declare it with `var`; a parameter or a loop variable is copied into a `var` first");
+        }
+        if (affine(var->type)) error(e.span, "E0506", "a qubit variable is never reassigned");
+        if (var->is_state && body_kind != "handler") {
+          error(e.span, "E0307", "actor state is only changed inside the actor's own handlers");
+        }
+        return remember(e, var->type);
+      }
+      case Expr::Kind::Index: {
+        const Type base = check_place(*e.args[0], what);
+        if (base.kind == K::Map) {
+          expect_type(*e.args[1], base.elem ? *base.elem : make(K::Any), "the key");
+          return remember(e, base.elem2 ? *base.elem2 : make(K::Any));
+        }
+        expect_type(*e.args[1], make(K::Int), "an index");
+        if (base.kind == K::List) return remember(e, base.elem ? *base.elem : make(K::Any));
+        if (base.kind == K::Vec) return remember(e, make(K::Float));
+        if (base.kind != K::Error) error(e.span, "E0307", "an item of a " + base.str() + " cannot be changed");
+        return remember(e, make(K::Error));
+      }
+      case Expr::Kind::Field: {
+        const Type base = check_place(*e.args[0], what);
+        if (base.kind == K::Struct) {
+          const auto st = info.structs.find(base.name);
+          if (st != info.structs.end()) {
+            for (const auto& [name, type] : st->second.fields) {
+              if (name == e.text) return remember(e, type);
+            }
+          }
+          error(e.span, "E0304", "the struct `" + base.name + "` has no field `" + e.text + "`");
+          return remember(e, make(K::Error));
+        }
+        if (base.kind != K::Error) {
+          error(e.span, "E0307", "only the fields of a struct can be changed, not those of a " + base.str());
+        }
+        return remember(e, make(K::Error));
+      }
+      default:
+        check_expr(e);
+        error(e.span, "E0307", what + " needs a variable, an item `xs[i]`, a field `s.name` or an entry `m[key]`");
+        return make(K::Error);
+    }
+  }
+
+  static std::string field_names(const StructInfo& st) {
+    std::string out;
+    for (const auto& [name, type] : st.fields) out += (out.empty() ? "" : ", ") + name;
+    return out;
+  }
+
+  /// `Fact("a", 3)` or `Fact(subject: "a", relation: 3)`: every field, in the order of the declaration.
+  Type construct_struct(const Expr& e, const std::string& name, const StructInfo& st) {
+    const Type type = make(K::Struct, name);
+    if (e.args.size() != st.fields.size()) {
+      error(e.span, "E0303",
+            "the struct `" + name + "` has " + std::to_string(st.fields.size()) + " field(s) (" + field_names(st) + "), found " +
+                std::to_string(e.args.size()) + " value(s)");
+      for (const ExprPtr& a : e.args) check_expr(*a);
+      return type;
+    }
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+      const auto& [field, want] = st.fields[i];
+      if (!e.names.empty() && e.names[i] != field) {
+        error(e.args[i]->span, "E0303",
+              e.names[i].empty() ? "name every value of `" + name + "`, or none of them"
+                                 : "value " + std::to_string(i + 1) + " of `" + name + "` is the field `" + field + "`, not `" + e.names[i] + "`",
+              "the fields in order: " + field_names(st));
+      }
+      expect_type(*e.args[i], want, "the field `" + field + "` of `" + name + "`");
+    }
+    return type;
+  }
+
+  /// Numeric argument of a math function or a gate parameter.
+  void numeric_arg(const Expr& e, const std::string& where) {
+    const Type t = check_expr(e);
+    if (!t.numeric() && t.kind != K::Angle && t.kind != K::Error && t.kind != K::Any) {
+      error(e.span, "E0302", where + " needs a number or an angle, found " + t.str());
+    }
+  }
+
+  bool arity(const Expr& e, std::size_t lo, std::size_t hi) {
+    if (e.args.size() >= lo && e.args.size() <= hi) return true;
+    const std::string want = lo == hi ? std::to_string(lo) : std::to_string(lo) + " to " + std::to_string(hi);
+    error(e.span, "E0303",
+          "`" + e.text + "` takes " + want + (hi == 1 ? " argument" : " arguments") + ", found " +
+              std::to_string(e.args.size()));
+    for (const ExprPtr& arg : e.args) check_expr(*arg);
+    return false;
+  }
+
+  Type hits_of(const std::string& space) { return list_of(make(K::Hit, space)); }
+
+  Type call_type(const Expr& e) {
+    if (e.method == 1) settle_call(e);
+    const std::string& fn = e.text;
+    const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
+    if (!e.names.empty() && info.structs.count(fn) == 0) {
+      error(e.span, "E0303", "only a struct is built with named values; `" + fn + "` takes its arguments in order");
+    }
+
+    // --- a function with type parameters becomes the function for the types of this call ---
+    if (const auto pattern = generics.find(fn); pattern != generics.end() && info.funcs.count(fn) == 0) {
+      if (!instantiate(e, *pattern->second)) {
+        for (const ExprPtr& a : e.args) {
+          if (!names_function(*a)) check_expr(a->kind == Expr::Kind::InOut ? *a->args[0] : *a);
+        }
+        return make(K::Error);
+      }
+    }
+
+    // --- variables shadow nothing callable; user functions first --------------------
+    if (const auto it = info.funcs.find(fn); it != info.funcs.end()) {
+      const FuncSig& sig = it->second;
+      if (sig.effects != kPure) need(sig.effects, &e, e.span, "calling `" + fn + "`");
+      if (e.args.size() != sig.params.size()) {
+        if (e.method == 2 && sig.params.empty()) {
+          error(e.span, "E0303", "`" + fn + "` takes no value in front", "call it on the type: `" + fn + "()`");
+        } else if (e.method == 2) {
+          error(e.span, "E0303",
+                "`" + fn + "` takes " + std::to_string(sig.params.size() - 1) + " argument(s) after the value in front, found " +
+                    std::to_string(e.args.size() - 1));
+        } else {
+          error(e.span, "E0303",
+                "`" + fn + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(e.args.size()));
+        }
+        for (const ExprPtr& a : e.args) {
+          // The `inout` in front of a method's value was put there when the call was settled.
+          check_expr(e.method == 2 && a == e.args[0] && a->kind == Expr::Kind::InOut ? *a->args[0] : *a);
+        }
+        return sig.ret;
+      }
+      if (sig.lends_any() && !stands_alone(e)) {
+        error(e.span, "E0320", "a call that changes an `inout` argument stands on its own",
+              "make it the statement, or the whole value of a `let`, an assignment, a `return`, an `if`, a `while` or a `match` (a `try` in front is fine)");
+      }
+      std::set<std::string> lent;
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const Type& want = sig.params[i].second;
+        const std::string nth = e.method != 2 ? "argument " + std::to_string(i + 1) + " of `" + fn + "`"
+                                : i == 0      ? "the value in front of `" + fn + "`"
+                                              : "argument " + std::to_string(i) + " of `" + fn + "`";
+        if (sig.lends(i)) {
+          if (arg(i).kind != Expr::Kind::InOut) {
+            check_expr(arg(i));
+            error(arg(i).span, "E0320", nth + " is changed by the function: write `inout` in front of the variable it may change",
+                  "`" + fn + "(inout " + format(arg(i)) + ")`");
+            continue;
+          }
+          const Expr& target = *arg(i).args[0];
+          const Type got = check_place(target, "an `inout` argument");
+          remember(arg(i), got);
+          if (got.kind != K::Error && want.kind != K::Error && !(got == want)) {
+            error(target.span, "E0302", nth + " is `inout` and needs a " + want.str() + " itself, found " + got.str());
+          }
+          // The function holds the variable for the length of the call: nothing else in the call reads it.
+          const std::string root = root_of(target);
+          for (std::size_t j = 0; j < e.args.size(); ++j) {
+            if (j == i || root.empty()) continue;
+            const Expr& other = e.args[j]->kind == Expr::Kind::InOut ? *e.args[j]->args[0] : *e.args[j];
+            if (mentions(other, root)) {
+              error(e.args[j]->span, "E0320",
+                    "`" + root + "` is lent to `" + fn + "` as " + nth + ": the same call cannot use it again",
+                    "copy what the other argument needs into a `let` first");
+              break;
+            }
+          }
+          continue;
+        }
+        if (arg(i).kind == Expr::Kind::InOut) {
+          check_place(*arg(i).args[0], "an `inout` argument");
+          error(arg(i).span, "E0320", "`" + fn + "` does not change its argument " + std::to_string(i + 1) + ": it is not declared `inout`");
+          continue;
+        }
+        if (affine(want)) {
+          // A qubit argument is lent for the call: it must be live, and lent once.
+          const Type got = check_expr(arg(i));
+          if (!fits(got, want)) error(arg(i).span, "E0302", nth + " needs " + want.str() + ", found " + got.str());
+          use_qubit(arg(i), "the call of `" + fn + "`");
+          if (!lent.insert(format(arg(i))).second) {
+            error(arg(i).span, "E0503", describe(arg(i)) + " is passed twice to `" + fn + "`; a qubit cannot be in two places");
+          }
+        } else {
+          expect_type(arg(i), want, nth);
+        }
+      }
+      return sig.ret;
+    }
+    // --- actor references: Name("key") ----------------------------------------------------
+    if (info.actors.count(fn) != 0) {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the key of an actor reference");
+      return make(K::Actor, fn);
+    }
+
+    // --- structs, variants, Option and Result -----------------------------------------------
+    if (const auto st = info.structs.find(fn); st != info.structs.end()) return construct_struct(e, fn, st->second);
+    if (const auto found = info.variants.find(fn); found != info.variants.end()) {
+      const VariantInfo& variant = info.enums.at(found->second.first).variants[static_cast<std::size_t>(found->second.second)];
+      if (e.args.size() != variant.fields.size()) {
+        error(e.span, "E0303",
+              "the variant `" + fn + "` holds " + std::to_string(variant.fields.size()) + " value(s), found " + std::to_string(e.args.size()));
+        for (const ExprPtr& a : e.args) check_expr(*a);
+      } else {
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+          expect_type(arg(i), variant.fields[i], "value " + std::to_string(i + 1) + " of `" + fn + "`");
+        }
+      }
+      return make(K::Enum, found->second.first);
+    }
+    if (fn == "Some") {
+      if (!arity(e, 1, 1)) return make(K::Error);
+      const Type inner = check_expr(arg(0));
+      if (!data(inner) && inner.kind != K::Error) error(arg(0).span, "E0302", "an Option cannot hold a " + inner.str());
+      return option_of(inner);
+    }
+    if (fn == "Ok" || fn == "Err" || fn == "map") {
+      for (const ExprPtr& a : e.args) check_expr(*a);
+      error(e.span, "E0312", "the type of this `" + fn + "(...)` is not known here",
+            fn == "map" ? "say what the map holds: `var m: Map<String, Int> = map();`"
+                        : "say which Result it is: a declared variable, a parameter or the function's result gives it");
+      return make(K::Error);
+    }
+    if (fn == "is_some" || fn == "is_none" || fn == "is_ok" || fn == "is_err") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const K want = fn == "is_some" || fn == "is_none" ? K::Option : K::Result;
+        if (t.kind != want && t.kind != K::Error && t.kind != K::Any) {
+          error(arg(0).span, "E0302", "`" + fn + "` needs " + (want == K::Option ? "an Option" : "a Result") + ", found " + t.str());
+        }
+      }
+      return make(K::Bool);
+    }
+    if (fn == "unwrap" || fn == "unwrap_or") {
+      if (!arity(e, fn == "unwrap" ? 1 : 2, fn == "unwrap" ? 1 : 2)) return make(K::Error);
+      const Type t = check_expr(arg(0));
+      if (t.kind != K::Option && t.kind != K::Result) {
+        if (e.args.size() == 2) check_expr(arg(1));
+        if (t.kind != K::Error && t.kind != K::Any) error(arg(0).span, "E0302", "`" + fn + "` needs an Option or a Result, found " + t.str());
+        return t.kind == K::Any ? make(K::Any) : make(K::Error);
+      }
+      const Type inner = t.elem ? *t.elem : make(K::Any);
+      if (e.args.size() == 2) expect_type(arg(1), inner, "the value `unwrap_or` falls back to");
+      return inner;
+    }
+
+    // --- maps, byte lists, slices -----------------------------------------------------------
+    if (fn == "has" || fn == "get") {
+      if (!arity(e, 2, 2)) return fn == "has" ? make(K::Bool) : make(K::Error);
+      const Type m = check_expr(arg(0));
+      if (m.kind != K::Map) {
+        check_expr(arg(1));
+        if (m.kind != K::Error && m.kind != K::Any) error(arg(0).span, "E0302", "`" + fn + "` needs a map, found " + m.str());
+        return fn == "has" ? make(K::Bool) : make(K::Error);
+      }
+      expect_type(arg(1), m.elem ? *m.elem : make(K::Any), "the key");
+      return fn == "has" ? make(K::Bool) : option_of(m.elem2 ? *m.elem2 : make(K::Any));
+    }
+    if (fn == "keys" || fn == "values") {
+      if (!arity(e, 1, 1)) return make(K::Error);
+      const Type m = check_expr(arg(0));
+      if (m.kind != K::Map) {
+        if (m.kind != K::Error && m.kind != K::Any) error(arg(0).span, "E0302", "`" + fn + "` needs a map, found " + m.str());
+        return make(K::Error);
+      }
+      const std::shared_ptr<Type>& part = fn == "keys" ? m.elem : m.elem2;
+      return list_of(part ? *part : make(K::Any));
+    }
+    if (fn == "bytes") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`bytes`");
+      return list_of(make(K::U8));
+    }
+    if (fn == "text") {
+      if (arity(e, 1, 1)) expect_type(arg(0), list_of(make(K::U8)), "`text`");
+      return make(K::String);
+    }
+    if (fn == "slice") {
+      if (!arity(e, 3, 3)) return make(K::Error);
+      const Type t = check_expr(arg(0));
+      expect_type(arg(1), make(K::Int), "the start of a slice");
+      expect_type(arg(2), make(K::Int), "the end of a slice");
+      if (t.kind != K::List && t.kind != K::Vec && t.kind != K::String && t.kind != K::Error && t.kind != K::Any) {
+        error(arg(0).span, "E0302", "`slice` needs a list, a vector or a string, found " + t.str());
+        return make(K::Error);
+      }
+      return t;
+    }
+
+    // --- changes made where the value is: the first argument is a place ------------------------
+    if ((fn == "append" || fn == "pop" || fn == "clear" || fn == "erase") && &e != mutator_ok) {
+      error(e.span, "E0315",
+            "`" + fn + "` changes its first argument where it is, so it stands alone: as a statement, or as the whole value of a `let`, `var`, `=` or `return`",
+            fn == "pop" || fn == "erase" ? "give its result a name first: `let item = " + fn + "(...);`" : "");
+    }
+    if (fn == "append") {
+      if (!arity(e, 2, 2)) return make(K::Unit);
+      const Type list = check_place(arg(0), "`append`");
+      if (list.kind == K::Vec) {
+        expect_type(arg(1), make(K::Float), "an item of a Vec");
+      } else if (list.kind == K::List) {
+        const Type want = list.elem ? *list.elem : make(K::Any);
+        const Type item = expect_type(arg(1), want, "an item of this list");
+        if (affine(item)) error(arg(1).span, "E0506", "a qubit cannot be put in a list");
+      } else {
+        check_expr(arg(1));
+        if (list.kind != K::Error) error(arg(0).span, "E0302", "`append` needs a list, found " + list.str());
+      }
+      return make(K::Unit);
+    }
+    if (fn == "pop") {
+      if (!arity(e, 1, 1)) return make(K::Error);
+      const Type list = check_place(arg(0), "`pop`");
+      if (list.kind == K::Vec) return make(K::Float);
+      if (list.kind == K::List) return list.elem ? *list.elem : make(K::Any);
+      if (list.kind != K::Error) error(arg(0).span, "E0302", "`pop` needs a list, found " + list.str());
+      return make(K::Error);
+    }
+    if (fn == "clear") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_place(arg(0), "`clear`");
+        if (t.kind != K::List && t.kind != K::Vec && t.kind != K::Map && t.kind != K::Error) {
+          error(arg(0).span, "E0302", "`clear` needs a list or a map, found " + t.str());
+        }
+      }
+      return make(K::Unit);
+    }
+    if (fn == "erase") {
+      if (!arity(e, 2, 2)) return make(K::Bool);
+      const Type m = check_place(arg(0), "`erase`");
+      if (m.kind == K::Map) {
+        expect_type(arg(1), m.elem ? *m.elem : make(K::Any), "the key");
+      } else {
+        check_expr(arg(1));
+        if (m.kind != K::Error) error(arg(0).span, "E0302", "`erase` needs a map, found " + m.str());
+      }
+      return make(K::Bool);
+    }
+
+    // --- integers of a fixed width ---------------------------------------------------------------
+    static const std::map<std::string, K> casts = {{"u8", K::U8},   {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
+                                                   {"i8", K::I8},   {"i16", K::I16}, {"i32", K::I32}};
+    if (const auto cast = casts.find(fn); cast != casts.end()) {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (!t.integral() && t.kind != K::Bool && t.kind != K::Error && t.kind != K::Any) {
+          error(arg(0).span, "E0302", "`" + fn + "` converts an integer (it keeps the low bits), found " + t.str(),
+                t.kind == K::Float ? "make it an Int first: `" + fn + "(int(x))`" : "");
+        }
+      }
+      return make(cast->second);
+    }
+
+    // --- math ---------------------------------------------------------------------------
+    if (fn == "round") {  // round(x) -> Int; round(x, decimals) -> Float
+      if (arity(e, 1, 2)) {
+        numeric_arg(arg(0), "`round`");
+        if (e.args.size() == 2) expect_type(arg(1), make(K::Int), "the number of decimals");
+      }
+      return e.args.size() == 2 ? make(K::Float) : make(K::Int);
+    }
+    static const std::set<std::string> unary_math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan",
+                                                     "exp",  "log", "abs", "floor", "ceil"};
+    if (unary_math.count(fn) != 0) {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      if (fn == "abs" && e.args.size() == 1 && info.expr_types[&arg(0)].kind == K::Int) return make(K::Int);
+      return fn == "floor" || fn == "ceil" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "min" || fn == "max" || fn == "pow") {
+      if (!arity(e, 2, 2)) return make(K::Float);
+      if (fn != "pow") {  // two integers of one fixed width
+        Type a;
+        Type b;
+        ++silent;
+        pair_types(arg(0), arg(1), a, b);
+        --silent;
+        if (a.fixed() && a.kind == b.kind) {
+          pair_types(arg(0), arg(1), a, b);
+          return a;
+        }
+      }
+      numeric_arg(arg(0), "`" + fn + "`");
+      numeric_arg(arg(1), "`" + fn + "`");
+      const Type a = info.expr_types[&arg(0)];
+      const Type b = info.expr_types[&arg(1)];
+      return fn != "pow" && a.kind == K::Int && b.kind == K::Int ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "int" || fn == "float") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const bool ok = t.numeric() || t.fixed() || t.kind == K::Angle || t.kind == K::Bool || t.kind == K::CBit ||
+                        t.kind == K::CReg || t.kind == K::Duration || t.kind == K::Any || t.kind == K::Error;
+        if (!ok) error(arg(0).span, "E0302", "`" + fn + "` cannot convert " + t.str());
+      }
+      return fn == "int" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "deg" || fn == "rad") {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      return make(K::Angle);
+    }
+    if (fn == "str") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (affine(t)) error(arg(0).span, "E0506", "a qubit has no text form; measure it first");
+      }
+      return make(K::String);
+    }
+    if (fn == "len") {
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const bool ok = t.kind == K::List || t.kind == K::Vec || t.kind == K::String || t.kind == K::QReg ||
+                        t.kind == K::CReg || t.kind == K::Map || t.kind == K::Any || t.kind == K::Error;
+        if (!ok) error(arg(0).span, "E0302", "`len` needs a list, a vector, a string, a map or a register, found " + t.str());
+      }
+      return make(K::Int);
+    }
+    if (fn == "dot") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::Vec), "`dot`");
+        expect_type(arg(1), make(K::Vec), "`dot`");
+      }
+      return make(K::Float);
+    }
+    if (fn == "norm" || fn == "normalize") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Vec), "`" + fn + "`");
+      return fn == "norm" ? make(K::Float) : make(K::Vec);
+    }
+    if (fn == "push") {
+      if (!arity(e, 2, 2)) return make(K::Any);
+      const Type list = check_expr(arg(0));
+      const Type item = list.kind == K::Vec                                               ? flow(arg(1), make(K::Float))
+                        : list.kind == K::List && list.elem && concrete(*list.elem) ? flow(arg(1), *list.elem)
+                                                                                    : check_expr(arg(1));
+      if (affine(item)) error(arg(1).span, "E0506", "a qubit cannot be put in a list");
+      if (list.kind == K::Vec) {
+        if (!item.numeric() && item.kind != K::Error) error(arg(1).span, "E0302", "a Vec holds numbers, found " + item.str());
+        return list;
+      }
+      if (list.kind != K::List && list.kind != K::Error && list.kind != K::Any) {
+        error(arg(0).span, "E0302", "`push` needs a list, found " + list.str());
+        return make(K::Error);
+      }
+      if (list.kind == K::List && list.elem && list.elem->kind != K::Any && !fits(item, *list.elem)) {
+        error(arg(1).span, "E0302", "the list holds " + list.elem->str() + ", found " + item.str());
+      }
+      if (list.kind == K::List && (!list.elem || list.elem->kind == K::Any)) return list_of(item);
+      return list;
+    }
+    if (fn == "print") {
+      for (const ExprPtr& a : e.args) {
+        const Type t = check_expr(*a);
+        if (affine(t)) error(a->span, "E0506", "a qubit cannot be printed; measure it first");
+      }
+      return make(K::Unit);
+    }
+    if (fn == "fail") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`fail`");
+      return make(K::Unit);
+    }
+    if (fn == "assert") {
+      if (arity(e, 1, 2)) {
+        expect_type(arg(0), make(K::Bool), "`assert`");
+        if (e.args.size() == 2) expect_type(arg(1), make(K::String), "the message of `assert`");
+      }
+      return make(K::Unit);
+    }
+
+    // --- typed binary records ------------------------------------------------------------------
+    if (fn == "pack") {
+      if (!arity(e, 1, 1)) return list_of(make(K::U8));
+      const Type t = check_expr(arg(0));
+      std::string why;
+      if (t.kind != K::Error && !packable(t, info, why)) {
+        error(arg(0).span, "E0302", "a " + t.str() + " has no packed form" + (why == t.str() ? std::string() : ": it holds a " + why),
+              "numbers, Bool, String, lists, maps, structs, enums, Option and Result of such are packed; give an empty list or map its type first");
+      }
+      return list_of(make(K::U8));
+    }
+    if (fn == "unpack") {
+      // Where the place it goes to names the type, flow() has checked the argument already.
+      if (const auto known = info.expr_types.find(&e); known != info.expr_types.end() && known->second.kind == K::Result) return known->second;
+      if (arity(e, 1, 1)) expect_type(arg(0), list_of(make(K::U8)), "the bytes `unpack` reads");
+      error(e.span, "E0312", "the type of this `unpack(...)` is not known here",
+            "say what the bytes hold: `let f: Result<Fact, String> = unpack(data);`, or `let f: Fact = try unpack(data);`");
+      return make(K::Error);
+    }
+
+    // --- the program's arguments, files and the standard streams -----------------------------
+    if (fn == "args") {
+      (void)arity(e, 0, 0);
+      return list_of(make(K::String));
+    }
+    if (fn == "open" || fn == "create" || fn == "open_append") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the path");
+      return result_of(make(K::File), make(K::String));
+    }
+    if (fn == "stdin" || fn == "stdout" || fn == "stderr") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      (void)arity(e, 0, 0);
+      return make(K::File);
+    }
+    if (fn == "read") {
+      need(kIo, &e, e.span, "`read`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`read`");
+        expect_type(arg(1), make(K::Int), "the most bytes to read");
+      }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "read_line") {
+      need(kIo, &e, e.span, "`read_line`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`read_line`");
+      return result_of(option_of(make(K::String)), make(K::String));
+    }
+    if (fn == "write") {
+      need(kIo, &e, e.span, "`write`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`write`");
+        ++silent;
+        const Type first = check_expr(arg(1));
+        --silent;
+        expect_type(arg(1), first.kind == K::String ? make(K::String) : list_of(make(K::U8)), "what `write` writes (a String or Bytes)");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "flush" || fn == "close" || fn == "sync") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`" + fn + "`");
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "seek") {
+      need(kIo, &e, e.span, "`seek`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::File), "`seek`");
+        expect_type(arg(1), make(K::Int), "the position, in bytes from the start");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "position") {
+      need(kIo, &e, e.span, "`position`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`position`");
+      return result_of(make(K::Int), make(K::String));
+    }
+    if (fn == "remove_file" || fn == "file_size" || fn == "file_exists") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the path");
+      if (fn == "file_exists") return make(K::Bool);
+      return result_of(make(fn == "file_size" ? K::Int : K::Unit), make(K::String));
+    }
+    if (fn == "rename_file") {
+      need(kIo, &e, e.span, "`rename_file`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the path the file has");
+        expect_type(arg(1), make(K::String), "the path the file gets");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+
+    // --- spaces ---------------------------------------------------------------------------
+    std::string space;
+    if (fn == "point") {
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the position");
+      return make(K::Point, space);
+    }
+    if (fn == "insert" || fn == "update") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      position_arg(arg(2), space, "the position");
+      return fn == "insert" ? make(K::Int) : make(K::Bool);
+    }
+    if (fn == "remove" || fn == "lookup" || fn == "layer") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      return fn == "remove" ? make(K::Bool) : fn == "lookup" ? make(K::Point, space) : make(K::Int);
+    }
+    if (fn == "anchor") {
+      need(kActorIo, &e, e.span, "`anchor`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the anchor's position");
+      numeric_arg(arg(2), "the anchor's weight");
+      numeric_arg(arg(3), "the anchor's width");
+      return make(K::Int);
+    }
+    if (fn == "set_anchor") {
+      need(kActorIo, &e, e.span, "`set_anchor`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::Int), "the anchor's index");
+      numeric_arg(arg(2), "the anchor's weight");
+      numeric_arg(arg(3), "the anchor's width");
+      return make(K::Bool);
+    }
+    if (fn == "zoom") {
+      need(kActorIo, &e, e.span, "`zoom`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      numeric_arg(arg(1), "the zoom factor");
+      return make(K::Unit);
+    }
+    if (fn == "adapt") {
+      need(kActorIo, &e, e.span, "`adapt`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the position");
+      numeric_arg(arg(2), "the target value of the field");
+      numeric_arg(arg(3), "the learning rate");
+      return make(K::Float);
+    }
+    if (fn == "repair" || fn == "compact" || fn == "size" || fn == "layers") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return make(K::Int);
+    }
+    if (fn == "omega") {
+      need(kApproxRoute, &e, e.span, "`omega` (the conformal scale field)");
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (t.kind != K::Point && t.kind != K::Error) error(arg(0).span, "E0302", "`omega` needs a point of a space, found " + t.str());
+      }
+      return make(K::Float);
+    }
+    if (fn == "dist") {
+      // Exact geodesic distance of the manifold: no field and no index involved.
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Float);
+    }
+    if (fn == "cdist") {
+      need(kApproxRoute, &e, e.span, "`cdist` (conformal distance)");
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Float);
+    }
+    if (fn == "embed") {
+      need(kActorIo, &e, e.span, "`embed`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the text to embed");
+      return make(K::Point, space);
+    }
+    if (fn == "pathdist") {
+      need(kApproxRoute, &e, e.span, "`pathdist`");
+      if (arity(e, 3, 3)) {
+        same_space(arg(0), arg(1), fn);
+        expect_type(arg(2), make(K::Int), "the number of integration steps");
+      }
+      return make(K::Float);
+    }
+    if (fn == "angle") {
+      // Exact manifold math on two points: no index and no field involved.
+      if (arity(e, 2, 2)) same_space(arg(0), arg(1), fn);
+      return make(K::Angle);
+    }
+    if (fn == "hop") {
+      need(kApproxRoute, &e, e.span, "`hop`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the layer to descend to");
+      return make(K::Route, space);
+    }
+    if (fn == "refine" || fn == "take") {
+      need(kApproxRoute, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2)) return make(K::Error);
+      const Type route = check_expr(arg(0));
+      expect_type(arg(1), make(K::Int), fn == "refine" ? "the beam width" : "the number of hits");
+      if (route.kind != K::Route) {
+        if (route.kind != K::Error) error(arg(0).span, "E0302", "`" + fn + "` needs a Route (from hop or refine), found " + route.str());
+        return make(K::Error);
+      }
+      return fn == "refine" ? route : hits_of(route.name);
+    }
+    if (fn == "nearest" || fn == "exact") {
+      need(fn == "nearest" ? kApproxRoute : kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the number of hits");
+      return hits_of(space);
+    }
+    if (fn == "within") {
+      need(kApproxRoute, &e, e.span, "`within`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      numeric_arg(arg(2), "the conformal radius");
+      return hits_of(space);
+    }
+    if (fn == "arc") {
+      need(kApproxRoute, &e, e.span, "`arc`");
+      if (!arity(e, 5, 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the start of the arc");
+      position_arg(arg(2), space, "the end of the arc");
+      expect_type(arg(3), make(K::Int), "the number of steps");
+      expect_type(arg(4), make(K::Int), "the number of hits per step");
+      return hits_of(space);
+    }
+    if (fn == "recall") {
+      if (arity(e, 2, 2)) {
+        const Type a = check_expr(arg(0));
+        const Type b = check_expr(arg(1));
+        const bool hits_a = a.kind == K::List && a.elem && a.elem->kind == K::Hit;
+        const bool hits_b = b.kind == K::List && b.elem && b.elem->kind == K::Hit;
+        if (!hits_a || !hits_b) {
+          error(e.span, "E0302", "`recall` compares two lists of hits, found " + a.str() + " and " + b.str());
+        } else if (a.elem->name != b.elem->name) {
+          error(e.span, "E0301", "`recall` mixes hits of the spaces `" + a.elem->name + "` and `" + b.elem->name + "`");
+        }
+      }
+      return make(K::Float);
+    }
+
+    // --- quantum --------------------------------------------------------------------------
+    if (fn == "qubit") {
+      arity(e, 0, 0);
+      return make(K::Qubit);
+    }
+    if (fn == "qreg") {
+      if (!arity(e, 1, 1)) return make(K::QReg);
+      expect_type(arg(0), make(K::Int), "the size of a register");
+      if (arg(0).kind == Expr::Kind::Int) {
+        if (arg(0).integer < 1 || arg(0).integer > 24) error(arg(0).span, "E0605", "a register has 1 to 24 qubits");
+        return sized(K::QReg, static_cast<int>(arg(0).integer));
+      }
+      return make(K::QReg);
+    }
+    if (fn == "expect" || fn == "prob") {
+      need(kQuantumStochastic, &e, e.span, "`" + fn + "`");
+      const std::size_t first = fn == "expect" ? 1 : 0;
+      if (e.args.size() <= first) {
+        arity(e, first + 1, 99);
+        return make(K::Float);
+      }
+      std::size_t qubits = 0;
+      bool known = true;
+      if (fn == "expect") expect_type(arg(0), make(K::String), "the observable (a Pauli string such as \"ZZ\")");
+      for (std::size_t i = first; i < e.args.size(); ++i) {
+        const Type t = check_expr(arg(i));
+        if (t.kind == K::Qubit) {
+          ++qubits;
+        } else if (t.kind == K::QReg) {
+          if (t.n < 0) known = false;
+          qubits += t.n > 0 ? static_cast<std::size_t>(t.n) : 0;
+        } else if (t.kind != K::Error) {
+          error(arg(i).span, "E0302", "`" + fn + "` reads qubits or registers, found " + t.str());
+          known = false;
+        }
+        use_qubit(arg(i), "`" + fn + "`");
+      }
+      if (fn == "prob" && (e.args.size() != 1 || info.expr_types[&arg(0)].kind == K::QReg)) {
+        error(e.span, "E0303", "`prob` reads one qubit");
+      }
+      if (fn == "expect" && arg(0).kind == Expr::Kind::String) {
+        const std::string& paulis = arg(0).text;
+        if (paulis.find_first_not_of("IXYZ") != std::string::npos || paulis.empty()) {
+          error(arg(0).span, "E0606", "an observable is a string of the letters I, X, Y and Z");
+        } else if (known && paulis.size() != qubits) {
+          error(arg(0).span, "E0606",
+                "the observable \"" + paulis + "\" has " + std::to_string(paulis.size()) + " letters for " +
+                    std::to_string(qubits) + " qubit(s)");
+        }
+      }
+      return make(K::Float);
+    }
+    if (fn == "q_angle_sim") {
+      need(kQuantumStochastic, &e, e.span, "`q_angle_sim`");
+      if (arity(e, 2, 2)) {
+        const Type a = check_expr(arg(0));
+        const Type b = check_expr(arg(1));
+        for (std::size_t i = 0; i < 2; ++i) {
+          const Type& t = i == 0 ? a : b;
+          if (t.kind != K::QReg && t.kind != K::Qubit && t.kind != K::Error) {
+            error(arg(i).span, "E0302", "`q_angle_sim` compares two registers (or two qubits), found " + t.str());
+          }
+          use_qubit(arg(i), "`q_angle_sim`");
+        }
+        const int na = a.kind == K::Qubit ? 1 : a.n;
+        const int nb = b.kind == K::Qubit ? 1 : b.n;
+        if (na >= 0 && nb >= 0 && na != nb) {
+          error(e.span, "E0605", "`q_angle_sim` needs registers of one size, found " + std::to_string(na) + " and " + std::to_string(nb) + " qubits");
+        }
+        if (format(arg(0)) == format(arg(1))) {
+          error(arg(1).span, "E0503", "`q_angle_sim` needs two different registers; a quantum state cannot be copied to compare it with itself");
+        }
+      }
+      return make(K::Float);
+    }
+    if (fn == "q_swap_kernel") {
+      need(kQuantumStochastic, &e, e.span, "`q_swap_kernel`");
+      if (arity(e, 3, 3) && space_arg(arg(2), space, fn)) {
+        position_arg(arg(0), space, "the first vector");
+        position_arg(arg(1), space, "the second vector");
+      }
+      return make(K::Float);
+    }
+
+    // --- actors and the system ---------------------------------------------------------------
+    if (fn == "passivate" || fn == "is_active" || fn == "activations" || fn == "passivations" || fn == "restarts" ||
+        fn == "state_of") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        if (t.kind != K::Actor && t.kind != K::Error) error(arg(0).span, "E0302", "`" + fn + "` needs an actor reference, found " + t.str());
+      }
+      return fn == "passivate" || fn == "is_active" ? make(K::Bool) : fn == "state_of" ? make(K::String) : make(K::Int);
+    }
+    if (fn == "advance") {
+      need(kActorIo, &e, e.span, "`advance`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Duration), "`advance`");
+      return make(K::Unit);
+    }
+    if (fn == "sweep" || fn == "settle") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      arity(e, 0, 0);
+      if (fn == "settle" && body_kind != "top") {
+        error(e.span, "E0705", "`settle` waits for every actor, so it stands only at the top level",
+              "a handler that waited for all actors would wait for itself");
+      }
+      return fn == "sweep" ? make(K::Int) : make(K::Unit);
+    }
+    if (fn == "checkpoint") {
+      need(kActorIo, &e, e.span, "`checkpoint`");
+      arity(e, 0, 0);
+      if (body_kind != "handler") {
+        error(e.span, "E0705", "`checkpoint` saves the snapshot of the running actor, so it stands only inside a handler");
+      }
+      return make(K::Unit);
+    }
+
+    for (const ExprPtr& a : e.args) check_expr(*a);
+    std::string hint;
+    if (quantum::find_builtin(quantum::canonical_gate_name(fn)) != nullptr || info.gates.count(fn) != 0) {
+      hint = "`" + fn + "` is a gate: apply it as a statement, e.g. `" + fn + " q;`";
+    }
+    if (e.method == 2 && !e.args.empty()) {
+      const Type first = info.expr_types[&arg(0)];
+      const std::string owner = owner_name(first);
+      error(e.span, "E0300",
+            (owner.empty() ? "" : "`" + owner + "` has no function `" + fn + "`, and ") + "there is no function named `" + fn + "`",
+            owner.empty() ? "`x." + fn + "(...)` calls `" + fn + "(x, ...)`"
+                          : "declare `def " + owner + "." + fn + "(...)`, or a function `" + fn + "` whose first parameter is of type " + first.str());
+      return make(K::Error);
+    }
+    error(e.span, "E0300", "there is no function named `" + fn + "`", hint);
+    return make(K::Error);
+  }
+
+  Type ask_type(const Expr& e) {
+    need(kActorIo, &e, e.span, "an ask (`?`)");
+    const Type target = check_expr(*e.args[0]);
+    const Type reply = message(target, e.text, e, 1, e.span);
+    return future_of(reply);
+  }
+
+  /// Checks a message against the target's actor type; returns the reply type.
+  Type message(const Type& target, const std::string& name, const Expr& holder, std::size_t first, Span span) {
+    return message_args(target, name, holder.args, first, span);
+  }
+
+  Type message_args(const Type& target, const std::string& name, const std::vector<ExprPtr>& args, std::size_t first,
+                    Span span) {
+    std::vector<Type> got;
+    const FuncSig* known = nullptr;
+    if (target.kind == K::Actor && target.name != kEntityActor) {
+      const auto actor = info.actors.find(target.name);
+      if (actor != info.actors.end()) {
+        const auto handler = actor->second.handlers.find(name);
+        if (handler != actor->second.handlers.end() && handler->second.params.size() == args.size() - first) {
+          known = &handler->second;
+        }
+      }
+    }
+    for (std::size_t i = first; i < args.size(); ++i) {
+      got.push_back(known != nullptr ? flow(*args[i], known->params[i - first].second) : check_expr(*args[i]));
+      if (!sendable(got.back())) {
+        error(args[i]->span, "E0703",
+              "a " + got.back().str() + " cannot travel in a message",
+              affine(got.back()) ? "a qubit cannot be copied into a mailbox; send classical values, or measure first" : "");
+      }
+    }
+    if (target.kind == K::Error || target.kind == K::Any) return make(K::Any);
+    if (target.kind != K::Actor) {
+      error(span, "E0701", "a message needs an actor reference on its left, found " + target.str(),
+            "make one with the actor's type and a key, e.g. `Counter(\"a\")`");
+      return make(K::Any);
+    }
+    if (target.name == kEntityActor) {
+      struct EntityMessage {
+        std::vector<K> params;
+        K ret;
+      };
+      static const std::map<std::string, EntityMessage> entity = {
+          {"Vector", {{}, K::Vec}},        {"Name", {{}, K::String}},         {"Space", {{}, K::String}},
+          {"Touch", {{}, K::Int}},         {"Set", {{K::String, K::Any}, K::Unit}}, {"Get", {{K::String}, K::Any}}};
+      const auto it = entity.find(name);
+      if (it == entity.end()) {
+        error(span, "E0701", "an entity does not handle `" + name + "`",
+              "entities handle Vector(), Name(), Space(), Touch(), Set(key, value) and Get(key)");
+        return make(K::Any);
+      }
+      if (got.size() != it->second.params.size()) {
+        error(span, "E0702",
+              "`" + name + "` of an entity takes " + std::to_string(it->second.params.size()) + " argument(s), found " +
+                  std::to_string(got.size()));
+      } else {
+        for (std::size_t i = 0; i < got.size(); ++i) {
+          if (!fits(got[i], make(it->second.params[i]))) {
+            error(args[first + i]->span, "E0702",
+                  "argument " + std::to_string(i + 1) + " of `" + name + "` needs " + make(it->second.params[i]).str() +
+                      ", found " + got[i].str());
+          }
+        }
+      }
+      return make(it->second.ret);
+    }
+    const auto actor = info.actors.find(target.name);
+    if (actor == info.actors.end()) return make(K::Any);
+    const auto handler = actor->second.handlers.find(name);
+    if (handler == actor->second.handlers.end() || name == "activate" || name == "passivate" || name == "failure") {
+      std::string known;
+      for (const auto& [hname, sig] : actor->second.handlers) {
+        if (hname == "activate" || hname == "passivate" || hname == "failure") continue;
+        known += (known.empty() ? "" : ", ") + hname;
+      }
+      error(span, "E0701", "the actor type `" + target.name + "` does not handle the message `" + name + "`",
+            known.empty() ? "it declares no message handlers" : "it handles: " + known);
+      return make(K::Any);
+    }
+    const FuncSig& sig = handler->second;
+    if (got.size() != sig.params.size()) {
+      error(span, "E0702",
+            "the message `" + name + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(got.size()));
+      return sig.ret;
+    }
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      if (!fits(got[i], sig.params[i].second)) {
+        error(args[first + i]->span, "E0702",
+              "the argument `" + sig.params[i].first + "` of the message `" + name + "` needs " + sig.params[i].second.str() +
+                  ", found " + got[i].str());
+      }
+    }
+    return sig.ret;
+  }
+
+  Type expr_type(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+        if (e.integer < 0) {  // a literal is never negative: this one is above the largest Int
+          error(e.span, "E0102", "the integer " + e.text + " is too large for an Int",
+                "an Int has 64 bits with a sign; only a U64 holds this value: `let x: U64 = " + e.text + ";`");
+        }
+        return make(K::Int);
+      case Expr::Kind::Float: return make(K::Float);
+      case Expr::Kind::String: return make(K::String);
+      case Expr::Kind::Bool: return make(K::Bool);
+      case Expr::Kind::Duration: return make(K::Duration);
+      case Expr::Kind::Angle: return make(K::Angle);
+      case Expr::Kind::Ident: {
+        if (const Var* var = find(e.text)) return var->type;
+        if (fn_now.count(e.text) != 0) {
+          error(e.span, "E0323", "`" + e.text + "` is a function handed to this function: it is called, or handed on to a function, not kept");
+          return make(K::Error);
+        }
+        if (info.funcs.count(e.text) != 0 || generics.count(e.text) != 0) {
+          error(e.span, "E0323", "`" + e.text + "` is a function: it is called, or handed to a function that takes one, not kept as a value");
+          return make(K::Error);
+        }
+        if (const_decls.count(e.text) != 0) return const_type(e.text);
+        if (e.text == "pi") return make(K::Float);
+        if (e.text == "None") {
+          error(e.span, "E0312", "the type of this `None` is not known here",
+                "say which Option it is: a declared variable, a parameter or the function's result gives it");
+          return make(K::Error);
+        }
+        if (const auto found = info.variants.find(e.text); found != info.variants.end()) {
+          const VariantInfo& variant = info.enums.at(found->second.first).variants[static_cast<std::size_t>(found->second.second)];
+          if (!variant.fields.empty()) {
+            error(e.span, "E0303", "the variant `" + e.text + "` holds " + std::to_string(variant.fields.size()) +
+                                       " value(s): write `" + e.text + "(...)`");
+          }
+          return make(K::Enum, found->second.first);
+        }
+        if (e.text == "self" && !self_actor.empty()) return make(K::Actor, self_actor);
+        if (info.spaces.count(e.text) != 0) {
+          error(e.span, "E0302", "the space `" + e.text + "` is not a value",
+                "pass it as the first argument of point, insert, nearest, hop, ...");
+          return make(K::Error);
+        }
+        error(e.span, "E0300", "`" + e.text + "` is not declared",
+              info.funcs.count(e.text) != 0 ? "`" + e.text + "` is a function: call it with ( )" : "");
+        return make(K::Error);
+      }
+      case Expr::Kind::List: {
+        if (e.args.empty()) return list_of(make(K::Any));
+        bool all_numeric = true;
+        std::vector<Type> types;
+        for (const ExprPtr& item : e.args) {
+          types.push_back(check_expr(*item));
+          if (affine(types.back())) error(item->span, "E0506", "a qubit cannot be put in a list; use a register (qreg)");
+          all_numeric = all_numeric && types.back().numeric();
+        }
+        if (all_numeric) return make(K::Vec);
+        Type elem = types[0];
+        for (const Type& t : types) {
+          if (!fits(t, elem) && !fits(elem, t)) return list_of(make(K::Any));
+          if (fits(elem, t)) elem = t;
+        }
+        return list_of(elem);
+      }
+      case Expr::Kind::Unary: {
+        if (e.text == "-") {  // the smallest Int: its digits alone are one above the largest
+          bool negative = false;
+          std::uint64_t magnitude = 0;
+          if (int_literal(e, negative, magnitude) && magnitude == (1ULL << 63)) {
+            info.expr_types[e.args[0].get()] = make(K::Int);
+            return make(K::Int);
+          }
+        }
+        const Type t = check_expr(*e.args[0]);
+        if (e.text == "!") {
+          if (!fits(t, make(K::Bool))) error(e.span, "E0302", "`!` needs a Bool, found " + t.str());
+          return make(K::Bool);
+        }
+        if (e.text == "~") {
+          if (!t.integral() && t.kind != K::Error && t.kind != K::Any) {
+            error(e.span, "E0302", "`~` flips the bits of an integer, found " + t.str());
+            return make(K::Error);
+          }
+          return t;
+        }
+        if (!t.numeric() && !t.fixed() && t.kind != K::Angle && t.kind != K::Duration && t.kind != K::Vec && t.kind != K::Error && t.kind != K::Any) {
+          error(e.span, "E0302", "`-` needs a number, found " + t.str());
+          return make(K::Error);
+        }
+        return t;
+      }
+      case Expr::Kind::Binary: return binary_type(e);
+      case Expr::Kind::Call: return call_type(e);
+      case Expr::Kind::Index: {
+        const Type base = check_expr(*e.args[0]);
+        if (base.kind == K::Map) {
+          expect_type(*e.args[1], base.elem ? *base.elem : make(K::Any), "the key");
+          return base.elem2 ? *base.elem2 : make(K::Any);
+        }
+        expect_type(*e.args[1], make(K::Int), "an index");
+        const Expr& index = *e.args[1];
+        if ((base.kind == K::QReg || base.kind == K::CReg) && base.n >= 0 && index.kind == Expr::Kind::Int &&
+            (index.integer < 0 || index.integer >= base.n)) {
+          error(index.span, "E0605",
+                "index " + std::to_string(index.integer) + " is outside the register of " + std::to_string(base.n) + " (0 to " +
+                    std::to_string(base.n - 1) + ")");
+        }
+        switch (base.kind) {
+          case K::List: return base.elem ? *base.elem : make(K::Any);
+          case K::Vec: return make(K::Float);
+          case K::QReg: return make(K::Qubit);
+          case K::CReg: return make(K::CBit);
+          case K::Error:
+          case K::Any: return make(K::Any);
+          default: break;
+        }
+        error(e.span, "E0302", base.str() + " cannot be indexed");
+        return make(K::Error);
+      }
+      case Expr::Kind::Field: {
+        const Type base = check_expr(*e.args[0]);
+        const std::string& f = e.text;
+        if (base.kind == K::Struct) {
+          const auto st = info.structs.find(base.name);
+          if (st != info.structs.end()) {
+            for (const auto& [name, type] : st->second.fields) {
+              if (name == f) return type;
+            }
+            error(e.span, "E0304", "the struct `" + base.name + "` has the fields " + field_names(st->second) + ", not `" + f + "`");
+          }
+          return make(K::Error);
+        }
+        if (base.kind == K::Hit) {
+          if (f == "name") return make(K::String);
+          if (f == "dist") return make(K::Float);
+          if (f == "label") return make(K::Int);
+          if (f == "entity") return make(K::Actor, kEntityActor);
+          error(e.span, "E0304", "a hit has the fields name, dist, label and entity, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Route) {
+          if (f == "layer" || f == "size") return make(K::Int);
+          if (f == "refined") return make(K::Bool);
+          error(e.span, "E0304", "a route has the fields layer, size and refined, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Point) {
+          if (f == "vec") return make(K::Vec);
+          if (f == "space") return make(K::String);
+          error(e.span, "E0304", "a point has the fields vec and space, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind == K::Actor) {
+          if (f == "key" || f == "type") return make(K::String);
+          error(e.span, "E0304", "an actor reference has the fields type and key, not `" + f + "`");
+          return make(K::Error);
+        }
+        if (base.kind != K::Error && base.kind != K::Any) error(e.span, "E0304", base.str() + " has no field `" + f + "`");
+        return base.kind == K::Any ? make(K::Any) : make(K::Error);
+      }
+      case Expr::Kind::Ask: return ask_type(e);
+      case Expr::Kind::Await: {
+        need(kActorIo, &e, e.span, "`await`");
+        const Type t = check_expr(*e.args[0]);
+        if (t.kind == K::Future) return t.elem ? *t.elem : make(K::Any);
+        if (t.kind != K::Error && t.kind != K::Any) {
+          error(e.span, "E0705", "`await` needs the reply of an ask, found " + t.str(), "write `await target ? Message(...)`");
+        }
+        return make(K::Any);
+      }
+      case Expr::Kind::Measure: {
+        need(kQuantumStochastic, &e, e.span, "`measure`");
+        const Expr& target = *e.args[0];
+        const Type t = check_expr(target);
+        if (t.kind != K::Qubit && t.kind != K::QReg) {
+          if (t.kind != K::Error) error(target.span, "E0302", "`measure` needs a qubit or a register, found " + t.str());
+          return make(K::Error);
+        }
+        const QRef ref = qref(target);
+        if (ref.var != nullptr) {
+          use_qubit(target, "`measure`");
+          set_state(ref, QState::Measured);
+        }
+        return t.kind == K::Qubit ? make(K::CBit) : sized(K::CReg, t.n);
+      }
+      case Expr::Kind::Try: {
+        const Type t = check_expr(*e.args[0]);
+        if (t.kind != K::Option && t.kind != K::Result) {
+          if (t.kind != K::Error) {
+            error(e.span, "E0313", "`try` needs an Option or a Result, found " + t.str(),
+                  t.kind == K::Any ? "give the value a type first: `let r: Result<Int, String> = ...;`" : "");
+          }
+          return make(K::Error);
+        }
+        const std::string leaves = t.kind == K::Option ? "a None" : "an Err";
+        if (in_box) {
+          error(e.span, "E0313", "`try` cannot stand inside a box or `durationof`: it may leave the function in the middle of the schedule");
+        } else if (body_kind == "top") {
+          error(e.span, "E0313", "`try` stands only inside a function or a handler: it leaves it with " + leaves,
+                "at the top level, look inside with `match`");
+        } else if (ret_type.kind != t.kind) {
+          error(e.span, "E0313", body_name + " returns " + ret_type.str() + ", so `try` cannot leave it with " + leaves,
+                "let it return " + std::string(t.kind == K::Option ? "an Option<...>" : "a Result<..., " + (t.elem2 ? t.elem2->str() : std::string("E")) + ">") +
+                    ", or look inside with `match`");
+        } else if (t.kind == K::Result && t.elem2 && ret_type.elem2 && !same_shape(*t.elem2, *ret_type.elem2)) {
+          error(e.span, "E0313", "this value's error is a " + t.elem2->str() + ", but " + body_name + " returns errors of type " + ret_type.elem2->str());
+        }
+        return t.elem ? *t.elem : make(K::Any);
+      }
+      case Expr::Kind::InOut: {
+        const Type t = check_expr(*e.args[0]);
+        error(e.span, "E0320", "`inout` stands only in front of an argument that a function declares `inout`");
+        return t;
+      }
+      case Expr::Kind::Lambda:
+        error(e.span, "E0323", "a `fn` is written where a function takes one: as the argument for a parameter of type `Fn(...)`",
+              "a function is handed to a function, not kept in a variable, a field or a message");
+        return make(K::Error);
+      case Expr::Kind::DurationOf: {
+        const bool saved = in_box;
+        in_box = true;
+        scopes.emplace_back();
+        const Scopes before = scopes;
+        for (const auto& s : e.block->stmts) {
+          straight_line(*s, "`durationof`");
+          check_stmt(*s);
+        }
+        scopes = before;  // nothing inside durationof is executed: qubit states stay
+        scopes.pop_back();
+        in_box = saved;
+        return make(K::Duration);
+      }
+    }
+    return make(K::Error);
+  }
+
+  // --- statements ----------------------------------------------------------------------
+  void straight_line(const Stmt& s, const std::string& where) {
+    const bool ok = s.kind == Stmt::Kind::Gate || s.kind == Stmt::Kind::Delay || s.kind == Stmt::Kind::Barrier ||
+                    s.kind == Stmt::Kind::Reset;
+    if (!ok) {
+      error(s.span, "E0603", "only gates, delays, barriers and resets may stand inside " + where,
+            "its content is scheduled as one timed sequence, so it cannot branch, loop or measure into variables");
+    }
+  }
+
+  void check_operand(const Expr& e, const std::string& what, bool allow_register) {
+    const Type t = check_expr(e);
+    if (t.kind == K::Qubit || (allow_register && t.kind == K::QReg)) {
+      const QRef ref = qref(e);
+      if (ref.var == nullptr && t.kind != K::Error) {
+        error(e.span, "E0506", "the operand of " + what + " must be a qubit variable or an element of a register");
+      }
+      return;
+    }
+    if (t.kind == K::QReg) {
+      error(e.span, "E0302", what + " works on single qubits; " + describe(e) + " is a whole register",
+            "index it, e.g. `" + format(e) + "[0]`");
+    } else if (t.kind != K::Error) {
+      error(e.span, "E0302", what + " needs a qubit, found " + t.str());
+    }
+  }
+
+  void check_gate(const Stmt& s) {
+    const std::string canonical = quantum::canonical_gate_name(s.name);
+    std::size_t nparams = 0;
+    std::size_t arity_of = 0;
+    if (const quantum::BuiltinInfo* builtin = quantum::find_builtin(canonical)) {
+      nparams = static_cast<std::size_t>(builtin->nparams);
+      arity_of = static_cast<std::size_t>(builtin->arity);
+    } else if (const auto it = info.gates.find(s.name); it != info.gates.end()) {
+      nparams = it->second.nparams;
+      arity_of = it->second.arity;
+    } else {
+      for (const ExprPtr& a : s.args) check_expr(*a);
+      for (const ExprPtr& o : s.operands) check_expr(*o);
+      error(s.span, "E0601", "there is no gate named `" + s.name + "`",
+            "native gates: h x y z s sdg t tdg id rx ry rz p u gphase cx (cnot) cz swap iswap ccx (toffoli); "
+            "define others with `gate`");
+      return;
+    }
+    std::size_t controls = 0;
+    for (const Modifier& m : s.mods) {
+      if (m.kind == Modifier::Kind::Ctrl || m.kind == Modifier::Kind::NegCtrl) {
+        std::size_t n = 1;
+        if (m.arg) {
+          if (m.arg->kind != Expr::Kind::Int || m.arg->integer < 1 || m.arg->integer > 8) {
+            error(m.arg->span, "E0602", "the number of controls is a literal from 1 to 8");
+          } else {
+            n = static_cast<std::size_t>(m.arg->integer);
+          }
+        }
+        controls += n;
+      } else if (m.kind == Modifier::Kind::Pow) {
+        if (!m.arg) {
+          error(m.span, "E0602", "`pow` needs its exponent, as in `pow(0.5) @`");
+        } else {
+          numeric_arg(*m.arg, "the exponent of `pow`");
+        }
+      } else if (m.arg) {
+        error(m.arg->span, "E0602", "`inv` takes no argument");
+      }
+    }
+    if (s.args.size() != nparams) {
+      error(s.span, "E0602",
+            "the gate `" + s.name + "` takes " + std::to_string(nparams) + " parameter(s), found " + std::to_string(s.args.size()));
+    }
+    for (const ExprPtr& a : s.args) numeric_arg(*a, "a parameter of `" + s.name + "`");
+    if (s.operands.size() != arity_of + controls) {
+      std::string want = std::to_string(arity_of + controls) + " qubit(s)";
+      if (controls > 0) want += " (" + std::to_string(controls) + " control(s), then " + std::to_string(arity_of) + ")";
+      error(s.span, "E0602", "`" + s.name + "` here acts on " + want + ", found " + std::to_string(s.operands.size()));
+    }
+    std::set<std::string> seen;
+    for (const ExprPtr& o : s.operands) {
+      check_operand(*o, "the gate `" + s.name + "`", false);
+      use_qubit(*o, "the gate `" + s.name + "`");
+      if (!seen.insert(format(*o)).second) {
+        error(o->span, "E0503", describe(*o) + " appears twice in one gate; a qubit cannot be both of its own operands",
+              "no-cloning: every operand must be a different qubit");
+      }
+    }
+  }
+
+  void check_block(const Block& block) {
+    scopes.emplace_back();
+    for (const auto& s : block.stmts) check_stmt(*s);
+    scopes.pop_back();
+  }
+
+  void check_loop(const Block& body, const std::function<void()>& declare_loop_var) {
+    // Pass 1, silent: what state do the qubits have after one more iteration?
+    Scopes entry = scopes;
+    ++silent;
+    loop_exits.emplace_back();
+    scopes.emplace_back();
+    declare_loop_var();
+    for (const auto& s : body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    --silent;
+    join_scopes(entry, scopes);  // entry state joined with the state after the body
+    // A `continue` reaches the next pass, a `break` the code after the loop, with the state at that statement.
+    for (const Scopes& at : loop_exits.back()) join_scopes(entry, at);
+    loop_exits.back().clear();
+    scopes = entry;
+    // Pass 2, reported: the body must be valid from that joined state.
+    scopes.emplace_back();
+    declare_loop_var();
+    for (const auto& s : body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    join_scopes(scopes, entry);
+    for (const Scopes& at : loop_exits.back()) join_scopes(scopes, at);
+    loop_exits.pop_back();
+  }
+
+  void check_stmt(const Stmt& s) {
+    settle(s);
+    {
+      const bool whole = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::Return ||
+                         s.kind == Stmt::Kind::ExprStmt || (s.kind == Stmt::Kind::Assign && s.op.empty());
+      mutator_ok = whole && s.value ? s.value.get() : nullptr;
+      const bool tested = s.kind == Stmt::Kind::If || s.kind == Stmt::Kind::While || s.kind == Stmt::Kind::Match;
+      lend_ok = (whole || tested) && s.value ? s.value.get() : nullptr;
+    }
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var: {
+        Var var;
+        var.is_mutable = s.kind == Stmt::Kind::Var;
+        const bool has_type = !s.type.empty();
+        const Type declared = has_type ? resolve(s.type) : make(K::Any);
+        if (!s.value) {
+          if (!has_type || declared.kind != K::Stretch) {
+            error(s.span, "E0302", "`let " + s.name + "` needs a value",
+                  "only a stretch is declared without one: `let s: Stretch;`");
+          }
+          var.type = declared;
+          info.var_types[&s] = var.type;
+          declare(s.name, std::move(var), s.span);
+          break;
+        }
+        Type got = has_type ? flow(*s.value, declared) : check_expr(*s.value);
+        if (has_type && !fits(got, declared)) {
+          error(s.value->span, "E0302", "`" + s.name + "` is declared " + declared.str() + ", but its value is " + got.str());
+        }
+        if (got.kind == K::Unit) error(s.value->span, "E0302", "this expression has no value to give `" + s.name + "`");
+        var.type = has_type && declared.kind != K::Error ? declared : got;
+        if (has_type && declared.kind == K::QReg && declared.n < 0) var.type = got;
+        if (affine(var.type)) {
+          if (var.is_mutable) error(s.span, "E0506", "a qubit variable cannot be `var`: it is never reassigned");
+          const Expr& v = *s.value;
+          if (v.kind == Expr::Kind::Ident || v.kind == Expr::Kind::Index) {
+            move_out(v);  // `let b = a;` moves the qubit: `a` is no longer usable
+          } else if (v.kind != Expr::Kind::Call) {
+            error(v.span, "E0506", "a qubit comes from qubit(), qreg(n), a function that returns one, or a move");
+          }
+        }
+        info.var_types[&s] = var.type;
+        // `let _ = ...;` says in so many words that the value is not wanted: nothing is declared.
+        if (s.name == "_" && s.kind == Stmt::Kind::Let && !affine(var.type)) break;
+        declare(s.name, std::move(var), s.span);
+        break;
+      }
+      case Stmt::Kind::Assign: {
+        Type slot;
+        std::string shown = s.name;
+        if (s.target) {
+          slot = check_place(*s.target, "an assignment");
+          shown = format(*s.target);
+        } else {
+          Var* var = find(s.name);
+          if (var == nullptr && const_decls.count(s.name) != 0) {
+            check_expr(*s.value);
+            error(s.span, "E0307", "`" + s.name + "` is a constant: it is never changed");
+            break;
+          }
+          if (var == nullptr) {
+            check_expr(*s.value);
+            error(s.span, "E0300", "`" + s.name + "` is not declared", "declare it with `var " + s.name + " = ...;`");
+            break;
+          }
+          if (!var->is_mutable && var->taken) {
+            error(s.span, "E0307", "`" + s.name + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
+                  "give the new value back and assign it outside the `fn`");
+          } else if (!var->is_mutable) {
+            error(s.span, "E0307", "`" + s.name + "` cannot be assigned: it was declared with `let`",
+                  "declare it with `var` to change it later");
+          }
+          if (affine(var->type)) error(s.span, "E0506", "a qubit variable is never reassigned");
+          if (var->is_state && body_kind != "handler") {
+            error(s.span, "E0307", "actor state is only changed inside the actor's own handlers");
+          }
+          slot = var->type;
+        }
+        info.var_types[&s] = slot;
+        if (s.op.empty()) {
+          const Type got = flow(*s.value, slot);
+          if (!fits(got, slot)) {
+            error(s.value->span, "E0302", "`" + shown + "` holds " + slot.str() + ", but the new value is " + got.str());
+          }
+          break;
+        }
+        // `x op= v` is `x = x op v` with the place read once.
+        const bool is_shift = s.op == "<<" || s.op == ">>";
+        const Type got = !is_shift && takes_type(*s.value, slot) ? flow(*s.value, slot) : check_expr(*s.value);
+        const Type result = operator_type(s.op, slot, got, s.span);
+        if (result.kind != K::Error && !same_shape(result, slot)) {
+          error(s.value->span, "E0302",
+                "`" + shown + "` holds " + slot.str() + ", but `" + s.op + "` with a " + got.str() + " gives " + result.str());
+        }
+        if (slot.kind == K::Float && got.kind == K::Int) info.widen.insert(s.value.get());
+        break;
+      }
+      case Stmt::Kind::Break:
+      case Stmt::Kind::Continue: {
+        const std::string word = s.kind == Stmt::Kind::Break ? "break" : "continue";
+        if (loop_exits.empty()) {
+          error(s.span, "E0310", "`" + word + "` stands only inside a loop");
+        } else {
+          loop_exits.back().push_back(scopes);
+        }
+        break;
+      }
+      case Stmt::Kind::Match: {
+        const Type subject = check_expr(*s.value);
+        std::vector<VariantInfo> variants;
+        if (!variants_of(subject, variants) && subject.kind != K::Error) {
+          error(s.value->span, "E0311", "`match` takes a value of an enum, an Option or a Result, found " + subject.str(),
+                subject.kind == K::Any ? "give the value a type first: `let v: Option<Int> = ...;`" : "");
+        }
+        std::set<std::string> seen;
+        bool wildcard = false;
+        const Scopes before = scopes;
+        Scopes joined;
+        bool first = true;
+        for (const MatchArm& arm : s.arms) {
+          scopes = before;
+          std::vector<Type> fields;
+          bool known = false;
+          if (wildcard) error(arm.span, "E0311", "this case is never reached: the `_` before it takes every value");
+          if (arm.variant == "_") {
+            wildcard = true;
+            if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
+          } else {
+            for (const VariantInfo& v : variants) {
+              if (v.name != arm.variant) continue;
+              known = true;
+              fields = v.fields;
+            }
+            if (!known && !variants.empty()) {
+              std::string all;
+              for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
+              error(arm.span, "E0311", "`" + arm.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
+            } else if (known && !seen.insert(arm.variant).second) {
+              error(arm.span, "E0311", "the variant `" + arm.variant + "` has a case already");
+            } else if (known && arm.binds.size() != fields.size()) {
+              error(arm.span, "E0311",
+                    "`" + arm.variant + "` holds " + std::to_string(fields.size()) + " value(s), but this case names " +
+                        std::to_string(arm.binds.size()),
+                    "name each one, or write `_` for a value the case does not use");
+            }
+          }
+          scopes.emplace_back();
+          for (std::size_t i = 0; i < arm.binds.size(); ++i) {
+            if (arm.binds[i] == "_") continue;
+            Var var;
+            var.type = known && i < fields.size() ? fields[i] : make(K::Error);
+            declare(arm.binds[i], std::move(var), arm.span);
+          }
+          check_block(*arm.body);
+          scopes.pop_back();
+          if (first) {
+            joined = scopes;
+            first = false;
+          } else {
+            join_scopes(joined, scopes);
+          }
+        }
+        if (!wildcard && !variants.empty()) {
+          std::string missing;
+          for (const VariantInfo& v : variants) {
+            if (seen.count(v.name) == 0) missing += (missing.empty() ? "" : ", ") + v.name;
+          }
+          if (!missing.empty()) {
+            error(s.span, "E0311", "this `match` has no case for: " + missing,
+                  "add the missing cases, or `_ => { }` for every other value");
+          }
+        }
+        scopes = first ? before : joined;
+        break;
+      }
+      case Stmt::Kind::If: {
+        const Type cond = check_expr(*s.value);
+        if (!fits(cond, make(K::Bool))) {
+          error(s.value->span, "E0302", "a condition needs a Bool, found " + cond.str(),
+                cond.kind == K::CBit ? "compare the bit: `b == 1`" : "");
+        }
+        const Scopes before = scopes;
+        check_block(*s.body);
+        Scopes after_then = scopes;
+        scopes = before;
+        if (s.orelse) check_block(*s.orelse);
+        join_scopes(scopes, after_then);
+        break;
+      }
+      case Stmt::Kind::While: {
+        const Type cond = check_expr(*s.value);
+        if (!fits(cond, make(K::Bool))) error(s.value->span, "E0302", "a condition needs a Bool, found " + cond.str());
+        check_loop(*s.body, [] {});
+        break;
+      }
+      case Stmt::Kind::ForRange: {
+        expect_type(*s.value, make(K::Int), "the start of a range");
+        expect_type(*s.value2, make(K::Int), "the end of a range");
+        check_loop(*s.body, [this, &s] {
+          Var var;
+          var.type = make(K::Int);
+          declare(s.name, std::move(var), s.span);
+        });
+        break;
+      }
+      case Stmt::Kind::ForIn: {
+        const Type list = check_expr(*s.value);
+        Type elem = make(K::Any);
+        if (list.kind == K::List) {
+          elem = list.elem ? *list.elem : make(K::Any);
+        } else if (list.kind == K::Vec) {
+          elem = make(K::Float);
+        } else if (list.kind != K::Error && list.kind != K::Any) {
+          error(s.value->span, "E0302", "`for ... in` walks a list or a vector, found " + list.str(),
+                list.kind == K::Int ? "for a range write `for i in 0 .. n`" : "");
+        }
+        info.var_types[&s] = elem;
+        check_loop(*s.body, [this, &s, elem] {
+          Var var;
+          var.type = elem;
+          declare(s.name, std::move(var), s.span);
+        });
+        break;
+      }
+      case Stmt::Kind::Return: {
+        if (body_kind == "top") {
+          error(s.span, "E0309", "`return` stands only inside a function or a handler");
+          if (s.value) check_expr(*s.value);
+          break;
+        }
+        if (!s.value) {
+          if (ret_type.kind != K::Unit) error(s.span, "E0309", body_name + " returns " + ret_type.str() + "; this `return` gives nothing");
+          break;
+        }
+        const Type got = flow(*s.value, ret_type);
+        if (ret_type.kind == K::Unit) {
+          error(s.value->span, "E0309", body_name + " declares no result, but this returns " + got.str(),
+                "add `-> " + got.str() + "` to its header");
+        } else if (!fits(got, ret_type)) {
+          error(s.value->span, "E0309", body_name + " returns " + ret_type.str() + ", but this is " + got.str());
+        }
+        if (affine(got)) move_out(*s.value);
+        break;
+      }
+      case Stmt::Kind::ExprStmt: {
+        const Type got = check_expr(*s.value);
+        if (got.kind == K::Result) {
+          error(s.value->span, "E0316", "this " + got.str() + " is dropped: whether it failed is never looked at",
+                "pass a failure on with `try`, decide with `match`, stop the program on one with `unwrap(...)`, or say that "
+                "it is not wanted: `let _ = ...;`");
+        }
+        break;
+      }
+      case Stmt::Kind::Tell: {
+        need(kActorIo, nullptr, s.span, "a tell (`!`)");
+        const Type target = check_expr(*s.value);
+        message_args(target, s.name, s.args, 0, s.span);
+        break;
+      }
+      case Stmt::Kind::Gate: check_gate(s); break;
+      case Stmt::Kind::Reset:
+        need(kQuantumStochastic, nullptr, s.span, "`reset`");
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`reset`", true);
+          const QRef ref = qref(*o);
+          if (ref.var == nullptr) continue;
+          const QState state = state_of(ref);
+          if (state == QState::Moved || state == QState::MaybeMoved) {
+            error(o->span, "E0502", describe(*o) + " was moved away and no longer names a qubit");
+          } else {
+            set_state(ref, QState::Live);  // no static change for a computed index
+          }
+        }
+        break;
+      case Stmt::Kind::Delay: {
+        const Type t = check_expr(*s.value);
+        if (t.kind == K::Stretch) {
+          if (!in_box) {
+            error(s.value->span, "E0603", "a stretch has a length only inside a `box [duration: ...]`",
+                  "the box's duration is what the stretch fills");
+          }
+        } else if (t.kind != K::Duration && t.kind != K::Error) {
+          error(s.value->span, "E0302", "`delay` needs a duration such as 500ns, found " + t.str());
+        }
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`delay`", true);
+          use_qubit(*o, "`delay`");
+        }
+        break;
+      }
+      case Stmt::Kind::Barrier:
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "`barrier`", true);
+          use_qubit(*o, "`barrier`");
+        }
+        break;
+      case Stmt::Kind::Box: {
+        expect_type(*s.value, make(K::Duration), "the duration of a box");
+        if (in_box) error(s.span, "E0603", "a box cannot stand inside another box or inside `durationof`");
+        const bool saved = in_box;
+        in_box = true;
+        scopes.emplace_back();
+        for (const auto& inner : s.body->stmts) {
+          straight_line(*inner, "a `box`");
+          if (inner->kind == Stmt::Kind::Reset) {
+            error(inner->span, "E0603", "`reset` is not scheduled inside a box in this version");
+          }
+          check_stmt(*inner);
+        }
+        scopes.pop_back();
+        in_box = saved;
+        break;
+      }
+      case Stmt::Kind::Channel: {
+        need(kQuantumStochastic, nullptr, s.span, "a noise channel");
+        if (s.name != "depolarizing" && s.name != "amplitude_damping" && s.name != "phase_damping") {
+          error(s.span, "E0604", "`" + s.name + "` is not a noise channel",
+                "the channels are depolarizing, amplitude_damping and phase_damping");
+        }
+        if (quantum_backend == "statevector") {
+          error(s.span, "E0604", "a noise channel needs the density-matrix backend",
+                "add `quantum { backend: density }` before this; the statevector backend cannot hold mixed states");
+        }
+        numeric_arg(*s.value, "the channel's strength");
+        double p = 0.0;
+        if (constant(*s.value, p) && (p < 0.0 || p > 1.0)) error(s.value->span, "E0604", "a channel's strength lies between 0 and 1");
+        for (const ExprPtr& o : s.operands) {
+          check_operand(*o, "a channel", false);
+          use_qubit(*o, "a channel");
+        }
+        break;
+      }
+    }
+  }
+
+  // --- bodies ---------------------------------------------------------------------------
+  void check_function(const FuncDecl& fn, const FuncSig& sig, const std::string& kind, const std::string& name,
+                      const ActorInfo* actor) {
+    const Scopes saved_scopes = scopes;
+    // A function or a handler sees its parameters (and the actor's own state)
+    // only: no top-level variable is visible, so no state is shared between
+    // actors or between an actor and the top level except through messages.
+    scopes.assign(1, {});
+    const unsigned saved_allowed = allowed;
+    const std::string saved_name = body_name;
+    const std::string saved_kind = body_kind;
+    const Type saved_ret = ret_type;
+    const std::map<std::string, FnValue> saved_fns = fn_now;
+    const auto handed = fn_bindings.find(fn.name);
+    fn_now = handed != fn_bindings.end() ? handed->second : std::map<std::string, FnValue>();
+    allowed = sig.effects;
+    body_name = name;
+    body_kind = kind;
+    ret_type = sig.ret;
+    scopes.emplace_back();
+    if (actor != nullptr) {
+      for (const auto& [sname, type] : actor->state) {
+        Var var;
+        var.type = type;
+        var.is_mutable = true;
+        var.is_state = true;
+        scopes.back()[sname] = std::move(var);
+      }
+      scopes.emplace_back();
+    }
+    const auto took = taken_by.find(fn.name);
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      Var var;
+      var.type = sig.params[i].second;
+      var.q.owned = false;
+      var.is_mutable = sig.lends(i);  // an `inout` parameter is the caller's own variable
+      var.taken = took != taken_by.end() && took->second.count(fn.params[i].name) != 0;
+      declare(fn.params[i].name, std::move(var), fn.params[i].span);
+    }
+    scopes.emplace_back();
+    for (const auto& s : fn.body.stmts) check_stmt(*s);
+    scopes.pop_back();
+    // Borrowed qubits go back to the caller unmeasured.
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+      const Var* var = find(fn.params[i].name);
+      if (var == nullptr || !affine(var->type)) continue;
+      QRef ref;
+      ref.var = const_cast<Var*>(var);
+      const QState s = state_of(ref);
+      if (s == QState::Measured || s == QState::MaybeMeasured) {
+        error(fn.params[i].span, "E0504",
+              name + " measures its borrowed qubit `" + fn.params[i].name + "` and may hand it back measured",
+              "end with `reset " + fn.params[i].name + ";`, or return the measured bit and leave the reset to this function");
+      }
+    }
+    if (sig.ret.kind != K::Unit && sig.ret.kind != K::Error && !ends_in_return(fn.body)) {
+      error(fn.span, "E0309", name + " must end by returning a " + sig.ret.str());
+    }
+    scopes = saved_scopes;
+    allowed = saved_allowed;
+    body_name = saved_name;
+    body_kind = saved_kind;
+    ret_type = saved_ret;
+    fn_now = saved_fns;
+  }
+
+  static bool ends_in_return(const Block& block) {
+    if (block.stmts.empty()) return false;
+    const Stmt& last = *block.stmts.back();
+    if (last.kind == Stmt::Kind::Return) return true;
+    if (last.kind == Stmt::Kind::If && last.orelse) return ends_in_return(*last.body) && ends_in_return(*last.orelse);
+    if (last.kind == Stmt::Kind::Match && !last.arms.empty()) {  // a match covers every value
+      for (const MatchArm& arm : last.arms) {
+        if (!ends_in_return(*arm.body)) return false;
+      }
+      return true;
+    }
+    if (last.kind == Stmt::Kind::ExprStmt && last.value->kind == Expr::Kind::Call && last.value->text == "fail") return true;
+    return false;
+  }
+
+  void check_gate_decl(const GateDecl& decl) {
+    std::set<std::string> params;
+    std::set<std::string> qubits;
+    for (const Param& p : decl.params) {
+      const bool is_qubit = p.type.empty() || p.type.name == "Qubit";
+      if (!is_qubit && p.type.name != "Angle" && p.type.name != "Float") {
+        error(p.span, "E0602", "a gate parameter is an Angle or a Float; untyped names are its qubits");
+      }
+      if (!(is_qubit ? qubits : params).insert(p.name).second || (is_qubit ? params : qubits).count(p.name) != 0) {
+        error(p.span, "E0305", "`" + p.name + "` appears twice in the gate's header");
+      }
+    }
+    if (qubits.empty()) error(decl.span, "E0602", "the gate `" + decl.name + "` needs at least one qubit");
+    if (quantum::find_builtin(quantum::canonical_gate_name(decl.name)) != nullptr) {
+      error(decl.span, "E0305", "`" + decl.name + "` is a native gate and cannot be redefined", "calibrate it with `defcal` instead");
+    }
+    for (const auto& s : decl.body.stmts) {
+      if (s->kind != Stmt::Kind::Gate) {
+        error(s->span, "E0603", "a gate body holds gate applications only",
+              "a gate is a unitary: no measurement, reset, delay or classical code");
+        continue;
+      }
+      const std::string canonical = quantum::canonical_gate_name(s->name);
+      std::size_t nparams = 0;
+      std::size_t arity_of = 0;
+      if (const quantum::BuiltinInfo* builtin = quantum::find_builtin(canonical)) {
+        nparams = static_cast<std::size_t>(builtin->nparams);
+        arity_of = static_cast<std::size_t>(builtin->arity);
+      } else if (const auto it = info.gates.find(s->name); it != info.gates.end()) {
+        nparams = it->second.nparams;
+        arity_of = it->second.arity;
+      } else {
+        error(s->span, "E0601", "there is no gate named `" + s->name + "` (a gate may use native gates and gates defined before it)");
+        continue;
+      }
+      std::size_t controls = 0;
+      for (const Modifier& m : s->mods) {
+        if (m.kind == Modifier::Kind::Ctrl || m.kind == Modifier::Kind::NegCtrl) {
+          controls += m.arg && m.arg->kind == Expr::Kind::Int && m.arg->integer > 0 ? static_cast<std::size_t>(m.arg->integer) : 1;
+        } else if (m.kind == Modifier::Kind::Pow && m.arg) {
+          gate_param_expr(*m.arg, params);
+        }
+      }
+      if (s->args.size() != nparams) {
+        error(s->span, "E0602", "the gate `" + s->name + "` takes " + std::to_string(nparams) + " parameter(s), found " + std::to_string(s->args.size()));
+      }
+      for (const ExprPtr& a : s->args) gate_param_expr(*a, params);
+      if (s->operands.size() != arity_of + controls) {
+        error(s->span, "E0602", "`" + s->name + "` here acts on " + std::to_string(arity_of + controls) + " qubit(s), found " + std::to_string(s->operands.size()));
+      }
+      std::set<std::string> seen;
+      for (const ExprPtr& o : s->operands) {
+        if (o->kind != Expr::Kind::Ident || qubits.count(o->text) == 0) {
+          error(o->span, "E0602", "inside a gate, operands are the gate's own qubits (" + join_names(qubits) + ")");
+        } else if (!seen.insert(o->text).second) {
+          error(o->span, "E0503", "`" + o->text + "` appears twice in one gate; a qubit cannot be both of its own operands");
+        }
+      }
+    }
+    GateInfo g;
+    g.nparams = params.size();
+    g.arity = qubits.size();
+    info.gates[decl.name] = g;
+    info.gate_decls[decl.name] = &decl;
+  }
+
+  static std::string join_names(const std::set<std::string>& names) {
+    std::string out;
+    for (const std::string& n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+  }
+
+  /// Gate-body parameter: numbers, pi, the gate's parameters, + - * / and unary minus.
+  void gate_param_expr(const Expr& e, const std::set<std::string>& params) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Angle: return;
+      case Expr::Kind::Ident:
+        if (e.text == "pi" || params.count(e.text) != 0) return;
+        error(e.span, "E0300", "`" + e.text + "` is not a parameter of this gate");
+        return;
+      case Expr::Kind::Unary:
+        if (e.text == "-") {
+          gate_param_expr(*e.args[0], params);
+          return;
+        }
+        break;
+      case Expr::Kind::Binary:
+        if (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/") {
+          gate_param_expr(*e.args[0], params);
+          gate_param_expr(*e.args[1], params);
+          return;
+        }
+        break;
+      default: break;
+    }
+    error(e.span, "E0602", "a gate parameter is built from numbers, pi, the gate's own parameters and + - * /");
+  }
+
+  void check_defcal(const DefcalDecl& decl) {
+    const std::string canonical = quantum::canonical_gate_name(decl.name);
+    if (quantum::find_builtin(canonical) == nullptr && info.gates.count(decl.name) == 0) {
+      error(decl.span, "E0601", "`defcal` calibrates a gate that exists; there is no gate named `" + decl.name + "`");
+    }
+    for (const KeyValue& kv : decl.props) {
+      if (kv.key == "duration") {
+        check_duration_setting(kv);
+      } else if (kv.key == "depolarizing" || kv.key == "amplitude_damping" || kv.key == "phase_damping") {
+        check_number_setting(kv, 0.0, 1.0, false);
+        double v = 0.0;
+        if (constant(*kv.value, v) && v > 0.0 && quantum_backend == "statevector") {
+          error(kv.span, "E0604", "a calibration with noise needs the density-matrix backend",
+                "add `quantum { backend: density }` before this");
+        }
+      } else {
+        error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a calibration",
+              "the settings are duration, depolarizing, amplitude_damping and phase_damping");
+      }
+    }
+    if (decl.body) {
+      std::set<std::string> qubits;
+      for (const Param& p : decl.params) qubits.insert(p.name);
+      for (const auto& s : decl.body->stmts) {
+        if (s->kind != Stmt::Kind::Gate || quantum::find_builtin(quantum::canonical_gate_name(s->name)) == nullptr) {
+          error(s->span, "E0603", "a calibration body holds native gates only");
+          continue;
+        }
+        for (const ExprPtr& o : s->operands) {
+          if (o->kind != Expr::Kind::Ident || qubits.count(o->text) == 0) {
+            error(o->span, "E0602", "inside a calibration, operands are its own qubits");
+          }
+        }
+        for (const ExprPtr& a : s->args) gate_param_expr(*a, {});
+      }
+    }
+  }
+
+  // --- constants --------------------------------------------------------------------------
+  /// Is the expression built from literals, other constants, operators and the number
+  /// conversions only? Such a value is the same wherever it is written.
+  bool constant_value(const Expr& e) {
+    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int", "float"};
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::String:
+      case Expr::Kind::Bool:
+      case Expr::Kind::Duration:
+      case Expr::Kind::Angle: return true;
+      case Expr::Kind::Ident: return e.text == "pi" || const_decls.count(e.text) != 0;
+      case Expr::Kind::Unary:
+      case Expr::Kind::Binary: break;
+      case Expr::Kind::Call:
+        if (conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return false;
+        break;
+      default: return false;
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a && !constant_value(*a)) return false;
+    }
+    return true;
+  }
+
+  /// The type of a constant; checks its value the first time it is asked for, so
+  /// constants may be written in any order and in any file.
+  Type const_type(const std::string& name) {
+    if (const auto done = info.consts.find(name); done != info.consts.end()) return done->second.type;
+    const ConstDecl& decl = *const_decls.at(name);
+    if (!consts_in_work.insert(name).second) {
+      error(decl.span, "E0317", "the constant `" + name + "` is defined through itself");
+      return make(K::Error);
+    }
+    const Scopes saved_scopes = scopes;
+    const unsigned saved_allowed = allowed;
+    const std::string saved_name = body_name;
+    const std::string saved_kind = body_kind;
+    const Expr* const saved_mutator = mutator_ok;
+    const Expr* const saved_lend = lend_ok;
+    scopes.assign(1, {});
+    allowed = kPure;
+    body_name = "the constant `" + name + "`";
+    body_kind = "const";
+    mutator_ok = nullptr;
+    lend_ok = nullptr;
+    Type type = make(K::Error);
+    if (!constant_value(*decl.init)) {
+      error(decl.init->span, "E0318",
+            "the value of the constant `" + name + "` is built from literals, other constants, operators and number conversions",
+            "anything else is computed when the program runs: use a function");
+    } else {
+      const Type want = decl.type.empty() ? make(K::Error) : resolve(decl.type);
+      const Type got = decl.type.empty() ? check_expr(*decl.init) : flow(*decl.init, want);
+      if (!decl.type.empty() && got.kind != K::Error && want.kind != K::Error && !fits(got, want)) {
+        error(decl.init->span, "E0302", "the constant `" + name + "` is " + want.str() + ", but its value is " + got.str());
+      }
+      type = decl.type.empty() ? got : want;
+      const bool plain = type.integral() || type.kind == K::Float || type.kind == K::Bool || type.kind == K::String ||
+                         type.kind == K::Angle || type.kind == K::Duration || type.kind == K::Error;
+      if (!plain) {
+        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle or a duration, not " + type.str());
+        type = make(K::Error);
+      }
+    }
+    scopes = saved_scopes;
+    allowed = saved_allowed;
+    body_name = saved_name;
+    body_kind = saved_kind;
+    mutator_ok = saved_mutator;
+    lend_ok = saved_lend;
+    consts_in_work.erase(name);
+    info.consts[name] = ProgramInfo::ConstInfo{type, decl.init.get()};
+    return type;
+  }
+
+  // --- the whole program ------------------------------------------------------------------
+  void run(const Program& program) {
+    if (scopes.empty()) scopes.emplace_back();
+    std::vector<std::unique_ptr<FuncDecl>> made;  // functions made from patterns, bodies to check
+    fresh = &made;
+    instance_reports.clear();
+    // Declarations first, so that order in the file does not matter for them.
+    for (const Item& item : program.items) {
+      switch (item.kind) {
+        case Item::Kind::Space:
+          if (info.spaces.count(item.space->name) != 0 || info.actors.count(item.space->name) != 0) {
+            error(item.space->span, "E0305", "`" + item.space->name + "` is already declared");
+          }
+          check_space(*item.space);
+          info.spaces[item.space->name] = item.space.get();
+          break;
+        case Item::Kind::Config: check_config(*item.config); break;
+        default: break;
+      }
+    }
+    declaring_actors.clear();
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Actor) declaring_actors.insert(item.actor->name);
+    }
+    // Structs and enums: the names first, so that a field may name a type declared later.
+    declaring_structs.clear();
+    declaring_enums.clear();
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Struct && item.kind != Item::Kind::Enum) continue;
+      const std::string& name = item.kind == Item::Kind::Struct ? item.record->name : item.choice->name;
+      const Span span = item.kind == Item::Kind::Struct ? item.record->span : item.choice->span;
+      static const std::set<std::string> builtin_types = {
+          "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
+          "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
+          "Hit", "Route", "Actor", "QReg", "CReg", "File"};
+      if (builtin_types.count(name) != 0 || reserved_variant(name)) {
+        error(span, "E0305", "`" + name + "` is a type of the language itself");
+      } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||
+                 info.actors.count(name) != 0 || declaring_actors.count(name) != 0 || info.funcs.count(name) != 0 ||
+                 info.variants.count(name) != 0 || declaring_structs.count(name) != 0 || declaring_enums.count(name) != 0) {
+        error(span, "E0305", "`" + name + "` is already declared");
+      }
+      (item.kind == Item::Kind::Struct ? declaring_structs : declaring_enums).insert(name);
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Struct) declare_struct(*item.record);
+      if (item.kind == Item::Kind::Enum) declare_enum(*item.choice);
+    }
+    // Constants: the names now, the values once the functions are known (a value names none).
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Import) {
+        error(item.import->span, "E0213", "an import needs the program's files",
+              "run, check or build the program from its file; a single chunk of text has no place to import from");
+        continue;
+      }
+      if (item.kind != Item::Kind::Const) continue;
+      const std::string& name = item.constant->name;
+      if (const_decls.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 ||
+          info.variants.count(name) != 0 || info.spaces.count(name) != 0 || info.actors.count(name) != 0 ||
+          declaring_actors.count(name) != 0 || info.funcs.count(name) != 0) {
+        error(item.constant->span, "E0305", "`" + name + "` is already declared");
+        continue;
+      }
+      if (name == "pi" || name == "self" || reserved_variant(name)) {
+        error(item.constant->span, "E0305", "`" + name + "` is a reserved name");
+        continue;
+      }
+      if (!scopes.empty() && scopes.front().count(name) != 0) {
+        error(item.constant->span, "E0305", "`" + name + "` is already the name of a variable");
+        continue;
+      }
+      const_decls[name] = item.constant.get();
+    }
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Struct) continue;
+      std::set<std::string> visited;
+      if (struct_holds(item.record->name, item.record->name, visited)) {
+        error(item.record->span, "E0314", "the struct `" + item.record->name + "` holds a value of its own type in every value",
+              "such a value would never end: put the inner one in an Option or a List");
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Actor) {
+        static const std::set<std::string> reserved = {"SpaceCoordinator", "LayerRouter", "Entity", "Query",
+                                                       "QuantumExecutor", "Console", "Trace"};
+        if (reserved.count(item.actor->name) != 0) {
+          error(item.actor->span, "E0305", "`" + item.actor->name + "` is an actor type of the engine itself");
+        } else if (info.actors.count(item.actor->name) != 0 || info.spaces.count(item.actor->name) != 0 ||
+                   info.structs.count(item.actor->name) != 0 || info.enums.count(item.actor->name) != 0 ||
+                   info.variants.count(item.actor->name) != 0) {
+          error(item.actor->span, "E0305", "`" + item.actor->name + "` is already declared");
+        }
+        declare_actor(*item.actor);
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Func || item.kind == Item::Kind::Generic) {
+        const FuncDecl& fn = *item.func;
+        if (info.funcs.count(fn.name) != 0 || info.actors.count(fn.name) != 0 || info.structs.count(fn.name) != 0 ||
+            info.variants.count(fn.name) != 0 || info.enums.count(fn.name) != 0 || const_decls.count(fn.name) != 0 ||
+            generics.count(fn.name) != 0) {
+          // The first declaration stands; this one is not looked at further (its body
+          // would be checked against the other's parameters).
+          std::string where;
+          const auto first = info.func_decls.find(fn.name);
+          const FuncDecl* other = first != info.func_decls.end() ? first->second : generics.count(fn.name) != 0 ? generics.at(fn.name) : nullptr;
+          if (other != nullptr && other->span.file >= kLibraryFile &&
+              static_cast<std::size_t>(other->span.file - kLibraryFile) < library_modules().size()) {
+            where = std::string(library_modules()[static_cast<std::size_t>(other->span.file - kLibraryFile)].name);
+          }
+          error(fn.span, "E0305", "`" + fn.name + "` is already declared" + (where.empty() ? "" : " by `" + where + "`"),
+                where.empty() ? "" : "a program that imports a module of the library takes its names; give this function another");
+          continue;
+        }
+        if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");
+        if (const std::size_t dot = fn.name.find('.'); dot != std::string::npos && !owns_functions(fn.name.substr(0, dot))) {
+          error(fn.span, "E0321", "`" + fn.name.substr(0, dot) + "` is not a type a function is declared on",
+                "a struct, an enum, or one of Bool, Int, Float, String, Bytes, Vec, Angle, Duration, File, I8 .. I32, U8 .. U64");
+        }
+        if (item.kind == Item::Kind::Generic) {
+          for (const std::string& name : fn.type_params) {
+            if (names_a_type(name)) error(fn.span, "E0305", "`" + name + "` is already the name of a type, so it cannot stand for one");
+          }
+          if (fn.name == "main") error(fn.span, "E0319", "`main` stands for itself: it takes no type parameters");
+          generics[fn.name] = &fn;
+          continue;
+        }
+        info.funcs[fn.name] = signature(fn, kPure);
+        info.func_decls[fn.name] = &fn;
+      }
+    }
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Const && const_decls.count(item.constant->name) != 0 &&
+          const_decls.at(item.constant->name) == item.constant.get()) {
+        (void)const_type(item.constant->name);
+      }
+    }
+    // A program with `main` starts there.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Func || item.func->name != "main" || info.func_decls.count("main") == 0 ||
+          info.func_decls.at("main") != item.func.get()) {
+        continue;
+      }
+      const FuncSig& sig = info.funcs.at("main");
+      const bool takes_args = sig.params.size() == 1 && sig.params[0].second.kind == K::List && sig.params[0].second.elem &&
+                              sig.params[0].second.elem->kind == K::String;
+      if (sig.lends_any()) error(item.func->span, "E0319", "the arguments of `main` are not `inout`: nothing calls it with a variable");
+      if (!sig.params.empty() && !takes_args && (sig.params.size() != 1 || sig.params[0].second.kind != K::Error)) {
+        error(item.func->span, "E0319", "`main` takes nothing, or the program's arguments",
+              "write `def main()` or `def main(args: List<String>)`");
+      }
+      const Type& ret = sig.ret;
+      const bool result = ret.kind == K::Result && ret.elem && ret.elem->kind == K::Unit && ret.elem2 && ret.elem2->kind == K::String;
+      if (ret.kind != K::Unit && ret.kind != K::Int && ret.kind != K::Error && !result) {
+        error(item.func->span, "E0319", "`main` returns nothing, an Int (the exit status, 0 .. 255) or a Result<Unit, String>, not " + ret.str());
+      }
+      for (const Item& other : program.items) {
+        if (other.kind != Item::Kind::Stmt) continue;
+        error(other.stmt->span, "E0319", "a program with `main` starts there: nothing is written outside the declarations",
+              "move this statement into `main` or into a function it calls");
+      }
+    }
+    // Bodies, and the top level in order.
+    for (const Item& item : program.items) {
+      switch (item.kind) {
+        case Item::Kind::Gate: check_gate_decl(*item.gate); break;
+        case Item::Kind::Defcal: check_defcal(*item.defcal); break;
+        case Item::Kind::Func: {
+          // Of two functions of one name the first stands (E0305); the other has no place.
+          const auto kept = info.func_decls.find(item.func->name);
+          if (kept == info.func_decls.end() || kept->second != item.func.get()) break;
+          check_function(*item.func, info.funcs[item.func->name], "def", "the function `" + item.func->name + "`", nullptr);
+          break;
+        }
+        case Item::Kind::Actor: {
+          const ActorInfo& actor = info.actors[item.actor->name];
+          self_actor = item.actor->name;
+          for (const StateDecl& s : item.actor->state) {
+            const unsigned saved = allowed;
+            allowed = kPure;
+            const std::string saved_name = body_name;
+            body_name = "a state initialiser";
+            body_kind = "def";
+            const Scopes saved_scopes = scopes;
+            scopes.assign(1, {});
+            const Type got = flow(*s.init, actor.state.at(s.name));
+            scopes = saved_scopes;
+            body_kind = "top";
+            body_name = saved_name;
+            allowed = saved;
+            const Type want = actor.state.at(s.name);
+            if (!fits(got, want)) {
+              error(s.init->span, "E0302", "the state variable `" + s.name + "` is " + want.str() + ", but its initial value is " + got.str());
+            }
+          }
+          for (const FuncDecl& h : item.actor->handlers) {
+            check_function(h, actor.handlers.at(h.name), "handler",
+                           "the handler `" + item.actor->name + "." + h.name + "`", &actor);
+          }
+          self_actor.clear();
+          break;
+        }
+        case Item::Kind::Stmt: check_stmt(*item.stmt); break;
+        default: break;
+      }
+    }
+    // The functions made from patterns: their bodies, which may make further ones. Each
+    // joins the program as an ordinary function, so whatever runs or compiles the program
+    // finds it there.
+    while (!made.empty()) {
+      std::vector<std::unique_ptr<FuncDecl>> batch = std::move(made);
+      made.clear();
+      for (std::unique_ptr<FuncDecl>& fn : batch) {
+        instance_note = note_for(*fn);
+        instance_name = fn->name;
+        check_function(*fn, info.funcs[fn->name], "def", fn->name.rfind("fn#", 0) == 0 ? instance_note : "the function `" + fn->name + "`", nullptr);
+        instance_note.clear();
+        instance_name.clear();
+        Item item;
+        item.kind = Item::Kind::Func;
+        item.func = std::move(fn);
+        const_cast<Program&>(program).items.push_back(std::move(item));
+      }
+    }
+    fresh = nullptr;
+    // Supervisors must be declared actor types.
+    for (const Item& item : program.items) {
+      if (item.kind != Item::Kind::Actor) continue;
+      for (const KeyValue& kv : item.actor->options) {
+        if (kv.key == "supervisor" && kv.value->kind == Expr::Kind::Call && info.actors.count(kv.value->text) == 0) {
+          error(kv.value->span, "E0701", "the supervisor `" + kv.value->text + "` is not a declared actor type");
+        }
+      }
+    }
+    info.globals.clear();
+    for (const auto& [name, var] : scopes.front()) info.globals[name] = var.type;
+  }
+};
+
+Checker::Checker() : impl_(std::make_unique<Impl>()) {}
+Checker::~Checker() = default;
+
+bool Checker::check(const ast::Program& program, std::vector<Diagnostic>& diagnostics) {
+  // Work on a copy, so that a program with errors leaves no trace.
+  Impl work = *impl_;
+  std::vector<Diagnostic> found;
+  work.diags = &found;
+  work.silent = 0;
+  work.run(program);
+  const bool ok = !has_errors(found);
+  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+  if (ok) {
+    work.diags = nullptr;
+    before_ = std::move(impl_);
+    impl_ = std::make_unique<Impl>(std::move(work));
+  }
+  return ok;
+}
+
+void Checker::forget_last_variables() {
+  if (!before_) return;
+  impl_->scopes = before_->scopes;
+  impl_->info.globals.clear();
+  if (!impl_->scopes.empty()) {
+    for (const auto& [name, var] : impl_->scopes.front()) impl_->info.globals[name] = var.type;
+  }
+}
+
+void Checker::forget_last_program() {
+  if (before_) impl_ = std::move(before_);
+}
+
+const ProgramInfo& Checker::info() const noexcept { return impl_->info; }
+
+}  // namespace conforma

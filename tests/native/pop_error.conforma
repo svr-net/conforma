@@ -1,0 +1,5 @@
+var stack: List<Int> = [1];
+let one = pop(stack);
+print(one);
+let none = pop(stack);
+print(none);

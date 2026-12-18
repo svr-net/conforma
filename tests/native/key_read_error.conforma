@@ -1,0 +1,4 @@
+var ids: Map<Int, String> = map();
+ids[3] = "three";
+print(ids[3]);
+print(ids[4]);

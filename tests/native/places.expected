@@ -1,0 +1,18 @@
+eval row 1
+eval column 2
+eval value 60
+eval row 0
+eval column 0
+eval more 9
+[[10, 2, 3], [4, 5, 60]]
+eval row 1
+eval item 7
+3 [[10, 2], [4, 5, 60, 7], [8]]
+[8] [[10, 2], [4, 5, 60, 7]] 2
+[Cell(tags: [x, copy], hits: {a: 42, b: 2}), Cell(tags: [x], hits: {a: 42})]
+[Cell(tags: [x, copy], hits: {}), Cell(tags: [], hits: {})] true false
+a012 [ya012x, ya012]
+4 [1, 20, 6]
+[1, 9, 25, 49, 81, 4] 11
+[[9, 1], [0, 1]]
+exit 0

@@ -1,0 +1,5 @@
+var ages: Map<String, Int> = map();
+ages["ann"] = 31;
+print(ages["ann"]);
+ages["bob"] += 1;
+print("not reached");

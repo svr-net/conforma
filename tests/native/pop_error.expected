@@ -1,0 +1,5 @@
+1
+pop_error.conforma:4:12: error[E0900]: pop from an empty list
+ 4 | let none = pop(stack);
+   |            ^^^
+exit 1

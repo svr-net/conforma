@@ -66,3 +66,8 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# conforma: out-of-tree build directories and the hand-written top-level Makefile
+/build*/
+!/Makefile
+*.qasm.tmp

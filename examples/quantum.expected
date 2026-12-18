@@ -1,0 +1,12 @@
+Bell pair: <ZZ> = 1 <XX> = 1 <ZI> = 0
+measured: 00 - the two bits agree: true
+ctrl @ x with the control at 1: P(t = 1) = 1
+negctrl @ x with the control at 1 does nothing: P(t = 1) = 1
+rot then inv @ rot is the identity: P(t = 1) = 0
+pow(0.5) @ x twice is x: P(t = 1) = 1
+ctrl(2) @ x with both controls at 1: P(1) = 1
+teleported ry(60deg): P(1) = 0.25 - expected sin^2(30deg) = 0.25
+teleported ry(180deg): P(1) = 1
+ry(60deg), 400 shots: 82 ones (expected about 100)
+h takes 30ns and h then cx takes 250ns
+after the box: P(d = 1) = 0.5

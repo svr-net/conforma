@@ -1,0 +1,8 @@
+None
+1 2 3
+Some(Fact(subject: ice, weight: 9)) {water: 2, ice: 1}
+Ok(9) Err(no fact about steam)
+Ok(13) Err(no fact about fog)
+1 ice 10
+2 [water, ice] 0 {}
+exit 0

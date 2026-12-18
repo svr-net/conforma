@@ -1,0 +1,5 @@
+bc
+slice_error.conforma:3:7: error[E0900]: slice 2 .. 5 is outside 0 .. 3
+ 3 | print(slice(data, 2, 5));
+   |       ^^^^^
+exit 1

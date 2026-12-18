@@ -1,0 +1,5 @@
+31
+key_error.conforma:4:1: error[E0900]: the map has no entry for the key bob
+ 4 | ages["bob"] += 1;
+   | ^^^^
+exit 1

@@ -1,0 +1,8 @@
+def say(label: String, value: Int) -> Int {
+  print("eval", label, value);
+  return value;
+}
+
+var rows: List<List<Int>> = [[1], [2]];
+rows[say("row", 5)][say("column", 0)] = say("value", 1);
+print("not reached");

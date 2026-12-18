@@ -1,0 +1,9 @@
+Tally(count: 2, names: [b, alpha]) true false
+4 4 alpha 2
+Tally(count: 2, names: [deep, deeper]) true false [x]
+2 Tally(count: 0, names: [])
+13.5 12.566 Empty
+7 4 3 8
+[4] 6 1
+131 66 0 true 3
+exit 0

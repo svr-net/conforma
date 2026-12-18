@@ -46,6 +46,10 @@
 #if defined(__GLIBC__)
 #include <pthread.h>
 #endif
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#include <emscripten/stack.h>
+#endif
 #include "conforma/quantum.hpp"
 #include "ir.hpp"
 #include "pack.hpp"
@@ -2609,6 +2613,12 @@ const char* stack_floor() {
       }
       pthread_attr_destroy(&attr);
     }
+#elif defined(__EMSCRIPTEN__)
+    // A WebAssembly program has one stack in its memory, from the base down to the end.
+    const std::uintptr_t low = emscripten_stack_get_end();
+    if (emscripten_stack_get_base() - low > 2 * kReserve) floor = low + kReserve;
+#else
+    (void)kReserve;
 #endif
     if (floor == 0) {  // unknown stack: allow one megabyte below this frame
 #if defined(__GNUC__) || defined(__clang__)
@@ -2873,6 +2883,7 @@ struct Engine::Impl {
   // settings gathered from `system { }` and `quantum { }`
   std::uint64_t seed = 1;
   unsigned threads = 0;
+  Span threads_span;  ///< where the program sets `threads`, if it does
   std::chrono::nanoseconds ask_timeout = std::chrono::seconds(5);
   std::chrono::nanoseconds sweep{0};
   std::chrono::nanoseconds entity_idle = std::chrono::seconds(60);
@@ -2893,6 +2904,7 @@ struct Engine::Impl {
         seed = static_cast<std::uint64_t>(const_number(*kv.value));
       } else if (kv.key == "threads") {
         threads = static_cast<unsigned>(const_number(*kv.value));
+        threads_span = kv.span;
       } else if (kv.key == "ask_timeout") {
         ask_timeout = const_duration(*kv.value, 1e-9);
       } else if (kv.key == "sweep") {
@@ -2948,6 +2960,13 @@ struct Engine::Impl {
   void start() {
     if (options.seed) seed = *options.seed;
     if (options.threads) threads = *options.threads;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // `conforma build --target wasm` refuses such a program (E0801); this is for a
+    // translation unit that was compiled for WebAssembly by hand.
+    if (threads > 0) {
+      throw RuntimeError("`threads: " + std::to_string(threads) + "`: a WebAssembly program has no pool of threads", threads_span);
+    }
+#endif
     SystemConfig config;
     config.seed = seed;
     config.deterministic = threads == 0;
@@ -3330,9 +3349,9 @@ namespace native {
 
 void fail(const std::string& message, Span where) { throw Failure(message, where); }
 
-void fail_stack(Span where) {
-  throw Failure("the call stack is used up: calls are nested too deep (a recursion without an end?)", where);
-}
+const char kStackUsedUp[] = "the call stack is used up: calls are nested too deep (a recursion without an end?)";
+
+void fail_stack(Span where) { throw Failure(kStackUsedUp, where); }
 
 void fail_index(std::int64_t i, std::size_t size, Span where) {
   throw Failure("index " + std::to_string(i) + " is outside 0 .. " + std::to_string(size) + " (exclusive)", where);
@@ -3395,6 +3414,13 @@ int run(const Program& program, int argc, char** argv) {
     }
   }
   for (; i < argc; ++i) options.args.emplace_back(argv[i]);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (options.threads && *options.threads > 0) {
+    std::fprintf(stderr, "error: --threads %u: a WebAssembly program has no pool of threads; its actors run on one thread (--threads 0)\n",
+                 *options.threads);
+    return 2;
+  }
+#endif
   Engine engine(options);
   std::vector<Diagnostic> diagnostics;
   const bool ok = engine.run_native(program, diagnostics);
@@ -3409,6 +3435,28 @@ int run(const Program& program, int argc, char** argv) {
 }
 
 }  // namespace native
+
+#if defined(__EMSCRIPTEN__)
+// Emscripten 3.1.6 starts a program at the symbol `main`, and the compiler it is packaged
+// with (clang 15) names a `main` that takes arguments `__main_argc_argv`: on its own the
+// program would be loaded and never started. This `main` hands over to that one. Both are
+// weak: where the compiler keeps the name, the program's own `main` takes the place of this one.
+extern "C" {
+__attribute__((weak)) int __main_argc_argv(int argc, char** argv);
+__attribute__((weak)) int conforma_wasm_main(int argc, char** argv) __asm__("main");
+int conforma_wasm_main(int argc, char** argv) { return __main_argc_argv(argc, argv); }
+
+// The loader calls this when the stack of the JavaScript engine ended before the check in
+// native::enter saw the module's own stack end, so that such a program ends as every
+// other that nests its calls too deep: what it wrote is written, then the error (without
+// the line, which only the check knows).
+EMSCRIPTEN_KEEPALIVE void conforma_stack_used_up() {
+  std::fflush(nullptr);
+  std::fprintf(stderr, "error[E0900]: %s\n", conforma::native::kStackUsedUp);
+  std::fflush(stderr);
+}
+}
+#endif
 
 std::vector<TraceEvent> Engine::take_trace() {
   std::vector<TraceEvent> events;

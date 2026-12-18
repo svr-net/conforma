@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 10 (the WebAssembly target). Work that is not
+Last edited on 2026-12-18, in pull request 11 (release 0.2.0). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -14,8 +14,9 @@ on `main` is listed under "Work that is not on `main`".
 
 1. Read `CLAUDE.md`, `README.md` (its last section, "What it is not yet", is the list of
    limits) and `docs/language.md`.
-2. Run `git log --oneline -8 origin/main` and read `CHANGELOG.md` under `## Unreleased`:
-   that is what is really done. Trust it over the lists below if they disagree.
+2. Run `git log --oneline -8 origin/main` and read `CHANGELOG.md` under `## Unreleased`
+   and the latest version: that is what is really done. Trust it over the lists below if
+   they disagree.
 3. Look for unfinished work before you start anything: "Work that is not on `main`"
    below says where it is and how to tell whether it still exists.
 4. Take the first item of "What comes next" that is not on `main`.
@@ -74,12 +75,14 @@ results, and do not stop to ask what the order of work is: it is the order below
   `include/conforma/common.hpp` (`kVersion`) after a push to `main` passes every target,
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
-  `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Version
-  0.1.0 is released; everything since is under `## Unreleased`. From the next version
-  on, a release carries the tarball and checksum that the `dist` target built in the
-  same run (`conforma-<version>-linux-x86_64.tar.gz`); release 0.1.0 has the source only.
-  The upload itself has never run on GitHub: `tests/release.sh` runs the script against a
-  stand-in for `gh`. Look at the first release that should carry files.
+  `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
+  0.1.0 and 0.2.0 are released (0.2.0 by pull request 11); everything since is under
+  `## Unreleased`. From 0.2.0 on, a release carries the tarball and checksum that the
+  `dist` target built in the same run (`conforma-<version>-linux-x86_64.tar.gz`); release
+  0.1.0 has the source only. The run on `main` after pull request 7 shows the script
+  refusing to attach files to a release made from another commit ("v0.1.0: released
+  already, from commit c5f7a62...: the files built from this commit are not attached").
+  Whether the upload to 0.2.0 worked is under "Where the work stands".
 - **Reporting.** Say only what was measured, and copy the measured lines (`230 passed, 0
   failed, 230 total`). Say "not verified" for the rest.
 
@@ -103,7 +106,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 10. Merged so far:
+`main` is at the merge of pull request 11. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -117,9 +120,11 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 8 | this file brought up to date; no change to the language |
 | 9 | functions kept as values: `Fn(...) -> R` as the type of a variable, a field, a list item, a result (item 2 below) |
 | 10 | the WebAssembly target: `conforma build --target wasm`, run by Node.js; the docker target and CI job `wasm` |
+| 11 | release 0.2.0: the version number and the section `## 0.2.0` of `CHANGELOG.md`; no change to the language |
 
 Measured on the tree of pull request 10, through `docker build` (`dist` on the tree of
-pull request 7, the last that changed what it builds):
+pull request 7, the last that changed what it builds; pull request 11 changes only the
+version number, and `test` and `native` were run again on it with the same counts):
 
 - `test`: 259 of 259 unit tests, 52 of 52 command-line checks.
 - `native`: 91 programs give the same standard output, standard error and exit status
@@ -129,7 +134,10 @@ pull request 7, the last that changed what it builds):
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
   14.2.0 and compared, 23 checks of the release script against a stand-in for `gh`.
-- On GitHub, all seven targets passed on that commit (a pull request is merged only then).
+- On GitHub, all eight targets passed on that commit (a pull request is merged only then).
+- Release 0.2.0 on GitHub: not verified when this was written (it is made after the
+  merge). Check that it exists, that it holds `conforma-0.2.0-linux-x86_64.tar.gz` and its
+  `.sha256`, and that the tarball works unpacked; then replace this line with what you saw.
 
 Not verified, as `README.md` also says: the AVX2 kernel (`-DCONFORMA_SIMD=ON`), the
 WebAssembly flags of the library (`-DCONFORMA_WASM=ON`), and the items under "Not
@@ -263,11 +271,10 @@ call (not measured).
 
 ### 3. Release 0.2.0
 
-Next, before item 1 step B (a decision of the session that wrote this: eight pull
-requests of features wait unreleased since 0.1.0, and step B changes nothing a working
-program does). The version pull request
-described under "Releases". Check afterwards that the release exists and, since release
-binaries are in, that the tarball is attached and works when unpacked.
+**Done in pull request 11** (put before item 1 step B by the session that wrote this:
+eight pull requests of features waited unreleased since 0.1.0, and step B changes nothing
+a working program does). What is left is the check under "Where the work stands". **Next
+is item 1 step B.**
 
 ### 4. After that
 

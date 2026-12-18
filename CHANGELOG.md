@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.2.0
+
+Functions kept as values, traits, generic structs and enums, `match` on values, private
+declarations and imports by name; four library modules and two clocks; programs
+compiled to WebAssembly; and a build for Linux x86_64 attached to the release.
+
+**Language**
+
 - A function is a value: `Fn(A, B) -> R` is the type of a variable, a field, an item of
   a list or a map, a variant's value and a function's result. The value is made from the
   name of a function (`double`, `Tally.size`, a function with type parameters where the
@@ -20,16 +28,6 @@ notes of a release are its section here (see `.github/release.sh`).
   function around it.
 - Calling a variable that holds no function says so (E0302), instead of "there is no
   function named".
-- `conforma build --target wasm program.conforma -o program` compiles a program to
-  WebAssembly: `program.wasm` and `program.js`, run by `node program.js [arguments]`
-  with the standard output, standard error and exit status of the native executable.
-  It goes through Emscripten (`em++`) and the runtime compiled for WebAssembly
-  (`lib/wasm/libconforma.a`). Files, standard input, arguments and the two clocks are the
-  machine's; a run-time error and calls nested too deep are reported with their line. A
-  WebAssembly program runs on one thread: `system { threads: N }` is refused when it is
-  built (E0801), `--threads N` when it is started. `docker build --target wasm` compares
-  every example, every program of the reference and of `tests/native/` with the
-  interpreter.
 - A `fn` changes the `var`s of the function around it: `each(xs, fn(x) { total += x; });`.
   The variable is lent to the `fn` for the length of the call, as an `inout` argument is:
   the call stands on its own and uses the variable nowhere else. Before, a `fn` took a
@@ -64,6 +62,9 @@ notes of a release are its section here (see `.github/release.sh`).
   are the traits of the operators. A use with a type that lacks the trait is an error at
   the call or at the written type, naming the function that is missing or differs
   (E0324). The body of such a function is still checked for each set of types.
+
+**Library**
+
 - `import "std:map";`: a module for maps, written in Conforma. A value or a default
   (`get_or`), the entries a `fn` holds for (`keep_entries`), every value changed
   (`collect_values`), `each_entry`, `fold_entries`, `any_entry`, `all_entries`,
@@ -87,6 +88,19 @@ notes of a release are its section here (see `.github/release.sh`).
   bits, `fnv1a_more` continues it), `sha1` (20 bytes), and `Sha1.start()`, `add` and
   `finish`, which take the data a piece at a time, so a file is hashed without being
   held; `hex` writes bytes as text.
+
+**Compiling and installing**
+
+- `conforma build --target wasm program.conforma -o program` compiles a program to
+  WebAssembly: `program.wasm` and `program.js`, run by `node program.js [arguments]`
+  with the standard output, standard error and exit status of the native executable.
+  It goes through Emscripten (`em++`) and the runtime compiled for WebAssembly
+  (`lib/wasm/libconforma.a`). Files, standard input, arguments and the two clocks are the
+  machine's; a run-time error and calls nested too deep are reported with their line. A
+  WebAssembly program runs on one thread: `system { threads: N }` is refused when it is
+  built (E0801), `--threads N` when it is started. `docker build --target wasm` compares
+  every example, every program of the reference and of `tests/native/` with the
+  interpreter.
 - A release carries a build for Linux x86_64: `conforma-<version>-linux-x86_64.tar.gz` and
   its `.sha256`. Inside, `bin/conforma`, linked statically, and the headers and the
   library `conforma build` compiles against, found from wherever the tree is unpacked.

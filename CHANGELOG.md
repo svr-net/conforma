@@ -62,6 +62,13 @@ notes of a release are its section here (see `.github/release.sh`).
   bits, `fnv1a_more` continues it), `sha1` (20 bytes), and `Sha1.start()`, `add` and
   `finish`, which take the data a piece at a time, so a file is hashed without being
   held; `hex` writes bytes as text.
+- A release carries a build for Linux x86_64: `conforma-<version>-linux-x86_64.tar.gz` and
+  its `.sha256`. Inside, `bin/conforma`, linked statically, and the headers and the
+  library `conforma build` compiles against, found from wherever the tree is unpacked.
+  `docker build --target dist` makes the tarball and uses it on another system before it
+  is let out: on Debian 13 with no compiler, then with its g++ 14.2.0 for `conforma build`.
+  The library in the tarball is built with g++ 13.3.0 and glibc 2.39: with the g++ 12.2.0
+  of Debian 12, `conforma build` fails at the link. `README.md` says how to install.
 
 ## 0.1.0
 

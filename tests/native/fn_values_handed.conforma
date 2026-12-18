@@ -1,0 +1,72 @@
+struct Rule {
+  name: String,
+  test: Fn(Int) -> Bool,
+}
+
+def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def is_even(x: Int) -> Bool {
+  return x % 2 == 0;
+}
+
+def above(n: Int) -> Fn(Int) -> Bool {
+  return fn(x) => x > n;
+}
+
+def rule(name: String, test: Fn(Int) -> Bool) -> Rule {
+  return Rule(name, test);
+}
+
+def largest<T: Ordered>(a: T, b: T) -> T {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
+
+def twice(f: Fn(Int) -> Int) -> Fn(Int) -> Int {
+  return fn(x) => f(f(x));
+}
+
+def main() -> Int with io {
+  let xs: List<Int> = [1, 2, 3, 4, 5, 6];
+  let even: Fn(Int) -> Bool = is_even;
+  print(keep(xs, even));
+  let big = above(3);
+  print(xs.keep(big));
+  let rules = [rule("even", is_even), rule("big", big), rule("small", fn(x) => x < 2)];
+  for r in rules {
+    let t = r.test;
+    print(r.name, keep(xs, t), r.test(4));
+  }
+  let m: Fn(Int, Int) -> Int = largest;
+  print(m(3, 9));
+  let inc2 = twice(fn(x) => x + 1);
+  print(inc2(5));
+  let d = twice(inc2);
+  print(d(5));
+  print(collect(xs, fn(x) => x.str()));
+  let shout: Fn(String) with io = fn(s) {
+    print(s + "!");
+  };
+  shout("hey");
+  let as_io: Fn(Int) -> Int with io = fn(x) => x + 1;
+  print(as_io(1));
+  return 0;
+}

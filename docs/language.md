@@ -17,6 +17,7 @@ here is what both back ends do.
 - [Functions with type parameters](#functions-with-type-parameters)
 - [Traits](#traits)
 - [Functions handed to functions](#functions-handed-to-functions)
+- [Functions kept as values](#functions-kept-as-values)
 - [Several files, constants, main](#several-files-constants-main)
 - [The library](#the-library)
 - [Files and streams](#files-and-streams)
@@ -905,15 +906,14 @@ stands on its own, and nothing else in that call uses the variable, neither anot
 argument nor another `fn` (E0320). A `fn` may do what the function around it may do, and
 a function made for an `io` function needs `io` from its caller like any other (E0401).
 
-Functions are settled before the program runs. For each function handed in, the checker
-makes one copy of the function that takes it, with every call of the parameter turned
-into a direct call (`keep<Reading, is_high>`); what a `fn` uses from the function around
-it travels as ordinary arguments, a copy of what it reads and, `inout`, the variable it
-changes. Neither back end has a function value: the interpreter runs plain calls, and
-the compiled program calls typed C++ functions the C++ compiler can put in line. The
-other side of that is what a function type is not: it stands only as the type of a
-parameter of a `def`. A function is not kept in a variable, a field, a list or a message,
-is not given back by a function, and is not handed in with `inout` parameters (E0323).
+Functions handed in are settled before the program runs. For each function handed in,
+the checker makes one copy of the function that takes it, with every call of the
+parameter turned into a direct call (`keep<Reading, is_high>`); what a `fn` uses from the
+function around it travels as ordinary arguments, a copy of what it reads and, `inout`,
+the variable it changes. So the interpreter runs plain calls, and the compiled program
+calls typed C++ functions the C++ compiler can put in line. A function that changes an
+argument where it is (`inout`) is not handed in (E0323). To keep a function in a
+variable or a field, or to give one back, see the next section.
 
 ```conforma
 struct Reading {
@@ -1009,6 +1009,97 @@ prints
 A function with open types of its own is handed in through a `fn` that calls it:
 `collect(rows, fn(row) => largest(row, 0))`. Like any function with type parameters, one
 that takes functions is checked where it is used.
+
+## Functions kept as values
+
+`Fn(A, B) -> R` is also the type of a value: of a variable, a field, an item of a list or
+a map, the value of a variant, the result of a function. Such a value is a function and a
+copy of each variable it reads, taken when the value is made. It is made from:
+
+- the name of a function: `let d: Fn(Int) -> Int = double;`, `Tally.size`;
+- a `fn`: `fn(x) => x + n` takes a copy of `n`. Its parameter types are written or come
+  from the place it goes to; the place, or the body, tells what it gives and may do;
+- a function with type parameters, where the place says the types:
+  `let m: Fn(Int, Int) -> Int = largest;`;
+- a function handed to the function around it, kept as it is.
+
+It is called like a function: `f(x)`, `b.on_click(x)` for a field (when the type has no
+function of that name, which is called instead), `steps[i](x)`, `adder(1)(2)`.
+
+Effects are part of the type: `Fn(String) with io` may do `io`, and calling it needs
+`io`. A pure function fits where one with effects is taken, not the other way round
+(E0302). `with` after a function type belongs to that type; where a `def` with effects
+gives back a pure function, parentheses say so: `def make() -> (Fn(Int) -> Int) with io`.
+
+What cannot be kept is E0325: a `fn` that changes a `var` of the function around it
+(it is lent the variable for one call, and a kept value outlives the call), a function
+with `inout` parameters, one that takes or gives a qubit or a file. A value that holds a
+function does not travel in a message and is not actor state, is not packed, is not a
+map's key, and is not compared: `==` on it is an error, and a function prints as `<fn>`.
+
+A variable that holds a function can be handed to a parameter of type `Fn(...)`: one
+copy of the function that takes it is made per function type, and it calls through the
+value. Any other expression of a function type there goes into a variable first (E0323).
+In the compiled program a kept function is a small object holding a pointer to the code
+and the copied values; calling it is a call through that pointer.
+
+```conforma
+struct Button {
+  label: String,
+  on_click: Fn(Int) -> Int,
+}
+
+def double(x: Int) -> Int {
+  return x * 2;
+}
+
+def adder(n: Int) -> Fn(Int) -> Int {
+  return fn(x) => x + n;
+}
+
+def run_all(fs: List<Fn(Int) -> Int>, start: Int) -> Int {
+  var acc = start;
+  for f in fs {
+    acc = f(acc);
+  }
+  return acc;
+}
+
+def keep(xs: List<Int>, test: Fn(Int) -> Bool) -> List<Int> {
+  var out: List<Int> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+let k = 10;
+let steps = [double, adder(3), fn(x) => x * k];
+print(run_all(steps, 1), steps[1](1), adder(1)(2));
+let b = Button("ok", fn(x) => x - 1);
+print(b.label, b.on_click(5), b);
+var table: Map<String, Fn(Int, Int) -> Int> = map();
+table["add"] = fn(a, b) => a + b;
+table["max"] = fn(a, b) => match (a > b) {
+  true => a,
+  false => b,
+};
+print(table["add"](2, 3), table["max"](2, 3));
+let even = fn(x: Int) => x % 2 == 0;
+let xs: List<Int> = [1, 2, 3, 4];
+print(keep(xs, even), xs.keep(fn(x) => x > 2));
+```
+
+prints
+
+```
+50 4 3
+ok 4 Button(label: ok, on_click: <fn>)
+5 3
+[2, 4] [3, 4]
+```
 
 ## Several files, constants, main
 
@@ -2041,8 +2132,9 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
-| E0323 | a function used as a value: kept in a variable or a field, given back, a function type outside a `def` parameter, a `fn` not handed to a function, a value handed in where a function belongs |
+| E0323 | a value handed in where a function belongs; a function with `inout` parameters handed in; an expression of a function type handed in that is no variable |
 | E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait |
+| E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

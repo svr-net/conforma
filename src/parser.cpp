@@ -66,7 +66,15 @@ std::string TypeRef::str() const {
   if (is_fn) {
     std::string out = "Fn(";
     for (std::size_t i = 0; i < fn_params.size(); ++i) out += (i == 0 ? "" : ", ") + fn_params[i].str();
-    return out + ")" + (elem ? " -> " + elem->str() : "");
+    out += ")";
+    if (elem) {
+      // `with` belongs to the function type it follows most closely: the result stands in
+      // parentheses when the `with` is this type's and not the result's.
+      const bool own_with = elem->is_fn && fn_has_effects && !elem->fn_has_effects;
+      out += " -> " + (own_with ? "(" + elem->str() + ")" : elem->str());
+    }
+    if (fn_has_effects) out += " with " + effect_names(fn_effects);
+    return out;
   }
   if (!args.empty()) {
     std::string out = name + "<";
@@ -337,6 +345,11 @@ class Parser {
   }
 
   TypeRef parse_type() {
+    if (accept("(")) {  // (Fn(Int) -> Int): a type in parentheses, so that a `with` after it is not its own
+      TypeRef inner = parse_type();
+      expect(")", "to close the type");
+      return inner;
+    }
     TypeRef type;
     const Token name = expect_name("a type");
     type.name = name.text;
@@ -356,6 +369,23 @@ class Parser {
       }
       expect(")", "to close the types the function takes");
       if (accept("->")) type.elem = std::make_shared<TypeRef>(parse_type());
+      if (accept_word("with")) {  // Fn(String) -> Unit with io
+        type.fn_has_effects = true;
+        do {
+          const Token effect_name = expect_name("an effect name");
+          unsigned effect = kPure;
+          if (!parse_effect(effect_name.text, effect)) {
+            fail(effect_name, "E0205", "`" + effect_name.text + "` is not an effect",
+                 "the effects are pure, actor_io, approx_route, quantum_stochastic and io");
+          }
+          type.fn_effects |= effect;
+          // The list goes on after a comma only with another effect: in a list of fields, parameters or
+          // types, the comma after `with io` belongs to that list (`on_open: Fn(Event) with io, size: Int`).
+          unsigned next = kPure;
+          if (!(is_punct(",") && is_name(1) && parse_effect(peek(1).text, next) && !is_punct(":", 2))) break;
+          (void)take();
+        } while (true);
+      }
       return type;
     }
     if (accept("<")) {
@@ -1134,6 +1164,13 @@ class Parser {
         call->names.emplace_back();
         parse_call_args(*call);
         e = std::move(call);
+      } else if (is_punct("(") && (e->kind == Expr::Kind::Index || e->kind == Expr::Kind::Call || e->kind == Expr::Kind::Apply)) {
+        // steps[i](x), adder(1)(2): the value in front is a function, and it is called
+        take();
+        auto apply = make(Expr::Kind::Apply, e->span);
+        apply->args.push_back(std::move(e));
+        for (ExprPtr& arg : parse_args(")")) apply->args.push_back(std::move(arg));
+        e = std::move(apply);
       } else if (is_punct("[")) {
         take();
         auto index = make(Expr::Kind::Index, e->span);
@@ -1408,8 +1445,7 @@ class Formatter {
           for (const FuncDecl& fn : item.trait->functions) {
             comments(fn.comments);
             std::string head = "def " + fn.name + "(" + params(fn.params) + ")";
-            if (!fn.ret.empty()) head += " -> " + plain_name(fn.ret.str());
-            if (fn.has_effects) head += " with " + effect_names(fn.effects);
+            head += result(fn);
             line(head + ";");
           }
           --indent_;
@@ -1466,6 +1502,11 @@ class Formatter {
         Formatter inner;
         inner.block_body(fn.body);
         return head + " {\n" + inner.out_ + "}";
+      }
+      case Expr::Kind::Apply: {
+        std::string out = expr(*e.args[0]) + "(";
+        for (std::size_t i = 1; i < e.args.size(); ++i) out += (i > 1 ? ", " : "") + expr(*e.args[i]);
+        return out + ")";
       }
       case Expr::Kind::Call: {
         if (e.written) return expr(*e.written);
@@ -1571,6 +1612,19 @@ class Formatter {
     return out;
   }
 
+  /// ` -> Result with effects` of a function's head. A result that is a function type
+  /// without effects of its own stands in parentheses when the function has effects: the
+  /// `with` would be read as the result's otherwise.
+  static std::string result(const FuncDecl& fn) {
+    std::string out;
+    if (!fn.ret.empty()) {
+      const std::string type = plain_name(fn.ret.str());
+      out += " -> " + (fn.ret.is_fn && fn.has_effects && !fn.ret.fn_has_effects ? "(" + type + ")" : type);
+    }
+    if (fn.has_effects) out += " with " + effect_names(fn.effects);
+    return out;
+  }
+
   static std::string params(const std::vector<Param>& ps) {
     std::string out;
     for (std::size_t i = 0; i < ps.size(); ++i) {
@@ -1637,8 +1691,7 @@ class Formatter {
       head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";
     } else if (!hook) {
       head += "(" + params(fn.params) + ")";
-      if (!fn.ret.empty()) head += " -> " + plain_name(fn.ret.str());
-      if (fn.has_effects) head += " with " + effect_names(fn.effects);
+      head += result(fn);
     }
     line(head + " {");
     block_body(fn.body);

@@ -1,0 +1,14 @@
+open file false
+12
+OPEN pipe 4 false
+8
+12 11
+42
+making false
+2
+55
+6765
+false false
+false false
+false true
+exit 0

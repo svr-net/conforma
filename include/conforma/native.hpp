@@ -268,6 +268,31 @@ struct Boxer<std::vector<std::uint8_t>> {
 };
 
 /// Option<T>: nothing, or one T.
+/// A function kept as a value: what the name of a function, or a `fn`, gives where a value
+/// is used. The values it took along are copies the callable holds; nothing is shared that
+/// can change. Two functions are never equal, and a function has no boxed form to be read
+/// back from: it prints as `<fn>`.
+template <class Sig>
+class Fn;
+template <class R, class... A>
+class Fn<R(A...)> {
+ public:
+  Fn() = default;
+  template <class F>
+    requires(!std::same_as<std::remove_cvref_t<F>, Fn>) && std::is_invocable_r_v<R, const F&, Ctx&, const A&...>
+  Fn(F call) : call_(std::move(call)) {}  // NOLINT: implicit by design
+  R operator()(Ctx& ctx, const A&... args) const { return call_(ctx, args...); }
+  friend bool operator==(const Fn&, const Fn&) noexcept { return false; }
+
+ private:
+  std::function<R(Ctx&, const A&...)> call_;
+};
+template <class R, class... A>
+struct Boxer<Fn<R(A...)>> {
+  static RuntimeValue box(const Fn<R(A...)>&) { return FnV{}; }
+  static Fn<R(A...)> unbox(const RuntimeValue&) { throw std::runtime_error("a function cannot be read from a boxed value"); }
+};
+
 template <class T>
 using Option = std::optional<T>;
 template <class T>

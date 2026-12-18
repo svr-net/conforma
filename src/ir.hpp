@@ -74,6 +74,8 @@ enum class OpCode {
   Store,      ///< the value at places[index] = a
   Mutate,     ///< dst = `name` applied to places[index] where it is, with args: append, pop, clear, erase
   Probe,      ///< walk to places[index] and read nothing: a missing item or entry is reported here, in its turn
+  MakeFn,     ///< dst = a function value: the function `name` and the values args, which follow the arguments of every call
+  CallValue,  ///< dst = the function value a, called with args
 };
 const char* to_string(OpCode code) noexcept;
 

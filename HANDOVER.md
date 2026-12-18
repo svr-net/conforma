@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 8, while item 2 of "What comes next" was being
-built. Work that is not on `main` is listed under "Work that is not on `main`".
+Last edited on 2026-12-18, in pull request 9 (functions kept as values). Work that is not
+on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
 "Where the work stands" and "What comes next" in the same pull request.
@@ -102,7 +102,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 8. Merged so far:
+`main` is at the merge of pull request 9. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -114,12 +114,13 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 6 | traits and bounds on type parameters, checked at the use (step A below); the library modules `std:map`, `std:num`, `std:time`, `std:hash` and the clocks `clock_ns()` and `unix_ms()` |
 | 7 | release binaries: the docker target `dist` (a tarball for Linux x86_64 with a statically linked `conforma`, the headers and the library; unpacked and used on another system before it is let out), and `.github/release.sh` attaches it to a release |
 | 8 | this file brought up to date; no change to the language |
+| 9 | functions kept as values: `Fn(...) -> R` as the type of a variable, a field, a list item, a result (item 2 below) |
 
-Measured on the tree of pull request 7, through `docker build` (pull request 8 changed
-this file only, which no target reads):
+Measured on the tree of pull request 9, through `docker build` (`dist` on the tree of pull
+request 7, the last that changed what it builds):
 
-- `test`: 254 of 254 unit tests, 48 of 48 command-line checks.
-- `native`: 87 programs give the same standard output, standard error and exit status
+- `test`: 256 of 256 unit tests, 48 of 48 command-line checks.
+- `native`: 91 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
@@ -132,8 +133,6 @@ measured" in the README.
 
 ### Work that is not on `main`
 
-Two pieces were being built when this file was last edited. Neither is on `main`.
-
 **Where to look.** The earlier session could push to one branch only,
 `ccr-775d47c4-dq9w4i`. Unfinished work that could be pushed is there:
 
@@ -141,77 +140,40 @@ Two pieces were being built when this file was last edited. Neither is on `main`
 
 If that branch exists and is ahead of `main`, **its `HANDOVER.md` is newer than this one:
 read that one first**, and continue from its commits (merge them into your own branch).
-If the branch does not exist, everything that was pushed has merged; look in
-`CHANGELOG.md` on `main` for the two pieces below, and build again from the descriptions
-here whatever is not mentioned there.
+If the branch does not exist, everything that was pushed has merged.
 
-**1. Functions kept in variables, fields and lists** (item 2 of "What comes next", which
-describes it as it was built). State on 2026-12-18: written in the parser, the checker,
-the IR, the interpreter and the code generator; it compiles without warnings (docker
-target `cli`). Measured with that binary, in the interpreter only:
-
-- four programs give the output worked out by hand. They cover: a function's name as a
-  value; a function that gives back a `fn`, and one that gives back a function that gives
-  back a function; a `fn` that reads variables around it, also one made in a loop; lists
-  and a map of functions; a field and a variant that hold a function; `Option` of a
-  function; a struct with a type parameter that holds one; `s.field(x)`, `xs[i](x)`,
-  `f(1)(2)`; a variable that holds a function handed to a pattern; a function handed to
-  a pattern and kept there in a field or used inside a kept `fn`; a function with type
-  parameters where the place says the type; `with io` in a type, and a pure function
-  where one with `io` is taken;
-- 24 programs that misuse it are refused, each with the diagnostic meant for it: a kept
-  `fn` that changes a variable, a function with `inout`, a qubit parameter, a handed
-  function that was lent a variable (E0325); wrong number or type of arguments; a call
-  of a variable that holds no function; `==` on a function or on a struct that holds one;
-  a function in a message, in actor state, in `pack`, as a map's key, in a `const`; a
-  function with `io` put where a pure one is taken, and called from a pure function.
-
-Not verified: everything else. No program that keeps a function has been built with
-`conforma build` (the code the generator writes for it has never been compiled). There
-are no tests and no docs, and `conforma fmt` has not been run on the new syntax. The
-docker targets `test` and `native` have not been run on this code.
-
-One thing was changed that touches programs without kept functions: a `fn` handed to a
-pattern used to be given every effect of the function around it; it now gets the effects
-it has (its body is checked once quietly to find them, `effects_of`). The value made
-from it needs that. The existing tests have not been run since.
-
-What remains: programs built with `conforma build` and compared (the `native` target);
-`conforma fmt` on the new syntax; each misuse as a `CHECK_REJECTS`; unit tests and
-`tests/native/fn_values.conforma` with its `.expected`; a section in `docs/language.md`,
-the row for E0325, and the paragraph of "Functions handed to functions" that still says
-a function is not kept; the list in `README.md`; `CHANGELOG.md`.
-
-Things to know when writing its tests: `print` needs no effect (`file_exists(path)`
-needs `io`); a list of whole numbers written without a type is a `Vec` of Floats
-(`let xs: List<Int> = [1, 2, 3];`); an empty map is `map()`; when a type has both a
-field that holds a function and a function of the type with that name, `x.name(...)`
-calls the function of the type.
-
-**2. WebAssembly target.** `conforma build --target wasm program.conforma -o program`
-gives `program.wasm` and `program.js`, run by `node program.js [arguments]`. Written by a
-worker of the earlier session on a local branch, six commits on top of pull request 6
-(so before pull request 7: `Dockerfile`, `.github/workflows/ci.yml`, `README.md` and
-`CHANGELOG.md` will conflict when it is brought onto `main`). Its own checks had not
-been run again by the session when this was written: not verified. How it was built:
+**WebAssembly target.** `conforma build --target wasm program.conforma -o program` gives
+`program.wasm` and `program.js`, run by `node program.js [arguments]`. Written by a
+worker of the earlier session on a local branch that was never pushed (eight commits on
+top of pull request 6). If `CHANGELOG.md` on `main` does not mention `--target wasm`, it
+does not exist any more: build it again from this description. The worker measured, on
+its own branch, through `docker build`: `test` 257 of 257 unit tests and 52 of 52
+command-line checks; `native` 87 programs; `wasm` "all wasm checks passed (87 programs
+compared with the interpreter, 0 left out)", with Emscripten 3.1.6 and Node.js 18.19.1.
+Not run there: `clang`, `sanitize`, `tsan`, `direct`. Bringing it onto `main` conflicts
+with pull request 7 (`Dockerfile`, `.github/workflows/ci.yml`, `README.md`,
+`CHANGELOG.md`) and pull request 9 (`tests/native.sh` will compare the programs of
+function values under WebAssembly too). How it was built:
 
 - the translation unit is the one a native build compiles (`codegen::emit_cpp`);
-  Emscripten's `em++` compiles it and links the runtime compiled for WebAssembly
-  (`lib/wasm/libconforma.a`); new files `src/wasm.cpp`, `src/wasm.hpp`,
-  `tests/test_wasm.cpp`;
+  Emscripten's `em++` compiles it (`-O2`) and links it (`-O1`) with the runtime compiled
+  for WebAssembly (`lib/wasm/libconforma.a`, built by two `em++` commands in the
+  `Dockerfile`, not by CMake; `cmake --install` does not install it); new files
+  `src/wasm.cpp`, `src/wasm.hpp`, `tests/test_wasm.cpp`;
 - C++ exceptions are WebAssembly's own (`-fwasm-exceptions`); files and the standard
-  streams are the machine's (`NODERAWFS`);
+  streams are the machine's (`-sNODERAWFS=1`); `-sWASM_ASYNC_COMPILATION=0`, because
+  Node 18 could not load the module file otherwise;
 - the end of `program.js` runs the module on a thread with a 128 MiB stack, so that
   calls nested too deep are stopped by the check in `native::enter` with the line, not
   by the JavaScript engine;
 - one thread only: `system { threads: N }` is refused when the program is built (E0801),
-  `--threads N` when it is started;
+  `--threads N` when it is started (exit 2);
 - Emscripten 3.1.6 with clang 15, from Ubuntu 24.04's packages: its standard library has
   no `operator<=>` for `std::string` (so `ActorId` orders itself by hand), and it never
-  calls a `main` that takes arguments (the runtime hands over to it);
-- a docker target `wasm` compiles the runtime with `em++` (warnings are errors) and runs
-  `tests/native.sh` with `CONFORMA_TARGET=wasm`: every example, every program of
-  `docs/language.md` and of `tests/native/` under Node.js against the interpreter.
+  calls a `main` that takes arguments (a weak `main` in `src/engine.cpp` hands over);
+- a docker target `wasm` installs `emscripten` and `nodejs` in a stage of their own,
+  compiles the runtime with `em++` (warnings are errors) and runs `tests/native.sh` with
+  `CONFORMA_TARGET=wasm`; the CI matrix gets a `wasm` job.
 
 What the library still lacks because the language lacks it (found while writing the
 modules): a function cannot be declared on a type of the language (`def Map.keep<K, V>`
@@ -277,60 +239,36 @@ one; a parameter of type `Fn(...)` gets a stand-in function with that signature.
 
 ### 2. Functions kept in variables and fields
 
-**Being built; not on `main`.** See "Work that is not on `main`" for where the code is and
-what is known to be wrong in it. This is the design as it was built.
-
-A parameter of type `Fn(T) -> Bool` still makes its function a pattern, with a copy for
-each function handed in: that is the fast path and stays. Added: `Fn(A, B) -> R` as the
-type of a variable, a field, an item of a list or a map, the value of a variant and the
-result of a function.
-
-    struct Button { label: String, on_click: Fn(Int) -> Int }
-    def adder(n: Int) -> Fn(Int) -> Int { return fn(x) => x + n; }
-    let steps = [double, adder(3), fn(x) => x - 1];
-    print(steps[0](8), Button("ok", double).on_click(1), adder(1)(2));
+**Done in pull request 9.** See "Functions kept as values" in `docs/language.md`. As it
+was built:
 
 - A function value is a function plus copies of the variables it reads, taken when the
-  value is made. It is made from the name of a function (`double`, `Tally.size`), from a
-  `fn`, from the function handed to the pattern around it, or from a function with type
-  parameters where the place says the type (`let m: Fn(Int, Int) -> Int = largest;`).
-- What cannot be kept is E0325, a new code: a `fn` that changes a `var` around it (it is
-  lent that variable for one call only), a function with an `inout` parameter, a handed
-  function that was lent a variable.
-- Effects are part of the type: `Fn(String) with io`. `with` after a function type
-  belongs to the innermost function type; parentheses group a type, so a function with
-  effects that gives back a pure function is `def make() -> (Fn(Int) -> Int) with io`,
-  and the formatter writes those parentheses. A pure function fits where one with
-  effects is taken; the other way round is an error.
-- A call of a value is `f(x)`, `s.field(x)` (when the type has no function of that
-  name), `xs[i](x)`, `adder(1)(2)`. The parser and the checker turn each into
-  `Expr::Kind::Apply`.
-- A variable that holds a function, handed to a pattern parameter: one made function per
-  function type, `call#<type>`, calls through the value, and the value travels as its
-  extra argument. Any other expression of a function type there is E0323 with the hint
-  to put it in a variable first.
-- A value that holds a function does not travel in a message, is not actor state, is not
-  packed and is not compared with `==`. A function prints as `<fn>`.
+  value is made: from the name of a function, from a `fn`, from the function handed to
+  the pattern around it, or from a function with type parameters where the place says
+  the types. What cannot be kept is E0325.
+- Effects are part of the type; `with` after a function type belongs to it, and
+  parentheses group a type (`def make() -> (Fn(Int) -> Int) with io`).
+- A call of a value (`f(x)`, `s.field(x)`, `xs[i](x)`, `f(1)(2)`) is
+  `Expr::Kind::Apply` after the checker; `calls_value` turns `f(x)` into one when `f` is
+  a variable of a function type.
+- A variable that holds a function, handed to a pattern parameter: one made function
+  per function type, `call#<type>`, calls through the value.
+- A `fn` handed to a function gets the effects its body has (`effects_of`, a quiet check
+  of the body that puts back the state of the statement around it), no longer every
+  effect of the function around it.
+- Code: `include/conforma/ast.hpp` (`Type::Kind::Fn`, `Expr::Kind::Apply`,
+  `ProgramInfo::fn_values`), `src/typecheck.cpp` (section "functions kept as values";
+  `holds_fn`, `travels`), `src/ir.cpp` and `src/engine.cpp` (`MakeFn`, `CallValue`;
+  `FnV` and `FnBlock` in `include/conforma/value.hpp`), `src/codegen.cpp` (`make_fn`,
+  `cf::Fn` in `include/conforma/native.hpp`, a `std::function` without locks).
 
-Where it is in the code:
-
-- `include/conforma/ast.hpp`: `TypeRef::fn_has_effects` and `fn_effects`;
-  `Expr::Kind::Apply` (`args[0]` is called with the rest); `Type::Kind::Fn` (`params`,
-  `elem` for the result, `effects`); `ProgramInfo::fn_values`, from an expression to the
-  function it becomes a value of and the variables it takes.
-- `src/parser.cpp`: `parse_type()` (parentheses, `with` after a function type),
-  `parse_postfix()` (`Apply` after an index, a call or another `Apply`), the formatter.
-- `src/typecheck.cpp`: the section "functions kept as values" (`function_value`,
-  `lambda_value`, which lifts a `fn` to a function `fn#N`, `value_caller`, `apply_type`,
-  `calls_value`); `holds_fn` and `travels` for what may not hold a function.
-- `src/ir.hpp`, `src/ir.cpp`: the operations `MakeFn` and `CallValue`; `src/engine.cpp`
-  runs them; `include/conforma/value.hpp`: `FnV`, a shared `FnBlock { target, taken }`.
-- `src/codegen.cpp`: `make_fn` writes a `cf::Fn<R(A...)>` around a C++ lambda that holds
-  the taken values; `include/conforma/native.hpp`: `cf::Fn` (no locks).
+Not done: a kept function in a message between actors (it would need the function's
+name and its copied values packed), and a call through a value made as fast as a direct
+call (not measured).
 
 ### 3. Release 0.2.0
 
-When items 1 and 2 and the WebAssembly target are on `main`: the version pull request
+When item 1 and the WebAssembly target are on `main`: the version pull request
 described under "Releases". Check afterwards that the release exists and, since release
 binaries are in, that the tarball is attached and works when unpacked.
 

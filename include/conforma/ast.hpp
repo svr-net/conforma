@@ -134,10 +134,14 @@ struct TypeRef {
   std::shared_ptr<TypeRef> elem2; ///< the E of Result<T, E>; the V of Map<K, V>
   /// `Pair<Int, String>`, `Tree<T>`: the types a struct or an enum with type parameters is used with.
   std::vector<TypeRef> args;
-  /// `Fn(Int, String) -> Bool`, the type of a parameter that takes a function: what the
-  /// function takes (`elem` is what it gives; none = nothing).
+  /// `Fn(Int, String) -> Bool`, the type of a function: what it takes (`elem` is what it
+  /// gives; none = nothing) and, after `with`, what it may do. As the type of a parameter
+  /// of a `def` it makes the `def` a pattern, one function for each function handed in;
+  /// anywhere else it is the type of a function kept as a value.
   bool is_fn = false;
   std::vector<TypeRef> fn_params;
+  bool fn_has_effects = false;  ///< `with ...` was written
+  unsigned fn_effects = kPure;
   Span span;
   bool empty() const noexcept { return name.empty(); }
   std::string str() const;
@@ -189,6 +193,7 @@ struct Expr {
     InOut,       ///< inout args[0]: an argument lent to a function, which changes it where it is
     Lambda,      ///< fn(a, b) => a < b, fn(x: Int) -> Int { ... }: a function written where one is taken (`lambda`)
     Match,       ///< match (args[0]) { arms }: the value of the case that takes args[0]
+    Apply,       ///< args[0](args[1..]): a call of a function kept as a value
   };
   Kind kind = Kind::Int;
   Span span;
@@ -501,13 +506,16 @@ struct Type {
     Qubit, QReg, CBit, CReg, Actor, Future, Space, Any,
     U8, U16, U32, U64, I8, I16, I32,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
     Struct, Enum, Option, Result, Map,
-    File  ///< an open file or a standard stream: a handle, shared by its copies
+    File,  ///< an open file or a standard stream: a handle, shared by its copies
+    Fn     ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
   };
   Kind kind = Kind::Error;
   std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum
   int n = -1;                  ///< size of QReg / CReg (-1 = not known statically)
   std::shared_ptr<Type> elem;  ///< element of List, result of Future, inside of Option, Ok of Result, key of Map
   std::shared_ptr<Type> elem2; ///< Err of Result, value of Map
+  std::vector<Type> params;    ///< Fn: what the function takes
+  unsigned effects = kPure;    ///< Fn: what the function may do
   std::string str() const;
   bool is(Kind k) const noexcept { return kind == k; }
   bool numeric() const noexcept { return kind == Kind::Int || kind == Kind::Float; }
@@ -600,6 +608,14 @@ struct ProgramInfo {
     const ast::Expr* init = nullptr;
   };
   std::map<std::string, ConstInfo> consts;
+  /// An expression that makes a function value - the name of a function, or a `fn` written
+  /// where a value is used: the function it calls, and the variables whose values at that
+  /// moment go with it (they follow the arguments of every call).
+  struct FnMake {
+    std::string target;
+    std::vector<std::string> taken;
+  };
+  std::map<const ast::Expr*, FnMake> fn_values;
 };
 
 /// Static checker: names and types, space safety (values of two spaces never

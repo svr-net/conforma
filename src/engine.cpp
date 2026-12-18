@@ -2403,6 +2403,28 @@ class Vm {
         dst() = std::move(value);
         break;
       }
+      case OpCode::MakeFn: {
+        auto block = std::make_shared<FnBlock>();
+        block->target = op.name;
+        block->taken = values(op.args, regs);
+        dst() = FnV{std::move(block)};
+        break;
+      }
+      case OpCode::CallValue: {
+        // The block is held for the length of the call: the register may be written meanwhile.
+        const std::shared_ptr<const FnBlock> block = regs[reg(op.a)].as<FnV>().block;
+        const auto it = shared_.funcs.find(block->target);
+        if (it == shared_.funcs.end()) throw std::runtime_error("the function `" + block->target + "` is not loaded");
+        if (depth_ >= kMaxCallDepth) {
+          throw RuntimeError("calls are nested more than " + std::to_string(kMaxCallDepth) + " deep (a recursion without an end?)",
+                             op.span);
+        }
+        std::vector<RuntimeValue> args = values(op.args, regs);
+        args.insert(args.end(), block->taken.begin(), block->taken.end());
+        RuntimeValue value = run(*it->second.module, *it->second.fn, std::move(args));
+        dst() = std::move(value);
+        break;
+      }
       case OpCode::ActorRef: dst() = ActorId{op.name, to_text(regs[reg(op.a)])}; break;
       case OpCode::Tell: tell(regs[reg(op.a)], op.name, values(op.args, regs)); break;
       case OpCode::Ask: dst() = ask(regs[reg(op.a)], op.name, values(op.args, regs)); break;

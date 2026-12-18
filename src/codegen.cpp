@@ -178,6 +178,11 @@ std::string ctype(const Type& t) {
     case K::Option: return "cf::Option<" + part(t.elem) + ">";
     case K::Result: return "cf::Result<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Map: return "cf::Map<" + part(t.elem) + ", " + part(t.elem2) + ">";
+    case K::Fn: {
+      std::string out = "cf::Fn<" + (t.elem ? ctype(*t.elem) : std::string("cf::Unit")) + "(";
+      for (std::size_t i = 0; i < t.params.size(); ++i) out += (i == 0 ? "" : ", ") + ctype(t.params[i]);
+      return out + ")>";
+    }
     default: {
       const std::string fixed = fixed_ctype(t.kind);
       return fixed.empty() ? "Value" : fixed;
@@ -199,6 +204,7 @@ bool has_boxed(const Type& t) {
     case K::String:
     case K::Vec:
     case K::Struct:
+    case K::Fn:
     case K::Enum: return false;
     case K::List:
     case K::Option: return !t.elem || has_boxed(*t.elem);
@@ -719,7 +725,35 @@ class Generator {
   }
 
   // --- expressions ------------------------------------------------------------------------
+  /// The name of a function, or a `fn`, where a value is used: a callable that holds a copy
+  /// of each variable taken along and hands them to the function after the arguments.
+  Code make_fn(const Expr& e, const ProgramInfo::FnMake& made) {
+    const FuncSig& sig = info_.funcs.at(made.target);
+    const std::size_t takes = sig.params.size() - made.taken.size();
+    std::string type = "cf::Fn<" + ctype(sig.ret) + "(";
+    std::string params = "cf::Ctx& ctx";
+    std::string args = "ctx";
+    for (std::size_t i = 0; i < takes; ++i) {
+      const std::string c = ctype(sig.params[i].second);
+      type += (i == 0 ? "" : ", ") + c;
+      params += ", const " + c + "& a" + std::to_string(i);
+      args += ", a" + std::to_string(i);
+    }
+    type += ")>";
+    std::string held;
+    for (std::size_t k = 0; k < made.taken.size(); ++k) {
+      const std::string& name = made.taken[k];
+      const Local* local = lookup(name);
+      const std::string from = local != nullptr ? local->cpp : "s_" + name;  // a variable, or the actor's own state
+      held += (k == 0 ? "" : ", ") + ("c" + std::to_string(k)) + " = " + from;
+      args += ", c" + std::to_string(k);
+    }
+    (void)e;
+    return {type + "([" + held + "](" + params + ") -> " + ctype(sig.ret) + " { return " + fn_name(made.target) + "(" + args + "); })", false};
+  }
+
   Code gen(const Expr& e) {
+    if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) return make_fn(e, made->second);
     const Type t = type_of(e);
     const std::string sp = span(e.span);
     switch (e.kind) {
@@ -837,7 +871,23 @@ class Generator {
         const Code target = boxed(*e.args[0]);
         return {"ctx.qmeasure(" + target.text + ", " + sp + ")", true};
       }
-      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
+      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own: see make_fn
+      case Expr::Kind::Apply: {
+        // The value in front is read first, then the arguments, left to right.
+        const Type callee = type_of(*e.args[0]);
+        std::vector<Code> parts;
+        parts.push_back(gen(*e.args[0]));
+        for (std::size_t i = 1; i < e.args.size(); ++i) {
+          parts.push_back(i - 1 < callee.params.size() ? as(*e.args[i], callee.params[i - 1]) : gen(*e.args[i]));
+        }
+        const bool quiet = quiet_;
+        return {ordered(parts, callee.elem ? ctype(*callee.elem) : "cf::Unit",
+                        [quiet](const std::vector<std::string>& o) {
+                          const std::string call = o[0] + "(ctx" + (o.size() > 1 ? ", " + join(o, 1) : std::string()) + ")";
+                          return quiet ? call : "(ctx.settle_pending(), " + call + ")";
+                        }),
+                true};
+      }
       case Expr::Kind::Match: {
         // An expression of its own in C++: a function written in place and called there,
         // whose cases each return their value.

@@ -159,11 +159,21 @@ struct MapV {
   friend bool operator==(const MapV& a, const MapV& b);
 };
 
+struct FnBlock;  // defined below, once RuntimeValue is complete
+
+/// A function kept as a value: the function it calls and the values that go with every
+/// call of it, in a block its copies share and nothing changes. It stays in the program that
+/// made it: not serialisable and not sendable. Two functions are never equal.
+struct FnV {
+  std::shared_ptr<const FnBlock> block;
+  friend bool operator==(const FnV&, const FnV&) noexcept { return false; }
+};
+
 struct RuntimeValue {
   // The order is part of the snapshot format: new kinds go at the end.
   using Variant = std::variant<UnitV, bool, std::int64_t, double, std::string, AngleV, DurationV,
                                std::vector<double>, ValueList, ActorId, PointV, HitV, RouteV, QubitV, QRegV,
-                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV>;
+                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV, FnV>;
   Variant v;
 
   RuntimeValue() = default;
@@ -197,6 +207,13 @@ struct RuntimeValue {
 
  private:
   [[noreturn]] void throw_type_error() const;
+};
+
+/// What a function value holds: the name of the function and the values taken along
+/// when it was made (they follow the arguments of every call).
+struct FnBlock {
+  std::string target;
+  ValueList taken;
 };
 
 /// The slot behind a Reply. Whoever answers writes it once: the first of

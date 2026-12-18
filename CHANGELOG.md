@@ -32,6 +32,13 @@ notes of a release are its section here (see `.github/release.sh`).
   Before, `match` took enums, `Option` and `Result` only.
 - `match` gives a value where one is used: `let kind = match (b) { 48 .. 58 => "digit",
   _ => "other", };`. Each case is an expression, and all cases give one type.
+- Traits: `trait Shape { def area(s: Self) -> Float; }` lists the functions a type has
+  to have, and a name that stands for a type asks for it - `def total<T: Shape>(...)`,
+  `struct Sorted<T: Ordered>`, several with `+`. A type has a trait when it has those
+  functions as functions of its own; nothing else is declared. `Ordered` and `Number`
+  are the traits of the operators. A use with a type that lacks the trait is an error at
+  the call or at the written type, naming the function that is missing or differs
+  (E0324). The body of such a function is still checked for each set of types.
 
 ## 0.1.0
 

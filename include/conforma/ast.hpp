@@ -301,6 +301,9 @@ struct FuncDecl {
   /// (Item::Kind::Generic); the checker makes one ordinary function from it for each set of
   /// types and functions it is called with.
   std::vector<std::string> type_params;
+  /// `def largest<T: Ordered>`: the traits each name asks of its type, one list per name
+  /// (empty where none is written).
+  std::vector<std::vector<std::string>> type_bounds;
   /// Made by the checker from a pattern, with the types put in (`first<Int>`); not printed.
   bool instance = false;
   bool arrow = false;  ///< a `fn(...) => value`: the body is the one `return`
@@ -361,6 +364,7 @@ struct StructDecl {
   /// checker makes one ordinary struct from it (`Pair<Int, String>`) for each set of types
   /// it is used with.
   std::vector<std::string> type_params;
+  std::vector<std::vector<std::string>> type_bounds;  ///< `struct Sorted<T: Ordered>`: one list per name
   std::vector<Param> fields;
   Span span;
   bool is_private = false;  ///< `private struct`: known in its own file only
@@ -375,9 +379,20 @@ struct VariantDecl {
 struct EnumDecl {
   std::string name;
   std::vector<std::string> type_params;  ///< `enum Tree<T>`: as for a struct
+  std::vector<std::vector<std::string>> type_bounds;  ///< `enum Heap<T: Ordered>`: one list per name
   std::vector<VariantDecl> variants;
   Span span;
   bool is_private = false;  ///< `private enum`: it and its variants are known in its own file only
+};
+
+/// `trait Shape { def area(s: Self) -> Float; }`: the functions a type has to have the
+/// trait. `Self` stands for that type. A trait leaves nothing in a checked program: it is
+/// what a name that stands for a type may ask of its type (`def total<T: Shape>(...)`).
+struct TraitDecl {
+  std::string name;
+  std::vector<FuncDecl> functions;  ///< what each takes and gives; no body
+  Span span;
+  bool is_private = false;  ///< `private trait`: known in its own file only
 };
 
 /// `import "geometry/shapes.conforma";`: the declarations of another file join the program.
@@ -411,13 +426,15 @@ struct ActorDecl {
 
 struct Item {
   enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum, Import, Const,
-                    Generic  ///< a function with type parameters or function parameters (`func`): a pattern, never run itself
+                    Generic,  ///< a function with type parameters or function parameters (`func`): a pattern, never run itself
+                    Trait     ///< `trait`: read by the checker only
   };
   Kind kind = Kind::Stmt;
   std::unique_ptr<ImportDecl> import;
   std::unique_ptr<ConstDecl> constant;
   std::unique_ptr<StructDecl> record;
   std::unique_ptr<EnumDecl> choice;
+  std::unique_ptr<TraitDecl> trait;
   std::unique_ptr<SpaceDecl> space;
   std::unique_ptr<ActorDecl> actor;
   std::unique_ptr<FuncDecl> func;

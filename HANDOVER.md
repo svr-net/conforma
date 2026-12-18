@@ -147,7 +147,9 @@ with, the checker makes a copy with the types put in (`largest<U8>`) and checks 
 function that is never called is not checked. Nothing is dispatched at run time, and that
 stays so.
 
-Proposed design, in two pull requests (a recommendation; the owner has not ruled on it):
+Designed in two pull requests (a recommendation; the owner has not ruled on it). **A is
+done** (`trait`, bounds on functions, structs and enums, `Ordered` and `Number`, E0324;
+see "Traits" in `docs/language.md`). **B is what remains.**
 
 **A. Traits and bounds checked at the use.**
 

@@ -282,8 +282,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds. It does not emit machine code itself, and it has no WebAssembly target.
-- No traits, and no bounds on a type parameter: what a body does with a `T` is checked
-  for each type it is used with. Functions take type parameters
+- A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`), and a
+  use with a type that lacks one is an error at the call. The body is not yet checked
+  once against its traits: what it does with a `T` is still checked for each type it is
+  used with, and a value is not kept "as a `Shape`" (no dispatch at run time). Functions
+  take type parameters
   (`def largest<T>(xs: List<T>, least: T) -> T`), and so do structs and enums
   (`struct Pair<A, B>`, `enum Tree<T>`); a type has functions of its own
   (`def Tally.note(...)`, called `t.note("a")`); a function is handed to a function

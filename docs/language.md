@@ -15,6 +15,7 @@ here is what both back ends do.
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
+- [Traits](#traits)
 - [Functions handed to functions](#functions-handed-to-functions)
 - [Several files, constants, main](#several-files-constants-main)
 - [The library](#the-library)
@@ -747,6 +748,138 @@ every value is an error (E0314), and so is an enum that needs a larger type at e
 a struct or an enum with type parameters that is never used is read but not checked.
 There are no bounds on a type parameter - what the body does with a `T` is checked for
 each type it is used with - and an actor takes no type parameters.
+
+## Traits
+
+A name that stands for a type may ask something of its type. A **trait** says what: it
+lists functions, with what each takes and gives, and `Self` stands for the type that has
+the trait.
+
+A type has a trait when it has each of those functions as a function of its own
+(`def Circle.area(c: Circle) -> Float`): the same parameters, the same `inout` marks, the
+same result, and no effect that the trait's function does not name. Nothing more is
+written - having the functions is having the trait. A struct, an enum, a struct or an
+enum with type parameters, and the types of the language that take functions (`Int`,
+`String`, ...) can all have one.
+
+`<T: Shape>` asks for the trait; `+` asks for several (`<T: Shape + Named>`). A function,
+a struct and an enum can ask. A use with a type that does not have the trait is an error
+at that use - the call, or the type as it is written - and says which function is
+missing or differs (E0324).
+
+Two traits belong to the language, for the operators: a type is `Ordered` when two of its
+values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`, `String`,
+`Duration`, `Angle`), and a `Number` when `+`, `-`, `*` and `/` on two of its values give
+one more (the whole numbers and `Float`).
+
+```conforma
+trait Shape {
+  def area(s: Self) -> Float;
+  def scaled(s: Self, by: Float) -> Self;
+}
+
+trait Named {
+  def name(x: Self) -> String;
+}
+
+struct Circle {
+  r: Float,
+}
+
+struct Square {
+  side: Float,
+}
+
+def Circle.area(c: Circle) -> Float {
+  return 3.0 * c.r * c.r;
+}
+
+def Circle.scaled(c: Circle, by: Float) -> Circle {
+  return Circle(c.r * by);
+}
+
+def Circle.name(c: Circle) -> String {
+  return "circle";
+}
+
+def Square.area(s: Square) -> Float {
+  return s.side * s.side;
+}
+
+def Square.scaled(s: Square, by: Float) -> Square {
+  return Square(s.side * by);
+}
+
+def Square.name(s: Square) -> String {
+  return "square";
+}
+
+def total<T: Shape>(xs: List<T>) -> Float {
+  var sum = 0.0;
+  for x in xs {
+    sum += x.area();
+  }
+  return sum;
+}
+
+def describe<T: Shape + Named>(x: T) -> String {
+  return x.name() + " of area " + str(x.scaled(2.0).area());
+}
+
+def largest_of<T: Ordered>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sum_of<T: Number>(xs: List<T>, zero: T) -> T {
+  var all = zero;
+  for x in xs {
+    all = all + x;
+  }
+  return all;
+}
+
+struct Sorted<T: Ordered> {
+  items: List<T>,
+}
+
+print(total([Circle(1.0), Circle(2.0)]), total([Square(2.0)]));
+print(describe(Circle(1.0)), describe(Square(1.5)));
+let ns: List<Int> = [3, 9, 4];
+print(largest_of(ns, 0), largest_of(["pear", "apple"], ""), sum_of(ns, 0), sum_of([1.5, 2.25], 0.0));
+let kept: Sorted<Int> = Sorted(ns);
+print(kept.items.len());
+```
+
+prints
+
+```
+15 4
+circle of area 12 square of area 9
+9 pear 16 3.75
+3
+```
+
+`total([1, 2])` is an error at that call: `T` of `total` asks for `Shape`, and Int does
+not have it: it has no function `area`. So is `Sorted<Circle>`, where it is written.
+
+A function of the type with the type in front is called through the name: with
+`trait Fresh { def fresh() -> Self; }`, a `def make<T: Fresh>(like: T) -> T` returns
+`T.fresh()`.
+
+A trait is read by the checker and leaves nothing in the program: for each set of types
+a function is still made once, and `x.area()` in it is a plain call of `Circle.area`.
+What a trait does not do yet: the body of a function with type parameters is checked for
+each set of types it is used with, as before, and not once against its traits - so a
+body may use more of a `T` than its traits name, and a function that is never called is
+not checked. A value is not kept "as a `Shape`": a list holds one type of shape.
+`private trait` is known in its own file; a trait of a file imported by name is written
+`shapes.Shape`.
 
 ## Functions handed to functions
 
@@ -1694,6 +1827,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
 | E0323 | a function used as a value: kept in a variable or a field, given back, a function type outside a `def` parameter, a `fn` not handed to a function, a value handed in where a function belongs |
+| E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

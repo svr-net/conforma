@@ -21,8 +21,8 @@ what comes next. These are the rules that do not change.
 - While writing a change: build the `cli` target and try programs with it.
 - Before pushing: the `test` and `native` targets pass on the exact tree that is
   committed.
-- The pull request runs all six targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
-  `direct`). Nothing merges unless all are green there.
+- The pull request runs all eight targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
+  `direct`, `dist`, `wasm`). Nothing merges unless all are green there.
 - Warnings are errors with g++ and clang++.
 
 ## Code

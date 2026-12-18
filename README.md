@@ -282,9 +282,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 256 of 256 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 48 of 48 pass |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 259 of 259 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 52 of 52 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 91 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 91 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 23 of 23 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as

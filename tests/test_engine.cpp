@@ -1620,6 +1620,46 @@ TEST(engine, a_collection_is_read_where_it_sits) {
   CHECK_EQ(after.text(), std::string("true []\n9 [9]\n"));
 }
 
+TEST(engine, a_function_of_a_type_changes_the_value_in_front_where_it_sits) {
+  const Outcome out = run_ok(R"(struct Tally {
+  count: Int,
+  names: List<String>
+}
+def Tally.new() -> Tally {
+  return Tally(0, []);
+}
+def Tally.note(inout t: Tally, name: String) {
+  t.count += 1;
+  t.names.append(name);
+}
+def Tally.size(t: Tally) -> Int {
+  return t.names.len();
+}
+def Int.half(n: Int) -> Int {
+  return n >> 1;
+}
+var seen: Map<String, Tally> = map();
+for word in ["b", "a", "b"] {
+  if (!seen.has(word)) {
+    seen[word] = Tally.new();
+  }
+  seen[word].note(word);
+}
+print(seen["b"], seen["a"].size(), seen.keys(), seen["b"].count.half());
+var rows: List<Tally> = [Tally.new(), Tally.new()];
+rows[1].note("x");
+Tally.note(inout rows[1], "y");
+print(rows[0].size(), rows[1].size(), rows.len().half());
+)");
+  CHECK_EQ(out.lines.size(), std::size_t{2});
+  if (out.lines.size() == 2) {
+    CHECK_EQ(out.lines[0], "Tally(count: 2, names: [b, b]) 1 [b, a] 1");
+    CHECK_EQ(out.lines[1], "0 2 1");
+  }
+  // A method that fails names the line of the call, like any function.
+  expect_runtime_error("struct Box {\n  items: List<Int>\n}\ndef Box.first(b: Box) -> Int {\n  return b.items[0];\n}\nlet b = Box([]);\nprint(b.first());\n", 5, "index");
+}
+
 TEST(engine, an_argument_that_keys_another_argument_stays_where_it_is) {
   // `word` finds the entry that the first argument is; it is copied into the call, not moved.
   const Outcome top = run_ok(R"(struct Tally {

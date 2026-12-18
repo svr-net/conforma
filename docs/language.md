@@ -13,6 +13,7 @@ here is what both back ends do.
 - [Missing values and errors](#missing-values-and-errors)
 - [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
+- [Functions of a type](#functions-of-a-type)
 - [Several files, constants, main](#several-files-constants-main)
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
@@ -418,6 +419,85 @@ compiled program passes a reference.
 Reading never copies the container either: `m[k]`, `has(m, k)`, `len(xs)`, `xs[i].field`
 and a value passed to a function that only reads it are served where the value sits.
 What is copied is what the program asks for: `let ys = xs;`.
+
+## Functions of a type
+
+A function can belong to a type: `def Account.deposit(...)` is the function `deposit` of
+`Account`. It is called on a value, `a.deposit(1250)`, and the value in front is its
+first argument. When the first parameter is `inout`, the call changes the value in front
+where it is; that value is then a variable, a field, an item or an entry, as for any
+`inout` argument. A function with nothing in front (`def Account.open(owner: String)`)
+is called on the type: `Account.open("ada")`. Every function of a type can be called
+that way: `a.deposit(5)` is `Account.deposit(inout a, 5)`.
+
+The types that own functions are the structs, the enums, and the built-in types that
+take no parameter: `Int`, `Float`, `Bool`, `String`, `Bytes`, `Vec`, `Angle`,
+`Duration`, `File` and the integers of a fixed width (E0321).
+
+`x.name(args)` is also a way to write `name(x, args)`: when the type of `x` has no
+function `name` of its own, the function or the built-in of that name is called with `x`
+first. So `xs.len()`, `m.has(key)`, `xs.append(3)` and `text.slice(0, 3).len()` read
+from left to right. A type's own function comes before a built-in of the same name.
+
+```conforma
+struct Account {
+  owner: String,
+  cents: Int,
+  log: List<String>
+}
+
+def Account.open(owner: String) -> Account {
+  return Account(owner, 0, []);
+}
+
+def Account.deposit(inout a: Account, cents: Int) {
+  a.cents += cents;
+  a.log.append("in " + cents.str());
+}
+
+def Account.withdraw(inout a: Account, cents: Int) -> Result<Int, String> {
+  if (cents > a.cents) {
+    return Err(a.owner + " has only " + a.cents.str());
+  }
+  a.cents -= cents;
+  a.log.append("out " + cents.str());
+  return Ok(a.cents);
+}
+
+def Account.rich(a: Account) -> Bool {
+  return a.cents >= 1000;
+}
+
+def Int.euros(cents: Int) -> String {
+  return (cents / 100).str() + "." + (cents % 100 + 100).str().slice(1, 3);
+}
+
+var a = Account.open("ada");
+a.deposit(1250);
+let left = a.withdraw(300);
+let refused = a.withdraw(5000);
+print(left, refused);
+print(a.cents.euros(), a.rich(), a.log.len(), a.log);
+
+var book: Map<String, Account> = map();
+book["bo"] = Account.open("bo");
+book["bo"].deposit(75);
+Account.deposit(inout book["bo"], 5);
+print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());
+```
+
+prints
+
+```
+Ok(950) Err(ada has only 950)
+9.50 false 2 [in 1250, out 300]
+0.80 true 1
+```
+
+Nothing is hidden in such a call: there is no implicit receiver, no inheritance and
+nothing looked up while the program runs. The checker settles which function a call
+means from the type of the value in front, and both back ends call that function
+directly.
 
 ## Several files, constants, main
 
@@ -1094,6 +1174,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0317, E0318 | a constant defined through itself; a constant whose value is not known before the run |
 | E0319 | a `main` of the wrong shape, or statements beside it |
 | E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
+| E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

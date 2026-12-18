@@ -1,0 +1,144 @@
+// Functions of a type: declared `def Type.name`, called on a value (`t.note("a")`)
+// or on the type (`Tally.new()`); `x.name(args)` on any other value is `name(x, args)`.
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+def Tally.new() -> Tally {
+  return Tally(0, []);
+}
+
+def Tally.note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+// The type's own `has` comes before the built-in of that name.
+def Tally.has(t: Tally, name: String) -> Bool {
+  for n in t.names {
+    if (n == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+def Tally.merged(t: Tally, other: Tally) -> Tally {
+  var out = t;
+  for n in other.names {
+    out.note(n);
+  }
+  return out;
+}
+
+def Tally.drain(inout t: Tally) -> Int {
+  let had = t.count;
+  t.count = 0;
+  t.names.clear();
+  return had;
+}
+
+def Shape.area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return pi * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Empty => {
+      return 0;
+    }
+  }
+}
+
+def Shape.scaled(s: Shape, k: Float) -> Shape {
+  match (s) {
+    Circle(r) => {
+      return Circle(r * k);
+    }
+    Rect(w, h) => {
+      return Rect(w * k, h * k);
+    }
+    Empty => {
+      return Empty;
+    }
+  }
+}
+
+def Int.half(n: Int) -> Int {
+  return n >> 1;
+}
+
+def String.twice(s: String) -> String {
+  return s + s;
+}
+
+def Bytes.total(b: Bytes) -> Int {
+  var sum = 0;
+  for x in b {
+    sum += int(x);
+  }
+  return sum;
+}
+
+def U8.next(x: U8) -> U8 {
+  return x + 1;
+}
+
+// A plain function: `names.longest()` calls it with the list in front.
+def longest(names: List<String>) -> String {
+  var best = "";
+  for n in names {
+    if (n.len() > best.len()) {
+      best = n;
+    }
+  }
+  return best;
+}
+
+def bump(inout n: Int, by: Int) {
+  n += by;
+}
+
+def main() -> Int {
+  var t = Tally.new();
+  t.note("b");
+  t.note("alpha");
+  print(t, t.has("alpha"), t.has("z"));
+
+  let both = t.merged(t);
+  print(both.count, both.names.len(), both.names.longest(), t.count);
+
+  var shelf: Map<String, Tally> = map();
+  shelf["x"] = Tally.new();
+  shelf["x"].note("deep");
+  shelf["x"].note("deeper");
+  print(shelf["x"], shelf.has("x"), shelf.has("y"), shelf.keys());
+  let had = shelf["x"].drain();
+  print(had, shelf["x"]);
+
+  print(Rect(3, 4.5).area(), Circle(1).scaled(2).area().round(3), Empty.scaled(3));
+
+  var n = 10;
+  n.bump(4);
+  print(n.half(), (9).half(), n.half().half(), "ab".twice().twice().len());
+
+  var xs: List<Int> = [];
+  xs.append(4);
+  xs.append(6);
+  let last = xs.pop();
+  print(xs, last, xs.len());
+
+  let raw: Bytes = bytes("AB");
+  let top: U8 = 255;
+  print(raw.total(), raw[0].next(), top.next(), Tally.has(t, "b"), Int.half(7));
+  return 0;
+}

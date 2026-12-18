@@ -935,6 +935,71 @@ TEST(checker, packed_records_take_their_type_from_where_they_go) {
   CHECK_REJECTS("let data = pack();", "E0303");
 }
 
+TEST(checker, a_function_of_a_type_is_called_on_a_value) {
+  const std::string decls =
+      "struct Tally { count: Int, names: List<String> }\n"
+      "def Tally.new() -> Tally { return Tally(0, []); }\n"
+      "def Tally.note(inout t: Tally, name: String) { t.count += 1; append(t.names, name); }\n"
+      "def Tally.total(t: Tally) -> Int { return t.count; }\n"
+      "def bump(inout n: Int, by: Int) { n += by; }\n"
+      "def Int.half(n: Int) -> Int { return n >> 1; }\n";
+  CHECK_ACCEPTS(decls + "var t = Tally.new();\nt.note(\"a\");\nprint(t.total(), t.total().half(), t.names.len());");
+  // The value in front is the first argument: a function or a built-in of that name serves any type,
+  // and an `inout` first parameter takes the value in front as it is.
+  CHECK_ACCEPTS(decls + "var n = 1;\nn.bump(2);\nvar xs: List<Int> = [];\nxs.append(n);\nprint(xs.len(), \"abc\".len(), 9.half());");
+  CHECK_ACCEPTS(decls + "var all: Map<String, Tally> = map();\nall[\"x\"] = Tally.new();\nall[\"x\"].note(\"a\");\nprint(all.has(\"x\"));");
+  // The spelling with the type in front is the same call.
+  CHECK_ACCEPTS(decls + "var t = Tally.new();\nTally.note(inout t, \"a\");\nprint(Tally.total(t), Int.half(8));");
+  // A variable named like a built-in type is a value: its own type decides.
+  CHECK_ACCEPTS(decls + "let Float = 8;\nprint(Float.half());");
+  // The type's own function comes before a built-in of the same name.
+  CHECK_ACCEPTS(decls + "def Tally.len(t: Tally) -> String { return \"many\"; }\nlet t = Tally.new();\nlet s: String = t.len();\nlet n: Int = t.names.len();");
+  // Effects are those of the function called.
+  CHECK_REJECTS(decls + "def Tally.save(t: Tally) with io { }\ndef f(t: Tally) { t.save(); }", "E0401");
+  CHECK_ACCEPTS(decls + "def Tally.save(t: Tally) with io { }\ndef f(t: Tally) with io { t.save(); }");
+  // What changes the value in front needs a variable that can be changed, and stands on its own.
+  CHECK_REJECTS(decls + "let t = Tally.new();\nt.note(\"a\");", "E0307");
+  CHECK_REJECTS(decls + "Tally.new().note(\"a\");", "E0307");
+  CHECK_REJECTS(decls + "var t = Tally.new();\nprint(t.note(\"a\"));", "E0320");
+  CHECK_REJECTS(decls + "def Tally.take(inout t: Tally, other: Tally) { }\nvar t = Tally.new();\nt.take(t);", "E0320");
+  // A name that nothing answers to.
+  CHECK_REJECTS(decls + "var t = Tally.new();\nt.drop();", "E0300");
+  CHECK_REJECTS(decls + "let t = Tally.missing();", "E0300");
+  CHECK_REJECTS(decls + "let n = 3;\nprint(n.total());", "E0300");
+  // Arguments are checked as in any call.
+  CHECK_REJECTS(decls + "var t = Tally.new();\nt.note(3);", "E0302");
+  CHECK_REJECTS(decls + "var t = Tally.new();\nt.note();", "E0303");
+  CHECK_REJECTS(decls + "var t = Tally.new();\nprint(t.new());", "E0303");
+  CHECK_REJECTS(decls + "var t = Tally.new();\nprint(t.total(1));", "E0303");
+  {
+    // One error for one mistake: the `inout` the checker put in front is not reported on top.
+    const std::vector<std::string> found = codes(decls + "var t = Tally.new();\nt.note();");
+    CHECK_MSG(found.size() == 1, "found: " << join(found));
+  }
+  // A function is declared on a struct, an enum or a simple built-in type, once.
+  CHECK_ACCEPTS("enum Shape { Dot, Line(Float) }\ndef Shape.len(s: Shape) -> Float { return 0; }\ndef Bytes.first(b: Bytes) -> U8 { return b[0]; }\nprint(Dot.len());");
+  CHECK_REJECTS("def Nothing.f() { }", "E0321");
+  CHECK_REJECTS("def List.f() { }", "E0321");
+  CHECK_REJECTS("def I64.f(n: Int) { }", "E0321");
+  CHECK_REJECTS(decls + "def Tally.total(t: Tally) -> Int { return 0; }", "E0305");
+}
+
+TEST(format, a_method_call_is_printed_as_it_is_written) {
+  const std::string text =
+      "struct Tally {\n  count: Int,\n}\n\ndef Tally.new() -> Tally {\n  return Tally(0);\n}\n\n"
+      "def Tally.add(inout t: Tally, n: Int) {\n  t.count += n;\n}\n\n"
+      "var t = Tally.new();\nt.add(2);\nTally.add(inout t, 3);\n"
+      "print(t.count.str().len(), (1 + 2).str(), (-t.count).str(), [1, 2].len(), 9.str());\n";
+  CHECK_EQ(formatted(text), text);
+  // After the check too: what the checker settles about a call does not change how it is written.
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(text, diagnostics);
+  Checker checker;
+  CHECK(checker.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(format(*program), text);
+}
+
 TEST(parser, a_program_of_several_files_is_one_program) {
   // The files live in a map: the reader stands in for the disk.
   const std::map<std::string, std::string> disk = {

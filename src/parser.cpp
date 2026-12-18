@@ -417,6 +417,10 @@ class Parser {
     const Token name = expect_name(is_def ? "a function name" : "a message name");
     fn.name = name.text;
     fn.span = name.span;
+    if (is_def && is_punct(".") && is_name(1)) {  // def Tally.note(...): a function of the type
+      take();
+      fn.name += "." + take().text;
+    }
     if (!is_def && (fn.name == "activate" || fn.name == "passivate") && is_punct("{")) {
       fn.body = parse_block();
       return fn;
@@ -902,6 +906,24 @@ class Parser {
     return result;
   }
 
+  /// The arguments of a call, after its `(`; the `)` is taken.
+  void parse_call_args(Expr& call) {
+    bool named = false;
+    while (!is_punct(")")) {
+      if (is_name() && is_punct(":", 1)) {  // Fact(subject: "a", weight: 2)
+        call.names.push_back(take().text);
+        take();  // :
+        named = true;
+      } else {
+        call.names.emplace_back();
+      }
+      call.args.push_back(parse_expr());
+      if (!accept(",")) break;
+    }
+    expect(")", "to close the list");
+    if (!named) call.names.clear();
+  }
+
   ExprPtr parse_postfix() {
     ExprPtr e = parse_primary();
     for (;;) {
@@ -909,20 +931,17 @@ class Parser {
         take();
         auto call = make(Expr::Kind::Call, e->span);
         call->text = e->text;
-        bool named = false;
-        while (!is_punct(")")) {
-          if (is_name() && is_punct(":", 1)) {  // Fact(subject: "a", weight: 2)
-            call->names.push_back(take().text);
-            take();  // :
-            named = true;
-          } else {
-            call->names.emplace_back();
-          }
-          call->args.push_back(parse_expr());
-          if (!accept(",")) break;
-        }
-        expect(")", "to close the list");
-        if (!named) call->names.clear();
+        parse_call_args(*call);
+        e = std::move(call);
+      } else if (is_punct(".") && is_name(1) && is_punct("(", 2)) {  // x.name(args): x is the first argument
+        take();
+        auto call = make(Expr::Kind::Call, e->span);
+        call->text = take().text;
+        call->method = 1;
+        take();  // (
+        call->args.push_back(std::move(e));
+        call->names.emplace_back();
+        parse_call_args(*call);
         e = std::move(call);
       } else if (is_punct("[")) {
         take();
@@ -1171,6 +1190,12 @@ class Formatter {
         return child(*e.args[0], p, !chain) + " " + e.text + " " + child(*e.args[1], p, true);
       }
       case Expr::Kind::Call: {
+        if (e.method != 0 && !e.args.empty()) {  // as written: x.name(args)
+          const Expr& first = e.args[0]->kind == Expr::Kind::InOut ? *e.args[0]->args[0] : *e.args[0];
+          const std::size_t dot = e.text.rfind('.');
+          return child(first, kPostfixLevel, false) + "." + (dot == std::string::npos ? e.text : e.text.substr(dot + 1)) + "(" +
+                 list(e.args, 1) + ")";
+        }
         if (e.names.empty()) return e.text + "(" + list(e.args, 0) + ")";
         std::string out = e.text + "(";
         for (std::size_t i = 0; i < e.args.size(); ++i) {

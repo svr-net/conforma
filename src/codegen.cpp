@@ -196,6 +196,14 @@ struct Code {
 bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" || fn == "clear" || fn == "erase"; }
 
 /// The variable a place is in: `xs` for `xs[i].name`. Empty when the expression is not a place.
+/// The C++ name of a user function. A function of a type (`Tally.note`) carries the
+/// length of the type's name, so no two functions share a name.
+std::string fn_name(const std::string& name) {
+  const std::size_t dot = name.find('.');
+  if (dot == std::string::npos) return "fn_" + name;
+  return "fm_" + std::to_string(dot) + name.substr(0, dot) + "_" + name.substr(dot + 1);
+}
+
 std::string root_name(const Expr& e) {
   if (e.kind == Expr::Kind::Ident) return e.text;
   if ((e.kind == Expr::Kind::Index || e.kind == Expr::Kind::Field) && !e.args.empty()) return root_name(*e.args[0]);
@@ -269,13 +277,13 @@ class Generator {
     out_ += "namespace {\n\n";
 
     for (const Item& item : program_.items) {
-      if (item.kind == Item::Kind::Func) line(signature(*item.func, info_.funcs.at(item.func->name), "fn_" + item.func->name, true) + ";");
+      if (item.kind == Item::Kind::Func) line(signature(*item.func, info_.funcs.at(item.func->name), fn_name(item.func->name), true) + ";");
     }
     out_ += "\n";
     for (const Item& item : program_.items) {
       if (item.kind != Item::Kind::Func) continue;
       actor_ = nullptr;
-      function(*item.func, info_.funcs.at(item.func->name), "fn_" + item.func->name, Body::Def);
+      function(*item.func, info_.funcs.at(item.func->name), fn_name(item.func->name), Body::Def);
       out_ += "\n";
     }
     std::vector<std::string> actors;
@@ -1026,7 +1034,7 @@ class Generator {
     if (const auto it = info_.funcs.find(fn); it != info_.funcs.end()) {
       const FuncSig& sig = it->second;
       const auto invoke = [&](const std::vector<std::string>& o) {
-        const std::string call = "fn_" + fn + "(ctx" + (o.empty() ? "" : ", " + join(o)) + ")";
+        const std::string call = fn_name(fn) + "(ctx" + (o.empty() ? "" : ", " + join(o)) + ")";
         return quiet_ ? call : "(ctx.settle_pending(), " + call + ")";
       };
       if (!sig.lends_any()) {

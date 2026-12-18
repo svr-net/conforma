@@ -836,6 +836,108 @@ struct Checker::Impl {
     set_state(ref, QState::Moved);
   }
 
+  // --- methods ------------------------------------------------------------------------
+  /// The name a type's own functions are declared under (`def Tally.note`, `def Int.half`);
+  /// empty for a type that has none of its own (a List<T>, a Map<K, V>, an Option<T>, ...).
+  static std::string owner_name(const Type& t) {
+    switch (t.kind) {
+      case K::Struct:
+      case K::Enum: return t.name;
+      case K::Bool:
+      case K::Int:
+      case K::Float:
+      case K::String:
+      case K::Angle:
+      case K::Duration:
+      case K::Vec:
+      case K::U8:
+      case K::U16:
+      case K::U32:
+      case K::U64:
+      case K::I8:
+      case K::I16:
+      case K::I32:
+      case K::File: return t.str();
+      case K::List: return t.elem && t.elem->kind == K::U8 ? "Bytes" : "";
+      default: return "";
+    }
+  }
+  bool owns_functions(const std::string& name) const {
+    static const std::set<std::string> simple = {"Bool", "Int", "Float", "String", "Angle", "Duration", "Vec", "U8", "U16",
+                                                 "U32",  "U64", "I8",    "I16",    "I32",   "File",     "Bytes"};
+    return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0;
+  }
+  /// A variable, a constant, a literal, or a field or an item of one: checking it changes nothing.
+  static bool plain_read(const Expr& e) {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::String:
+      case Expr::Kind::Bool:
+      case Expr::Kind::Ident: return true;
+      case Expr::Kind::Field: return plain_read(*e.args[0]);
+      case Expr::Kind::Index: return plain_read(*e.args[0]) && plain_read(*e.args[1]);
+      default: return false;
+    }
+  }
+
+  /// `x.name(args)`: settles what is called, once, and writes it into the call.
+  /// `Tally.name(args)` with a type in front is the function `Tally.name` itself. With a
+  /// value in front it is the function `name` of the value's type when the type has one,
+  /// otherwise the function or built-in `name`; either way the value is the first argument,
+  /// and it is lent (`inout`) when the function changes its first parameter.
+  /// The tree belongs to whoever asked for the check and is never a constant object.
+  void settle_call(const Expr& written) {
+    Expr& e = const_cast<Expr&>(written);
+    e.method = 2;
+    const Expr& first = *e.args[0];
+    if (first.kind == Expr::Kind::Ident && find(first.text) == nullptr && const_decls.count(first.text) == 0 &&
+        owns_functions(first.text)) {
+      e.text = first.text + "." + e.text;
+      e.args.erase(e.args.begin());
+      if (!e.names.empty()) e.names.erase(e.names.begin());
+      e.method = 0;
+      return;
+    }
+    Type type;
+    ++silent;
+    if (plain_read(first)) {
+      type = expr_type(first);
+    } else {  // a measurement in front must not count twice
+      const Scopes saved = scopes;
+      type = expr_type(first);
+      scopes = saved;
+    }
+    --silent;
+    const std::string owner = owner_name(type);
+    if (!owner.empty() && info.funcs.count(owner + "." + e.text) != 0) e.text = owner + "." + e.text;
+    const auto fn = info.funcs.find(e.text);
+    if (fn != info.funcs.end() && fn->second.lends(0)) {
+      auto lent = std::make_unique<Expr>();
+      lent->kind = Expr::Kind::InOut;
+      lent->span = first.span;
+      lent->args.push_back(std::move(e.args[0]));
+      e.args[0] = std::move(lent);
+    }
+  }
+  /// Settles every method call of an expression, the inner ones first.
+  void settle(const Expr& e) {
+    for (const ExprPtr& a : e.args) {
+      if (a) settle(*a);
+    }
+    if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
+  }
+  void settle(const Stmt& s) {
+    if (s.value) settle(*s.value);
+    if (s.value2) settle(*s.value2);
+    if (s.target) settle(*s.target);
+    for (const ExprPtr& a : s.args) settle(*a);
+    for (const ExprPtr& a : s.operands) settle(*a);
+    for (const Modifier& m : s.mods) {
+      if (m.arg) settle(*m.arg);
+    }
+  }
+
   // --- expressions --------------------------------------------------------------------
   Type remember(const Expr& e, Type t) {
     info.expr_types[&e] = t;
@@ -926,6 +1028,7 @@ struct Checker::Impl {
   }
 
   Type flow(const Expr& e, const Type& want) {
+    if (e.kind == Expr::Kind::Call && e.method == 1) settle_call(e);
     if (adapt_literal(e, want)) return want;
     if (want.fixed() && literal_only(e)) return flow_literals(e, want);
     if (e.kind == Expr::Kind::Ident && e.text == "None" && want.kind == K::Option && find("None") == nullptr) {
@@ -1312,6 +1415,7 @@ struct Checker::Impl {
   Type hits_of(const std::string& space) { return list_of(make(K::Hit, space)); }
 
   Type call_type(const Expr& e) {
+    if (e.method == 1) settle_call(e);
     const std::string& fn = e.text;
     const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
     if (!e.names.empty() && info.structs.count(fn) == 0) {
@@ -1323,9 +1427,20 @@ struct Checker::Impl {
       const FuncSig& sig = it->second;
       if (sig.effects != kPure) need(sig.effects, &e, e.span, "calling `" + fn + "`");
       if (e.args.size() != sig.params.size()) {
-        error(e.span, "E0303",
-              "`" + fn + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(e.args.size()));
-        for (const ExprPtr& a : e.args) check_expr(*a);
+        if (e.method == 2 && sig.params.empty()) {
+          error(e.span, "E0303", "`" + fn + "` takes no value in front", "call it on the type: `" + fn + "()`");
+        } else if (e.method == 2) {
+          error(e.span, "E0303",
+                "`" + fn + "` takes " + std::to_string(sig.params.size() - 1) + " argument(s) after the value in front, found " +
+                    std::to_string(e.args.size() - 1));
+        } else {
+          error(e.span, "E0303",
+                "`" + fn + "` takes " + std::to_string(sig.params.size()) + " argument(s), found " + std::to_string(e.args.size()));
+        }
+        for (const ExprPtr& a : e.args) {
+          // The `inout` in front of a method's value was put there when the call was settled.
+          check_expr(e.method == 2 && a == e.args[0] && a->kind == Expr::Kind::InOut ? *a->args[0] : *a);
+        }
         return sig.ret;
       }
       if (sig.lends_any() && !stands_alone(e)) {
@@ -1335,7 +1450,9 @@ struct Checker::Impl {
       std::set<std::string> lent;
       for (std::size_t i = 0; i < e.args.size(); ++i) {
         const Type& want = sig.params[i].second;
-        const std::string nth = "argument " + std::to_string(i + 1) + " of `" + fn + "`";
+        const std::string nth = e.method != 2 ? "argument " + std::to_string(i + 1) + " of `" + fn + "`"
+                                : i == 0      ? "the value in front of `" + fn + "`"
+                                              : "argument " + std::to_string(i) + " of `" + fn + "`";
         if (sig.lends(i)) {
           if (arg(i).kind != Expr::Kind::InOut) {
             check_expr(arg(i));
@@ -1371,13 +1488,13 @@ struct Checker::Impl {
         if (affine(want)) {
           // A qubit argument is lent for the call: it must be live, and lent once.
           const Type got = check_expr(arg(i));
-          if (!fits(got, want)) error(arg(i).span, "E0302", "argument " + std::to_string(i + 1) + " of `" + fn + "` needs " + want.str() + ", found " + got.str());
+          if (!fits(got, want)) error(arg(i).span, "E0302", nth + " needs " + want.str() + ", found " + got.str());
           use_qubit(arg(i), "the call of `" + fn + "`");
           if (!lent.insert(format(arg(i))).second) {
             error(arg(i).span, "E0503", describe(arg(i)) + " is passed twice to `" + fn + "`; a qubit cannot be in two places");
           }
         } else {
-          expect_type(arg(i), want, "argument " + std::to_string(i + 1) + " of `" + fn + "`");
+          expect_type(arg(i), want, nth);
         }
       }
       return sig.ret;
@@ -2021,6 +2138,15 @@ struct Checker::Impl {
     if (quantum::find_builtin(quantum::canonical_gate_name(fn)) != nullptr || info.gates.count(fn) != 0) {
       hint = "`" + fn + "` is a gate: apply it as a statement, e.g. `" + fn + " q;`";
     }
+    if (e.method == 2 && !e.args.empty()) {
+      const Type first = info.expr_types[&arg(0)];
+      const std::string owner = owner_name(first);
+      error(e.span, "E0300",
+            (owner.empty() ? "" : "`" + owner + "` has no function `" + fn + "`, and ") + "there is no function named `" + fn + "`",
+            owner.empty() ? "`x." + fn + "(...)` calls `" + fn + "(x, ...)`"
+                          : "declare `def " + owner + "." + fn + "(...)`, or a function `" + fn + "` whose first parameter is of type " + first.str());
+      return make(K::Error);
+    }
     error(e.span, "E0300", "there is no function named `" + fn + "`", hint);
     return make(K::Error);
   }
@@ -2467,6 +2593,7 @@ struct Checker::Impl {
   }
 
   void check_stmt(const Stmt& s) {
+    settle(s);
     {
       const bool whole = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::Return ||
                          s.kind == Stmt::Kind::ExprStmt || (s.kind == Stmt::Kind::Assign && s.op.empty());
@@ -3188,6 +3315,10 @@ struct Checker::Impl {
           error(fn.span, "E0305", "`" + fn.name + "` is already declared");
         }
         if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");
+        if (const std::size_t dot = fn.name.find('.'); dot != std::string::npos && !owns_functions(fn.name.substr(0, dot))) {
+          error(fn.span, "E0321", "`" + fn.name.substr(0, dot) + "` is not a type a function is declared on",
+                "a struct, an enum, or one of Bool, Int, Float, String, Bytes, Vec, Angle, Duration, File, I8 .. I32, U8 .. U64");
+        }
         info.funcs[fn.name] = signature(fn, kPure);
         info.func_decls[fn.name] = &fn;
       }

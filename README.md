@@ -229,9 +229,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 204 of 204 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 207 of 207 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 36 of 36 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 61 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 63 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
@@ -275,7 +275,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds. It does not emit machine code itself, and it has no WebAssembly target.
 - No generic functions or types written by the user (the built-in `List`, `Map`,
-  `Option` and `Result` are generic), no methods or traits, no functions as values.
+  `Option` and `Result` are generic), no traits, no functions as values. A type has
+  functions of its own (`def Tally.note(...)`, called `t.note("a")`), settled by the
+  checker; nothing is dispatched while the program runs.
 - A module is a file whose declarations join the program: there are no private names
   and no qualified names.
 - `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,

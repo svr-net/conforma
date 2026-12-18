@@ -138,6 +138,11 @@ struct Expr {
   std::string text;
   std::vector<ExprPtr> args;
   std::vector<std::string> names;  ///< Call with named arguments, `Fact(subject: "a", weight: 2)`: one name per argument
+  /// Call written `x.name(args)`: 1 as parsed (text = name, args[0] = x); 2 once the checker
+  /// has settled what it calls (text = that function, args[0] = x, lent with `inout` when
+  /// the function changes it). `Tally.new()`, a function of the type with no value in
+  /// front, becomes a plain call of `Tally.new` (0).
+  std::uint8_t method = 0;
   std::unique_ptr<Block> block;
 };
 
@@ -235,7 +240,7 @@ struct KeyValue {
 /// `def`, and the handlers of an actor (`on Name(...)`, `on activate`,
 /// `on passivate`, `on failure(child, error)`).
 struct FuncDecl {
-  std::string name;
+  std::string name;  ///< `note`, or `Tally.note` for a function of the type `Tally`
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;

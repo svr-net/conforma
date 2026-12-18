@@ -29,7 +29,12 @@ struct ActorId {
   std::string key;
   std::string str() const { return type + "/" + key; }
   friend bool operator==(const ActorId&, const ActorId&) = default;
-  friend auto operator<=>(const ActorId&, const ActorId&) = default;
+  /// By type, then by key. Written out: a standard library without `<=>` for strings
+  /// (the one Emscripten 3.1.6 carries) cannot make the defaulted one.
+  friend std::strong_ordering operator<=>(const ActorId& a, const ActorId& b) {
+    if (const int by_type = a.type.compare(b.type); by_type != 0) return by_type <=> 0;
+    return a.key.compare(b.key) <=> 0;
+  }
 };
 
 /// Base of immutable structured payloads exchanged by the engine's own

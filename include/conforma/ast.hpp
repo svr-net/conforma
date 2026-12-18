@@ -70,6 +70,9 @@ struct ModuleNames {
   std::set<int> by_name;
   /// The files already settled (a session takes its chunks one at a time).
   std::set<int> settled;
+  /// The variants given a name of their own in the program (`Red$2`): inside the parentheses
+  /// of a case such a name stays the variant's, where the value there has that variant.
+  std::set<std::string> variants;
 };
 
 struct Diagnostic {
@@ -155,19 +158,38 @@ using ExprPtr = std::unique_ptr<Expr>;
 /// What a case of a `match` takes: a variant (`Circle`), every value (`_`), a value written
 /// out (`3`, `-1`, `"red"`, `true`), or a range of whole numbers (`0 .. 10`, the end not in it).
 struct Pattern {
-  std::string variant;  ///< a variant's name, or "_"; empty for a value or a range
+  std::string variant;  ///< a variant's name, or "_"; empty for a value, a range or a name
   ExprPtr value;        ///< the value written out; the start of a range
   ExprPtr upto;         ///< the end of a range
+  /// Inside the parentheses of a variant, a name the value there gets: `r` in `Circle(r)`.
+  /// The checker makes it a variant when the value at that place has a variant of that name
+  /// (`Dot` in `Some(Dot)`).
+  std::string name;
+  std::vector<Pattern> held;  ///< inside the parentheses: one pattern per value the variant holds
+  bool has_held = false;      ///< parentheses were written
   Span span;
+  /// Takes every value at its place: `_` or a name.
+  bool takes_any() const noexcept { return variant == "_" || (variant.empty() && !name.empty()); }
+  /// Names a value somewhere inside.
+  bool binds() const noexcept {
+    if (!name.empty()) return true;
+    for (const Pattern& p : held) {
+      if (p.binds()) return true;
+    }
+    return false;
+  }
+  /// The names it gives, in the order they are written.
+  void names(std::vector<std::string>& out) const {
+    if (!name.empty()) out.push_back(name);
+    for (const Pattern& p : held) p.names(out);
+  }
 };
 
 /// One case of a `match`: `Circle(r) => { ... }`, `Empty | Dot => { ... }`, `0 | 1 => { ... }`,
-/// `_ => { ... }`, `Circle(r) if r > 1.0 => { ... }`. Where the `match` gives a value the case
-/// holds an expression: `0 => "none",`.
+/// `_ => { ... }`, `Circle(r) if r > 1.0 => { ... }`, `Some(Circle(r)) => { ... }`. Where the
+/// `match` gives a value the case holds an expression: `0 => "none",`.
 struct MatchArm {
   std::vector<Pattern> alts;       ///< what the case takes: one, or several with `|` between them
-  std::vector<std::string> binds;  ///< one name per value the variant holds; "_" leaves one unnamed
-  bool has_binds = false;          ///< parentheses were written
   ExprPtr guard;                   ///< the condition after `if`, tested once the names are bound; empty if none
   std::unique_ptr<Block> body;     ///< the case of a `match` statement
   ExprPtr value;                   ///< the case of a `match` that gives a value
@@ -177,6 +199,12 @@ struct MatchArm {
   bool takes_all() const noexcept { return alts.size() == 1 && alts[0].variant == "_"; }
   /// `_` without a condition: nothing after it is reached.
   bool takes_rest() const noexcept { return takes_all() && !guard; }
+  /// The names the case gives its values, in the order they are written.
+  std::vector<std::string> names() const {
+    std::vector<std::string> out;
+    for (const Pattern& p : alts) p.names(out);
+    return out;
+  }
 };
 
 struct Expr {

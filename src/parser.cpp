@@ -1074,6 +1074,32 @@ class Parser {
     return p;
   }
 
+  /// What stands at one place inside the parentheses of a case: a name for the value
+  /// there, `_`, a value or a range, or a variant with what it holds (`Circle(r)`).
+  Pattern parse_inner_pattern() {
+    const Token& t = peek();
+    if (t.kind == Token::Kind::Ident && t.text != "true" && t.text != "false" && t.text != "_" && !is_punct("(", 1)) {
+      Pattern p;
+      p.span = t.span;
+      p.name = expect_name("a name for the value the variant holds, or a pattern").text;
+      return p;
+    }
+    Pattern p = parse_pattern();
+    parse_held(p);
+    return p;
+  }
+
+  /// After a variant, the patterns of the values it holds, when parentheses follow.
+  void parse_held(Pattern& p) {
+    if (p.variant.empty() || !accept("(")) return;
+    p.has_held = true;
+    while (!is_punct(")")) {
+      p.held.push_back(parse_inner_pattern());
+      if (!accept(",")) break;
+    }
+    expect(")", "to close what the case takes from the variant");
+  }
+
   /// The cases of a `match`, after its `{`. In a statement each case has a block; where the
   /// `match` gives a value (`gives`) each has an expression, and a `,` after it.
   std::vector<MatchArm> parse_arms(bool gives) {
@@ -1085,22 +1111,16 @@ class Parser {
       arm.span = peek().span;
       for (;;) {
         Pattern p = parse_pattern();
-        if (!p.variant.empty() && accept("(")) {
-          arm.has_binds = true;
-          while (!is_punct(")")) {
-            arm.binds.push_back(expect_name("a name for the value the variant holds").text);
-            if (!accept(",")) break;
-          }
-          expect(")", "to close the names of the case");
-        }
+        parse_held(p);
+        const bool named = p.binds();
         arm.alts.push_back(std::move(p));
         if (!accept("|")) break;
-        if (arm.has_binds) {
+        if (named) {
           fail(peek(), "E0311", "a case that takes several variants names no values",
                "write a case of its own for a variant whose values are used");
         }
       }
-      if (arm.has_binds && arm.alts.size() > 1) {
+      if (arm.alts.size() > 1 && arm.alts.back().binds()) {
         fail(peek(), "E0311", "a case that takes several variants names no values",
              "write a case of its own for a variant whose values are used");
       }
@@ -1552,22 +1572,28 @@ class Formatter {
     return "";
   }
 
+  /// One pattern as it is written: `Circle(r)`, `_`, `0 .. 10`, `Some(Circle(_))`, `r`.
+  static std::string pattern_text(const Pattern& p) {
+    std::string out;
+    if (!p.variant.empty()) {
+      out = plain_name(p.variant);
+    } else if (!p.name.empty()) {
+      out = plain_name(p.name);
+    } else {
+      out = expr(*p.value) + (p.upto ? " .. " + expr(*p.upto) : "");
+    }
+    if (p.has_held) {
+      out += "(";
+      for (std::size_t i = 0; i < p.held.size(); ++i) out += (i > 0 ? ", " : "") + pattern_text(p.held[i]);
+      out += ")";
+    }
+    return out;
+  }
+
   /// A case as it is written, up to its `=>`: `Circle(r)`, `Red | Green`, `0 .. 10 | 99`, `_`.
   static std::string case_head(const MatchArm& arm) {
     std::string head;
-    for (const Pattern& p : arm.alts) {
-      head += head.empty() ? "" : " | ";
-      if (!p.variant.empty()) {
-        head += plain_name(p.variant);
-      } else {
-        head += expr(*p.value) + (p.upto ? " .. " + expr(*p.upto) : "");
-      }
-    }
-    if (arm.has_binds) {
-      head += "(";
-      for (std::size_t i = 0; i < arm.binds.size(); ++i) head += (i > 0 ? ", " : "") + arm.binds[i];
-      head += ")";
-    }
+    for (const Pattern& p : arm.alts) head += (head.empty() ? "" : " | ") + pattern_text(p);
     if (arm.guard) head += " if " + expr(*arm.guard);
     return head;
   }
@@ -2056,7 +2082,10 @@ class Namer {
       case Item::Kind::Enum:
         if (methods) break;
         name(item.choice->name, item.choice->span.file, item.choice->is_private);
-        for (VariantDecl& variant : item.choice->variants) name(variant.name, item.choice->span.file, item.choice->is_private);
+        for (VariantDecl& variant : item.choice->variants) {
+          name(variant.name, item.choice->span.file, item.choice->is_private);
+          if (variant.name.find('$') != std::string::npos) names_.variants.insert(variant.name);
+        }
         break;
       case Item::Kind::Actor:
         if (!methods) {
@@ -2161,6 +2190,22 @@ class Namer {
     }
   }
 
+  /// The names a case gives its values are variables of the case. A name that is one of this
+  /// file's variants with a name of its own (`Red` of a private enum) takes that name: the
+  /// checker makes it the variant where the value has it, and the case's body reads it by
+  /// that name either way.
+  void case_names(Pattern& p) {
+    if (!p.name.empty()) {
+      const std::string* mine = own(p.name);
+      if (mine != nullptr && names_.variants.count(*mine) != 0) {
+        p.name = *mine;
+      } else {
+        variable(p.name);
+      }
+    }
+    for (Pattern& inner : p.held) case_names(inner);
+  }
+
   void expr(Expr& e) {
     switch (e.kind) {
       case Expr::Kind::Ident:
@@ -2204,7 +2249,7 @@ class Namer {
         expr(*e.args[0]);
         for (MatchArm& arm : e.arms) {
           push();
-          for (const std::string& bind : arm.binds) variable(bind);
+          for (Pattern& p : arm.alts) case_names(p);
           if (arm.guard) expr(*arm.guard);
           if (arm.value) expr(*arm.value);
           pop();
@@ -2252,7 +2297,7 @@ class Namer {
       case Stmt::Kind::Match:
         for (MatchArm& arm : s.arms) {
           push();
-          for (const std::string& bind : arm.binds) variable(bind);
+          for (Pattern& p : arm.alts) case_names(p);
           if (arm.guard) expr(*arm.guard);
           if (arm.body) block(*arm.body);
           pop();
@@ -2555,18 +2600,21 @@ ExprPtr copy_expr(const Expr& from) {
   return to;
 }
 
+Pattern copy_pattern(const Pattern& p) {
+  Pattern q;
+  q.variant = p.variant;
+  if (p.value) q.value = copy_expr(*p.value);
+  if (p.upto) q.upto = copy_expr(*p.upto);
+  q.name = p.name;
+  for (const Pattern& inner : p.held) q.held.push_back(copy_pattern(inner));
+  q.has_held = p.has_held;
+  q.span = p.span;
+  return q;
+}
+
 MatchArm copy_arm(const MatchArm& from) {
   MatchArm to;
-  for (const Pattern& p : from.alts) {
-    Pattern q;
-    q.variant = p.variant;
-    if (p.value) q.value = copy_expr(*p.value);
-    if (p.upto) q.upto = copy_expr(*p.upto);
-    q.span = p.span;
-    to.alts.push_back(std::move(q));
-  }
-  to.binds = from.binds;
-  to.has_binds = from.has_binds;
+  for (const Pattern& p : from.alts) to.alts.push_back(copy_pattern(p));
   if (from.guard) to.guard = copy_expr(*from.guard);
   if (from.body) to.body = copy_block(*from.body);
   if (from.value) to.value = copy_expr(*from.value);

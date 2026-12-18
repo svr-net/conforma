@@ -1846,6 +1846,42 @@ TEST(checker, a_case_may_have_a_condition_read_with_its_names) {
   CHECK_REJECTS(decl + "match (s) { Empty if r > 1.0 => { } _ => { } }", "E0300");
 }
 
+TEST(checker, a_case_looks_inside_the_value_a_variant_holds) {
+  const std::string decl =
+      "enum Shape { Circle(Float), Rect(Float, Float), Dot }\nlet o: Option<Shape> = Some(Dot);\nlet r: Result<Int, String> = Ok(3);\n"
+      "let pp: Option<Option<Bool>> = None;\n";
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(r)) => { print(r); } Some(Rect(w, h)) => { print(w + h); } Some(Dot) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(r)) => { } Some(s) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "match (r) { Ok(0) => { } Ok(1 .. 10) => { } Ok(n) => { } Err(\"\") => { } Err(e) => { } }");
+  CHECK_ACCEPTS(decl + "match (pp) { Some(Some(true)) => { } Some(Some(false)) => { } Some(None) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "match (pp) { Some(Some(x)) => { print(x); } Some(None) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(_)) | None => { } _ => { } }");
+  CHECK_ACCEPTS(decl + "match (o) { Some(Dot) => { print(Dot); } _ => { } }");
+  CHECK_ACCEPTS(decl + "match (r) { Ok(x) if x > 1 => { } Ok(0) => { } _ => { } }");
+  CHECK_ACCEPTS(decl + "let t = match (o) { Some(Circle(r)) => r, Some(Rect(w, _)) => w, _ => 0.0, };\nprint(t);");
+  // A name inside the parentheses is the variant of that name where the value there has one.
+  CHECK_ACCEPTS("private enum Light { Red, Green(Int) }\nlet o: Option<Light> = Some(Red);\n"
+                "print(match (o) { Some(Red) => 0, Some(Green(n)) => n, None => -1, });");
+  // The cases that look inside a variant take all of it only together.
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(r)) => { print(r); } Some(Rect(w, h)) => { } None => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (r) { Ok(0) => { } Err(e) => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (pp) { Some(Some(true)) => { } Some(None) => { } None => { } }", "E0311");
+  // A case after those that take every value it takes is never reached.
+  CHECK_REJECTS(decl + "match (o) { Some(s) => { } Some(Circle(r)) => { } None => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(_)) => { } Some(Circle(r)) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(r)) => { } Some(Rect(w, h)) => { } Some(Dot) => { } Some(s) => { } None => { } }",
+                "E0311");
+  // What stands inside is of the type of the value there.
+  CHECK_REJECTS(decl + "match (o) { Some(Square(r)) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(r, q)) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(3) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (r) { Ok(\"a\") => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (r) { Ok(1 .. 1) => { } _ => { } }", "E0311");
+  // A case with `|` names no values, and a name is given once.
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(r)) | None => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(Rect(x, x)) => { } _ => { } }", "E0305");
+}
+
 TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   const std::string text =
       "def kind(b: U8) -> String {\n  return match (b) {\n    48 .. 58 => \"digit\",\n    65 .. 91 | 97 .. 123 => \"letter\",\n"
@@ -1856,6 +1892,16 @@ TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   CHECK_EQ(formatted(text), text);
   CHECK_EQ(formatted("let x = match (n) { 0 => 1, _ => 2 };\n"), std::string("let x = match (n) {\n  0 => 1,\n  _ => 2,\n};\n"));
   CHECK_EQ(formatted("match (e) { A|B => { } C(x) => { } }\n"), std::string("match (e) {\n  A | B => {\n  }\n  C(x) => {\n  }\n}\n"));
+}
+
+TEST(format, a_case_that_looks_inside_a_variant_is_printed_as_it_is_written) {
+  const std::string text =
+      "def simplify(e: Expr) -> Expr {\n  return match (e) {\n    Add(Num(0), x) => x,\n    Mul(_, Num(0)) => Num(0),\n"
+      "    Neg(Neg(x)) => x,\n    _ => e,\n  };\n}\n\n"
+      "match (r) {\n  Ok(1 .. 10) | Err(\"\") => {\n  }\n  Some(Some(true)) => {\n  }\n  _ => {\n  }\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("match (o) { Some( Circle( r ) ) => { } _ => { } }\n"),
+           std::string("match (o) {\n  Some(Circle(r)) => {\n  }\n  _ => {\n  }\n}\n"));
 }
 
 TEST(format, a_case_with_a_condition_is_printed_after_its_names) {

@@ -372,6 +372,61 @@ low high normal 1.5 missing
 none less than none a few many
 ```
 
+A case may look inside the value a variant holds. Inside the parentheses each place has a
+pattern of its own: a name, `_`, a value or a range written out, or a variant with what it
+holds, at any depth (`Some(Circle(r))`, `Add(Num(0), x)`, `Ok(1 .. 10)`). A name there is
+the variant of that name when the value at that place has one (`Dot` in `Some(Dot)`), and
+otherwise it names the value. Such a case takes only some of the values of its variant,
+so the checker reads the cases of a variant together: a `match` whose cases leave a value
+out is E0311, and the message names a value no case takes (`no case for: Some(Dot)`); a
+case whose values the cases before it take already is never reached (E0311). A case that
+looks inside its variant stands before the case that takes all of it. A case with `|`
+names no values, but may look inside them (`Some(0) | None`).
+
+```conforma
+enum Expr {
+  Num(Int),
+  Neg(Expr),
+  Add(Expr, Expr),
+}
+
+def simplify(e: Expr) -> Expr {
+  return match (e) {
+    Add(Num(0), x) => x,
+    Add(x, Num(0)) => x,
+    Neg(Neg(x)) => x,
+    _ => e,
+  };
+}
+
+def show(e: Expr) -> String {
+  return match (e) {
+    Num(n) => str(n),
+    Neg(x) => "-" + show(x),
+    Add(a, b) => "(" + show(a) + " + " + show(b) + ")",
+  };
+}
+
+def amount(r: Result<Int, String>) -> String {
+  return match (r) {
+    Ok(0) => "none",
+    Ok(1 .. 10) => "a few",
+    Ok(_) => "many",
+    Err(message) => message,
+  };
+}
+
+print(show(simplify(Add(Num(0), Neg(Neg(Num(7)))))), show(simplify(Add(Num(2), Num(3)))));
+print(amount(Ok(0)), amount(Ok(4)), amount(Ok(40)), amount(Err("no file")));
+```
+
+prints
+
+```
+--7 (2 + 3)
+none a few many no file
+```
+
 A field is of any type that holds data - numbers, strings, lists, maps, other structs
 and enums, `Option` - but not a qubit, a file or an actor's future (E0314). A struct may
 hold its own type where the chain can end: in a `List`, a `Map` or an `Option`. An enum
@@ -2211,7 +2266,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
-| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case that is never reached or takes nothing |
+| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there |
 | E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |

@@ -1,6 +1,22 @@
 # Conforma
 
-A prototype of a programming language in which three things are built in:
+A statically typed, compiled programming language. Programs are checked before they
+start, and `conforma build` turns one into a native executable ahead of time; the same
+program also runs in an interpreter, and the two are held to the same output.
+
+The language is built around what a data engine keeps running into:
+
+| Problem | What the language does about it |
+|---|---|
+| shared state behind locks | no shared state: values are values, state lives in actors, and the runtime itself holds no mutex - compare-exchange and spin-wait only ([docs/concurrency.md](docs/concurrency.md)) |
+| a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)) |
+| errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
+| untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes |
+| copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
+| answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
+| speed | ahead-of-time compilation to native code: 19x to 338x the interpreter on eight programs of `bench/`, between 0.73x and 1.65x the time of the same program written by hand in C++ ([measured](#measured)) |
+
+Three things are built in beyond that:
 
 - **curved similarity spaces** - points on an elliptic or spherical manifold, a conformal
   scale field that stretches chosen regions, and an approximate nearest-neighbour index
@@ -12,14 +28,65 @@ A prototype of a programming language in which three things are built in:
   measurement, timing, noise, and swap-test kernels, run on built-in simulators.
 
 The checker knows which of these a function touches. A function's signature says whether
-its answer is exact, approximate (`approx_route`), a random draw (`quantum_stochastic`)
-or involves messages (`actor_io`); points of different spaces cannot be mixed; a
-measured qubit cannot be used again until it is reset.
+its answer is exact, approximate (`approx_route`), a random draw (`quantum_stochastic`),
+involves messages (`actor_io`) or files (`io`); points of different spaces cannot be
+mixed; a measured qubit cannot be used again until it is reset.
 
 It is written in C++20 with no dependency beyond the standard library. The
-specification it was built from is in [docs/specification.md](docs/specification.md).
+specification the first prototype was built from is in
+[docs/specification.md](docs/specification.md); where that text asks for mutexes,
+condition variables and promises, the runtime has none.
 
-## A program
+## A compiled program
+
+```
+const CHUNK = 65536;
+
+struct Scan {
+  bytes: Int,
+  lines: Int,
+  hash: U64,
+}
+
+def scan(path: String) -> Result<Scan, String> with io {
+  let f = try open(path);
+  var s = Scan(0, 0, 0xcbf29ce484222325);
+  while (true) {
+    let chunk = try read(f, CHUNK);
+    if (len(chunk) == 0) {
+      break;
+    }
+    s.bytes += len(chunk);
+    for b in chunk {
+      if (b == 10) {
+        s.lines += 1;
+      }
+      s.hash = (s.hash ^ u64(b)) * 0x100000001b3;
+    }
+  }
+  try close(f);
+  return Ok(s);
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) != 1) {
+    return Err("usage: scan <file>");
+  }
+  let s = try scan(args[0]);
+  print(s.bytes, s.lines, s.hash);
+  return Ok();
+}
+```
+
+```
+conforma build bench/scan.conforma -o scan
+./scan big.txt
+```
+
+This is [bench/scan.conforma](bench/scan.conforma): one pass over a file of any size in
+the memory of one piece.
+
+## A program with a space, an actor and a quantum kernel
 
 ```
 space Notes {
@@ -84,10 +151,13 @@ docker build --target tsan     -o out .   # ThreadSanitizer
 docker build --target bench    -o out .   # recall, hops, latency; simulator speed
 docker build --target cli      -o out .   # out/conforma
 docker build --target direct   -o out .   # the plain g++ command below
+docker build --target native   -o out .   # every example, every program of the reference and of tests/native/:
+                                          #   compiled ahead of time and compared with the interpreter
+docker build --target native-bench -o out .  # bench/: interpreter, compiled, hand-written C++ - time and peak memory
 ```
 
-Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`). Without
-CMake the compiler alone is enough:
+Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
+`native.txt`, `native_bench.txt`). Without CMake the compiler alone is enough:
 
 ```
 g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conforma -pthread
@@ -99,7 +169,10 @@ CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`;
 ## The command line
 
 ```
-conforma run <file> [--seed N] [--threads N]    run a program
+conforma run <file> [--seed N] [--threads N] [--] [arguments]
+                                                run a program in the interpreter
+conforma build <file> [-o program]              compile ahead of time to a native executable
+conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
 conforma check <file> [--json]                  report problems; nothing runs
 conforma fmt <file> [--write | --check]         the canonical form
 conforma explain <file> [--ir] [--json]         run and print the trace
@@ -111,10 +184,15 @@ conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 ## How it is built
 
 ```
-source -> lexer -> parser -> checker -> high-level IR -> route plans + scheduled quantum blocks -> engine
-          (syntax tree)      (types, spaces, effects,                                              (actors)
-                              qubits, messages)
+source -> lexer -> parser -> checker -+-> high-level IR -> route plans + scheduled quantum blocks -> interpreter
+files     (syntax tree)      (types, spaces, effects,  |                                              (actors)
+                              qubits, messages)        +-> typed C++20 -> the system's C++ compiler -> native executable
+                                                           (conforma build)                           + runtime library
 ```
+
+`conforma build` does not emit machine code itself: it writes one C++ translation unit
+with static types and hands it to the C++ compiler at `-O2`. The executable holds no
+interpreter and no program text.
 
 | Part | Files |
 |---|---|
@@ -124,6 +202,8 @@ source -> lexer -> parser -> checker -> high-level IR -> route plans + scheduled
 | lexer, parser and formatter, checker | `include/conforma/ast.hpp`, `src/lexer.cpp`, `src/parser.cpp`, `src/typecheck.cpp` |
 | intermediate form: route plans, quantum blocks, the schedule | `src/ir.hpp`, `src/ir.cpp` |
 | interpreter and the engine's actors | `include/conforma/engine.hpp`, `src/engine.cpp` |
+| ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
+| spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
 
@@ -135,46 +215,79 @@ shared between actors; see [docs/concurrency.md](docs/concurrency.md).
 ## Documentation
 
 - [docs/language.md](docs/language.md) - the language reference; the programs on that
-  page are run by the test suite.
-- [docs/concurrency.md](docs/concurrency.md) - who owns what, the two ways to run, what
-  takes a lock, waiting inside a handler.
+  page are run by the test suite, in the interpreter and compiled.
+- [docs/concurrency.md](docs/concurrency.md) - who owns what, the two ways to run, how
+  the runtime works without locks, waiting inside a handler.
 - [docs/tradeoffs.md](docs/tradeoffs.md) - why the conformal distance is not a metric,
   what the index can miss, what is random.
 
 ## Measured
 
-On the machine this was developed on, through the Docker targets above:
+On the machine this was developed on, through the Docker targets above (one run; times
+move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 164 of 164 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 26 of 26 pass |
-| EC-HNSW, 20,000 points, 32 dimensions, k = 10, elliptic | recall@10 0.9324; 329.4 us per query against 2,289 us for the exact scan; 71.84 node expansions per query |
-| the same, spherical | recall@10 0.9624; 354.5 us per query against 2,510 us; 71.28 node expansions per query |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 203 of 203 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 36 of 36 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 59 programs: the same standard output, standard error and exit status |
+
+`docker build --target native-bench`: each program of `bench/` run by the interpreter, as
+a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best
+of three runs, wall-clock time of the whole process; peak resident memory.
+
+| Program | Interpreter | Compiled | Hand-written C++ | Compiled against interpreter | Compiled against hand-written | Peak memory: interpreter / compiled / hand-written |
+|---|---|---|---|---|---|---|
+| `fib` - recursion, fib(35) | 9,461 ms | 28 ms | 17 ms | 338x | 1.65x | 5.3 / 4.7 / 1.5 MiB |
+| `loops` - arithmetic in nested loops | 7,035 ms | 157 ms | 117 ms | 45x | 1.34x | 5.5 / 4.7 / 2.0 MiB |
+| `lists` - 300,000 items appended, changed, summed | 1,079 ms | 9 ms | 9 ms | 120x | 1.00x | 108.0 / 8.6 / 7.2 MiB |
+| `maps` - 400,000 inserts, 800,000 lookups, erases, a word count | 1,508 ms | 78 ms | 107 ms | 19x | 0.73x | 275.0 / 24.4 / 24.4 MiB |
+| `records` - 400,000 enum values matched ten times, struct fields changed in place | 6,953 ms | 34 ms | 32 ms | 205x | 1.06x | 592.4 / 20.6 / 19.1 MiB |
+| `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 57 ms | 3 ms | 2 ms | 19x | 1.50x | 39.3 / 5.5 / 4.2 MiB |
+| `byvalue` - the same work without `inout`: a new list each call | 13,484 ms | 142 ms | 136 ms | 95x | 1.04x | 50.8 / 6.2 / 5.3 MiB |
+| `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 7,089 ms | 52 ms | 47 ms | 136x | 1.11x | 5.5 / 5.0 / 3.7 MiB |
+| `hello` - start and stop | 1 ms | 2 ms | 1 ms | - | - | 5.0 / 4.7 / 1.4 MiB |
+
+The compiled `scan` on files of growing size - the memory does not grow with the file:
+
+| File | Time | Peak memory |
+|---|---|---|
+| 32 MiB | 54 ms | 5.0 MiB |
+| 256 MiB | 383 ms | 5.1 MiB |
+| 1 GiB | 1,609 ms | 5.0 MiB |
+
+`docker build --target bench`:
+
+| What | Result |
+|---|---|
+| EC-HNSW, 20,000 points, 32 dimensions, k = 10, elliptic | recall@10 0.9324; 330.1 us per query against 2,272 us for the exact scan; 71.84 node expansions per query |
+| the same, spherical | recall@10 0.9624; 349.6 us per query against 2,377 us; 71.28 node expansions per query |
 | search through the language and the actors, 3,000 points, 200 queries | recall@10 of 1 |
-| statevector simulator, 8 qubits | 821,663 gates per second |
-| statevector simulator, 12 qubits | 60,982 gates per second |
-| statevector simulator, 16 qubits | 3,838 gates per second |
-| statevector simulator, 20 qubits | 211 gates per second |
-| density-matrix simulator, 4 qubits | 595,016 gates per second |
-| density-matrix simulator, 6 qubits | 41,831 gates per second |
-| density-matrix simulator, 8 qubits | 2,517 gates per second |
-| density-matrix simulator, 10 qubits | 100 gates per second |
-| swap-test kernel, vectors of dimension 8 | 31.0 us each; value 0.808838 against cos^2 0.808838 |
-| swap-test kernel, vectors of dimension 32 | 622.9 us each; value 0.060177 against cos^2 0.060177 |
-| swap-test kernel, vectors of dimension 128 | 20,846.5 us each; value 0.000485 against cos^2 0.000485 |
+| statevector simulator, 8 / 12 / 16 / 20 qubits | 587,015 / 46,750 / 3,518 / 193 gates per second |
+| density-matrix simulator, 4 / 6 / 8 / 10 qubits | 390,027 / 26,616 / 2,009 / 102 gates per second |
+| swap-test kernel, vectors of dimension 8 / 32 / 128 | 29.9 / 483.8 / 14,375.1 us each; value equal to cos^2 to six digits |
 
-## What this prototype is not
+Not measured: the throughput of the actor runtime before and after it lost its locks.
 
+## What it is not yet
+
+- The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
+  that builds. It does not emit machine code itself, and it has no WebAssembly target.
+- No generic functions or types written by the user (the built-in `List`, `Map`,
+  `Option` and `Result` are generic), no methods or traits, no functions as values.
+- A module is a file whose declarations join the program: there are no private names
+  and no qualified names.
+- `match` takes enums, `Option` and `Result` apart; it does not match numbers or strings,
+  and it is a statement, not an expression.
 - One process. Actors are addressed by identity, but there is no network transport and
   no cluster.
-- Programs do not keep state between runs: snapshots live in memory. (The runtime has a
-  file snapshot store and a write-ahead log with replay, both tested, but the language
-  does not expose them.)
+- Actor state does not survive the process: snapshots live in memory. (The runtime has
+  a file snapshot store and a write-ahead log with replay, both tested, but the language
+  does not expose them.) A program keeps what it must with files.
 - The simulators are the only quantum backends. `export-qasm` writes the instructions
   that ran, with the branches that were taken - not the program with its `if`s.
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.
 - The AVX2 kernel (`-DCONFORMA_SIMD=ON`) and the WebAssembly flags (`-DCONFORMA_WASM=ON`)
-  exist as build options and have not been verified.
+  of the library exist as build options and have not been verified.
 - Not measured: recall after large changes to the field, message overhead per search,
   fairness of the pool under load.

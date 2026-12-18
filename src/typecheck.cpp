@@ -1676,7 +1676,7 @@ struct Checker::Impl {
       }
       return result_of(make(K::Unit), make(K::String));
     }
-    if (fn == "flush" || fn == "close") {
+    if (fn == "flush" || fn == "close" || fn == "sync") {
       need(kIo, &e, e.span, "`" + fn + "`");
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`" + fn + "`");
       return result_of(make(K::Unit), make(K::String));
@@ -1693,6 +1693,20 @@ struct Checker::Impl {
       need(kIo, &e, e.span, "`position`");
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::File), "`position`");
       return result_of(make(K::Int), make(K::String));
+    }
+    if (fn == "remove_file" || fn == "file_size" || fn == "file_exists") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the path");
+      if (fn == "file_exists") return make(K::Bool);
+      return result_of(make(fn == "file_size" ? K::Int : K::Unit), make(K::String));
+    }
+    if (fn == "rename_file") {
+      need(kIo, &e, e.span, "`rename_file`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the path the file has");
+        expect_type(arg(1), make(K::String), "the path the file gets");
+      }
+      return result_of(make(K::Unit), make(K::String));
     }
 
     // --- spaces ---------------------------------------------------------------------------

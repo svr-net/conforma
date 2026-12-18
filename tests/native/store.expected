@@ -1,0 +1,7 @@
+before: false true
+after: true false 14
+replaced: 29
+Some(the second version is longer)
+removed: false true true
+log: 3 true
+exit 0

@@ -1,0 +1,19 @@
+// A function that changes the caller's list where it is (`inout`): no copy is made,
+// however long the list. bench/byvalue.conforma is the same work with the list
+// passed in and handed back.
+def bump(inout xs: List<Int>, at: Int) {
+  xs[at % len(xs)] += at;
+}
+
+var xs: List<Int> = [];
+for i in 0 .. 100000 {
+  append(xs, i);
+}
+for i in 0 .. 5000 {
+  bump(inout xs, i * 7);
+}
+var sum = 0;
+for x in xs {
+  sum += x;
+}
+print(len(xs), sum);

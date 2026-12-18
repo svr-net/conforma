@@ -35,6 +35,9 @@
 #include <set>
 #include <stdexcept>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "conforma/common.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
@@ -1938,11 +1941,15 @@ class Vm {
       }
       return result_ok();
     }
-    if (fn == "flush" || fn == "close") {
+    if (fn == "flush" || fn == "close" || fn == "sync") {
       const FileHandle& f = to_file(a.at(0));
       if (f.file == nullptr) return fn == "close" ? result_ok() : result_err("the file " + f.path + " is closed");
       if (f.kind == FileHandle::Kind::Stdin || f.kind == FileHandle::Kind::Stdout) return result_ok();
       errno = 0;
+      if (fn == "sync" && f.kind == FileHandle::Kind::Disk) {  // what was written is on the device when this returns
+        if (std::fflush(f.file) != 0 || ::fsync(fileno(f.file)) != 0) return result_err(os_error("cannot write " + f.path));
+        return result_ok();
+      }
       if (fn == "flush" || f.kind == FileHandle::Kind::Stderr) {
         return std::fflush(f.file) == 0 ? result_ok() : result_err(os_error("cannot write " + f.path));
       }
@@ -1962,6 +1969,26 @@ class Vm {
       const std::int64_t to = to_int(a.at(1));
       if (to < 0) return result_err("a position is 0 or more, not " + std::to_string(to));
       return fseeko(f.file, static_cast<off_t>(to), SEEK_SET) == 0 ? result_ok() : result_err(os_error("cannot move in " + f.path));
+    }
+    if (fn == "remove_file") {
+      const std::string path = to_text(a.at(0));
+      errno = 0;
+      return ::unlink(path.c_str()) == 0 ? result_ok() : result_err(os_error("cannot remove " + path));
+    }
+    if (fn == "rename_file") {  // within one file system the new name appears in one step: readers see the old file or the new one
+      const std::string from = to_text(a.at(0));
+      const std::string to = to_text(a.at(1));
+      errno = 0;
+      return std::rename(from.c_str(), to.c_str()) == 0 ? result_ok() : result_err(os_error("cannot rename " + from + " to " + to));
+    }
+    if (fn == "file_exists" || fn == "file_size") {
+      const std::string path = to_text(a.at(0));
+      struct stat info {};
+      errno = 0;
+      const bool found = ::stat(path.c_str(), &info) == 0;
+      if (fn == "file_exists") return found;
+      if (!found) return result_err(os_error("cannot look at " + path));
+      return result_ok(RuntimeValue(static_cast<std::int64_t>(info.st_size)));
     }
 
     if (fn == "fail") throw RuntimeError(to_text(a.at(0)), span);

@@ -1,0 +1,39 @@
+// What a store on disk needs: a file is written under another name, forced to the
+// device and given its own name in one step; files are looked at and removed.
+def put(path: String, data: String) -> Result<Unit, String> with io {
+  let part = path + ".part";
+  let f = try create(part);
+  try write(f, data);
+  try sync(f);
+  try close(f);
+  try rename_file(part, path);
+  return Ok();
+}
+
+def run(dir: String) -> Result<Unit, String> with io {
+  let path = dir + "/facts.bin";
+  print("before:", file_exists(path), is_err(file_size(path)));
+  try put(path, "first version\n");
+  print("after:", file_exists(path), file_exists(path + ".part"), try file_size(path));
+  try put(path, "the second version is longer\n");
+  print("replaced:", try file_size(path));
+  let f = try open(path);
+  print(try read_line(f));
+  try close(f);
+  try remove_file(path);
+  print("removed:", file_exists(path), is_err(remove_file(path)), is_err(rename_file(path, path + ".x")));
+  let log = try open_append(dir + "/log");
+  try write(log, "a");
+  try sync(log);
+  try write(log, "bc");
+  try close(log);
+  print("log:", try file_size(dir + "/log"), is_err(sync(log)));
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) != 1) {
+    return Err("usage: store <directory>");
+  }
+  return run(args[0]);
+}

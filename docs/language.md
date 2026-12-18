@@ -1,13 +1,21 @@
 # The Conforma language
 
-This is the reference for the prototype in this repository. Every program on this page is
-run by `tests/test_engine.cpp` (`docs.the_programs_in_the_reference_run`), so what is
-written here is what the implementation does.
+This is the reference for the language in this repository. Every program on this page is
+run by `tests/test_engine.cpp` (`docs.the_programs_in_the_reference_run`) and compiled
+ahead of time and compared with the interpreter by `tests/native.sh`, so what is written
+here is what both back ends do.
 
 - [A program](#a-program)
 - [Values and types](#values-and-types)
 - [Statements](#statements)
 - [Functions and effects](#functions-and-effects)
+- [Structs and enums](#structs-and-enums)
+- [Missing values and errors](#missing-values-and-errors)
+- [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
+- [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
+- [Several files, constants, main](#several-files-constants-main)
+- [Files and streams](#files-and-streams)
+- [Compiling ahead of time](#compiling-ahead-of-time)
 - [Spaces](#spaces)
 - [Actors](#actors)
 - [Quantum operations](#quantum-operations)
@@ -16,8 +24,10 @@ written here is what the implementation does.
 
 ## A program
 
-A program is a list of declarations (`space`, `quantum`, `system`, `actor`, `def`, `gate`,
-`defcal`) and statements. Statements at the top level run in order. Comments start with
+A program is a list of declarations (`import`, `const`, `struct`, `enum`, `space`,
+`quantum`, `system`, `actor`, `def`, `gate`, `defcal`) and statements. Statements at the
+top level run in order; a program that declares `main` starts there instead and has no
+statements of its own (see [main](#several-files-constants-main)). Comments start with
 `//` and run to the end of the line.
 
 ```conforma
@@ -43,7 +53,8 @@ A run has four stages: the lexer and the parser build the syntax tree; the check
 verifies types, spaces, effects, qubit use and messages; the program is lowered to an
 intermediate form in which every search is a route plan and every run of quantum
 statements is one scheduled block; the engine executes it on the actor runtime. A program
-with a static error does not start.
+with a static error does not start. `conforma build` takes the same checked program and
+makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 
 ## Values and types
 
@@ -53,8 +64,14 @@ with a static error does not start.
 | `Angle` | `90deg`, `1.5rad`; `pi` is a Float, `deg(x)` and `rad(x)` make an angle from a number |
 | `Duration` | `50ns`, `20us`, `3ms`, `2s`, and `4dt` (steps of the device clock, see `quantum { dt }`) |
 | `Stretch` | a duration the scheduler chooses, see [timing](#timing) |
+| `I8 I16 I32 I64`, `U8 U16 U32 U64` | integers of a fixed width, see [integers](#integers-of-a-fixed-width-bytes); `Int` is `I64` |
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
+| `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
+| `Map<K, V>` | `map()`: keys of an integer type, `Bool` or `String`, in the order they were first set |
+| a `struct`, an `enum` | declared by the program, see [structs and enums](#structs-and-enums) |
+| `Option<T>`, `Result<T, E>` | `Some(v)` or `None`; `Ok(v)` or `Err(e)`, see [errors](#missing-values-and-errors) |
+| `File` | an open file or a standard stream, see [files](#files-and-streams) |
 | `Point<S>` | a point of the space `S` (a unit vector) |
 | `Hit<S>` | one search result: `.name`, `.dist`, `.label`, `.entity` |
 | `Route<S>` | the state of a search between stages: `.layer`, `.size`, `.refined` |
@@ -63,8 +80,15 @@ with a static error does not start.
 | `Actor<A>` | a reference to an actor of the declared type `A` |
 | `Future<T>` | the pending reply of an ask |
 
-A list literal whose items are all numbers is a `Vec`, and its items are `Float`.
-`let` infers the type; a type may be written (`let n: Int = 3;`).
+A list literal whose items are all numbers is a `Vec`, and its items are `Float`, unless
+the place it goes to says otherwise: `var xs: List<Int> = [1, 2];`, or an argument of a
+parameter declared `List<Int>`. `let` infers the type; a type may be written
+(`let n: Int = 3;`).
+
+Every value is a value: assigning a list, a map or a struct, passing it to a function or
+sending it in a message gives the receiver its own. Nothing is shared, so nothing changes
+behind a name. Where a copy would cost, a function takes the caller's own value with
+[`inout`](#maps-and-changing-a-value-where-it-is).
 
 ```conforma
 let quarter = 90deg;
@@ -85,14 +109,17 @@ nanoseconds. `print` writes its arguments separated by one space, numbers with s
 significant digits.
 
 Operators, loosest first: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`, `~` (conformal
-proximity of two points), `..` (a range, in `for`), `+` `-`, `*` `/` `%`, unary `-` `!`,
-then calls, `[index]`, `.field`, and the ask `actor ? Message(...)`. `&&` and `||` do
-not evaluate their right side when the left side decides.
+proximity of two points), `|`, `^`, `&`, `<<` `>>`, `+` `-`, `*` `/` `%`, unary `-` `!`
+`~` and `try`, then calls, `[index]`, `.field`, and the ask `actor ? Message(...)`. The
+`..` of a `for` takes a whole expression on each side. `&&` and `||` do not evaluate
+their right side when the left side decides. `==` and `!=` compare whole values: lists item by item, structs field by field,
+maps entry by entry.
 
 Built-in functions on plain values: `sqrt sin cos tan asin acos atan exp log abs floor
 ceil`, `round(x)` (an Int) and `round(x, decimals)` (a Float), `min max pow`, `int float
-str len`, `deg rad`, `dot norm normalize` on vectors, `push(list, item)`,
-`assert(condition, message)` and `fail(message)`.
+str len`, `deg rad`, `dot norm normalize` on vectors, `push(list, item)` (a new list with
+the item added), `slice(list or string, from, to)`, `assert(condition, message)` and
+`fail(message)`.
 
 ## Statements
 
@@ -116,7 +143,11 @@ for word in ["a", "b"] {
 ```
 
 `if` and `while` take their condition in parentheses. A block opens a scope; a name
-declared in it ends with it.
+declared in it ends with it. `break` leaves the nearest loop, `continue` goes to its next
+round. `x += 1;` and the other `op=` forms (`-= *= /= %= &= |= ^= <<= >>=`) change a
+variable, a field, an item or a map entry where it is; `let _ = value;` computes a value
+and drops it. A `for` over a list or a map's `keys` walks the list as it was when the
+loop started, so the body may change the variable it came from.
 
 ## Functions and effects
 
@@ -155,14 +186,379 @@ A function's effects are part of its signature. There are four:
 | `approx_route` | anything that reads the conformal field or routes through the index: `~`, `cdist`, `pathdist`, `omega`, `hop`, `refine`, `take`, `nearest`, `within`, `arc` |
 | `quantum_stochastic` | a random draw: `measure`, `reset`, `expect`, `prob`, `channel`, `q_angle_sim`, `q_swap_kernel` |
 | `actor_io` | messages (`!`, `?`, `await`) and everything owned by an actor: `insert`, `update`, `remove`, `lookup`, `exact`, `embed`, `anchor`, `zoom`, `adapt`, `size`, ... |
+| `io` | files and the standard streams: `open`, `create`, `read`, `write`, `stdin`, `file_size`, ... |
 
 A `def` without `with` is pure. A function may only do what its effects allow, including
 through the functions it calls; the checker reports the first thing that goes beyond
 them (E0401) and says what to add. A handler of an actor has `actor_io` unless it
 declares its own list. The top level may do everything.
 
-A function sees its parameters, its own variables, the declared spaces, functions and
-actors - not the variables of the top level.
+A function sees its parameters, its own variables, the constants, the declared spaces,
+functions and actors - not the variables of the top level. A pure function's answer
+therefore depends on its arguments alone.
+
+## Structs and enums
+
+A `struct` is a record with named fields. It is built by position or by name, read and
+changed field by field, compared with `==`, and copied when it is assigned.
+
+An `enum` is a value that is one of its variants; a variant may hold values. `match`
+takes a value apart, and must have a case for every variant (or `_` for the rest): a
+variant added later is an error at every `match` that forgot it (E0311), not a surprise
+at run time. `match` also works on `Option` and `Result`.
+
+```conforma
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int
+}
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return pi * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Empty => {
+      return 0;
+    }
+  }
+}
+
+var f = Fact("water", 3, 5);
+f.weight += 10;
+let g = Fact(subject: "ice", relation: 3, weight: 9);
+print(f, g.subject, f == g);
+print(area(Rect(3, 4.5)), round(area(Circle(1)), 3), Empty);
+```
+
+prints
+
+```
+Fact(subject: water, relation: 3, weight: 15) ice false
+13.5 3.142 Empty
+```
+
+A field is of any type that holds data - numbers, strings, lists, maps, other structs
+and enums, `Option` - but not a qubit, a file or an actor's future (E0314). A struct may
+hold its own type where the chain can end: in a `List`, a `Map` or an `Option`. An enum
+may hold itself directly (`Add(Expr, Expr)`). Structs and enums travel in messages and
+live in actor state like any other value.
+
+## Missing values and errors
+
+Nothing is thrown and nothing is null. A value that may be missing is an `Option<T>`:
+`Some(v)` or `None`. Something that may fail gives a `Result<T, E>`: `Ok(v)` or
+`Err(e)`. The caller sees both in the signature and has to look.
+
+`try` in front of an `Option` or a `Result` gives the value inside, or leaves the
+function at once with the `None` or the `Err`. The function must itself return an
+`Option`, or a `Result` with the same type of error (E0313).
+
+```conforma
+def digit(c: String) -> Result<Int, String> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for i in 0 .. 10 {
+    if (digits[i] == c) {
+      return Ok(i);
+    }
+  }
+  return Err("not a digit: " + c);
+}
+
+def number(cs: List<String>) -> Result<Int, String> {
+  var n = 0;
+  for c in cs {
+    let d = try digit(c);
+    n = n * 10 + d;
+  }
+  return Ok(n);
+}
+
+def first_even(ns: List<Int>) -> Option<Int> {
+  for n in ns {
+    if (n % 2 == 0) {
+      return Some(n);
+    }
+  }
+  return None;
+}
+
+print(number(["4", "0", "7"]), number(["4", "x"]));
+print(first_even([3, 8, 5]), unwrap_or(first_even([3, 5]), -1));
+match (number(["1", "2"])) {
+  Ok(n) => {
+    print("twice:", n * 2);
+  }
+  Err(why) => {
+    print(why);
+  }
+}
+```
+
+prints
+
+```
+Ok(407) Err(not a digit: x)
+Some(8) -1
+twice: 24
+```
+
+A `Result` cannot be dropped without a look (E0316): a call whose result is a `Result`
+is not a statement by itself. `try f();` passes a failure on, `let _ = f();` says the
+outcome does not matter. `is_some is_none is_ok is_err` ask which case a value is,
+`unwrap_or(value, otherwise)` gives the inside or the second argument, and `unwrap` and
+`unwrap_err` stop the program with an error when the value is the other case. `Ok()` is
+the success of a `Result<Unit, E>`.
+
+What still stops a program while it runs is a fault of the program, not of its input: an
+index outside a list, a key that a map does not have, a division by zero, `unwrap` of
+the wrong case, `assert` and `fail`. It is reported as E0900 with the line, and the
+exit status is 1.
+
+## Integers of a fixed width, bytes
+
+`I8 I16 I32 I64` and `U8 U16 U32 U64` wrap in their own width: `U8` 250 plus 10 is 4.
+`Int` is `I64`. A literal takes the type the place asks for (`var h: U64 = 0xcbf2...;`),
+`u8(x) ... i64(x)` convert and wrap, and two different widths do not mix without a
+conversion. `& | ^ ~ << >>` work on the bits; `>>` of a signed integer keeps the sign.
+Literals may be written in hexadecimal.
+
+`Bytes` is `List<U8>`. `bytes(text)` gives the UTF-8 bytes of a string, `text(bytes)`
+the string of them, `slice(data, from, to)` a part.
+
+```conforma
+def fnv1a(data: Bytes) -> U64 {
+  var h: U64 = 0xcbf29ce484222325;
+  for b in data {
+    h = (h ^ u64(b)) * 0x100000001b3;
+  }
+  return h;
+}
+
+var small: U8 = 250;
+small += 10;
+let wide: U32 = 0xdeadbeef;
+print(small, wide >> 16, wide & 0xff, ~u8(1), 1 << 40);
+print(fnv1a(bytes("hello")), text(slice(bytes("conformal"), 0, 4)));
+```
+
+prints
+
+```
+4 57005 239 254 1099511627776
+11831194018420276491 conf
+```
+
+## Maps, and changing a value where it is
+
+`Map<K, V>` maps keys (an integer type, `Bool` or `String`) to values. `m[k] = v` sets an
+entry, `m[k]` reads one that is there (a missing key stops the program; ask first with
+`has(m, k)`, or use `get(m, k)`, which gives an `Option`), `erase(m, k)` removes one and
+says whether it was there, `keys(m)` and `values(m)` are lists, `len(m)` the number of
+entries. Entries keep the order in which their keys were first set, in both back ends,
+so a program prints the same on every run.
+
+Lists and maps are changed where they are: `append(list, item)`, `pop(list)` (the last
+item), `clear(list or map)`, `erase(map, key)`, and assignment to an item, a field or an
+entry at any depth (`shelf.facts[0].weight += 10;`). These take a variable, a field, an
+item or an entry as their first argument, and stand alone in their statement (E0315).
+
+A function that should change the caller's value declares the parameter `inout`; the
+call says `inout` too. The function then works on the caller's own list, map, struct or
+number: nothing is copied in, nothing is copied back.
+
+```conforma
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+var seen: Map<String, Tally> = map();
+for word in ["b", "a", "b"] {
+  if (!has(seen, word)) {
+    seen[word] = Tally(0, []);
+  }
+  note(inout seen[word], word);
+}
+print(seen["b"], len(seen), keys(seen), get(seen, "z"));
+let gone = erase(seen, "a");
+print(gone, has(seen, "a"));
+```
+
+prints
+
+```
+Tally(count: 2, names: [b, b]) 2 [b, a] None
+true false
+```
+
+The rules of `inout` (E0320) keep one owner at a time: the argument is a variable, a
+field, an item or an entry; one call does not hold the same variable twice; a call with
+an `inout` argument is the statement, or the whole value of a `let`, an assignment, a
+`return` or a condition; messages never carry `inout` (an actor's state is changed by
+its own handlers only). The interpreter moves the value into the call and back, a
+compiled program passes a reference.
+
+Reading never copies the container either: `m[k]`, `has(m, k)`, `len(xs)`, `xs[i].field`
+and a value passed to a function that only reads it are served where the value sits.
+What is copied is what the program asks for: `let ys = xs;`.
+
+## Several files, constants, main
+
+`import "path.conforma";` joins another file's declarations to the program. The path is
+taken from the directory of the file that holds the import; a file imported from several
+places is read once. An imported file holds declarations only (E0212). Declarations are
+known in every file, in whatever order they are written, and every diagnostic names its
+own file and line.
+
+```
+// main.conforma
+import "lib/geometry.conforma";
+
+def main() -> Int {
+  print(area(Rect(3.0, 4.0)), LIMIT);
+  return 0;
+}
+```
+
+`const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
+an angle or a duration that never changes. Its value is built from literals, other
+constants, operators and number conversions (E0318), and it is known in every function,
+handler and file.
+
+A program that declares `main` starts there. `main` takes nothing or the program's
+arguments (`args: List<String>`), and returns nothing, an `Int` - the exit status,
+0 .. 255 - or a `Result<Unit, String>`: an `Err` is reported on standard error and the
+status is 1. `args()` gives the arguments anywhere.
+
+```conforma
+const KIB = 1024;
+const CHUNK = 64 * KIB;
+
+def chunks(bytes: Int) -> Int {
+  return (bytes + CHUNK - 1) / CHUNK;
+}
+
+def main(args: List<String>) -> Int {
+  print(len(args), chunks(1), chunks(CHUNK + 1));
+  return 0;
+}
+```
+
+prints
+
+```
+0 1 2
+```
+
+## Files and streams
+
+A file is read and written a piece at a time, of a size the program chooses, so the
+memory a program uses does not grow with the file it works on. Every operation needs the
+`io` effect and answers with a `Result`, whose error is a sentence naming the file and
+what the operating system said.
+
+| Call | Gives |
+|---|---|
+| `open(path)`, `create(path)`, `open_append(path)` | `Result<File, String>`: for reading; for writing, emptied first; for writing at the end |
+| `stdin()`, `stdout()`, `stderr()` | the `File` of a standard stream |
+| `read(f, most)` | `Result<Bytes, String>`: at most `most` bytes, none at the end of the file |
+| `read_line(f)` | `Result<Option<String>, String>`: the next line without its end, `None` at the end of the file |
+| `write(f, data)` | `data` is a `String` or `Bytes`; `Result<Unit, String>` |
+| `flush(f)`, `sync(f)`, `close(f)` | hands what was written to the operating system; forces it to the device; ends the use of the file |
+| `seek(f, at)`, `position(f)` | moves to a byte position from the start; tells the position |
+| `file_exists(path)`, `file_size(path)` | a `Bool`; `Result<Int, String>` |
+| `rename_file(from, to)`, `remove_file(path)` | `Result<Unit, String>`; a rename within one file system replaces `to` in one step |
+
+```conforma
+def save(path: String, lines: Int) -> Result<Unit, String> with io {
+  let part = path + ".part";
+  let out = try create(part);
+  for i in 0 .. lines {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try sync(out);
+  try close(out);
+  return rename_file(part, path);
+}
+
+def count(path: String) -> Result<Int, String> with io {
+  let f = try open(path);
+  var newlines = 0;
+  while (true) {
+    let chunk = try read(f, 4096);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      if (b == 10) {
+        newlines += 1;
+      }
+    }
+  }
+  try close(f);
+  return Ok(newlines);
+}
+
+def main() -> Result<Unit, String> with io {
+  let path = "language_example.txt";
+  try save(path, 1000);
+  print(try count(path), try file_size(path), is_err(open("no/such/file")));
+  return remove_file(path);
+}
+```
+
+prints
+
+```
+1000 8890 true
+```
+
+`save` is how a file is replaced safely: written under another name, forced to the
+device, then given its name. A reader sees the old file or the new one, never half of
+one. A `File` stays in the function or handler that opened it, or goes to a function as
+an argument; it is not a field, not an item of a map and not part of a message.
+
+## Compiling ahead of time
+
+```
+conforma build program.conforma -o program
+./program first second
+```
+
+`build` checks the program and translates it to one C++20 translation unit with static
+types - an `Int` is a 64-bit integer in a register, a struct is a struct, a
+`List<Fact>` is a vector of structs, `match` is a switch - and compiles that with the
+system's C++ compiler at `-O2`, linked with the runtime library for actors, spaces and
+the quantum simulators. `conforma emit-cpp` prints the translation unit. There is no
+interpreter and no program text in the executable; it starts in `main` (or at the first
+statement), takes its arguments from the command line, and exits with the status `main`
+returns.
+
+The compiler needs a C++20 compiler on the machine that builds (`--cxx`, `$CXX` or
+`c++`) and the runtime (`--runtime DIR`, `$CONFORMA_HOME`, or beside the `conforma`
+binary). The machine that runs the executable needs neither. Conforma does not emit
+machine code itself.
+
+Both back ends are held to the same behaviour: every program on this page, every
+example and every program of `tests/native/` is run by the interpreter and as a compiled
+executable, and standard output, standard error and the exit status are compared.
+Measured times are in the [README](../README.md#measured).
 
 ## Spaces
 
@@ -612,8 +1008,18 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | Codes | Meaning |
 |---|---|
 | E0101 - E0104 | characters, numbers and strings the lexer cannot read |
-| E0201 - E0210 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression |
+| E0201 - E0211 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned |
+| E0212, E0213 | an imported file with statements; an import that cannot be read |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
+| E0310 | `break` or `continue` outside a loop |
+| E0311 | `match`: not an enum, a variant without a case, a case that is never reached |
+| E0312, E0313 | a `None`, `Ok` or `Err` whose type is not known; a `try` where the function cannot leave with it |
+| E0314 | a struct or an enum that cannot hold what it declares, or never ends |
+| E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |
+| E0316 | a `Result` dropped without a look |
+| E0317, E0318 | a constant defined through itself; a constant whose value is not known before the run |
+| E0319 | a `main` of the wrong shape, or statements beside it |
+| E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |
@@ -625,7 +1031,11 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 ## Command line
 
 ```
-conforma run <file> [--seed N] [--threads N]    run a program
+conforma run <file> [--seed N] [--threads N] [--] [arguments]
+                                                run a program; what follows the file are its own arguments
+conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
+                                                compile ahead of time to a native executable
+conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
 conforma check <file> [--json]                  report problems; nothing runs
 conforma fmt <file> [--write | --check]         the canonical form
 conforma explain <file> [--ir] [--json]         run and print the trace
@@ -638,7 +1048,8 @@ conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 evaluations, the result and whether it is approximate), every quantum block as it was
 scheduled, every actor's activation, passivation and failure, every message and every
 printed line. `explain --ir` prints the lowered program first. The exit status is 0 on
-success, 1 when the program has errors, 2 for a wrong command line.
+success, 1 when the program has errors, 2 for a wrong command line; `run` and a built
+program exit with what `main` returns.
 
 In the `repl`, each statement or declaration is checked and run on its own, and sees
 everything before it. One that has a static error changes nothing. One that fails while

@@ -1620,6 +1620,54 @@ TEST(engine, a_collection_is_read_where_it_sits) {
   CHECK_EQ(after.text(), std::string("true []\n9 [9]\n"));
 }
 
+TEST(engine, an_argument_that_keys_another_argument_stays_where_it_is) {
+  // `word` finds the entry that the first argument is; it is copied into the call, not moved.
+  const Outcome top = run_ok(R"(struct Tally {
+  count: Int,
+  names: List<String>
+}
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+var seen: Map<String, Tally> = map();
+for word in ["b", "a", "b"] {
+  if (!has(seen, word)) {
+    seen[word] = Tally(0, []);
+  }
+  note(inout seen[word], word);
+}
+print(seen, len(seen));
+)");
+  CHECK_EQ(top.lines.size(), std::size_t{1});
+  if (!top.lines.empty()) CHECK_EQ(top.lines[0], "{b: Tally(count: 2, names: [b, b]), a: Tally(count: 1, names: [a])} 2");
+
+  const Outcome inner = run_ok(R"(def pick(t: List<Int>, name: String) -> Int {
+  return len(t) + len(name);
+}
+def last(rows: List<List<Int>>, at: List<Int>) -> Int {
+  return len(rows) * 10 + len(at);
+}
+def main() {
+  var m: Map<String, List<Int>> = map();
+  m["ab"] = [1, 2, 3];
+  for word in ["ab"] {
+    print(pick(m[word], word), m, word);
+  }
+  var k = "ab";
+  print(pick(m[k], k), m, k, len(m));
+  let rows: List<List<Int>> = [[1], [2, 3]];
+  print(last(rows, rows[1]), rows);
+}
+)");
+  CHECK_EQ(inner.lines.size(), std::size_t{3});
+  if (inner.lines.size() == 3) {
+    CHECK_EQ(inner.lines[0], "5 {ab: [1, 2, 3]} ab");
+    CHECK_EQ(inner.lines[1], "5 {ab: [1, 2, 3]} ab 1");
+    CHECK_EQ(inner.lines[2], "22 [[1], [2, 3]]");
+  }
+}
+
 TEST(engine, reading_a_large_map_does_not_copy_it) {
   // 60,000 look-ups in a map of 60,000 entries, at the top level and inside a function. Were
   // the map copied for each one (as an earlier interpreter did) this would be billions of

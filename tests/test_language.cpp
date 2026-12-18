@@ -898,6 +898,16 @@ TEST(checker, files_need_the_io_effect_and_stay_where_they_are_opened) {
   CHECK_REJECTS("def f(x: File) with io { let r = read(3, 3); }", "E0302");
   CHECK_REJECTS("def f(x: File) with io { close(x); }", "E0316");
   CHECK_REJECTS("def f() with ioo { }", "E0205");
+  // What a store on disk needs: forcing a file to the device, a new name in one step, looking and removing.
+  CHECK_ACCEPTS("def put(path: String, data: Bytes) -> Result<Int, String> with io {\n  let f = try create(path + \".part\");\n"
+                "  try write(f, data);\n  try sync(f);\n  try close(f);\n  try rename_file(path + \".part\", path);\n"
+                "  if (!file_exists(path)) { return Err(\"gone\"); }\n  let n = try file_size(path);\n  try remove_file(path);\n  return Ok(n);\n}");
+  CHECK_REJECTS("def f() -> Bool { return file_exists(\"x\"); }", "E0401");
+  CHECK_REJECTS("def f() { let r = remove_file(\"x\"); }", "E0401");
+  CHECK_REJECTS("def f() with io { rename_file(\"a\", \"b\"); }", "E0316");
+  CHECK_REJECTS("def f() with io { let r = rename_file(\"a\"); }", "E0303");
+  CHECK_REJECTS("def f() with io { let n: Int = file_size(\"a\"); }", "E0302");
+  CHECK_REJECTS("def f(x: File) with io { let r = sync(3); }", "E0302");
 }
 
 TEST(parser, a_program_of_several_files_is_one_program) {

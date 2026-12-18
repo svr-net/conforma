@@ -226,6 +226,18 @@ class Lowerer {
     }
   }
 
+  /// True when the variable `name` is itself an index or a key on the way to the place `e`
+  /// (`m[name]`, `rows[name].cells`): the place is then found through that variable's own
+  /// register, so the variable has to stay where it is for as long as the place is in use.
+  static bool steps_through(const Expr& e, const std::string& name) {
+    const Expr* at = e.kind == Expr::Kind::InOut ? e.args[0].get() : &e;
+    while (at->kind == Expr::Kind::Index || at->kind == Expr::Kind::Field) {
+      if (at->kind == Expr::Kind::Index && at->args[1]->kind == Expr::Kind::Ident && at->args[1]->text == name) return true;
+      at = at->args[0].get();
+    }
+    return false;
+  }
+
   /// True when the argument `a` of a call is handed over where it sits, uncopied.
   bool passes_in_place(const Expr& a) {
     return info_.widen.count(&a) == 0 && can_be_large(type_of(a)) && sits_in_a_variable(a);
@@ -519,7 +531,12 @@ class Lowerer {
           lent[i] = place(*a.args[0]);
           handed.push_back(root_name(*a.args[0]));
           args.push_back(kNoReg);
-        } else if (passes_in_place(a) && std::find(handed.begin(), handed.end(), root_name(a)) == handed.end()) {
+        } else if (passes_in_place(a) && std::find(handed.begin(), handed.end(), root_name(a)) == handed.end() &&
+                   std::none_of(e.args.begin(), e.args.end(), [&](const ExprPtr& other) {
+                     return other.get() != &a && steps_through(*other, root_name(a));
+                   })) {
+          // (A variable that another argument's place is found through is copied instead:
+          // moved out, it would take the key of that place with it.)
           if (seen.empty()) seen.assign(e.args.size(), -1);
           seen[i] = place_checked(a);
           handed.push_back(root_name(a));

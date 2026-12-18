@@ -148,30 +148,45 @@ here whatever is not mentioned there.
 **1. Functions kept in variables, fields and lists** (item 2 of "What comes next", which
 describes it as it was built). State on 2026-12-18: written in the parser, the checker,
 the IR, the interpreter and the code generator; it compiles without warnings (docker
-target `cli`); one program runs in the interpreter (a function's name as a value, a
-function that gives back a `fn`, a `fn` that reads a variable, a list of functions, a
-field that is called, `xs[i](x)`, `f(1)(2)`, a `fn` with `io`, printing a function).
-Nothing else about it is verified: no compiled program has been built, there are no
-tests and no docs. Known to be wrong at that time:
+target `cli`). Measured with that binary, in the interpreter only:
 
-- a variable that holds a function, handed to a pattern with type parameters
-  (`keep(xs, even)` with `def keep<T>(xs: List<T>, test: Fn(T) -> Bool)`), is refused
-  with E0302 (the made caller `call#<type>` is compared with a wrong type for `T`);
-- inside a pattern, the function handed in cannot be put in a field
-  (`def rule(name: String, test: Fn(Int) -> Bool) -> Rule { return Rule(name, test); }`):
-  the value is given the effect `io` and the field does not take it (E0302);
-- inside a pattern, a kept `fn` that calls the function handed in
-  (`def twice(f: Fn(Int) -> Int) -> Fn(Int) -> Int { return fn(x) => f(f(x)); }`) is
-  refused with E0401, for the same reason;
-- `with io,` at the end of a field's type takes the name of the next field for an
-  effect (E0205): the effect list has to stop at a name that is not an effect.
+- four programs give the output worked out by hand. They cover: a function's name as a
+  value; a function that gives back a `fn`, and one that gives back a function that gives
+  back a function; a `fn` that reads variables around it, also one made in a loop; lists
+  and a map of functions; a field and a variant that hold a function; `Option` of a
+  function; a struct with a type parameter that holds one; `s.field(x)`, `xs[i](x)`,
+  `f(1)(2)`; a variable that holds a function handed to a pattern; a function handed to
+  a pattern and kept there in a field or used inside a kept `fn`; a function with type
+  parameters where the place says the type; `with io` in a type, and a pure function
+  where one with `io` is taken;
+- 24 programs that misuse it are refused, each with the diagnostic meant for it: a kept
+  `fn` that changes a variable, a function with `inout`, a qubit parameter, a handed
+  function that was lent a variable (E0325); wrong number or type of arguments; a call
+  of a variable that holds no function; `==` on a function or on a struct that holds one;
+  a function in a message, in actor state, in `pack`, as a map's key, in a `const`; a
+  function with `io` put where a pure one is taken, and called from a pure function.
 
-What remains after those: programs built with `conforma build` and compared (the
-`native` target); a function in a `const` refused; `conforma fmt` on the new syntax; each
-misuse as a `CHECK_REJECTS`; unit tests and `tests/native/fn_values.conforma` with its
-`.expected`; a section in `docs/language.md`, the row for E0325, and the paragraph of
-"Functions handed to functions" that still says a function is not kept; the list in
-`README.md`; `CHANGELOG.md`.
+Not verified: everything else. No program that keeps a function has been built with
+`conforma build` (the code the generator writes for it has never been compiled). There
+are no tests and no docs, and `conforma fmt` has not been run on the new syntax. The
+docker targets `test` and `native` have not been run on this code.
+
+One thing was changed that touches programs without kept functions: a `fn` handed to a
+pattern used to be given every effect of the function around it; it now gets the effects
+it has (its body is checked once quietly to find them, `effects_of`). The value made
+from it needs that. The existing tests have not been run since.
+
+What remains: programs built with `conforma build` and compared (the `native` target);
+`conforma fmt` on the new syntax; each misuse as a `CHECK_REJECTS`; unit tests and
+`tests/native/fn_values.conforma` with its `.expected`; a section in `docs/language.md`,
+the row for E0325, and the paragraph of "Functions handed to functions" that still says
+a function is not kept; the list in `README.md`; `CHANGELOG.md`.
+
+Things to know when writing its tests: `print` needs no effect (`file_exists(path)`
+needs `io`); a list of whole numbers written without a type is a `Vec` of Floats
+(`let xs: List<Int> = [1, 2, 3];`); an empty map is `map()`; when a type has both a
+field that holds a function and a function of the type with that name, `x.name(...)`
+calls the function of the type.
 
 **2. WebAssembly target.** `conforma build --target wasm program.conforma -o program`
 gives `program.wasm` and `program.js`, run by `node program.js [arguments]`. Written by a

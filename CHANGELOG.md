@@ -23,6 +23,10 @@ notes of a release are its section here (see `.github/release.sh`).
   what a bound allows, `Integer` gives what `Number` gives, and `Number` what `Ordered`
   gives.
 - A whole number from 0 to 127 is a value of a `T: Number`, so `var all: T = 0;` works.
+- A case of a `match` may have a condition after its names: `Circle(r) if r > 2.0 => ...`
+  takes a circle only when its radius is over 2; otherwise the next case is tried. A
+  case with a condition does not count as covering its variant or value, so the case
+  without one follows it (E0311 when it comes first, or when there is none and no `_`).
 - Fixed: a `fn` that calls a function held in a variable around it (`fn(x) => f(f(x))`,
   with `f` a parameter or a variable of a function type) takes a copy of it. Before, the
   checker said "there is no function named `f`" (since 0.2.0).

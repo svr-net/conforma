@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 13 (traits step B: a generic body checked once). Work that is not
+Last edited on 2026-12-18, in pull request 14 (a condition on a `match` case). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -125,15 +125,17 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 11 | release 0.2.0: the version number and the section `## 0.2.0` of `CHANGELOG.md`; no change to the language |
 | 12 | release 0.2.1: `.github/release.sh` attaches the files to a draft and then publishes it (0.2.0 was published without them); no change to the language |
 | 13 | traits step B: the body of a function with type parameters is checked once, where it is written, against its traits (item 1 below); the trait `Integer`; bounds on the library's functions |
+| 14 | a condition on a `match` case: `Circle(r) if r > 2.0 => ...` (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 13;
-`wasm` on the tree of pull request 10 (on 13 it ran only on GitHub); `dist` on the tree of
+Measured through `docker build`: `test` and `native` on the tree of pull request 14;
+`wasm` on the tree of pull request 10 (on 13 and 14 it ran only on GitHub, whose job log
+gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 261 of 261 unit tests, 54 of 54 command-line checks.
-- `native`: 91 programs give the same standard output, standard error and exit status
+- `test`: 263 of 263 unit tests, 54 of 54 command-line checks.
+- `native`: 93 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- `wasm`: the same 91 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
+- `wasm`: the same 93 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
   Node.js 18.19.1, give the same as in the interpreter; none is left out.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
@@ -321,14 +323,26 @@ call (not measured).
 **Done in pull requests 11 and 12** (put before item 1 step B by the session that wrote
 this: eight pull requests of features waited unreleased since 0.1.0). 0.2.0 was published
 without its build; 0.2.1, the same language, carries it. What is left is the check under
-"Where the work stands". Item 1 step B followed in pull request 13. **Next is item 4.**
+"Where the work stands". Item 1 step B followed in pull request 13, and the first piece of item 4 (a condition on a case) in pull request 14. **Next is the rest of item 4.**
 
 ### 4. After that
 
-Smaller limits from the README list: patterns inside patterns in `match` (`Some(Circle(r))`)
-and a condition on a case; private fields; nested modules and packages; a network
-transport for actors; actor state that survives the process (the runtime has a snapshot
-store and a write-ahead log that the language does not expose yet).
+Smaller limits from the README list: patterns inside patterns in `match` (`Some(Circle(r))`);
+private fields; nested modules and packages; a network transport for actors; actor state
+that survives the process (the runtime has a snapshot store and a write-ahead log that the
+language does not expose yet).
+
+**A condition on a case: done in pull request 14** (`Circle(r) if r > 2.0 => ...`). As it
+was built: `MatchArm::guard` in `ast.hpp`, read by the parser after the patterns and
+printed by the formatter; the checker reads it with the names of the case bound, needs a
+Bool (E0302), and leaves a case with a condition out of the cases that cover the value
+(`seen`, `wildcard`), so such a case stands before the case of its variant without one
+(E0311 after it). The IR tests it after binding the names and jumps to the next case when
+it fails. The C++ back end keeps its `if` / `else if` chain for a `match` without
+conditions; with one, each case is an `if` of its own, tried in turn, and the case that
+runs ends with `goto` to the end of the `match` (a statement) or `return` (an
+expression, which ends with `__builtin_unreachable()`). Next in this item: patterns
+inside patterns.
 
 ### 5. Moving the meaning engine onto Conforma
 

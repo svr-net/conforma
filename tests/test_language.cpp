@@ -1821,6 +1821,31 @@ TEST(format, traits_and_bounds_are_printed_as_they_are_written) {
   CHECK_ACCEPTS("let trait = 3;\nprint(trait + 1);");
 }
 
+TEST(checker, a_case_may_have_a_condition_read_with_its_names) {
+  const std::string decl = "enum Shape { Circle(Float), Rect(Float, Float), Empty }\nlet s = Rect(1, 2);\nlet n = 3;\nlet b = true;\n";
+  CHECK_ACCEPTS(decl + "match (s) { Circle(r) if r > 1.0 => { print(r); } Circle(r) => { } _ => { } }");
+  CHECK_ACCEPTS(decl + "match (s) { Rect(w, h) if w > h => { print(w); } Rect(w, h) if w < h => { print(h); } _ => { } }");
+  CHECK_ACCEPTS(decl + "print(match (n) { _ if n < 0 => \"neg\", 0 => \"zero\", _ => \"pos\", });");
+  CHECK_ACCEPTS(decl + "match (n) { 1 | 2 if b => { } 1 => { } _ => { } }");
+  CHECK_ACCEPTS(decl + "match (b) { true if n > 2 => { } true => { } false => { } }");
+  CHECK_ACCEPTS(decl + "let o: Option<Int> = Some(2);\nmatch (o) { Some(v) if v > n => { print(v); } Some(v) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "let f = fn(k: Int) => match (k) { _ if k > n => 1, _ => 0, };\nprint(f(5));");
+  // A case with a condition does not cover its variant or value: a case without one
+  // follows it, or `_` does.
+  CHECK_REJECTS(decl + "match (s) { Circle(r) if r > 1.0 => { } Rect(w, h) => { } Empty => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (n) { _ if n > 0 => { } }", "E0311");
+  CHECK_REJECTS(decl + "print(match (n) { _ if n > 0 => 1, });", "E0311");
+  CHECK_REJECTS(decl + "match (b) { true if b => { } false => { } }", "E0311");
+  // After the case without one, a case with one is never reached.
+  CHECK_REJECTS(decl + "match (s) { Circle(r) => { } Circle(r) if r > 1.0 => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (n) { 1 => { } 1 if b => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (s) { _ if b => { } _ => { } Empty => { } }", "E0311");
+  // The condition is a Bool, and knows the names of its own case only.
+  CHECK_REJECTS(decl + "match (n) { 1 if 3 => { } _ => { } }", "E0302");
+  CHECK_REJECTS(decl + "match (s) { Circle(r) if r => { } _ => { } }", "E0302");
+  CHECK_REJECTS(decl + "match (s) { Empty if r > 1.0 => { } _ => { } }", "E0300");
+}
+
 TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   const std::string text =
       "def kind(b: U8) -> String {\n  return match (b) {\n    48 .. 58 => \"digit\",\n    65 .. 91 | 97 .. 123 => \"letter\",\n"
@@ -1831,6 +1856,14 @@ TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   CHECK_EQ(formatted(text), text);
   CHECK_EQ(formatted("let x = match (n) { 0 => 1, _ => 2 };\n"), std::string("let x = match (n) {\n  0 => 1,\n  _ => 2,\n};\n"));
   CHECK_EQ(formatted("match (e) { A|B => { } C(x) => { } }\n"), std::string("match (e) {\n  A | B => {\n  }\n  C(x) => {\n  }\n}\n"));
+}
+
+TEST(format, a_case_with_a_condition_is_printed_after_its_names) {
+  const std::string text =
+      "def kind(s: Shape) -> String {\n  return match (s) {\n    Circle(r) if r > 2.0 => \"big\",\n    Circle(r) => \"small\",\n    _ => \"other\",\n  };\n}\n\n"
+      "match (n) {\n  1 | 2 if n > limit => {\n    print(n);\n  }\n  _ => {\n  }\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("match (n) { _ if n>0&&b => { } _ => { } }\n"), std::string("match (n) {\n  _ if n > 0 && b => {\n  }\n  _ => {\n  }\n}\n"));
 }
 
 TEST(format, private_declarations_and_named_imports_are_printed_as_they_are_written) {

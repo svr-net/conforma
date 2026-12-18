@@ -1104,6 +1104,7 @@ class Parser {
         fail(peek(), "E0311", "a case that takes several variants names no values",
              "write a case of its own for a variant whose values are used");
       }
+      if (accept_word("if")) arm.guard = parse_expr();
       expect("=>", "after the case");
       if (gives) {
         if (is_punct("{")) {
@@ -1567,6 +1568,7 @@ class Formatter {
       for (std::size_t i = 0; i < arm.binds.size(); ++i) head += (i > 0 ? ", " : "") + arm.binds[i];
       head += ")";
     }
+    if (arm.guard) head += " if " + expr(*arm.guard);
     return head;
   }
 
@@ -2203,6 +2205,7 @@ class Namer {
         for (MatchArm& arm : e.arms) {
           push();
           for (const std::string& bind : arm.binds) variable(bind);
+          if (arm.guard) expr(*arm.guard);
           if (arm.value) expr(*arm.value);
           pop();
         }
@@ -2250,6 +2253,7 @@ class Namer {
         for (MatchArm& arm : s.arms) {
           push();
           for (const std::string& bind : arm.binds) variable(bind);
+          if (arm.guard) expr(*arm.guard);
           if (arm.body) block(*arm.body);
           pop();
         }
@@ -2563,6 +2567,7 @@ MatchArm copy_arm(const MatchArm& from) {
   }
   to.binds = from.binds;
   to.has_binds = from.has_binds;
+  if (from.guard) to.guard = copy_expr(*from.guard);
   if (from.body) to.body = copy_block(*from.body);
   if (from.value) to.value = copy_expr(*from.value);
   to.span = from.span;

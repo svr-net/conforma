@@ -280,6 +280,14 @@ void written_roots(const Block& block, std::set<std::string>& out) {
   for (const auto& s : block.stmts) written_roots(*s, out);
 }
 
+/// Whether a case of these has a condition (`Circle(r) if r > 1.0 => ...`).
+bool has_guard(const std::vector<MatchArm>& arms) {
+  for (const MatchArm& arm : arms) {
+    if (arm.guard) return true;
+  }
+  return false;
+}
+
 /// Does a statement of this block leave quantum instructions waiting to be sent?
 bool appends(const Block& block);
 
@@ -899,6 +907,26 @@ class Generator {
         const std::string body = capture([&] {
           ++indent_;
           line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
+          if (has_guard(e.arms)) {
+            // A case with `if`: its names are bound before the condition is read, so each case
+            // is a test of its own, tried in turn; a case whose condition fails falls through.
+            for (const MatchArm& arm : e.arms) {
+              std::vector<std::pair<std::string, Type>> held;
+              line(arm.takes_all() ? std::string("{") : "if (" + case_cond(arm, subject, m, held) + ") {");
+              scopes_.emplace_back();
+              ++indent_;
+              bind_held(arm, held);
+              if (arm.guard) line("if (" + as(*arm.guard, make(K::Bool)).text + ") {");
+              line(std::string(arm.guard ? "  " : "") + "return " + as(*arm.value, t).text + ";");
+              if (arm.guard) line("}");
+              --indent_;
+              scopes_.pop_back();
+              line("}");
+            }
+            line("__builtin_unreachable();  // the checker saw that the cases without `if` take every value");
+            --indent_;
+            return;
+          }
           for (std::size_t i = 0; i < e.arms.size(); ++i) {
             const MatchArm& arm = e.arms[i];
             std::vector<std::pair<std::string, Type>> held;
@@ -1745,6 +1773,38 @@ class Generator {
         line("{");
         ++indent_;
         line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
+        if (has_guard(s.arms)) {
+          // Each case a test of its own, tried in turn (see the `match` that gives a value); the
+          // case that runs goes to the end of the `match`.
+          const std::string done = temp("matched");
+          for (const MatchArm& arm : s.arms) {
+            std::vector<std::pair<std::string, Type>> held;
+            line(arm.takes_all() ? std::string("{") : "if (" + case_cond(arm, subject, m, held) + ") {");
+            scopes_.emplace_back();
+            ++indent_;
+            bind_held(arm, held);
+            if (arm.guard) {
+              line("if (" + as(*arm.guard, make(K::Bool)).text + ") {");
+              ++indent_;
+            }
+            if (arm.body) {
+              for (const auto& inner : arm.body->stmts) stmt(*inner);
+            }
+            release_scope(scopes_.back(), arm.span);
+            line("goto " + done + ";");
+            if (arm.guard) {
+              --indent_;
+              line("}");
+            }
+            --indent_;
+            scopes_.pop_back();
+            line("}");
+          }
+          line(done + ":;");
+          --indent_;
+          line("}");
+          break;
+        }
         bool first = true;
         for (const MatchArm& arm : s.arms) {
           std::vector<std::pair<std::string, Type>> held;

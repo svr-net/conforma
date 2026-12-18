@@ -528,6 +528,11 @@ class Lowerer {
         if (arm.binds[i] == "_") continue;
         scopes_.back()[arm.binds[i]] = Slot{part(subject, static_cast<int>(i), arm.span), false, false};
       }
+      if (arm.guard) {  // read once the names are bound; when it does not hold, the next case is tried
+        const Reg holds = expr(*arm.guard);
+        to_next.push_back(here());
+        emit(OpCode::JumpIfNot, arm.guard->span).a = holds;
+      }
       if (gives) {
         const Reg value = expr(*arm.value);
         Op& op = emit(OpCode::Move, arm.span);

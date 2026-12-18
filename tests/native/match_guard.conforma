@@ -1,0 +1,115 @@
+// A case with a condition (`if` after its names) takes the value only when the
+// condition holds; otherwise the next case is tried.
+enum Shape {
+  Circle(Float),
+  Square(Float),
+  Dot,
+}
+
+def kind(s: Shape) -> String {
+  return match (s) {
+    Circle(r) if r > 2.0 => "big circle",
+    Circle(r) => "circle",
+    Square(a) if a * a > 10.0 => "big square",
+    _ if false => "never",
+    _ => "other",
+  };
+}
+
+def describe(n: Int) -> String {
+  var out = "";
+  match (n) {
+    0 => {
+      out = "zero";
+    }
+    _ if n < 0 => {
+      out = "negative";
+    }
+    _ if n % 2 == 0 => {
+      out = "even";
+    }
+    _ => {
+      out = "odd";
+    }
+  }
+  return out;
+}
+
+def first_big(xs: List<Int>) -> Int {
+  for x in xs {
+    match (x) {
+      _ if x > 10 => {
+        return x;
+      }
+      _ => {
+        continue;
+      }
+    }
+  }
+  return -1;
+}
+
+def greet(name: String, formal: Bool) -> String {
+  return match (name) {
+    "" => "nobody",
+    "Ada" if formal => "Countess",
+    "Ada" => "Ada",
+    _ if formal => "Dear " + name,
+    _ => name,
+  };
+}
+
+def parse(s: String) -> Result<Int, String> {
+  if (s == "") {
+    return Err("empty");
+  }
+  if (s == "x") {
+    return Err("not a number");
+  }
+  return Ok(len(s));
+}
+
+def main() {
+  let limit = 3;
+  let o: Option<Int> = Some(5);
+  match (o) {
+    Some(v) if v > limit => {
+      print("over", v);
+    }
+    Some(v) => {
+      print("under", v);
+    }
+    None => {
+      print("none");
+    }
+  }
+  print(kind(Circle(3.0)), kind(Circle(1.0)), kind(Square(4.0)), kind(Square(1.0)), kind(Dot));
+  print(describe(0), describe(-4), describe(6), describe(7));
+  print(first_big([1, 20, 30]), first_big([1]));
+  print(greet("", true), greet("Ada", true), greet("Ada", false), greet("Bo", true), greet("Bo", false));
+  var counted = 0;
+  for s in ["abc", "", "x", "hello"] {
+    match (parse(s)) {
+      Ok(n) if n > 3 => {
+        counted = counted + n;
+        print("long", n);
+      }
+      Ok(n) => {
+        print("short", n);
+      }
+      Err(e) if e == "empty" => {
+        print("skipped");
+      }
+      Err(e) => {
+        print("error:", e);
+      }
+    }
+  }
+  print("counted", counted);
+  let sized = fn(n: Int) => match (n) {
+    _ if n > limit * 30 => "large",
+    _ if n > 10 => "medium",
+    _ => "small",
+  };
+  print(sized(5), sized(50), sized(500));
+}

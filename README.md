@@ -284,10 +284,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 265 of 265 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 267 of 267 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 54 of 54 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 95 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 95 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
+| compiled programs against the interpreter (`tests/native.sh`) | 96 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 96 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
@@ -351,10 +351,10 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   changes a `var` around it is lent that variable for one call and is not kept.
 - A module is a file. Its declarations join the program's names, or - imported by name,
   `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
-  declaration is known in its own file only. There are no nested modules and no
-  packages with versions, and fields are not private. The library is six modules: lists,
-  strings, maps, numbers, time (UTC only: no time zones and no leap seconds) and hashes
-  (FNV-1a and SHA-1); there is no module yet for the network.
+  declaration is known in its own file only, and so is a `private` field of a struct.
+  There are no nested modules and no packages with versions. The library is six modules:
+  lists, strings, maps, numbers, time (UTC only: no time zones and no leap seconds) and
+  hashes (FNV-1a and SHA-1); there is no module yet for the network.
 - `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a
   statement or as an expression; a case may look inside the values a variant holds
   (`Some(Circle(r))`) and have a condition (`Circle(r) if r > 2.0`). A case with `|` names

@@ -1239,6 +1239,51 @@ own file only. Another file may declare the same name, and each file means its o
 variants of a `private enum` go with it; a `private def Tally.note(...)` is a function of
 the type that only its own file calls.
 
+`private` in front of a field of a struct keeps the field to the file that declares the
+struct: there it is read, changed and built like any other; in another file reading it,
+changing it, or building the struct (which names every field) is E0326. The struct
+itself, its other fields, its functions, `==`, `print` and `pack` work everywhere. A file
+keeps what holds its values together this way, and offers functions that keep it so:
+
+```conforma
+struct Tally {
+  private counts: Map<String, Int>,
+  private total: Int,
+}
+
+def Tally.new() -> Tally {
+  return Tally(counts: map(), total: 0);
+}
+
+def Tally.note(inout t: Tally, word: String) {
+  if (has(t.counts, word)) {
+    t.counts[word] += 1;
+  } else {
+    t.counts[word] = 1;
+  }
+  t.total += 1;
+}
+
+def Tally.share(t: Tally, word: String) -> Float {
+  if (t.total == 0 || !has(t.counts, word)) {
+    return 0.0;
+  }
+  return float(t.counts[word]) / float(t.total);
+}
+
+var tally = Tally.new();
+for word in ["a", "b", "a", "c"] {
+  tally.note(word);
+}
+print(tally.share("a"), tally.share("z"));
+```
+
+prints
+
+```
+0.5 0
+```
+
 `import "path.conforma" as name;` reaches the file's declarations by that name -
 `name.area(...)`, `name.LIMIT`, `name.Circle(r: 1.5)`, the type `name.Circle` - in the
 file that holds the import. When every import of a file is written this way, its `def`s,
@@ -2279,6 +2324,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0323 | a value handed in where a function belongs; a function with `inout` parameters handed in; an expression of a function type handed in that is no variable |
 | E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait. (A body that does more with a `T` than its traits give is E0302, or E0300 for a function its type does not have.) |
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
+| E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

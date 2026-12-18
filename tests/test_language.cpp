@@ -1498,6 +1498,52 @@ TEST(format, a_method_call_is_printed_as_it_is_written) {
   CHECK_EQ(format(*program), text);
 }
 
+TEST(checker, a_private_field_is_known_in_the_file_of_its_struct) {
+  const std::string lib =
+      "struct Tally {\n  private counts: Map<String, Int>,\n  label: String,\n}\n\n"
+      "def Tally.new(label: String) -> Tally {\n  return Tally(counts: map(), label: label);\n}\n\n"
+      "def Tally.size(t: Tally) -> Int {\n  return len(t.counts);\n}\n";
+  const std::map<std::string, std::string> disk = {
+      {"ok/lib.conforma", lib},
+      {"ok/main.conforma",
+       "import \"lib.conforma\";\ndef main() {\n  var t = Tally.new(\"words\");\n  t.label = \"other\";\n"
+       "  print(t.label, t.size(), t == Tally.new(\"other\"), t);\n}\n"},
+      {"bad/lib.conforma", lib},
+      {"bad/main.conforma",
+       "import \"lib.conforma\";\ndef main() {\n  var t = Tally.new(\"words\");\n  print(t.counts);\n  t.counts = map();\n"
+       "  let u = Tally(counts: map(), label: \"x\");\n  print(u);\n}\n"},
+  };
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("ok/main.conforma", read, sources, diagnostics);
+    Checker checker;
+    CHECK(checker.check(*program, diagnostics));
+    CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+  }
+  {
+    SourceSet sources;
+    std::vector<Diagnostic> diagnostics;
+    const auto program = load_program("bad/main.conforma", read, sources, diagnostics);
+    Checker checker;
+    CHECK(!checker.check(*program, diagnostics));
+    // Read on line 4, changed on line 5, built on line 6: each at its place in the importing file.
+    std::string lines;
+    for (const Diagnostic& d : diagnostics) {
+      if (d.code == "E0326" && d.span.file == 0) lines += (lines.empty() ? "" : " ") + std::to_string(d.span.line);
+    }
+    CHECK_EQ(lines, std::string("4 5 6"));
+  }
+  // In its own file a private field is a field like any other.
+  CHECK_ACCEPTS(lib + "var t = Tally.new(\"x\");\nt.counts[\"a\"] = 1;\nprint(t.counts, Tally(counts: map(), label: \"y\"));");
+}
+
 TEST(parser, a_program_of_several_files_is_one_program) {
   // The files live in a map: the reader stands in for the disk.
   const std::map<std::string, std::string> disk = {
@@ -1892,6 +1938,12 @@ TEST(format, a_match_is_printed_with_a_case_on_each_line) {
   CHECK_EQ(formatted(text), text);
   CHECK_EQ(formatted("let x = match (n) { 0 => 1, _ => 2 };\n"), std::string("let x = match (n) {\n  0 => 1,\n  _ => 2,\n};\n"));
   CHECK_EQ(formatted("match (e) { A|B => { } C(x) => { } }\n"), std::string("match (e) {\n  A | B => {\n  }\n  C(x) => {\n  }\n}\n"));
+}
+
+TEST(format, a_private_field_is_printed_as_it_is_written) {
+  const std::string text = "struct Tally {\n  private counts: Map<String, Int>,\n  label: String,\n  private: Int,\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("struct S { private  a: Int; b: Int }\n"), std::string("struct S {\n  private a: Int,\n  b: Int,\n}\n"));
 }
 
 TEST(format, a_case_that_looks_inside_a_variant_is_printed_as_it_is_written) {

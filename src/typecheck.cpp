@@ -3808,7 +3808,9 @@ struct Checker::Impl {
           const auto st = info.structs.find(base.name);
           if (st != info.structs.end()) {
             for (const auto& [name, type] : st->second.fields) {
-              if (name == e.text) return remember(e, type);
+              if (name != e.text) continue;
+              private_field(st->second, base.name, name, e.span, "changed");
+              return remember(e, type);
             }
           }
           error(e.span, "E0304", "the struct `" + base.name + "` has no field `" + e.text + "`");
@@ -3833,8 +3835,31 @@ struct Checker::Impl {
   }
 
   /// `Fact("a", 3)` or `Fact(subject: "a", relation: 3)`: every field, in the order of the declaration.
+  /// A field written `private` is read, changed and built only in the file that declares its
+  /// struct: anywhere else E0326. `doing`: what is done with it ("read", "changed").
+  void private_field(const StructInfo& st, const std::string& struct_name, const std::string& field, Span at, const char* doing) {
+    if (st.decl == nullptr || st.decl->span.file == at.file) return;
+    for (const Param& p : st.decl->fields) {
+      if (p.name != field || !p.is_private) continue;
+      error(at, "E0326",
+            "the field `" + field + "` of `" + plain_name(struct_name) + "` is private: it is " + doing +
+                " only in the file that declares `" + plain_name(struct_name) + "`",
+            "a function of `" + plain_name(struct_name) + "` written in that file can do it for this file");
+      return;
+    }
+  }
+
   Type construct_struct(const Expr& e, const std::string& name, const StructInfo& st) {
     const Type type = make(K::Struct, name);
+    if (st.decl != nullptr && st.decl->span.file != e.span.file) {
+      for (const Param& p : st.decl->fields) {
+        if (!p.is_private) continue;
+        error(e.span, "E0326",
+              "`" + plain_name(name) + "` has the private field `" + p.name + "`: it is built only in the file that declares it",
+              "a function of that file can build it: `def " + plain_name(name) + ".new(...) -> " + plain_name(name) + "`");
+        break;
+      }
+    }
     if (e.args.size() != st.fields.size()) {
       error(e.span, "E0303",
             "the struct `" + name + "` has " + std::to_string(st.fields.size()) + " field(s) (" + field_names(st) + "), found " +
@@ -4948,7 +4973,9 @@ struct Checker::Impl {
           const auto st = info.structs.find(base.name);
           if (st != info.structs.end()) {
             for (const auto& [name, type] : st->second.fields) {
-              if (name == f) return type;
+              if (name != f) continue;
+              private_field(st->second, base.name, name, e.span, "read");
+              return type;
             }
             error(e.span, "E0304", "the struct `" + base.name + "` has the fields " + field_names(st->second) + ", not `" + f + "`");
           }

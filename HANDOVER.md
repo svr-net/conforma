@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 15 (patterns inside patterns in `match`). Work that is not
+Last edited on 2026-12-18, in pull request 16 (private fields). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -127,16 +127,17 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 13 | traits step B: the body of a function with type parameters is checked once, where it is written, against its traits (item 1 below); the trait `Integer`; bounds on the library's functions |
 | 14 | a condition on a `match` case: `Circle(r) if r > 2.0 => ...` (item 4 below) |
 | 15 | patterns inside patterns in `match`: `Some(Circle(r))`, `Add(Num(0), x)`, `Ok(1 .. 10)`; coverage read from a table of the cases (item 4 below) |
+| 16 | private fields: `private` in front of a field of a struct keeps it to the struct's file (E0326) (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 15;
-`wasm` on the tree of pull request 10 (on 13 to 15 it ran only on GitHub, whose job log
+Measured through `docker build`: `test` and `native` on the tree of pull request 16;
+`wasm` on the tree of pull request 10 (on 13 to 16 it ran only on GitHub, whose job log
 gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 265 of 265 unit tests, 54 of 54 command-line checks.
-- `native`: 95 programs give the same standard output, standard error and exit status
+- `test`: 267 of 267 unit tests, 54 of 54 command-line checks.
+- `native`: 96 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- `wasm`: the same 95 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
+- `wasm`: the same 96 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
   Node.js 18.19.1, give the same as in the interpreter; none is left out.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
@@ -324,13 +325,13 @@ call (not measured).
 **Done in pull requests 11 and 12** (put before item 1 step B by the session that wrote
 this: eight pull requests of features waited unreleased since 0.1.0). 0.2.0 was published
 without its build; 0.2.1, the same language, carries it. What is left is the check under
-"Where the work stands". Item 1 step B followed in pull request 13, and the first pieces of item 4 in pull requests 14 (a condition on a case) and 15 (patterns inside patterns). **Next is the rest of item 4.**
+"Where the work stands". Item 1 step B followed in pull request 13, and the first pieces of item 4 in pull requests 14 (a condition on a case), 15 (patterns inside patterns) and 16 (private fields). **Next is the rest of item 4.**
 
 ### 4. After that
 
-Smaller limits from the README list: private fields; nested modules and packages; a
-network transport for actors; actor state that survives the process (the runtime has a
-snapshot store and a write-ahead log that the language does not expose yet).
+Smaller limits from the README list: nested modules and packages; a network transport for
+actors; actor state that survives the process (the runtime has a snapshot store and a
+write-ahead log that the language does not expose yet).
 
 **A condition on a case: done in pull request 14** (`Circle(r) if r > 2.0 => ...`). As it
 was built: `MatchArm::guard` in `ast.hpp`, read by the parser after the patterns and
@@ -365,6 +366,16 @@ expression, which ends with `__builtin_unreachable()`).
   expression that reads it.
 - Not done: `|` inside the parentheses (`Some(1 | 2)`), and a case with `|` that names
   values.
+
+**Private fields: done in pull request 16** (`struct Tally { private counts: Map<String,
+Int>, ... }`). `ast::Param::is_private`, read by the parser in front of a field's name
+(a field may still be named `private`), printed by the formatter. The checker compares the
+file of the place that reads (`check_expr`, `Field`), changes (`check_place`, `Field`) or
+builds (`construct_struct`) the struct with the file of its declaration (`StructInfo::decl`,
+also for an instance of a generic struct): E0326 when they differ. A generic function keeps
+the file it is written in, so the library's own generic functions reach the library's
+private fields. Nothing changes after the checker: the field is an ordinary field in the
+interpreter and in C++. `print`, `==` and `pack` show and compare every field.
 
 ### 5. Moving the meaning engine onto Conforma
 

@@ -1669,6 +1669,36 @@ example and every program of `tests/native/` is run by the interpreter and as a 
 executable, and standard output, standard error and the exit status are compared.
 Measured times are in the [README](../README.md#measured).
 
+### WebAssembly
+
+```
+conforma build --target wasm program.conforma -o program
+node program.js first second
+```
+
+With `--target wasm` the same translation unit is compiled by Emscripten's `em++`
+(`--cxx`, `$EMXX` or `em++`) and linked with the runtime compiled for WebAssembly,
+`lib/wasm/libconforma.a` beside the native library (`docker build --target wasm` shows
+the two commands that make it). The program is compiled with `-O2`, as the runtime is;
+the link is Emscripten's quick one (`-O1`), without its pass over the whole module, which
+would make the module an eighth smaller and the build more than twice as long (measured
+on the programs of `bench/`). The result is two files: `program.wasm`, the module, and
+`program.js`, which loads and starts it. `node program.js` takes the program's arguments
+and `--seed N` as the executable does, reads standard input, writes standard output and
+standard error, and ends with the status `main` returns. Files are the files of the
+machine, under the names the program gives, and the two clocks are the machine's:
+`clock_ns()` never goes back, `unix_ms()` is the time of day. A run-time error is
+reported with its line, and so are calls nested too deep: the module's stack is as large
+as the stack of a native program's main thread (8 MiB).
+
+A WebAssembly program runs on one thread. Its actors take their messages in the order the
+seed gives, as with `threads: 0`. A pool of threads is refused: `system { threads: 4 }`
+when the program is built (E0801, with the line), `--threads 4` when it is started (an
+error, exit status 2).
+
+The comparison above is made for WebAssembly too: the same programs, compiled with
+`--target wasm` and run by Node.js, against the interpreter.
+
 ## Spaces
 
 ```conforma
@@ -2141,6 +2171,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0501 - E0506 | qubit use: measured and not reset, moved, used twice, not handed back, maybe measured, put in a list |
 | E0601 - E0606 | gates, their operands, boxes and stretches, channels and backends, register indices, observables |
 | E0701 - E0705 | messages: unknown actor type or message, wrong arguments, a qubit in a message, state types, misplaced `await`/`settle`/`checkpoint` |
+| E0801 | `conforma build --target wasm`: what a WebAssembly program does not have (a pool of threads) |
 | E0900 | an error while the program runs, with the line it happened on |
 
 ## Command line
@@ -2150,6 +2181,9 @@ conforma run <file> [--seed N] [--threads N] [--] [arguments]
                                                 run a program; what follows the file are its own arguments
 conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
                                                 compile ahead of time to a native executable
+conforma build --target wasm <file> [-o program]
+                                                compile to WebAssembly: program.wasm and program.js,
+                                                run by `node program.js [arguments]`
 conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
 conforma check <file> [--json]                  report problems; nothing runs
 conforma fmt <file> [--write | --check]         the canonical form

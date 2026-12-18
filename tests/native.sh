@@ -8,10 +8,15 @@
 #
 #   tests/native.sh <absolute path of conforma> <examples/> <docs/language.md> <tests/native/>
 #
+# With CONFORMA_TARGET=wasm the programs are compiled to WebAssembly (`conforma build
+# --target wasm`, which needs em++) and run by Node.js: the same comparison, of the
+# same programs. Those it leaves out are listed below, with the reason for each.
+#
 # The programs are compiled and compared side by side, one job for each processor
 # (CONFORMA_JOBS sets another number). Each job has a directory of its own, and what the
 # jobs report is printed in the order of the programs.
 set -u
+target=${CONFORMA_TARGET:-native}
 
 # --- one program: tests/native.sh --one <conforma> <job directory> ---------------------
 # A job of the run below. <job directory>/spec holds, a line each: what the program is
@@ -32,18 +37,31 @@ if [ "${1:-}" = "--one" ]; then
   dir=$(dirname "$file")
   base=$(basename "$file")
   expected="${file%.conforma}.expected"
+  # How a program is built and started on the target: the executable itself, or Node.js
+  # with the module's loader. A WebAssembly build that makes the compiler warn has failed.
+  if [ "$target" = wasm ]; then
+    build() {
+      "$bin" build --target wasm "$1" -o "$job/prog" && ! grep -q "warning:" "$job/build.txt"
+    }
+    start="node $job/prog.js"
+  else
+    build() {
+      "$bin" build "$1" -o "$job/prog"
+    }
+    start="$job/prog"
+  fi
 
   # Where a compiled program is meant to differ from the interpreter (tests/native/compiled/):
   # only the native executable runs, against the stated output.
   if [ "$kind" = compiled ]; then
-    if ! (cd "$dir" && "$bin" build "$base" -o "$job/prog" > "$job/build.txt" 2>&1); then
+    if ! (cd "$dir" && build "$base" > "$job/build.txt" 2>&1); then
       fail "build $name"
       head -n 30 "$job/build.txt"
       exit 0
     fi
-    (cd "$dir" && timeout 120 "$job/prog" > "$job/all.txt" 2>&1)
+    (cd "$dir" && timeout 120 $start > "$job/all.txt" 2>&1)
     if cmp -s "$job/all.txt" "$expected"; then
-      echo "ok    native $name"
+      echo "ok    $target $name"
     else
       fail "$name: not the expected output"
       head -n 12 "$job/all.txt"
@@ -63,26 +81,26 @@ if [ "${1:-}" = "--one" ]; then
   rm -rf "$job/work" && mkdir -p "$job/work"
   (cd "$dir" && timeout 120 "$bin" run "$base" -- "$@" < "$input" > "$job/i.out" 2> "$job/i.err")
   istatus=$?
-  if ! (cd "$dir" && "$bin" build "$base" -o "$job/prog" > "$job/build.txt" 2>&1); then
+  if ! (cd "$dir" && build "$base" > "$job/build.txt" 2>&1); then
     fail "build $name"
     head -n 30 "$job/build.txt"
     exit 0
   fi
   rm -rf "$job/work" && mkdir -p "$job/work"
-  (cd "$dir" && timeout 120 "$job/prog" -- "$@" < "$input" > "$job/n.out" 2> "$job/n.err")
+  (cd "$dir" && timeout 120 $start -- "$@" < "$input" > "$job/n.out" 2> "$job/n.err")
   nstatus=$?
   : > "$job/compared"
   if [ "$istatus" -ne "$nstatus" ]; then
-    fail "$name: the interpreter ended with $istatus, the native program with $nstatus"
+    fail "$name: the interpreter ended with $istatus, the $target program with $nstatus"
     head -n 5 "$job/i.err" "$job/n.err"
   elif ! cmp -s "$job/i.out" "$job/n.out"; then
-    fail "$name: the native program printed something else"
+    fail "$name: the $target program printed something else"
     diff "$job/i.out" "$job/n.out" | head -n 20
   elif ! cmp -s "$job/i.err" "$job/n.err"; then
-    fail "$name: the native program reported something else"
+    fail "$name: the $target program reported something else"
     diff "$job/i.err" "$job/n.err" | head -n 20
   else
-    echo "ok    native $name (exit $nstatus, $(wc -l < "$job/n.out" | tr -d ' ') lines)"
+    echo "ok    $target $name (exit $nstatus, $(wc -l < "$job/n.out" | tr -d ' ') lines)"
   fi
   # An example also prints what its .expected file says; a program of tests/native/ prints
   # and reports it, and ends with the status in its last line.
@@ -107,6 +125,13 @@ tmp=$(mktemp -d)
 failures=0
 compared=0
 jobs=0
+left=0
+flags=""
+if [ "$target" = wasm ]; then flags="--target wasm"; fi
+
+# What the WebAssembly comparison leaves out: a line for each program, its name as the
+# report shows it, a colon and the reason. (Nothing: every program is compared.)
+left_out=""
 
 fail() {
   echo "FAIL  $*"
@@ -115,6 +140,14 @@ fail() {
 
 # add <kind> <name> <file>: one more program to compile and compare.
 add() {
+  if [ "$target" = wasm ]; then
+    reason=$(printf '%s\n' "$left_out" | sed -n "s|^$2: ||p")
+    if [ -n "$reason" ]; then
+      echo "left  wasm $2: $reason"
+      left=$((left + 1))
+      return
+    fi
+  fi
   jobs=$((jobs + 1))
   job=$(printf '%s/job/%04d' "$tmp" "$jobs")
   mkdir -p "$job"
@@ -157,9 +190,9 @@ for job in "$tmp"/job/*; do
 done
 
 # A program the checker rejects is not compiled.
-if (cd "$examples/errors" && "$bin" build space_mix.conforma -o "$tmp/rejected" > "$tmp/build.txt" 2>&1); then
+if (cd "$examples/errors" && "$bin" build $flags space_mix.conforma -o "$tmp/rejected" > "$tmp/build.txt" 2>&1); then
   fail "build accepted a program the checker rejects"
-elif [ -e "$tmp/rejected" ]; then
+elif [ -e "$tmp/rejected" ] || [ -e "$tmp/rejected.wasm" ] || [ -e "$tmp/rejected.js" ]; then
   fail "build left an executable for a rejected program"
 elif grep -q "E0301" "$tmp/build.txt"; then
   echo "ok    build reports the checker's errors and writes nothing"
@@ -171,9 +204,48 @@ fi
 "$bin" emit-cpp "$examples/tour.conforma" > "$tmp/tour.cpp" 2> "$tmp/err.txt" || fail "emit-cpp"
 if grep -q "int main(int argc, char\*\* argv)" "$tmp/tour.cpp"; then echo "ok    emit-cpp"; else fail "emit-cpp: no main"; fi
 
+if [ "$target" = wasm ]; then
+  # What a WebAssembly program does not have is refused when it is built, with the line:
+  # a pool of threads.
+  printf 'system {\n  threads: 2,\n}\n\nprint("never built");\n' > "$tmp/pool.conforma"
+  if "$bin" build --target wasm "$tmp/pool.conforma" -o "$tmp/pool" > "$tmp/build.txt" 2>&1; then
+    fail "build --target wasm accepted a pool of threads"
+  elif [ -e "$tmp/pool.wasm" ] || [ -e "$tmp/pool.js" ]; then
+    fail "build --target wasm left a module for a refused program"
+  elif grep -q "pool.conforma:2:3: error\[E0801\]" "$tmp/build.txt"; then
+    echo "ok    build --target wasm refuses a pool of threads, with the line"
+  else
+    fail "build --target wasm did not report E0801 at pool.conforma:2:3"
+    head -n 8 "$tmp/build.txt"
+  fi
+  # Asked for when the program is started, the pool is an error of the command line; the
+  # same program runs on one thread, and its files are the two that were named.
+  if "$bin" build --target wasm "$examples/tour.conforma" -o "$tmp/tour.js" > "$tmp/build.txt" 2>&1; then
+    node "$tmp/tour.js" --threads 2 > "$tmp/out.txt" 2> "$tmp/err.txt"
+    status=$?
+    if [ "$status" -eq 2 ] && [ ! -s "$tmp/out.txt" ] && grep -q "error: --threads 2: a WebAssembly program has no pool of threads" "$tmp/err.txt"; then
+      echo "ok    a WebAssembly program refuses --threads 2"
+    else
+      fail "a WebAssembly program given --threads 2 ended with $status"
+      head -n 5 "$tmp/out.txt" "$tmp/err.txt"
+    fi
+    node "$tmp/tour.js" --threads 0 --seed 1 > "$tmp/out.txt" 2> "$tmp/err.txt" || fail "a WebAssembly program given --threads 0"
+    if cmp -s "$tmp/out.txt" "$examples/tour.expected"; then echo "ok    a WebAssembly program runs with --threads 0"; else fail "--threads 0: not the expected output"; fi
+    echo "      tour.wasm: $(wc -c < "$tmp/tour.wasm" | tr -d ' ') bytes, tour.js: $(wc -c < "$tmp/tour.js" | tr -d ' ') bytes"
+    if [ "$(ls "$tmp" | grep -c '^tour\.')" -ne 2 ]; then fail "build --target wasm left more than tour.wasm and tour.js"; ls "$tmp"; fi
+  else
+    fail "build --target wasm examples/tour.conforma"
+    head -n 30 "$tmp/build.txt"
+  fi
+fi
+
 rm -rf "$tmp"
 if [ "$failures" -ne 0 ]; then
-  echo "$failures native check(s) failed"
+  echo "$failures $target check(s) failed"
   exit 1
 fi
-echo "all native checks passed ($compared programs compared with the interpreter)"
+if [ "$target" = wasm ]; then
+  echo "all wasm checks passed ($compared programs compared with the interpreter, $left left out)"
+else
+  echo "all native checks passed ($compared programs compared with the interpreter)"
+fi

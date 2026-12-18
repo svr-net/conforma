@@ -13,6 +13,8 @@
 #                                             tests/native/ compiled ahead of time, compared with the interpreter
 #   docker build --target dist     -o out .   the release build: conforma-<version>-linux-x86_64.tar.gz and its
 #                                             .sha256, made here, then unpacked and used on another system
+#   docker build --target wasm     -o out .   `conforma build --target wasm`: the same programs compiled to WebAssembly
+#                                             by Emscripten and run by Node.js, compared with the interpreter
 #
 # Each target writes what it measured into the output directory (test.txt, cli.txt, bench.txt, ...).
 # The base image is pinned by digest and taken from Google's mirror of Docker Hub. So is the image the release
@@ -89,8 +91,10 @@ FROM scratch AS direct
 COPY --from=direct-build /out/ /
 
 # --- ahead-of-time compiled programs against the interpreter ---------------------------
-FROM gcc-build AS native-run
+FROM gcc-build AS installed
 RUN cmake --install build --prefix /opt/conforma > /dev/null
+
+FROM installed AS native-run
 RUN mkdir -p /out \
  && { sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native > /out/native.txt 2>&1; s=$?; cat /out/native.txt; exit $s; }
 
@@ -163,6 +167,39 @@ RUN { sh /check/release.sh /check/repository /out/conforma-*-linux-x86_64.tar.gz
 
 FROM scratch AS dist
 COPY --from=dist-check /out/ /
+
+# --- programs compiled to WebAssembly against the interpreter ---------------------------
+# Emscripten and Node.js as Ubuntu 24.04 packages them (em++ 3.1.6 on clang 15, node 18.19): 1.4 GB
+# installed, in a stage of its own, so that no other target pays for them.
+FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS wasm-toolchain
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends emscripten nodejs \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+# The runtime library compiled for WebAssembly (warnings are errors): what `conforma build --target wasm`
+# links a program with, lib/wasm/libconforma.a beside the native library.
+FROM wasm-toolchain AS wasm-build
+COPY include/ include/
+COPY src/ src/
+RUN mkdir -p /wasm \
+ && ls src/*.cpp | grep -v '^src/main.cpp$' | xargs -P "$(nproc)" -I{} sh -c \
+      'em++ -std=c++20 -O2 -fwasm-exceptions -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc -c {} -o /wasm/$(basename {} .cpp).o' \
+ && emar rcs /wasm/libconforma.a /wasm/*.o
+
+FROM wasm-toolchain AS wasm-run
+COPY --from=installed /opt/conforma /opt/conforma
+COPY --from=wasm-build /wasm/libconforma.a /opt/conforma/lib/wasm/libconforma.a
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
+RUN mkdir -p /out \
+ && { { em++ --version | head -n 1; echo "node $(node --version)"; \
+        CONFORMA_TARGET=wasm sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native; } \
+        > /out/wasm.txt 2>&1; s=$?; cat /out/wasm.txt; exit $s; }
+
+FROM scratch AS wasm
+COPY --from=wasm-run /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
 FROM gcc-build AS bench-run

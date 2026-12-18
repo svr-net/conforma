@@ -5,7 +5,7 @@
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N]
 //   conforma export-qasm <file> [-o out.qasm] [--seed N]
-//   conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
+//   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
 //   conforma emit-cpp <file> [-o out.cpp]
 //   conforma repl [--seed N]
 //   conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
@@ -20,6 +20,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "conforma/bench.hpp"
@@ -27,6 +28,7 @@
 #include "conforma/engine.hpp"
 
 #include "codegen.hpp"
+#include "wasm.hpp"
 
 namespace {
 
@@ -46,6 +48,9 @@ const char* const kUsage =
     "  build <file> [-o program]                 compile ahead of time to a native executable (through C++:\n"
     "        [--runtime DIR] [--cxx COMPILER]      DIR holds include/ and libconforma.a, default beside this\n"
     "        [--keep-cpp]                          binary or $CONFORMA_HOME; COMPILER defaults to $CXX or c++)\n"
+    "        [--target wasm]                       to WebAssembly instead: program.wasm and program.js, run by\n"
+    "                                              `node program.js` (through Emscripten: COMPILER defaults to\n"
+    "                                              $EMXX or em++; DIR holds lib/wasm/libconforma.a)\n"
     "  emit-cpp <file> [-o out.cpp]              the C++ translation unit `build` compiles\n"
     "  repl [--seed N]                           read and run one statement or declaration at a time\n"
     "  lib [module]                              the modules of the library (`import \"std:list\";`), or the\n"
@@ -64,6 +69,7 @@ struct Args {
   std::string output;
   std::string runtime;
   std::string cxx;
+  std::string target;  ///< build: empty or `native`, or `wasm`
   std::string self;  ///< argv[0]
   std::vector<std::string> program_args;  ///< run: what the program itself is given
   bool keep_cpp = false;
@@ -140,11 +146,14 @@ Args parse_args(int argc, char** argv) {
       }
     } else if (arg == "--keep-cpp") {
       args.keep_cpp = true;
-    } else if (arg == "--runtime" || arg == "--cxx") {
+    } else if (arg == "--runtime" || arg == "--cxx" || arg == "--target") {
       if (i + 1 >= argc) {
         args.error = arg + " needs a value";
       } else {
-        (arg == "--runtime" ? args.runtime : args.cxx) = argv[++i];
+        (arg == "--runtime" ? args.runtime : arg == "--cxx" ? args.cxx : args.target) = argv[++i];
+        if (arg == "--target" && args.target != "native" && args.target != "wasm") {
+          args.error = "--target is native or wasm, not " + args.target;
+        }
       }
     } else if (arg.size() > 1 && arg[0] == '-') {
       args.error = "unknown option " + arg;
@@ -324,13 +333,17 @@ int cmd_export_qasm(const Args& args) {
 }
 
 /// Checks the program and gives its C++ translation unit; false after reporting its errors.
-bool translate(const Args& args, std::string& cpp) {
+/// For WebAssembly (`wasm`), what the target does not have is an error of the program too.
+bool translate(const Args& args, std::string& cpp, bool wasm = false) {
   conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
   const auto program = load(args, sources, diagnostics);
   if (!program) return false;
   conforma::Checker checker;
   if (!conforma::has_errors(diagnostics)) (void)checker.check(*program, diagnostics);
+  if (wasm && !conforma::has_errors(diagnostics)) {
+    for (Diagnostic& refused : conforma::wasm::refusals(*program)) diagnostics.push_back(std::move(refused));
+  }
   report(diagnostics, sources, args.json);
   if (conforma::has_errors(diagnostics)) return false;
   if (args.file == "-") sources.files[0].name = "<stdin>";
@@ -357,9 +370,11 @@ int cmd_emit_cpp(const Args& args) {
 }
 
 /// Where the headers and the library of compiled programs are: the directory given, or
-/// $CONFORMA_HOME, or the installation (or build tree) this binary runs from.
-bool find_runtime(const Args& args, std::string& include_dir, std::string& library) {
+/// $CONFORMA_HOME, or the installation (or build tree) this binary runs from. The library
+/// compiled for WebAssembly is beside the native one, in wasm/.
+bool find_runtime(const Args& args, bool wasm, std::string& include_dir, std::string& library) {
   namespace fs = std::filesystem;
+  const fs::path archive = wasm ? fs::path("wasm") / "libconforma.a" : fs::path("libconforma.a");
   std::vector<fs::path> roots;
   if (!args.runtime.empty()) {
     roots.emplace_back(args.runtime);
@@ -375,7 +390,7 @@ bool find_runtime(const Args& args, std::string& include_dir, std::string& libra
   }
   for (const fs::path& root : roots) {
     std::error_code ec;
-    for (const fs::path& lib : {root / "lib" / "libconforma.a", root / "libconforma.a"}) {
+    for (const fs::path& lib : {root / "lib" / archive, root / archive}) {
       if (!fs::exists(lib, ec)) continue;
       for (const fs::path& inc : {root / "include", root.parent_path() / "include"}) {
         if (!fs::exists(inc / "conforma" / "native.hpp", ec)) continue;
@@ -396,16 +411,27 @@ std::string shell_quote(const std::string& text) {
 
 int cmd_build(const Args& args) {
   namespace fs = std::filesystem;
+  const bool wasm = args.target == "wasm";
+  std::string cpp;
+  // For WebAssembly the program comes first: one that asks for what the target does not
+  // have is refused whether or not Emscripten and the runtime are on this machine.
+  if (wasm && !translate(args, cpp, true)) return 1;
   std::string include_dir;
   std::string library;
-  if (!find_runtime(args, include_dir, library)) {
-    std::fprintf(stderr, "conforma: the runtime of compiled programs was not found (include/conforma/native.hpp and "
-                         "libconforma.a); pass --runtime DIR or set CONFORMA_HOME\n");
+  if (!find_runtime(args, wasm, include_dir, library)) {
+    std::fprintf(stderr, wasm ? "conforma: the runtime of WebAssembly programs was not found (include/conforma/native.hpp and "
+                                "lib/wasm/libconforma.a, the library compiled by Emscripten); pass --runtime DIR or set CONFORMA_HOME\n"
+                              : "conforma: the runtime of compiled programs was not found (include/conforma/native.hpp and "
+                                "libconforma.a); pass --runtime DIR or set CONFORMA_HOME\n");
     return 2;
   }
-  std::string cpp;
-  if (!translate(args, cpp)) return 1;
+  if (!wasm && !translate(args, cpp)) return 1;
   std::string output = args.output;
+  if (wasm) {  // `-o program`, `-o program.js` and `-o program.wasm` all name program.wasm and program.js
+    for (const std::string_view ending : {".js", ".wasm"}) {
+      if (output.size() > ending.size() && output.ends_with(ending)) output.erase(output.size() - ending.size());
+    }
+  }
   if (output.empty()) {
     output = args.file == "-" ? "program" : fs::path(args.file).stem().string();
     if (output.empty()) output = "program";
@@ -414,15 +440,27 @@ int cmd_build(const Args& args) {
   if (!write_file(cpp_path, cpp)) return 2;
   std::string cxx = args.cxx;
   if (cxx.empty()) {
-    const char* env = std::getenv("CXX");
-    cxx = env != nullptr && *env != '\0' ? env : "c++";
+    const char* env = std::getenv(wasm ? "EMXX" : "CXX");
+    cxx = env != nullptr && *env != '\0' ? env : wasm ? "em++" : "c++";
   }
-  const std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) +
-                              " " + shell_quote(library) + " -pthread -o " + shell_quote(output);
+  std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " ";
+  const std::string object_path = output + ".wasm.o";     // WebAssembly: the program, compiled
+  const std::string loader_path = output + ".loader.js";  // WebAssembly: becomes the end of program.js
+  if (wasm) {
+    // Two steps: the program is compiled with all optimisations, then linked with the runtime.
+    if (!write_file(loader_path, std::string(conforma::wasm::loader()))) return 2;
+    command += std::string(conforma::wasm::compile_options()) + " -c -o " + shell_quote(object_path) + " && " + shell_quote(cxx) +
+               " " + shell_quote(object_path) + " " + shell_quote(library) + " " + std::string(conforma::wasm::link_options()) +
+               " --extern-post-js " + shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
+  } else {
+    command += shell_quote(library) + " -pthread -o " + shell_quote(output);
+  }
   const int status = std::system(command.c_str());
-  if (!args.keep_cpp) {
-    std::error_code ec;
-    fs::remove(cpp_path, ec);
+  std::error_code ec;
+  if (!args.keep_cpp) fs::remove(cpp_path, ec);
+  if (wasm) {
+    fs::remove(object_path, ec);
+    fs::remove(loader_path, ec);
   }
   if (status != 0) {
     std::fprintf(stderr, "conforma: the C++ compiler failed: %s\n", command.c_str());

@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 9 (functions kept as values). Work that is not
+Last edited on 2026-12-18, in pull request 10 (the WebAssembly target). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -41,7 +41,7 @@ The owner's own words, in the order they were given. They are the task.
   independent pieces, fewer local checks, a pull request merged on green per finished
   item. The owner answered "Go ahead".
 - "Do you need to run all checks every single time you change something." - answered
-  with the check policy in `CLAUDE.md`: two targets locally before a push, all six on the
+  with the check policy in `CLAUDE.md`: two targets locally before a push, all of them on the
   pull request.
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
@@ -68,7 +68,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   The owner's "merge it on green" was said to an earlier session. If your session's
   permissions refuse the merge, do not get it done another way: the owner decides.
 - **Checks.** `.github/workflows/ci.yml` runs the docker targets `test`, `native`,
-  `clang`, `sanitize`, `tsan`, `direct`, `dist` on every pull request, and `release-plan`.
+  `clang`, `sanitize`, `tsan`, `direct`, `dist`, `wasm` on every pull request, and
+  `release-plan`.
 - **Releases.** `.github/release.sh` releases the version in
   `include/conforma/common.hpp` (`kVersion`) after a push to `main` passes every target,
   if that version has no release yet. To release: in one pull request, change `kVersion`
@@ -102,7 +103,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 9. Merged so far:
+`main` is at the merge of pull request 10. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -115,13 +116,16 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 7 | release binaries: the docker target `dist` (a tarball for Linux x86_64 with a statically linked `conforma`, the headers and the library; unpacked and used on another system before it is let out), and `.github/release.sh` attaches it to a release |
 | 8 | this file brought up to date; no change to the language |
 | 9 | functions kept as values: `Fn(...) -> R` as the type of a variable, a field, a list item, a result (item 2 below) |
+| 10 | the WebAssembly target: `conforma build --target wasm`, run by Node.js; the docker target and CI job `wasm` |
 
-Measured on the tree of pull request 9, through `docker build` (`dist` on the tree of pull
-request 7, the last that changed what it builds):
+Measured on the tree of pull request 10, through `docker build` (`dist` on the tree of
+pull request 7, the last that changed what it builds):
 
-- `test`: 256 of 256 unit tests, 48 of 48 command-line checks.
+- `test`: 259 of 259 unit tests, 52 of 52 command-line checks.
 - `native`: 91 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
+- `wasm`: the same 91 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
+  Node.js 18.19.1, give the same as in the interpreter; none is left out.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
   14.2.0 and compared, 23 checks of the release script against a stand-in for `gh`.
@@ -133,47 +137,38 @@ measured" in the README.
 
 ### Work that is not on `main`
 
-**Where to look.** The earlier session could push to one branch only,
-`ccr-775d47c4-dq9w4i`. Unfinished work that could be pushed is there:
+None known when this was written. **Where to look** anyway: the earlier session could
+push to one branch only, `ccr-775d47c4-dq9w4i`:
 
     git fetch origin ccr-775d47c4-dq9w4i && git log --oneline origin/main..FETCH_HEAD
 
 If that branch exists and is ahead of `main`, **its `HANDOVER.md` is newer than this one:
-read that one first**, and continue from its commits (merge them into your own branch).
-If the branch does not exist, everything that was pushed has merged.
+read that one first**, and continue from its commits.
 
-**WebAssembly target.** `conforma build --target wasm program.conforma -o program` gives
-`program.wasm` and `program.js`, run by `node program.js [arguments]`. Written by a
-worker of the earlier session on a local branch that was never pushed (eight commits on
-top of pull request 6). If `CHANGELOG.md` on `main` does not mention `--target wasm`, it
-does not exist any more: build it again from this description. The worker measured, on
-its own branch, through `docker build`: `test` 257 of 257 unit tests and 52 of 52
-command-line checks; `native` 87 programs; `wasm` "all wasm checks passed (87 programs
-compared with the interpreter, 0 left out)", with Emscripten 3.1.6 and Node.js 18.19.1.
-Not run there: `clang`, `sanitize`, `tsan`, `direct`. Bringing it onto `main` conflicts
-with pull request 7 (`Dockerfile`, `.github/workflows/ci.yml`, `README.md`,
-`CHANGELOG.md`) and pull request 9 (`tests/native.sh` will compare the programs of
-function values under WebAssembly too). How it was built:
+### The WebAssembly target, as it was built
 
-- the translation unit is the one a native build compiles (`codegen::emit_cpp`);
+`conforma build --target wasm program.conforma -o program` gives `program.wasm` and
+`program.js`, run by `node program.js [arguments]`.
+
+- The translation unit is the one a native build compiles (`codegen::emit_cpp`);
   Emscripten's `em++` compiles it (`-O2`) and links it (`-O1`) with the runtime compiled
   for WebAssembly (`lib/wasm/libconforma.a`, built by two `em++` commands in the
-  `Dockerfile`, not by CMake; `cmake --install` does not install it); new files
-  `src/wasm.cpp`, `src/wasm.hpp`, `tests/test_wasm.cpp`;
+  `Dockerfile`, not by CMake; `cmake --install` does not install it, so the release
+  tarball has no WebAssembly runtime). Code: `src/wasm.cpp`, `src/wasm.hpp`,
+  `tests/test_wasm.cpp`, the `wasm` mode of `tests/native.sh`.
 - C++ exceptions are WebAssembly's own (`-fwasm-exceptions`); files and the standard
   streams are the machine's (`-sNODERAWFS=1`); `-sWASM_ASYNC_COMPILATION=0`, because
-  Node 18 could not load the module file otherwise;
-- the end of `program.js` runs the module on a thread with a 128 MiB stack, so that
+  Node 18 could not load the module file otherwise.
+- The end of `program.js` runs the module on a thread with a 128 MiB stack, so that
   calls nested too deep are stopped by the check in `native::enter` with the line, not
-  by the JavaScript engine;
-- one thread only: `system { threads: N }` is refused when the program is built (E0801),
-  `--threads N` when it is started (exit 2);
+  by the JavaScript engine.
+- One thread only: `system { threads: N }` is refused when the program is built (E0801),
+  `--threads N` when it is started (exit 2).
 - Emscripten 3.1.6 with clang 15, from Ubuntu 24.04's packages: its standard library has
   no `operator<=>` for `std::string` (so `ActorId` orders itself by hand), and it never
-  calls a `main` that takes arguments (a weak `main` in `src/engine.cpp` hands over);
-- a docker target `wasm` installs `emscripten` and `nodejs` in a stage of their own,
-  compiles the runtime with `em++` (warnings are errors) and runs `tests/native.sh` with
-  `CONFORMA_TARGET=wasm`; the CI matrix gets a `wasm` job.
+  calls a `main` that takes arguments (a weak `main` in `src/engine.cpp` hands over).
+- Not verified: other versions of Emscripten and Node.js, a browser (there is no loader
+  for one), a pool of threads, speed against native beyond `bench/`.
 
 What the library still lacks because the language lacks it (found while writing the
 modules): a function cannot be declared on a type of the language (`def Map.keep<K, V>`
@@ -268,7 +263,9 @@ call (not measured).
 
 ### 3. Release 0.2.0
 
-When item 1 and the WebAssembly target are on `main`: the version pull request
+Next, before item 1 step B (a decision of the session that wrote this: eight pull
+requests of features wait unreleased since 0.1.0, and step B changes nothing a working
+program does). The version pull request
 described under "Releases". Check afterwards that the release exists and, since release
 binaries are in, that the tarball is attached and works when unpacked.
 

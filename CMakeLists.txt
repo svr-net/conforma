@@ -52,6 +52,7 @@ set(CONFORMA_SOURCES
   src/typecheck.cpp
   src/ir.cpp
   src/codegen.cpp
+  src/wasm.cpp
   src/pack.cpp
   src/stdlib.cpp
   src/engine.cpp
@@ -68,6 +69,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_language.cpp
   tests/test_engine.cpp
   tests/test_library.cpp
+  tests/test_wasm.cpp
 )
 
 function(conforma_configure target)

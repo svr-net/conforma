@@ -128,6 +128,18 @@ printf 'print("a\\qb");\n' > "$tmp/escape.conforma"
 if "$bin" check "$tmp/escape.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted an unknown escape"; fi
 has "error\[E0105\]" "$tmp/out.txt" "check: an unknown escape in a string"
 
+# `build --target wasm` refuses what a WebAssembly program does not have before it looks for
+# Emscripten or the runtime (neither is here); a target that does not exist is a wrong command line.
+printf 'system {\n  threads: 3,\n}\n\nprint("one");\n' > "$tmp/pool.conforma"
+"$bin" build --target wasm "$tmp/pool.conforma" -o "$tmp/pool" > "$tmp/out.txt" 2>&1
+status=$?
+has "pool.conforma:2:3: error\[E0801\]: \`threads: 3\`: a WebAssembly program has no pool of threads" "$tmp/out.txt" "build --target wasm: a pool of threads is refused"
+[ "$status" -eq 1 ] && [ ! -e "$tmp/pool.js" ] && [ ! -e "$tmp/pool.cpp" ] && echo "ok    build --target wasm: a refused program exits with 1 and writes nothing" \
+  || fail "build --target wasm: a refused program exited with $status"
+"$bin" build --target mips "$examples/tour.conforma" -o "$tmp/tour" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && echo "ok    build: an unknown target exits with 2" || fail "build: an unknown target must exit with 2"
+has "target is native or wasm, not mips" "$tmp/out.txt" "build: an unknown target is named"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

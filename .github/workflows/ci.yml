@@ -22,13 +22,14 @@ jobs:
     # undefined-behaviour sanitizers. tsan: the thread sanitizer. direct: one compiler command, no CMake. dist: the
     # release build for Linux x86_64 - a tarball and its checksum, unpacked and used on another system before they
     # are let out; a release carries the two files this job uploads as the artifact "dist".
+    # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     name: ${{ matrix.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: [test, native, clang, sanitize, tsan, direct, dist]
+        target: [test, native, clang, sanitize, tsan, direct, dist, wasm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

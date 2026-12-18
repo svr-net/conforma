@@ -112,7 +112,17 @@ class Ctx {
 /// Stands at the start of every function of the program: a recursion without
 /// an end is reported instead of running off the stack. One comparison; the
 /// depth a program may reach is what the thread's stack holds.
+#if defined(__EMSCRIPTEN__)
+[[gnu::always_inline]]
+#endif
 inline void enter(const Ctx& ctx, Span where) {
+#if defined(__EMSCRIPTEN__)
+  // A WebAssembly function keeps on the stack in the module's memory only the values whose
+  // address is taken; one that keeps none there would never be seen to go deeper. These
+  // bytes belong to the function this is part of, so every call takes its share.
+  volatile char depth[32];
+  depth[0] = 0;
+#endif
 #if defined(__GNUC__) || defined(__clang__)
   const char* here = static_cast<const char*>(__builtin_frame_address(0));
 #else

@@ -1,0 +1,170 @@
+// Functions with type parameters. The types are told from the arguments, and one
+// ordinary function is made for each set of types a function is used with.
+struct Pair {
+  name: String,
+  score: Int
+}
+
+def first<T>(xs: List<T>) -> Option<T> {
+  if (xs.len() == 0) {
+    return None;
+  }
+  return Some(xs[0]);
+}
+
+def contains<T>(xs: List<T>, x: T) -> Bool {
+  for item in xs {
+    if (item == x) {
+      return true;
+    }
+  }
+  return false;
+}
+
+def largest<T>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def reversed<T>(xs: List<T>) -> List<T> {
+  var out: List<T> = [];
+  var i = xs.len();
+  while (i > 0) {
+    i -= 1;
+    out.append(xs[i]);
+  }
+  return out;
+}
+
+// One generic function calls others.
+def last<T>(xs: List<T>) -> Option<T> {
+  return first(reversed(xs));
+}
+
+def swap<T>(inout a: T, inout b: T) {
+  let kept = a;
+  a = b;
+  b = kept;
+}
+
+def sort<T>(inout xs: List<T>) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && xs[j] < xs[j - 1]) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {
+  if (m.has(key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+def holders<K, V>(m: Map<K, V>, value: V) -> List<K> {
+  var out: List<K> = [];
+  for key in m.keys() {
+    if (m[key] == value) {
+      out.append(key);
+    }
+  }
+  return out;
+}
+
+def present<T>(xs: List<Option<T>>, otherwise: T) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    out.append(unwrap_or(x, otherwise));
+  }
+  return out;
+}
+
+def ok_or<T, E>(r: Result<T, E>, otherwise: T) -> T {
+  match (r) {
+    Ok(value) => {
+      return value;
+    }
+    Err(_) => {
+      return otherwise;
+    }
+  }
+}
+
+// A function of a type may take type parameters too.
+def Pair.pick<T>(p: Pair, low: T, high: T) -> T {
+  if (p.score > 10) {
+    return high;
+  }
+  return low;
+}
+
+// A generic function that calls itself is still one function per type.
+def countdown<T>(xs: List<T>, n: Int) -> Int {
+  if (n == 0) {
+    return xs.len();
+  }
+  return 1 + countdown(xs, n - 1);
+}
+
+def half(n: Int) -> Result<Int, String> {
+  if (n % 2 != 0) {
+    return Err("odd");
+  }
+  return Ok(n >> 1);
+}
+
+def main() -> Int {
+  let ints: List<Int> = [3, 1, 2];
+  let names = ["b", "c", "a"];
+  var nothing: List<Float> = [];
+  print(first(ints), first(names), first(nothing), last(names), last(ints));
+  print(contains(ints, 2), contains(names, "z"), names.contains("c"), contains([1.5, 2.5], 2.5));
+  print(largest(ints, 0), largest([2.5, 9.25, 1.0], 0.0), largest(names, ""), reversed(ints), names.reversed());
+
+  var raw: Bytes = bytes("conforma");
+  sort(inout raw);
+  let top: U8 = largest(raw, 0);
+  print(raw, top, contains(raw, 111), first(raw));
+
+  var words = ["pear", "apple", "fig"];
+  words.sort();
+  var scores: List<Float> = [2.5, -1.0, 9.0, 0.25];
+  scores.sort();
+  print(words, last(words), scores);
+
+  var a = 1;
+  var b = 2;
+  swap(inout a, inout b);
+  var s = "left";
+  var t = "right";
+  s.swap(inout t);
+  print(a, b, s, t);
+
+  var ages: Map<String, Int> = map();
+  ages["ada"] = 36;
+  ages["bo"] = 41;
+  ages["cy"] = 36;
+  var flags: Map<U8, Bool> = map();
+  flags[7] = true;
+  print(get_or(ages, "bo", -1), get_or(ages, "zed", -1), holders(ages, 36), get_or(flags, 7, false), ages.get_or("ada", 0));
+
+  print(present([Some(4), None, Some(6)], 0), present([None, Some("x")], "-"));
+  print(ok_or(half(8), -1), ok_or(half(7), -1), half(10).ok_or(0));
+
+  let p = Pair("ada", 12);
+  print(p.pick("low", "high"), p.pick(1, 2), Pair.pick(Pair("bo", 3), 1.5, 2.5));
+  print(countdown(names, 3), countdown(ints, 0));
+  return 0;
+}

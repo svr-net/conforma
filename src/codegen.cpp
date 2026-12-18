@@ -199,6 +199,23 @@ bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" ||
 /// The C++ name of a user function. A function of a type (`Tally.note`) carries the
 /// length of the type's name, so no two functions share a name.
 std::string fn_name(const std::string& name) {
+  if (name.find('<') != std::string::npos) {
+    // Made from a function with type parameters (`first<Int>`, `Tally.pick<List<U8>>`):
+    // letters and digits as they are, every other character as `_` and its two hex digits.
+    static const char kHex[] = "0123456789abcdef";
+    std::string out = "fg_";
+    for (const char c : name) {
+      const auto u = static_cast<unsigned char>(c);
+      if ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z')) {
+        out += c;
+      } else {
+        out += '_';
+        out += kHex[u >> 4];
+        out += kHex[u & 15];
+      }
+    }
+    return out;
+  }
   const std::size_t dot = name.find('.');
   if (dot == std::string::npos) return "fn_" + name;
   return "fm_" + std::to_string(dot) + name.substr(0, dot) + "_" + name.substr(dot + 1);

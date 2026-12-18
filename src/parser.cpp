@@ -47,6 +47,7 @@
 // A statement is a gate application when it starts with a modifier, with
 // NAME NAME, or with NAME "(" ... ")" NAME: none of these can start an
 // expression, so gate names need not be reserved words.
+#include <algorithm>
 #include <cstdio>
 
 #include "conforma/ast.hpp"
@@ -231,8 +232,8 @@ class Parser {
       item.constant->init = parse_expr();
       expect(";", "after the constant");
     } else if (is_word("def")) {
-      item.kind = Item::Kind::Func;
       item.func = std::make_unique<FuncDecl>(parse_func(true));
+      item.kind = item.func->type_params.empty() ? Item::Kind::Func : Item::Kind::Generic;
       item.comments.clear();  // the function carries them
     } else if (is_word("struct")) {
       item.kind = Item::Kind::Struct;
@@ -420,6 +421,16 @@ class Parser {
     if (is_def && is_punct(".") && is_name(1)) {  // def Tally.note(...): a function of the type
       take();
       fn.name += "." + take().text;
+    }
+    if (is_def && accept("<")) {  // def first<T>(xs: List<T>): names that stand for types
+      do {
+        const Token param = expect_name("a name that stands for a type");
+        if (std::find(fn.type_params.begin(), fn.type_params.end(), param.text) != fn.type_params.end()) {
+          fail(param, "E0305", "`" + param.text + "` stands for a type twice");
+        }
+        fn.type_params.push_back(param.text);
+      } while (accept(","));
+      expect(">", "to close the names that stand for types");
     }
     if (!is_def && (fn.name == "activate" || fn.name == "passivate") && is_punct("{")) {
       fn.body = parse_block();
@@ -1095,6 +1106,7 @@ class Formatter {
     bool first = true;
     Item::Kind last = Item::Kind::Stmt;
     for (const Item& item : prog.items) {
+      if (item.kind == Item::Kind::Func && item.func->instance) continue;  // made by the checker, not written
       // A blank line around every declaration; statements stay together.
       const bool together = item.kind == last && (item.kind == Item::Kind::Stmt || item.kind == Item::Kind::Import ||
                                                   item.kind == Item::Kind::Const);
@@ -1114,7 +1126,8 @@ class Formatter {
           line("}");
           break;
         case Item::Kind::Actor: actor(*item.actor); break;
-        case Item::Kind::Func: func("def", *item.func); break;
+        case Item::Kind::Func:
+        case Item::Kind::Generic: func("def", *item.func); break;
         case Item::Kind::Gate:
           line("gate " + item.gate->name + "(" + params(item.gate->params) + ") {");
           block_body(item.gate->body);
@@ -1190,14 +1203,16 @@ class Formatter {
         return child(*e.args[0], p, !chain) + " " + e.text + " " + child(*e.args[1], p, true);
       }
       case Expr::Kind::Call: {
+        // The name as written: the checker adds the types a generic function is used with (`first<Int>`).
+        const std::string callee = e.text.substr(0, e.text.find('<'));
         if (e.method != 0 && !e.args.empty()) {  // as written: x.name(args)
           const Expr& first = e.args[0]->kind == Expr::Kind::InOut ? *e.args[0]->args[0] : *e.args[0];
-          const std::size_t dot = e.text.rfind('.');
-          return child(first, kPostfixLevel, false) + "." + (dot == std::string::npos ? e.text : e.text.substr(dot + 1)) + "(" +
+          const std::size_t dot = callee.rfind('.');
+          return child(first, kPostfixLevel, false) + "." + (dot == std::string::npos ? callee : callee.substr(dot + 1)) + "(" +
                  list(e.args, 1) + ")";
         }
-        if (e.names.empty()) return e.text + "(" + list(e.args, 0) + ")";
-        std::string out = e.text + "(";
+        if (e.names.empty()) return callee + "(" + list(e.args, 0) + ")";
+        std::string out = callee + "(";
         for (std::size_t i = 0; i < e.args.size(); ++i) {
           out += i > 0 ? ", " : "";
           if (i < e.names.size() && !e.names[i].empty()) out += e.names[i] + ": ";
@@ -1288,6 +1303,8 @@ class Formatter {
   void func(const std::string& keyword, const FuncDecl& fn) {
     comments(fn.comments);
     std::string head = keyword + " " + fn.name;
+    for (std::size_t i = 0; i < fn.type_params.size(); ++i) head += (i == 0 ? "<" : ", ") + fn.type_params[i];
+    if (!fn.type_params.empty()) head += ">";
     const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
     if (keyword == "on" && fn.name == "failure") {
       head += "(" + fn.params.at(0).name + ", " + fn.params.at(1).name + ")";
@@ -1552,5 +1569,84 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
 std::string format(const ast::Program& program) { return Formatter().program(program); }
 
 std::string format(const ast::Expr& expr) { return Formatter::expr(expr); }
+
+namespace {
+
+std::unique_ptr<Block> copy_block(const Block& from);
+
+ExprPtr copy_expr(const Expr& from) {
+  auto to = std::make_unique<Expr>();
+  to->kind = from.kind;
+  to->span = from.span;
+  to->integer = from.integer;
+  to->number = from.number;
+  to->boolean = from.boolean;
+  to->text = from.text;
+  for (const ExprPtr& a : from.args) to->args.push_back(a ? copy_expr(*a) : nullptr);
+  to->names = from.names;
+  to->method = from.method;
+  if (from.block) to->block = copy_block(*from.block);
+  return to;
+}
+
+std::unique_ptr<Stmt> copy_stmt(const Stmt& from) {
+  auto to = std::make_unique<Stmt>();
+  to->kind = from.kind;
+  to->span = from.span;
+  to->name = from.name;
+  to->type = from.type;
+  if (from.value) to->value = copy_expr(*from.value);
+  if (from.value2) to->value2 = copy_expr(*from.value2);
+  if (from.target) to->target = copy_expr(*from.target);
+  to->op = from.op;
+  for (const MatchArm& arm : from.arms) {
+    MatchArm a;
+    a.variant = arm.variant;
+    a.binds = arm.binds;
+    a.has_binds = arm.has_binds;
+    if (arm.body) a.body = copy_block(*arm.body);
+    a.span = arm.span;
+    a.comments = arm.comments;
+    to->arms.push_back(std::move(a));
+  }
+  for (const ExprPtr& a : from.args) to->args.push_back(a ? copy_expr(*a) : nullptr);
+  for (const ExprPtr& a : from.operands) to->operands.push_back(a ? copy_expr(*a) : nullptr);
+  for (const Modifier& mod : from.mods) {
+    Modifier m;
+    m.kind = mod.kind;
+    if (mod.arg) m.arg = copy_expr(*mod.arg);
+    m.span = mod.span;
+    to->mods.push_back(std::move(m));
+  }
+  if (from.body) to->body = copy_block(*from.body);
+  if (from.orelse) to->orelse = copy_block(*from.orelse);
+  to->comments = from.comments;
+  return to;
+}
+
+std::unique_ptr<Block> copy_block(const Block& from) {
+  auto to = std::make_unique<Block>();
+  for (const auto& s : from.stmts) to->stmts.push_back(copy_stmt(*s));
+  to->trailing_comments = from.trailing_comments;
+  to->span = from.span;
+  return to;
+}
+
+}  // namespace
+
+std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& from) {
+  auto to = std::make_unique<FuncDecl>();
+  to->name = from.name;
+  to->type_params = from.type_params;
+  to->instance = from.instance;
+  to->params = from.params;
+  to->ret = from.ret;
+  to->effects = from.effects;
+  to->has_effects = from.has_effects;
+  to->body = std::move(*copy_block(from.body));
+  to->span = from.span;
+  to->comments = from.comments;
+  return to;
+}
 
 }  // namespace conforma

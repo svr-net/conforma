@@ -14,6 +14,7 @@ here is what both back ends do.
 - [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
+- [Functions with type parameters](#functions-with-type-parameters)
 - [Several files, constants, main](#several-files-constants-main)
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
@@ -498,6 +499,79 @@ Nothing is hidden in such a call: there is no implicit receiver, no inheritance 
 nothing looked up while the program runs. The checker settles which function a call
 means from the type of the value in front, and both back ends call that function
 directly.
+
+## Functions with type parameters
+
+A function can leave types open: `def largest<T>(xs: List<T>, least: T) -> T` works on
+a list of anything, and gives back one of its items. The names between `<` and `>` stand
+for types in the parameters, the result and the body.
+
+A call does not write the types: they are told from the arguments. The first argument
+whose parameter names a type decides it (a bare number comes last, so `largest(raw, 0)`
+on `Bytes` is a call with `U8`); the other arguments are then checked against it like
+those of any function. A call whose arguments leave a name open - an empty list alone, a
+function whose type parameter appears only in its result - is an error (E0322).
+
+For each set of types a function is used with, the checker makes one ordinary function:
+a copy with the types put in, named after them (`largest<U8>`, `get_or<String, Int>`).
+That copy is checked like a function written by hand, so the body may do whatever the
+types it is used with can do - compare with `<`, add, index - and a use with a type that
+cannot is an error at the line of the body, naming the copy. Both back ends then run or
+compile ordinary functions: a compiled `largest<U8>` works on bytes, not on boxed values.
+
+```conforma
+def largest<T>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sort<T>(inout xs: List<T>) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && xs[j] < xs[j - 1]) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {
+  if (m.has(key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+var words = ["pear", "apple", "fig"];
+words.sort();
+var raw: Bytes = bytes("conforma");
+sort(inout raw);
+var ages: Map<String, Int> = map();
+ages["ada"] = 36;
+print(words, largest(words, ""), raw[0], largest(raw, 0), largest([2.5, 9.25], 0.0));
+print(ages.get_or("ada", 0), get_or(ages, "zed", -1));
+```
+
+prints
+
+```
+[apple, fig, pear] pear 97 114 9.25
+36 -1
+```
+
+A function of a type takes type parameters in the same way (`def Tally.pick<T>(...)`),
+and `xs.sort()` is the call `sort(inout xs)`. A generic function that is never called is
+read but not checked. Types with parameters of their own (a `struct Pair<A, B>`) are not
+part of the language.
 
 ## Several files, constants, main
 
@@ -1175,6 +1249,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0319 | a `main` of the wrong shape, or statements beside it |
 | E0320 | `inout`: not a place, the same variable twice, a call that does not stand on its own |
 | E0321 | a function declared on something that is not a struct, an enum or a simple built-in type |
+| E0322 | a call that does not tell what a type parameter stands for; a function used with types that keep growing |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

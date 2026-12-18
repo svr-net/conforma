@@ -984,6 +984,72 @@ TEST(checker, a_function_of_a_type_is_called_on_a_value) {
   CHECK_REJECTS(decls + "def Tally.total(t: Tally) -> Int { return 0; }", "E0305");
 }
 
+TEST(checker, a_function_with_type_parameters_is_made_for_the_types_it_is_used_with) {
+  const std::string decls =
+      "def first<T>(xs: List<T>) -> Option<T> { if (len(xs) == 0) { return None; } return Some(xs[0]); }\n"
+      "def largest<T>(xs: List<T>, least: T) -> T { var best = least; for x in xs { if (x > best) { best = x; } } return best; }\n"
+      "def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V { if (has(m, key)) { return m[key]; } return otherwise; }\n"
+      "def swap<T>(inout a: T, inout b: T) { let kept = a; a = b; b = kept; }\n";
+  CHECK_ACCEPTS(decls + "let xs: List<Int> = [1, 2];\nlet a: Option<Int> = first(xs);\nlet b: Option<String> = first([\"x\"]);");
+  // The first argument that names a type decides it; a bare number takes the type that is known.
+  CHECK_ACCEPTS(decls + "let raw: Bytes = bytes(\"ab\");\nlet top: U8 = largest(raw, 0);\nlet f: Float = largest([1.5, 2.5], 0);\nlet n: Int = largest([], 3);");
+  CHECK_ACCEPTS(decls + "var m: Map<String, Int> = map();\nlet n: Int = get_or(m, \"a\", 0);\nlet k: Int = m.get_or(\"b\", 1);");
+  CHECK_ACCEPTS(decls + "var a = 1;\nvar b = 2;\nswap(inout a, inout b);\na.swap(inout b);");
+  // One generic function may call another, or itself.
+  CHECK_ACCEPTS(decls + "def top<T>(xs: List<T>, least: T) -> Option<T> { return first([largest(xs, least)]); }\nlet t: Option<String> = top([\"a\"], \"\");");
+  CHECK_ACCEPTS("def depth<T>(xs: List<T>, n: Int) -> Int { if (n == 0) { return 0; } return 1 + depth(xs, n - 1); }\nprint(depth([\"a\"], 3));");
+  // A function of a type with a type parameter.
+  CHECK_ACCEPTS("struct Box { n: Int }\ndef Box.pick<T>(b: Box, low: T, high: T) -> T { if (b.n > 0) { return high; } return low; }\n"
+                "let b = Box(1);\nlet s: String = b.pick(\"l\", \"h\");\nlet f: Float = Box.pick(b, 1.5, 2.5);");
+  // The arguments must say what every name stands for.
+  CHECK_REJECTS(decls + "let a = first([]);", "E0322");
+  CHECK_REJECTS("def empty<T>() -> List<T> { return []; }\nlet xs: List<Int> = empty();", "E0322");
+  // After the types are told, the call is checked like any other.
+  CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet n = largest(xs, \"a\");", "E0302");
+  CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet s: String = largest(xs, 0);", "E0302");
+  CHECK_REJECTS(decls + "let xs: List<Int> = [1];\nlet n = largest(xs);", "E0303");
+  CHECK_REJECTS(decls + "var a = 1;\nvar b = \"x\";\nswap(inout a, inout b);", "E0302");
+  CHECK_REJECTS(decls + "var a = 1;\nlet b = 2;\nswap(inout a, inout b);", "E0307");
+  // The body is checked for the types it is used with: what these types cannot do is an error there.
+  CHECK_REJECTS(decls + "struct P { n: Int }\nlet best = largest([P(1)], P(0));", "E0302");
+  CHECK_ACCEPTS(decls + "struct P { n: Int }\nlet p: Option<P> = first([P(1)]);");
+  {
+    // One report for one mistake in the body, however many types the function is used with.
+    const std::vector<std::string> found = codes("def bad<T>(x: T) -> T { return nope; }\nlet a = bad(1);\nlet b = bad(\"s\");\nlet c = bad(2);");
+    CHECK_MSG(found.size() == 1 && found[0] == "E0300", "found: " << join(found));
+  }
+  // A map's key must be a type that can be one, also when a name stands for it.
+  CHECK_REJECTS("def index<K>(keys: List<K>) -> Map<K, Int> { var m: Map<K, Int> = map(); return m; }\nlet m = index([1.5]);", "E0302");
+  // Names: a type parameter is not the name of a type; a generic function is declared once; `main` is not one.
+  CHECK_REJECTS("def f<Int>(x: Int) -> Int { return x; }", "E0305");
+  CHECK_REJECTS("def f<T, T>(x: T) -> T { return x; }", "E0305");
+  CHECK_REJECTS(decls + "def first(n: Int) -> Int { return n; }", "E0305");
+  CHECK_REJECTS("def main<T>() { }", "E0319");
+  // A function that would need a new type at every call of itself is stopped.
+  CHECK_REJECTS("def deeper<T>(x: T, n: Int) -> Int { if (n == 0) { return 0; } return deeper([x], n - 1); }\nprint(deeper(1, 3));", "E0322");
+}
+
+TEST(format, a_function_with_type_parameters_is_printed_as_it_is_written) {
+  const std::string text =
+      "def first<T>(xs: List<T>) -> Option<T> {\n  if (len(xs) == 0) {\n    return None;\n  }\n  return Some(xs[0]);\n}\n\n"
+      "def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {\n  return otherwise;\n}\n\n"
+      "let xs: List<Int> = [1, 2];\nprint(first(xs), xs.first(), first([\"a\"]));\n";
+  CHECK_EQ(formatted(text), text);
+  // After the check the program holds the functions made for Int and String; they are not written out.
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(text, diagnostics);
+  const std::size_t written = program->items.size();
+  Checker checker;
+  CHECK(checker.check(*program, diagnostics));
+  CHECK(diagnostics.empty());
+  CHECK_EQ(program->items.size(), written + 2);
+  CHECK_EQ(format(*program), text);
+  // Checked again, the program stands as it is: nothing is made twice.
+  Checker again;
+  CHECK(again.check(*program, diagnostics));
+  CHECK_EQ(program->items.size(), written + 2);
+}
+
 TEST(format, a_method_call_is_printed_as_it_is_written) {
   const std::string text =
       "struct Tally {\n  count: Int,\n}\n\ndef Tally.new() -> Tally {\n  return Tally(0);\n}\n\n"

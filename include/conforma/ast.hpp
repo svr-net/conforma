@@ -241,6 +241,12 @@ struct KeyValue {
 /// `on passivate`, `on failure(child, error)`).
 struct FuncDecl {
   std::string name;  ///< `note`, or `Tally.note` for a function of the type `Tally`
+  /// `def first<T>(xs: List<T>)`: the names that stand for types. Such a function is a
+  /// pattern (Item::Kind::Generic); the checker makes one ordinary function from it for
+  /// each set of types it is called with.
+  std::vector<std::string> type_params;
+  /// Made by the checker from a pattern, with the types put in (`first<Int>`); not printed.
+  bool instance = false;
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;
@@ -335,7 +341,9 @@ struct ActorDecl {
 };
 
 struct Item {
-  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum, Import, Const };
+  enum class Kind { Space, Actor, Func, Gate, Defcal, Config, Stmt, Struct, Enum, Import, Const,
+                    Generic  ///< a function with type parameters (`func`): a pattern, never run itself
+  };
   Kind kind = Kind::Stmt;
   std::unique_ptr<ImportDecl> import;
   std::unique_ptr<ConstDecl> constant;
@@ -383,6 +391,8 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
 /// kept; a comment at the end of a line moves in front of the next statement.
 std::string format(const ast::Program& program);
 std::string format(const ast::Expr& expr);
+/// A copy of a function, down to every statement and expression.
+std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& fn);
 
 // --- static checking ----------------------------------------------------------------
 

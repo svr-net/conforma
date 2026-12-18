@@ -3,6 +3,15 @@
 A version is released when its number changes on `main` and every check has passed; the
 notes of a release are its section here (see `.github/release.sh`).
 
+## Unreleased
+
+- A `fn` changes the `var`s of the function around it: `each(xs, fn(x) { total += x; });`.
+  The variable is lent to the `fn` for the length of the call, as an `inout` argument is:
+  the call stands on its own and uses the variable nowhere else. Before, a `fn` took a
+  copy and could not change it (E0307).
+- The names a block inside a `fn` declares end with that block: a variable of the
+  function around it with the same name is seen again after it.
+
 ## 0.1.0
 
 The first release: the language, its checker, an interpreter, an ahead-of-time compiler,

@@ -369,9 +369,17 @@ class Generator {
 
   /// A C++ name for a new variable `name`. No two variables of one function
   /// share one, so an inner `let x = x + 1;` reads the outer x.
+  /// The C++ name of a variable the first time a function declares it. A variable the
+  /// checker made (what travels with a function handed in: `f#0`) is no name a program can
+  /// write, and gets a prefix of its own.
+  static std::string first_name(const std::string& name) {
+    const std::size_t mark = name.find('#');
+    if (mark == std::string::npos) return "v_" + name;
+    return "h_" + name.substr(0, mark) + "_" + name.substr(mark + 1);
+  }
   std::string fresh(const std::string& name) {
     const int n = ++used_[name];
-    return n == 1 ? "v_" + name : "v" + std::to_string(n) + "_" + name;
+    return n == 1 ? first_name(name) : "v" + std::to_string(n) + "_" + name;
   }
 
   std::string temp(const char* stem) { return std::string(stem) + std::to_string(++temps_); }
@@ -1786,7 +1794,7 @@ class Generator {
 
   std::string signature(const FuncDecl& fn, const FuncSig& sig, const std::string& name, bool is_static) const {
     std::string out = std::string(is_static ? "static " : "") + ctype(sig.ret) + " " + name + "(cf::Ctx& ctx";
-    for (std::size_t i = 0; i < fn.params.size(); ++i) out += ", " + param_decl(sig.params[i].second, "v_" + fn.params[i].name, sig.lends(i));
+    for (std::size_t i = 0; i < fn.params.size(); ++i) out += ", " + param_decl(sig.params[i].second, first_name(fn.params[i].name), sig.lends(i));
     return out + ")";
   }
 

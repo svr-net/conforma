@@ -226,14 +226,15 @@ struct Checker::Impl {
   int instances_made = 0;
   /// What a parameter of type `Fn(...)` stands for in one function made from a pattern: the
   /// function to call, and the variables that go with every call of it (what a `fn` written
-  /// in place reads from the function around it).
+  /// in place reads or changes of the function around it; whether one is lent or copied is
+  /// in the function's own signature: see lends_extra).
   struct FnValue {
     std::string target;
     std::vector<std::string> extras;
   };
   std::map<std::string, std::map<std::string, FnValue>> fn_bindings;  ///< by the name of the function made
   std::map<std::string, FnValue> fn_now;                              ///< those of the function being checked
-  std::map<std::string, std::set<std::string>> taken_by;              ///< the variables each `fn` took with it
+  std::map<std::string, std::set<std::string>> taken_by;              ///< the variables each `fn` took a copy of
   /// For each function made: the made function whose body asked for it ("" for the
   /// program's own code), and where.
   std::map<std::string, std::pair<std::string, Span>> made_for;
@@ -1156,8 +1157,9 @@ struct Checker::Impl {
     }
   }
   /// The names a block reads or assigns that it does not declare itself, in the order they
-  /// are met: what a `fn` takes with it from the function around it.
-  static void outside_names(const Expr& e, std::set<std::string>& own, std::vector<std::string>& used) {
+  /// are met: what a `fn` takes with it from the function around it. (`own` is a copy for
+  /// each block: what a block declares ends with it.)
+  static void outside_names(const Expr& e, const std::set<std::string>& own, std::vector<std::string>& used) {
     if (e.kind == Expr::Kind::Ident && own.count(e.text) == 0 && std::find(used.begin(), used.end(), e.text) == used.end()) {
       used.push_back(e.text);
     }
@@ -1166,11 +1168,12 @@ struct Checker::Impl {
     }
     if (e.block) outside_names(*e.block, own, used);
     if (e.lambda) {
-      for (const Param& p : e.lambda->params) own.insert(p.name);
-      outside_names(e.lambda->body, own, used);
+      std::set<std::string> inner = own;
+      for (const Param& p : e.lambda->params) inner.insert(p.name);
+      outside_names(e.lambda->body, std::move(inner), used);
     }
   }
-  static void outside_names(const Block& block, std::set<std::string>& own, std::vector<std::string>& used) {
+  static void outside_names(const Block& block, std::set<std::string> own, std::vector<std::string>& used) {
     for (const auto& held : block.stmts) {
       const Stmt& s = *held;
       if (s.value) outside_names(*s.value, own, used);
@@ -1181,26 +1184,147 @@ struct Checker::Impl {
       for (const Modifier& m : s.mods) {
         if (m.arg) outside_names(*m.arg, own, used);
       }
-      const bool declares = s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var || s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn;
-      if (declares) {
+      if (s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var) {
         own.insert(s.name);
       } else if (s.kind == Stmt::Kind::Assign && !s.target && own.count(s.name) == 0 &&
                  std::find(used.begin(), used.end(), s.name) == used.end()) {
         used.push_back(s.name);
       }
       for (const MatchArm& arm : s.arms) {
-        for (const std::string& name : arm.binds) own.insert(name);
-        if (arm.body) outside_names(*arm.body, own, used);
+        if (!arm.body) continue;
+        std::set<std::string> inner = own;
+        for (const std::string& name : arm.binds) inner.insert(name);
+        outside_names(*arm.body, std::move(inner), used);
       }
-      if (s.body) outside_names(*s.body, own, used);
+      if (s.body && (s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn)) {
+        std::set<std::string> inner = own;
+        inner.insert(s.name);
+        outside_names(*s.body, std::move(inner), used);
+      } else if (s.body) {
+        outside_names(*s.body, own, used);
+      }
       if (s.orelse) outside_names(*s.orelse, own, used);
     }
   }
 
+  /// The type of a place in a variable: `t.rows[i].name`. An error type when it is not one.
+  Type place_type(const Expr& e) {
+    if (e.kind == Expr::Kind::Ident) {
+      const Var* var = find(e.text);
+      return var != nullptr ? var->type : make(K::Error);
+    }
+    if (e.args.empty() || !e.args[0]) return make(K::Error);
+    const Type base = e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Index ? place_type(*e.args[0]) : make(K::Error);
+    if (e.kind == Expr::Kind::Field && base.kind == K::Struct) {
+      const auto st = info.structs.find(base.name);
+      if (st == info.structs.end()) return make(K::Error);
+      for (const auto& [name, type] : st->second.fields) {
+        if (name == e.text) return type;
+      }
+    }
+    if (e.kind == Expr::Kind::Index) {
+      if (base.kind == K::Map && base.elem2) return *base.elem2;
+      if (base.kind == K::List && base.elem) return *base.elem;
+      if (base.kind == K::Vec) return make(K::Float);
+    }
+    return make(K::Error);
+  }
+
+  /// The variables of the function around it that a `fn` changes: it assigns to them,
+  /// changes them where they are (`append`, a function that takes them `inout`), or hands
+  /// them to a `fn` of its own that does. Those are lent to it; the others it reads as copies.
+  void outside_changes(const Expr& e, const std::set<std::string>& own, std::set<std::string>& changed) {
+    const auto change = [&](const Expr& place) {
+      const std::string root = root_of(place);
+      if (!root.empty() && own.count(root) == 0) changed.insert(root);
+    };
+    if (e.kind == Expr::Kind::InOut && !e.args.empty() && e.args[0]) change(*e.args[0]);
+    if (e.kind == Expr::Kind::Call && !e.args.empty() && e.args[0]) {
+      const Expr& first = *e.args[0];
+      const std::string root = root_of(first);
+      if (e.text == "append" || e.text == "pop" || e.text == "clear" || e.text == "erase") {
+        change(first);
+      } else if (e.method == 1 && !root.empty() && own.count(root) == 0 && find(root) != nullptr) {
+        // `v.name(...)` is not settled yet inside a `fn`: the function it will call says whether `v` is changed.
+        const std::string owner = owner_name(place_type(first));
+        std::string name = e.text;
+        if (!owner.empty() && (info.funcs.count(owner + "." + name) != 0 || generics.count(owner + "." + name) != 0)) {
+          name = owner + "." + name;
+        }
+        const auto fn = info.funcs.find(name);
+        const auto pattern = generics.find(name);
+        if (fn != info.funcs.end() ? fn->second.lends(0)
+                                   : pattern != generics.end() && !pattern->second->params.empty() && pattern->second->params[0].inout) {
+          changed.insert(root);
+        }
+      }
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a) outside_changes(*a, own, changed);
+    }
+    if (e.block) outside_changes(*e.block, own, changed);
+    if (e.lambda) {
+      std::set<std::string> inner = own;
+      for (const Param& p : e.lambda->params) inner.insert(p.name);
+      outside_changes(e.lambda->body, std::move(inner), changed);
+    }
+  }
+  void outside_changes(const Block& block, std::set<std::string> own, std::set<std::string>& changed) {
+    for (const auto& held : block.stmts) {
+      const Stmt& s = *held;
+      if (s.value) outside_changes(*s.value, own, changed);
+      if (s.value2) outside_changes(*s.value2, own, changed);
+      if (s.target) outside_changes(*s.target, own, changed);
+      for (const ExprPtr& a : s.args) outside_changes(*a, own, changed);
+      for (const ExprPtr& a : s.operands) outside_changes(*a, own, changed);
+      if (s.kind == Stmt::Kind::Let || s.kind == Stmt::Kind::Var) {
+        own.insert(s.name);
+      } else if (s.kind == Stmt::Kind::Assign) {
+        const std::string root = s.target ? root_of(*s.target) : s.name;
+        if (!root.empty() && own.count(root) == 0) changed.insert(root);
+      }
+      for (const MatchArm& arm : s.arms) {
+        if (!arm.body) continue;
+        std::set<std::string> inner = own;
+        for (const std::string& name : arm.binds) inner.insert(name);
+        outside_changes(*arm.body, std::move(inner), changed);
+      }
+      if (s.body && (s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn)) {
+        std::set<std::string> inner = own;
+        inner.insert(s.name);
+        outside_changes(*s.body, std::move(inner), changed);
+      } else if (s.body) {
+        outside_changes(*s.body, own, changed);
+      }
+      if (s.orelse) outside_changes(*s.orelse, own, changed);
+    }
+  }
+
+  /// Is the variable that travels with a function as its extra `k` lent to it (the function
+  /// changes it), rather than copied?
+  bool lends_extra(const FnValue& f, std::size_t k) const {
+    const auto sig = info.funcs.find(f.target);
+    return sig != info.funcs.end() && sig->second.lends(sig->second.params.size() - f.extras.size() + k);
+  }
+  /// The argument that carries such a variable: its name, with `inout` in front when lent.
+  static ExprPtr extra_argument(const std::string& name, bool lent, const Span& span) {
+    auto with = std::make_unique<Expr>();
+    with->kind = Expr::Kind::Ident;
+    with->span = span;
+    with->text = name;
+    if (!lent) return with;
+    auto lend = std::make_unique<Expr>();
+    lend->kind = Expr::Kind::InOut;
+    lend->span = span;
+    lend->args.push_back(std::move(with));
+    return lend;
+  }
+
   /// A `fn` written in place becomes a function of its own. Its parameters take the types
-  /// written, or those the parameter it is given to names; the variables it reads from the
-  /// function around it become further parameters (copies: it cannot change them); it may
-  /// do what the function around it may do.
+  /// written, or those the parameter it is given to names; the variables it uses from the
+  /// function around it become further parameters - a copy of each it only reads, the
+  /// caller's own variable (`inout`) for each it changes; it may do what the function
+  /// around it may do.
   bool lift(const Expr& a, const FuncDecl& pattern, const Param& param, std::map<std::string, Type>& bound, FnValue& out) {
     const FuncDecl& lam = *a.lambda;
     const TypeRef& want = param.type;
@@ -1235,16 +1359,20 @@ struct Checker::Impl {
     }
     std::vector<std::string> used;
     outside_names(lam.body, own, used);
+    std::set<std::string> changed;
+    outside_changes(lam.body, own, changed);
     // A function the function around it was handed, handed on inside the `fn`: it goes
-    // along, and so does what travels with it.
+    // along, and so does what travels with it - lent, where that function changes it.
     std::map<std::string, FnValue> inner;
     for (std::size_t k = 0; k < used.size(); ++k) {
       const std::string name = used[k];
       const auto handed = fn_now.find(name);
       if (find(name) != nullptr || handed == fn_now.end()) continue;
       inner[name] = handed->second;
-      for (const std::string& extra : handed->second.extras) {
-        if (std::find(used.begin(), used.end(), extra) == used.end()) used.push_back(extra);
+      const std::vector<std::string>& extras = handed->second.extras;
+      for (std::size_t x = 0; x < extras.size(); ++x) {
+        if (std::find(used.begin(), used.end(), extras[x]) == used.end()) used.push_back(extras[x]);
+        if (lends_extra(handed->second, x)) changed.insert(extras[x]);
       }
     }
     for (const std::string& name : used) {
@@ -1252,16 +1380,19 @@ struct Checker::Impl {
       if (var == nullptr) continue;  // a constant, a function, or a mistake the check of the body reports
       if (affine(var->type) || !stands_for(var->type)) {
         error(a.span, "E0323", "a `fn` cannot take `" + name + "` (" + var->type.str() + ") with it",
-              "it takes copies of the variables it reads; hand this one to the function as an argument");
+              "it reads and changes the variables of the function around it; hand this one to the function as an argument");
         return false;
       }
       Param p;
       p.name = name;
       p.type = written(var->type, a.span);
       p.span = a.span;
+      // A variable the `fn` changes is the function's own, lent for the call. One that cannot
+      // be changed there (a `let`, a parameter) goes as a copy: the check of the body says so.
+      p.inout = changed.count(name) != 0 && var->is_mutable;
+      if (!p.inout) taken_by[made->name].insert(name);
       made->params.push_back(std::move(p));
       out.extras.push_back(name);
-      taken_by[made->name].insert(name);
     }
     made->body = std::move(copy(lam)->body);
     bool gives_nothing = false;
@@ -1285,6 +1416,7 @@ struct Checker::Impl {
         for (const Param& p : made->params) {
           Var var;
           var.type = resolve(p.type);
+          var.is_mutable = p.inout;
           scopes.back()[p.name] = std::move(var);
         }
         const Type gives = expr_type(*made->body.stmts[0]->value);
@@ -1494,9 +1626,10 @@ struct Checker::Impl {
           in.target = handed[i].target;
           for (std::size_t k = 0; k < handed[i].extras.size(); ++k) {
             Param p;
-            p.name = pattern.params[i].name + "__" + std::to_string(k);
+            p.name = pattern.params[i].name + "#" + std::to_string(k);  // no name a program can write
             p.type = written(sig.params[takes + k].second, pattern.params[i].span);
             p.span = pattern.params[i].span;
+            p.inout = sig.lends(takes + k);  // the variable a `fn` changes comes through as the caller's own
             in.extras.push_back(p.name);
             kept.push_back(std::move(p));
           }
@@ -1506,18 +1639,14 @@ struct Checker::Impl {
         made->params = std::move(kept);
         made->effects = effects;
         made->has_effects = true;
-        each_expr(made->body, [&inner](Expr& x) {
+        each_expr(made->body, [&inner, this](Expr& x) {
           if (x.kind != Expr::Kind::Call) return;
           const auto it = inner.find(x.text);
           if (it == inner.end()) return;
           x.text = it->second.target;
           if (x.method == 1) x.method = 2;  // `v.f()`: the function handed in, with `v` first; no function of v's type is looked for
-          for (const std::string& extra : it->second.extras) {
-            auto with = std::make_unique<Expr>();
-            with->kind = Expr::Kind::Ident;
-            with->span = x.span;
-            with->text = extra;
-            x.args.push_back(std::move(with));
+          for (std::size_t k = 0; k < it->second.extras.size(); ++k) {
+            x.args.push_back(extra_argument(it->second.extras[k], lends_extra(it->second, k), x.span));
             if (!x.names.empty()) x.names.emplace_back();
           }
         });
@@ -1540,12 +1669,8 @@ struct Checker::Impl {
       }
       for (std::size_t i = 0; i < handed.size(); ++i) {
         if (!pattern.params[i].type.is_fn) continue;
-        for (const std::string& extra : handed[i].extras) {
-          auto with = std::make_unique<Expr>();
-          with->kind = Expr::Kind::Ident;
-          with->span = e.span;
-          with->text = extra;
-          args.push_back(std::move(with));
+        for (std::size_t k = 0; k < handed[i].extras.size(); ++k) {
+          args.push_back(extra_argument(handed[i].extras[k], lends_extra(handed[i], k), e.span));
         }
       }
       e.args = std::move(args);
@@ -1937,8 +2062,8 @@ struct Checker::Impl {
           return remember(e, make(K::Error));
         }
         if (!var->is_mutable && var->taken) {
-          error(e.span, "E0307", "`" + e.text + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
-                "give the new value back and assign it outside the `fn`");
+          error(e.span, "E0307", "`" + e.text + "` cannot be changed by this `fn`: it is not a `var` of the function around it",
+                "declare it with `var` there; a parameter or a loop variable is copied into a `var` first");
         } else if (!var->is_mutable) {
           error(e.span, "E0307", "`" + e.text + "` cannot be changed by " + what + ": it is not a `var`",
                 "declare it with `var`; a parameter or a loop variable is copied into a `var` first");
@@ -2073,9 +2198,37 @@ struct Checker::Impl {
         }
         return sig.ret;
       }
-      if (sig.lends_any() && !stands_alone(e)) {
-        error(e.span, "E0320", "a call that changes an `inout` argument stands on its own",
-              "make it the statement, or the whole value of a `let`, an assignment, a `return`, an `if`, a `while` or a `match` (a `try` in front is fine)");
+      // The variables a `fn` changes travel as `inout` arguments after those written: from
+      // `carried` on. `taker` is the function the `fn` was handed to.
+      std::size_t carried = e.args.size();
+      std::string taker;
+      if (e.written) {
+        if (const auto pattern = generics.find(e.written->text); pattern != generics.end()) {
+          taker = pattern->first;
+          carried = 0;
+          for (const Param& p : pattern->second->params) carried += p.type.is_fn ? 0 : 1;
+        }
+      }
+      // A call that changes a variable stands on its own: nothing else in the statement then
+      // reads that variable. (What travels with a function handed in - `f#0` - is no name the
+      // statement can read: a call may lend it wherever it stands.)
+      bool own_lend = false;  // an `inout` the call itself writes
+      std::string by_fn;      // the first variable a `fn` of the call changes
+      for (std::size_t i = 0; i < e.args.size(); ++i) {
+        if (!sig.lends(i)) continue;
+        const Expr* place = arg(i).kind == Expr::Kind::InOut ? arg(i).args[0].get() : nullptr;
+        if (place != nullptr && place->kind == Expr::Kind::Ident && place->text.find('#') != std::string::npos) continue;
+        if (i < carried || place == nullptr) own_lend = true;
+        else if (by_fn.empty()) by_fn = root_of(*place);
+      }
+      if ((own_lend || !by_fn.empty()) && !stands_alone(e)) {
+        const std::string how =
+            "make it the statement, or the whole value of a `let`, an assignment, a `return`, an `if`, a `while` or a `match` (a `try` in front is fine)";
+        if (own_lend || taker.empty()) {
+          error(e.span, "E0320", "a call that changes an `inout` argument stands on its own", how);
+        } else {
+          error(e.span, "E0320", "the `fn` handed to `" + taker + "` changes `" + by_fn + "`: such a call stands on its own", how);
+        }
       }
       std::set<std::string> lent;
       for (std::size_t i = 0; i < e.args.size(); ++i) {
@@ -2100,13 +2253,31 @@ struct Checker::Impl {
           const std::string root = root_of(target);
           for (std::size_t j = 0; j < e.args.size(); ++j) {
             if (j == i || root.empty()) continue;
+            if (j < i && sig.lends(j) && e.args[j]->kind == Expr::Kind::InOut) continue;  // said once, at the first of the two
             const Expr& other = e.args[j]->kind == Expr::Kind::InOut ? *e.args[j]->args[0] : *e.args[j];
-            if (mentions(other, root)) {
+            if (const std::size_t mark = root.find('#'); mark != std::string::npos) {
+              // What travels with a function handed in. Another argument reaches it only through a
+              // call of that function, which is over before this call begins; what cannot be is
+              // the same function handed to two parameters of one call.
+              if (e.args[j]->kind != Expr::Kind::InOut || root_of(other) != root) continue;
+              const std::string holder = root.substr(0, mark);
+              error(e.span, "E0320",
+                    "`" + holder + "` holds a `fn` that changes a variable of the function it is written in: one call takes `" + holder +
+                        "` for one of its parameters, not for two");
+              break;
+            }
+            if (!mentions(other, root)) continue;
+            if (i >= carried && !taker.empty()) {
+              error(e.args[j]->span, "E0320",
+                    "`" + root + "` is changed by a `fn` handed to `" + taker + "`: the same call cannot use it again",
+                    j >= carried ? "one `fn` of a call changes it, so no other `fn` of that call reads or changes it"
+                                 : "copy what the other argument needs into a `let` first");
+            } else {
               error(e.args[j]->span, "E0320",
                     "`" + root + "` is lent to `" + fn + "` as " + nth + ": the same call cannot use it again",
                     "copy what the other argument needs into a `let` first");
-              break;
             }
+            break;
           }
           continue;
         }
@@ -3301,8 +3472,8 @@ struct Checker::Impl {
             break;
           }
           if (!var->is_mutable && var->taken) {
-            error(s.span, "E0307", "`" + s.name + "` cannot be changed inside a `fn`: a `fn` takes a copy of each variable it reads",
-                  "give the new value back and assign it outside the `fn`");
+            error(s.span, "E0307", "`" + s.name + "` cannot be changed by this `fn`: it is not a `var` of the function around it",
+                  "declare it with `var` there; a parameter or a loop variable is copied into a `var` first");
           } else if (!var->is_mutable) {
             error(s.span, "E0307", "`" + s.name + "` cannot be assigned: it was declared with `let`",
                   "declare it with `var` to change it later");

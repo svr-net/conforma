@@ -1766,6 +1766,59 @@ TEST(engine, a_collection_is_read_where_it_sits) {
   CHECK_EQ(after.text(), std::string("true []\n9 [9]\n"));
 }
 
+TEST(engine, a_fn_changes_the_variables_of_the_function_around_it) {
+  const Outcome out = run_ok(R"(def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+def nest(n: Int, f: Fn(Int) -> Int) -> Int {
+  return f(f(n));
+}
+def again<T>(xs: List<T>, f: Fn(T)) {
+  each(xs, f);
+  each(xs, fn(x) {
+    f(x);
+  });
+}
+let xs: List<Int> = [3, 1, 4];
+var total = 0;
+var big: List<Int> = [];
+xs.each(fn(x) {
+  total += x;
+  if (x > 2) {
+    big.append(x);
+  }
+});
+print(total, big);
+var calls = 0;
+let n = nest(10, fn(k) {
+  calls += 1;
+  return k + calls;
+});
+print(n, calls);
+var seen: Map<Int, Int> = map();
+again(xs, fn(x) {
+  if (seen.has(x)) {
+    seen[x] += 1;
+  } else {
+    seen[x] = 1;
+  }
+});
+var grid = 0;
+each(xs, fn(a) {
+  each(xs, fn(b) {
+    grid += a * b;
+  });
+});
+print(seen, grid);
+)");
+  CHECK_EQ(out.lines.size(), std::size_t{3});
+  CHECK_EQ(out.lines[0], std::string("8 [3, 4]"));
+  CHECK_EQ(out.lines[1], std::string("13 2"));
+  CHECK_EQ(out.lines[2], std::string("{3: 2, 1: 2, 4: 2} 64"));
+}
+
 TEST(engine, a_function_of_a_type_changes_the_value_in_front_where_it_sits) {
   const Outcome out = run_ok(R"(struct Tally {
   count: Int,

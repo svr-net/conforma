@@ -1,0 +1,156 @@
+// A `fn` changes the variables of the function around it: they are lent to it for the call.
+system {
+  seed: 5,
+  threads: 0,
+}
+
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+// Hands its function on, by name and from inside a `fn` of its own.
+def twice<T>(xs: List<T>, f: Fn(T)) {
+  each(xs, f);
+  each(xs, fn(x) {
+    f(x);
+  });
+}
+
+// Calls its function twice in one expression, and once inside a call of it.
+def tally<T>(xs: List<T>, f: Fn(T) -> Int) -> Int {
+  var sum = 0;
+  for x in xs {
+    sum += f(x) + f(x);
+  }
+  return sum;
+}
+
+def nest(n: Int, f: Fn(Int) -> Int) -> Int {
+  return f(f(n));
+}
+
+// Calls itself, handing the function on.
+def walk(n: Int, f: Fn(Int) -> Int) -> Int {
+  if (n == 0) {
+    return 0;
+  }
+  return f(n) + walk(n - 1, f);
+}
+
+struct Tally {
+  seen: Int,
+  names: List<String>,
+}
+
+def Tally.note(inout t: Tally, name: String) {
+  t.seen += 1;
+  t.names.append(name);
+}
+
+def bump(inout n: Int) {
+  n += 1;
+}
+
+actor Counter {
+  state count: Int = 0;
+  state log: List<Int> = [];
+
+  on Add(xs: List<Int>) -> Int {
+    each(xs, fn(x) {
+      count += x;
+      log.append(count);
+    });
+    return count;
+  }
+
+  on Log() -> List<Int> {
+    return log;
+  }
+}
+
+def main() -> Int with actor_io {
+  let xs: List<Int> = [3, 1, 4, 1, 5];
+  var total = 0;
+  each(xs, fn(x) {
+    total += x;
+  });
+  print(total);
+  var big: List<Int> = [];
+  var seen = 0;
+  xs.each(fn(x) {
+    seen += 1;
+    if (x > 2) {
+      big.append(x);
+    }
+  });
+  print(seen, big);
+  var t = Tally(seen: 0, names: []);
+  each(["a", "b"], fn(s) {
+    t.note(s);
+  });
+  print(t.seen, t.names);
+  var n = 0;
+  let ys = collect(xs, fn(x) -> Int {
+    n += 1;
+    return x * n;
+  });
+  print(ys, n);
+  var grid = 0;
+  each(xs, fn(x) {
+    each(xs, fn(y) {
+      grid += x * y;
+    });
+  });
+  print(grid);
+  var m: Map<String, Int> = map();
+  each(["a", "b", "a"], fn(s) {
+    if (m.has(s)) {
+      m[s] += 1;
+    } else {
+      m[s] = 1;
+    }
+  });
+  print(m);
+  var c = 0;
+  twice(xs, fn(x) {
+    c += x;
+  });
+  print(c);
+  var calls = 0;
+  let sum = tally(xs, fn(x) {
+    bump(inout calls);
+    return x * calls;
+  });
+  print(sum, calls);
+  var rows: List<Tally> = [Tally(seen: 0, names: []), Tally(seen: 5, names: ["z"])];
+  let picks: List<Int> = [0, 1, 1];
+  each(picks, fn(i) {
+    rows[i].note("r");
+  });
+  print(rows[0].seen, rows[1].seen, rows[1].names);
+  var steps = 0;
+  let nested = nest(10, fn(k) {
+    steps += 1;
+    return k + steps;
+  });
+  let walked = walk(3, fn(k) {
+    steps += 1;
+    return k * steps;
+  });
+  print(nested, walked, steps);
+  let counter = Counter("one");
+  let first = await counter ? Add([1, 2, 3]);
+  let second = await counter ? Add([10]);
+  print(first, second, await counter ? Log());
+  return 0;
+}

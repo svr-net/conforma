@@ -597,16 +597,19 @@ What is handed in is one of three things:
   be what tells an open type (`collect(xs, fn(x) => x.str())` gives a `List<String>`);
 - a function parameter of the function around the call, handed on.
 
-A `fn` reads the variables of the function around it. It takes a copy of each when the
-call is made, so it cannot change them (E0307): what it works out is given back through
-the function it is handed to, as `fold` does below. It may do what the function around
-it may do, and a function made for an `io` function needs `io` from its caller like any
-other (E0401).
+A `fn` reads and changes the variables of the function around it. Of a variable it only
+reads it takes a copy when the call is made. A variable it changes - assigns to, appends
+to, hands on with `inout` - must be a `var` there (E0307), and is lent to the `fn` for
+the length of the call, the way an `inout` argument is: the call that hands the `fn` in
+stands on its own, and nothing else in that call uses the variable, neither another
+argument nor another `fn` (E0320). A `fn` may do what the function around it may do, and
+a function made for an `io` function needs `io` from its caller like any other (E0401).
 
 Functions are settled before the program runs. For each function handed in, the checker
 makes one copy of the function that takes it, with every call of the parameter turned
-into a direct call (`keep<Reading, is_high>`); the copies a `fn` took travel as ordinary
-arguments. Neither back end has a function value: the interpreter runs plain calls, and
+into a direct call (`keep<Reading, is_high>`); what a `fn` uses from the function around
+it travels as ordinary arguments, a copy of what it reads and, `inout`, the variable it
+changes. Neither back end has a function value: the interpreter runs plain calls, and
 the compiled program calls typed C++ functions the C++ compiler can put in line. The
 other side of that is what a function type is not: it stands only as the type of a
 parameter of a `def`. A function is not kept in a variable, a field, a list or a message,
@@ -644,6 +647,12 @@ def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
   return acc;
 }
 
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
 def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
   var i = 1;
   while (i < xs.len()) {
@@ -677,6 +686,15 @@ print(fold(readings, 0, fn(sum, r) => sum + r.level), fold(readings, "", fn(text
   }
   return text + "," + r.place;
 }));
+var above = 0;
+var places: List<String> = [];
+readings.each(fn(r) {
+  if (r.level > 40) {
+    above += 1;
+    places.append(r.place);
+  }
+});
+print(above, places);
 ```
 
 prints
@@ -685,6 +703,7 @@ prints
 [dam, lock] 1
 [weir:18, lock:44, dam:71]
 133 weir,lock,dam
+2 [lock, dam]
 ```
 
 A function with open types of its own is handed in through a `fn` that calls it:

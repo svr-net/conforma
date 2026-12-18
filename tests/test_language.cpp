@@ -1109,8 +1109,34 @@ TEST(checker, a_function_is_handed_to_a_function) {
   CHECK_REJECTS("struct Holder { f: Fn(Int) -> Int }", "E0323");
   CHECK_REJECTS("def make() -> Fn(Int) -> Int { return make(); }", "E0323");
   CHECK_REJECTS("def keeps(n: Int, f: Fn(Int) -> Int) -> Int { let g = f; return n; }\ndef one(n: Int) -> Int { return n; }\nprint(keeps(1, one));", "E0323");
-  // A `fn` takes copies: it cannot change a variable of the function around it.
-  CHECK_REJECTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });", "E0307");
+  // A `fn` changes a `var` of the function around it: the variable is lent to it for the call.
+  CHECK_ACCEPTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });\nvar seen: List<Int> = [];\neach(ints, fn(n) { seen.append(n); });");
+  CHECK_ACCEPTS(decls + "def bump(inout n: Int) { n += 1; }\nstruct Acc { n: Int }\ndef Acc.add(inout a: Acc, by: Int) { a.n += by; }\n"
+                        "var calls = 0;\nvar acc = Acc(0);\nlet doubled = collect(ints, fn(n) -> Int { bump(inout calls); acc.add(n); return n * 2; });");
+  // ... from a `fn` inside a `fn`, through a function that hands its function on, and where
+  // the function that takes it calls it in the middle of an expression.
+  CHECK_ACCEPTS(decls + "var total = 0;\neach(ints, fn(a) { each(ints, fn(b) { total += a * b; }); });");
+  CHECK_ACCEPTS(decls + "def again<T>(xs: List<T>, f: Fn(T)) { each(xs, f); each(xs, fn(x) { f(x); }); }\nvar total = 0;\nagain(ints, fn(n) { total += n; });");
+  CHECK_ACCEPTS(decls + "var calls = 0;\nlet n = twice(1, fn(n) -> Int { calls += 1; return n + calls; });");
+  // What is not a `var` there is not changed.
+  CHECK_REJECTS(decls + "let total = 0;\neach(ints, fn(n) { total += n; });", "E0307");
+  CHECK_REJECTS(decls + "def sum(xs: List<Int>, start: Int) -> Int { each(xs, fn(n) { start += n; }); return start; }", "E0307");
+  CHECK_REJECTS(decls + "for i in 0 .. 3 { each(ints, fn(n) { i += n; }); }", "E0307");
+  // The variable is lent as an `inout` argument is: the call stands on its own, and nothing
+  // else in it uses the variable - no other argument, and no other `fn`.
+  CHECK_REJECTS(decls + "var total = 0;\nprint(keep(ints, fn(n) { total += n; return true; }));", "E0320");
+  CHECK_REJECTS(decls + "var total = 0;\nlet n = total + len(keep(ints, fn(n) { total += n; return true; }));", "E0320");
+  CHECK_REJECTS(decls + "var xs: List<Int> = [1];\neach(xs, fn(n) { xs.append(n); });", "E0320");
+  CHECK_REJECTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\nvar n = 0;\nboth(fn(a) { n += a; }, fn(b) { print(n); });", "E0320");
+  {
+    const std::vector<std::string> found = codes(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\nvar n = 0;\nboth(fn(a) { n += a; }, fn(b) { n -= b; });");
+    CHECK_MSG(found.size() == 1 && found[0] == "E0320", "found: " << join(found));
+  }
+  // A function hands the function it holds to one parameter of a call; to two only when it changes nothing.
+  CHECK_ACCEPTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\ndef same(f: Fn(Int)) { both(f, f); }\nlet k = 2;\nsame(fn(a) { print(a + k); });");
+  CHECK_REJECTS(decls + "def both(f: Fn(Int), g: Fn(Int)) { f(1); g(2); }\ndef same(f: Fn(Int)) { both(f, f); }\nvar n = 0;\nsame(fn(a) { n += a; });", "E0320");
+  // A name a block of the `fn` declares is its own from there to the end of that block only.
+  CHECK_ACCEPTS(decls + "var n = 0;\neach(ints, fn(x) { if (x > 1) { let n = x; print(n); } n += x; });");
   // The types of a `fn`'s parameters come from the values handed in with it, wherever they
   // stand, or are written.
   CHECK_ACCEPTS("def apply<T, U>(f: Fn(T) -> U, x: T) -> U { return f(x); }\nprint(apply(fn(n) => n + 1, 2));");

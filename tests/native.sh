@@ -41,7 +41,7 @@ if [ "${1:-}" = "--one" ]; then
   # with the module's loader. A WebAssembly build that makes the compiler warn has failed.
   if [ "$target" = wasm ]; then
     build() {
-      "$bin" build --target wasm "$1" -o "$job/prog" && ! grep "warning:" "$job/build.txt"
+      "$bin" build --target wasm "$1" -o "$job/prog" && ! grep -q "warning:" "$job/build.txt"
     }
     start="node $job/prog.js"
   else

@@ -1,0 +1,109 @@
+enum Op {
+  Unary(Fn(Int) -> Int),
+  Binary(Fn(Int, Int) -> Int),
+  Const(Int),
+}
+
+struct Stage<T> {
+  name: String,
+  run: Fn(T) -> T,
+}
+
+struct Counter {
+  n: Int,
+}
+
+def Counter.bump(c: Counter, by: Int) -> Counter {
+  return Counter(c.n + by);
+}
+
+def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+def neg(a: Int) -> Int {
+  return 0 - a;
+}
+
+def eval(op: Op, a: Int, b: Int) -> Int {
+  match (op) {
+    Unary(f) => {
+      return f(a);
+    }
+    Binary(f) => {
+      return f(a, b);
+    }
+    Const(k) => {
+      return k;
+    }
+  }
+}
+
+def curry(a: Int) -> Fn(Int) -> Fn(Int) -> Int {
+  return fn(b: Int) -> Fn(Int) -> Int {
+    return fn(c) => a * 100 + b * 10 + c;
+  };
+}
+
+def pick(name: String) -> Option<Fn(Int, Int) -> Int> {
+  if (name == "add") {
+    return Some(add);
+  }
+  if (name == "max") {
+    return Some(fn(a, b) => match (a > b) {
+      true => a,
+      false => b,
+    });
+  }
+  return None;
+}
+
+def run_all<T>(stages: List<Stage<T>>, start: T) -> T {
+  var v = start;
+  for s in stages {
+    v = s.run(v);
+  }
+  return v;
+}
+
+def main() -> Int with io {
+  print(eval(Unary(neg), 5, 0), eval(Binary(add), 5, 6), eval(Const(9), 0, 0));
+  print(eval(Unary(fn(x) => x * x), 7, 0));
+  print(curry(1)(2)(3));
+  var table: Map<String, Fn(Int, Int) -> Int> = map();
+  table["add"] = add;
+  table["sub"] = fn(a, b) => a - b;
+  print(table["add"](2, 3), table["sub"](2, 3), len(table));
+  match (pick("max")) {
+    Some(f) => {
+      print(f(4, 9));
+    }
+    None => {
+      print("none");
+    }
+  }
+  match (pick("nothing")) {
+    Some(f) => {
+      print(f(1, 1));
+    }
+    None => {
+      print("none");
+    }
+  }
+  let stages = [Stage("trim", fn(s: String) => s + "."), Stage("twice", fn(s: String) => s + s)];
+  print(run_all(stages, "ab"));
+  let bump: Fn(Counter, Int) -> Counter = Counter.bump;
+  print(bump(Counter(1), 4));
+  var fs: List<Fn(Int) -> Int> = [];
+  for i in 0 .. 3 {
+    fs.append(fn(x) => x + i);
+  }
+  print(fs[0](10), fs[1](10), fs[2](10), fs.len());
+  var total = 0;
+  for f in fs {
+    total += f(1);
+  }
+  print(total);
+  print(stages[0], Unary(neg));
+  return 0;
+}

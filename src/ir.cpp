@@ -54,6 +54,8 @@ const char* to_string(OpCode code) noexcept {
     case OpCode::Store: return "store";
     case OpCode::Mutate: return "mutate";
     case OpCode::Probe: return "probe";
+    case OpCode::MakeFn: return "makefn";
+    case OpCode::CallValue: return "callvalue";
   }
   return "?";
 }
@@ -806,7 +808,29 @@ class Lowerer {
     return t.kind == Type::Kind::Vec || (t.kind == Type::Kind::List && t.elem && t.elem->kind == Type::Kind::Float);
   }
 
+  /// The value of a variable by its name: its register, or the named variable it is.
+  Reg read_name(const std::string& name, const Span& span) {
+    if (const Slot* slot = lookup(name)) return slot->reg;
+    const Reg dst = fresh();
+    Op& op = emit(OpCode::GetVar, span);
+    op.dst = dst;
+    op.name = name;
+    return dst;
+  }
+
   Reg expr_raw(const Expr& e) {
+    // The name of a function, or a `fn`, where a value is used: the function with a copy of
+    // what it takes along.
+    if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) {
+      std::vector<Reg> taken;
+      for (const std::string& name : made->second.taken) taken.push_back(read_name(name, e.span));
+      const Reg dst = fresh();
+      Op& op = emit(OpCode::MakeFn, e.span);
+      op.dst = dst;
+      op.name = made->second.target;
+      op.args = std::move(taken);
+      return dst;
+    }
     switch (e.kind) {
       case Expr::Kind::Int:
         if (type_of(e).kind == Type::Kind::U64) return constant(static_cast<std::uint64_t>(e.integer), e.span);
@@ -952,7 +976,18 @@ class Lowerer {
       }
       case Expr::Kind::Await: return unary_op(OpCode::Await, "", expr(*e.args[0]), e.span);
       case Expr::Kind::Measure: return unary_op(OpCode::QMeasure, "", expr(*e.args[0]), e.span);
-      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own; none is left in a checked program
+      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own: see fn_values above
+      case Expr::Kind::Apply: {
+        const Reg callee = expr(*e.args[0]);
+        std::vector<Reg> args;
+        for (std::size_t i = 1; i < e.args.size(); ++i) args.push_back(expr(*e.args[i]));
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::CallValue, e.span);
+        op.dst = dst;
+        op.a = callee;
+        op.args = std::move(args);
+        return dst;
+      }
       case Expr::Kind::Match: return match(*e.args[0], e.arms, e.span, true);
       case Expr::Kind::DurationOf: {
         emit(OpCode::DurBegin, e.span);

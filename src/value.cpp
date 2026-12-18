@@ -19,7 +19,7 @@ std::uint64_t BitsV::to_uint() const noexcept {
 const char* RuntimeValue::type_name() const noexcept {
   static const char* const names[] = {"Unit",  "Bool", "Int",   "Float", "String", "Angle", "Duration", "Vec", "List",
                                       "Actor", "Point", "Hit",  "Route", "Qubit",  "QReg",  "Bits",     "Future",
-                                      "Opaque", "U64", "Bytes", "Record", "Map"};
+                                      "Opaque", "U64", "Bytes", "Record", "Map", "Fn"};
   return names[v.index()];
 }
 
@@ -122,6 +122,7 @@ struct Printer {
     return out;
   }
   std::string operator()(const FutureV&) const { return "<future>"; }
+  std::string operator()(const FnV&) const { return "<fn>"; }
   std::string operator()(const OpaqueV& o) const { return o.payload ? o.payload->describe() : "<null payload>"; }
   std::string operator()(std::uint64_t u) const { return std::to_string(u); }
   std::string operator()(const BytesV& b) const {
@@ -252,6 +253,7 @@ struct Writer {
     out.append(reinterpret_cast<const char*>(b.bits.data()), b.bits.size());
   }
   void operator()(const FutureV&) const { throw std::runtime_error("a Future cannot be serialized"); }
+  void operator()(const FnV&) const { throw std::runtime_error("a function cannot be serialized"); }
   void operator()(const OpaqueV&) const { throw std::runtime_error("an opaque payload cannot be serialized"); }
   void operator()(std::uint64_t u) const { put(out, u); }
   void operator()(const BytesV& b) const {

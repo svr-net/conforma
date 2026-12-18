@@ -1257,12 +1257,12 @@ TEST(checker, a_function_is_handed_to_a_function) {
   CHECK_EQ(join(codes(decls + "let a = twice(1, nothing_here);")), "E0300");
   CHECK_EQ(join(codes(decls + "let a = twice(1, even);")), "E0302");
   CHECK_REJECTS(decls + "def bump(inout n: Int) -> Int { n += 1; return n; }\nlet a = twice(1, bump);", "E0323");
-  // A function is handed to a function: it is not a value to keep.
-  CHECK_REJECTS(decls + "let f = double;", "E0323");
-  CHECK_REJECTS(decls + "let f = fn(n: Int) => n + 1;", "E0323");
-  CHECK_REJECTS("struct Holder { f: Fn(Int) -> Int }", "E0323");
-  CHECK_REJECTS("def make() -> Fn(Int) -> Int { return make(); }", "E0323");
-  CHECK_REJECTS("def keeps(n: Int, f: Fn(Int) -> Int) -> Int { let g = f; return n; }\ndef one(n: Int) -> Int { return n; }\nprint(keeps(1, one));", "E0323");
+  // A function handed to a function is also a value that can be kept (see a_function_is_kept_as_a_value).
+  CHECK_ACCEPTS(decls + "let f = double;\nprint(f(2));");
+  CHECK_ACCEPTS(decls + "let f = fn(n: Int) => n + 1;\nprint(f(2));");
+  CHECK_ACCEPTS("struct Holder { f: Fn(Int) -> Int }");
+  CHECK_ACCEPTS("def make() -> Fn(Int) -> Int { return make(); }");
+  CHECK_ACCEPTS("def keeps(n: Int, f: Fn(Int) -> Int) -> Int { let g = f; return g(n); }\ndef one(n: Int) -> Int { return n; }\nprint(keeps(1, one));");
   // A `fn` changes a `var` of the function around it: the variable is lent to it for the call.
   CHECK_ACCEPTS(decls + "var total = 0;\neach(ints, fn(n) { total += n; });\nvar seen: List<Int> = [];\neach(ints, fn(n) { seen.append(n); });");
   CHECK_ACCEPTS(decls + "def bump(inout n: Int) { n += 1; }\nstruct Acc { n: Int }\ndef Acc.add(inout a: Acc, by: Int) { a.n += by; }\n"
@@ -1304,6 +1304,87 @@ TEST(checker, a_function_is_handed_to_a_function) {
                         "let k = 3;\nprint(both(ints, double), both(ints, fn(n) => n + k), moved(ints, k, double), moved(ints, 1, fn(n) => n - k));");
   // A `fn` inside a `fn` takes what it reads from the outer one.
   CHECK_ACCEPTS(decls + "let rows: List<List<Int>> = [[1], [2, 3]];\nlet k = 2;\nprint(collect(rows, fn(row) => collect(row, fn(x) => x * k)));");
+}
+
+TEST(checker, a_function_is_kept_as_a_value) {
+  const std::string decls =
+      "def double(n: Int) -> Int { return n * 2; }\n"
+      "def adder(n: Int) -> Fn(Int) -> Int { return fn(x) => x + n; }\n"
+      "def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> { var out: List<T> = []; for x in xs { if (test(x)) { out.append(x); } } return out; }\n"
+      "def largest<T: Ordered>(a: T, b: T) -> T { if (a > b) { return a; } return b; }\n"
+      "def there(path: String) -> Bool with io { return file_exists(path); }\n"
+      "struct Button { label: String, on_click: Fn(Int) -> Int }\n"
+      "enum Op { Unary(Fn(Int) -> Int), Const(Int) }\n"
+      "let ints: List<Int> = [1, 2, 3];\n";
+  // Made from the name of a function, a `fn`, a function given back; kept in a variable, a
+  // field, a variant, a list, a map, an `Option`; called through any of them.
+  CHECK_ACCEPTS(decls + "let d: Fn(Int) -> Int = double;\nlet a = adder(3);\nlet k = 10;\nlet s = fn(x: Int) => x * k;\n"
+                        "let fs = [d, a, s, fn(x) => x - 1];\nprint(d(1), a(1), s(1), fs[3](1), adder(1)(2));");
+  CHECK_ACCEPTS(decls + "let b = Button(\"ok\", double);\nprint(b.on_click(1), Button(\"no\", fn(x) => x).on_click(2));");
+  CHECK_ACCEPTS(decls + "def run(op: Op, x: Int) -> Int { match (op) { Unary(f) => { return f(x); } Const(c) => { return c; } } }\nprint(run(Unary(double), 2));");
+  CHECK_ACCEPTS(decls + "var m: Map<String, Fn(Int) -> Int> = map();\nm[\"d\"] = double;\nm[\"i\"] = fn(x) => x + 1;\nprint(m[\"d\"](2));\nlet o: Option<Fn(Int) -> Int> = Some(double);");
+  // A function with open types, where the place says them; a function of a type.
+  CHECK_ACCEPTS(decls + "let m: Fn(Int, Int) -> Int = largest;\nprint(m(1, 2));");
+  CHECK_ACCEPTS(decls + "struct P { n: Int }\ndef P.size(p: P) -> Int { return p.n; }\nlet f = P.size;\nprint(f(P(3)));");
+  // A variable that holds a function is handed to a function that takes one; a function
+  // handed in is kept, also inside a kept `fn`.
+  CHECK_ACCEPTS(decls + "let even = fn(x: Int) => x % 2 == 0;\nprint(keep(ints, even), ints.keep(even));");
+  CHECK_ACCEPTS(decls + "def hold(f: Fn(Int) -> Int) -> Button { return Button(\"h\", f); }\nprint(hold(fn(x) => x + 1).on_click(1));");
+  CHECK_ACCEPTS(decls + "def twice(f: Fn(Int) -> Int) -> Fn(Int) -> Int { return fn(x) => f(f(x)); }\nlet t = twice(fn(x) => x + 1);\nprint(t(1), twice(t)(1));");
+  // Effects are part of the type: a pure function fits where one with `io` is taken, not
+  // the other way round; calling one with `io` needs `io`.
+  CHECK_ACCEPTS(decls + "let fs: List<Fn(String) -> Bool with io> = [there, fn(p) => p == \"x\"];\ndef all(fs: List<Fn(String) -> Bool with io>) with io { for f in fs { print(f(\"x\")); } }");
+  CHECK_REJECTS(decls + "let f: Fn(String) -> Bool = there;", "E0302");
+  CHECK_REJECTS(decls + "let t = fn(p: String) => file_exists(p);\nlet f: Fn(String) -> Bool = t;", "E0302");
+  CHECK_REJECTS(decls + "let f: Fn(String) -> Bool = fn(p) => file_exists(p);", "E0401");
+  CHECK_REJECTS(decls + "struct C { run: Fn(String) -> Bool }\ndef hold(run: Fn(String) -> Bool) -> C { return C(run); }\nlet c = hold(fn(p) => file_exists(p));", "E0302");
+  CHECK_REJECTS(decls + "def quiet(fs: List<Fn(String) -> Bool with io>) -> Bool { return fs[0](\"x\"); }", "E0401");
+  // A parameter of type `Fn(...)` makes a pattern: what its function may do, the function
+  // made for it may do, and its caller needs that (see a_function_is_handed_to_a_function).
+  CHECK_REJECTS(decls + "def quiet(f: Fn(String) -> Bool) -> Bool { let g = f; return g(\"x\"); }\ndef calm() -> Bool { return quiet(there); }", "E0401");
+  CHECK_REJECTS(decls + "struct C { run: Fn(String) -> Bool with io }\ndef quiet(c: C) -> Bool { return c.run(\"x\"); }", "E0401");
+  // What cannot be kept (E0325): a `fn` that changes a variable around it, a function with
+  // `inout` or one that takes a qubit, a function handed in that was lent a variable.
+  CHECK_REJECTS(decls + "var n = 0;\nlet f = fn(x: Int) { n += x; };", "E0325");
+  CHECK_REJECTS(decls + "def bump(inout x: Int) { x += 1; }\nlet f = bump;", "E0325");
+  CHECK_REJECTS(decls + "def flip(q: Qubit) { x q; }\nlet f = flip;", "E0325");
+  CHECK_REJECTS(decls + "struct K { f: Fn(Int) }\ndef hold(f: Fn(Int)) -> K { return K(f); }\nvar n = 0;\nlet k = hold(fn(x) { n += x; });", "E0325");
+  // A call of a value takes what its type says; a value that is no function is not called.
+  CHECK_REJECTS(decls + "let f = fn(x: Int) => x + 1;\nprint(f(1, 2));", "E0303");
+  CHECK_REJECTS(decls + "let f = fn(x: Int) => x + 1;\nprint(f(\"a\"));", "E0302");
+  CHECK_REJECTS(decls + "let n = 3;\nprint(n(1));", "E0302");
+  // The type of a `fn`'s parameters, and the types of a function with open types, come from
+  // what is written or from the place.
+  CHECK_REJECTS(decls + "let f = fn(x) => x + 1;", "E0322");
+  CHECK_REJECTS(decls + "let f = largest;", "E0322");
+  // An expression of a function type that is no variable is put in one before it is handed in.
+  CHECK_REJECTS(decls + "let b = Button(\"ok\", double);\nprint(keep(ints, b.on_click));", "E0323");
+  // Functions are not compared, and do not travel: not in a message, not as actor state,
+  // not packed, not a map's key, not a constant.
+  CHECK_REJECTS(decls + "let f = double;\nlet g = double;\nprint(f == g);", "E0302");
+  CHECK_REJECTS(decls + "let b = Button(\"ok\", double);\nprint(b == b);", "E0302");
+  CHECK_REJECTS(decls + "actor W { on Run(f: Fn(Int) -> Int) -> Int { return f(1); } }", "E0703");
+  CHECK_REJECTS(decls + "actor W { on Run(b: Button) -> Int { return 1; } }", "E0703");
+  CHECK_REJECTS(decls + "actor W { state fs: List<Fn(Int) -> Int> = []; on Run(x: Int) -> Int { return x; } }", "E0704");
+  CHECK_REJECTS(decls + "let bytes = pack(Button(\"ok\", double));", "E0302");
+  CHECK_REJECTS(decls + "var m: Map<Fn(Int) -> Int, Int> = map();", "E0302");
+  CHECK_REJECTS(decls + "const F: Fn(Int) -> Int = double;", "E0318");
+  // A field of a function type and a function of the type with the same name: `x.name()` is
+  // the function of the type.
+  CHECK_ACCEPTS("struct B { run: Fn(Int) -> Int }\ndef B.run(b: B, x: Int) -> Int { return x; }\nlet b = B(fn(x) => x + 1);\nlet n: Int = b.run(1);");
+}
+
+TEST(format, a_function_kept_as_a_value_is_printed_as_it_is_written) {
+  const std::string text =
+      "struct Handlers {\n  on_open: Fn(String) with io,\n  on_size: Fn(String) -> Int,\n}\n\n"
+      "def adder(n: Int) -> Fn(Int) -> Int {\n  return fn(x) => x + n;\n}\n\n"
+      "def make() -> (Fn(Int) -> Int) with io {\n  print(file_exists(\"x\"));\n  return fn(x) => x + 1;\n}\n\n"
+      "def curry(a: Int) -> Fn(Int) -> Fn(Int) -> Int {\n  return fn(b: Int) -> Fn(Int) -> Int {\n    return fn(c) => a + b + c;\n  };\n}\n\n"
+      "let steps: List<Fn(Int) -> Int> = [adder(1), fn(x) => x * 2];\n"
+      "print(steps[0](1), adder(1)(2), curry(1)(2)(3));\n"
+      "let say = fn(s: String) {\n  print(s);\n};\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_ACCEPTS(text);
 }
 
 TEST(format, a_function_handed_to_a_function_is_printed_as_it_is_written) {

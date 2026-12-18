@@ -1,0 +1,76 @@
+struct Event {
+  kind: String,
+  size: Int,
+}
+
+struct Handlers {
+  on_open: Fn(Event) with io,
+  on_size: Fn(Event) -> Int,
+}
+
+def log(e: Event) with io {
+  print("open", e.kind, file_exists("/nowhere/" + e.kind));
+}
+
+def size_of(e: Event) -> Int {
+  return e.size;
+}
+
+def dispatch(h: Handlers, e: Event) -> Int with io {
+  h.on_open(e);
+  return h.on_size(e);
+}
+
+def compose(f: Fn(Int) -> Int, g: Fn(Int) -> Int) -> Fn(Int) -> Int {
+  return fn(x) => g(f(x));
+}
+
+def counter_from(start: Int) -> Fn() -> Int {
+  return fn() => start + 1;
+}
+
+def make() -> (Fn(Int) -> Int) with io {
+  print("making", file_exists("/nowhere"));
+  return fn(x) => x + 1;
+}
+
+def probe() -> Fn(String) -> Bool with io {
+  return fn(path) => file_exists(path);
+}
+
+def fib_with(step: Fn(Int, Int) -> Int, n: Int) -> Int {
+  var a = 0;
+  var b = 1;
+  for i in 0 .. n {
+    let c = step(a, b);
+    a = b;
+    b = c;
+  }
+  return a;
+}
+
+def main() -> Int with io {
+  let h = Handlers(log, size_of);
+  print(dispatch(h, Event("file", 12)));
+  let loud = Handlers(fn(e) {
+    print("OPEN", e.kind, e.size, file_exists("/nowhere"));
+  }, fn(e) => e.size * 2);
+  print(dispatch(loud, Event("pipe", 4)));
+  let inc = fn(x: Int) => x + 1;
+  let dbl = fn(x: Int) => x * 2;
+  let both = compose(inc, dbl);
+  print(both(5), compose(dbl, inc)(5));
+  let next = counter_from(41);
+  print(next());
+  let m = make();
+  print(m(1));
+  let plus: Fn(Int, Int) -> Int = fn(a, b) => a + b;
+  print(fib_with(plus, 10));
+  print(fib_with(fn(a, b) => a + b, 20));
+  let there = fn(path: String) => file_exists(path);
+  let checks: List<Fn(String) -> Bool with io> = [there, probe(), fn(path) => path == "x"];
+  for c in checks {
+    print(c("/nowhere"), c("x"));
+  }
+  return 0;
+}

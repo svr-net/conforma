@@ -277,9 +277,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 254 of 254 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 256 of 256 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 48 of 48 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 87 programs: the same standard output, standard error and exit status |
+| compiled programs against the interpreter (`tests/native.sh`) | 91 programs: the same standard output, standard error and exit status |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 23 of 23 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
@@ -335,9 +335,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   of it is settled before the program runs - the checker makes one ordinary function,
   struct or enum per set of types and functions used - so nothing is dispatched or boxed
   at run time.
-  The other side of that: a function is not a value. It is not kept in a variable, a
-  field or a message. (A `fn` does change the `var`s of the function around it: they are
-  lent to it for the length of the call.)
+  A function is also a value (`let f: Fn(Int) -> Int = double;`, a field of type
+  `Fn(Event) with io`, a `fn` given back by a function): that is a call through a
+  pointer, with a copy of the variables the `fn` reads. A kept function does not travel
+  in a message, is not actor state, is not packed and is not compared; a `fn` that
+  changes a `var` around it is lent that variable for one call and is not kept.
 - A module is a file. Its declarations join the program's names, or - imported by name,
   `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
   declaration is known in its own file only. There are no nested modules and no

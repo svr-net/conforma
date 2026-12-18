@@ -5,6 +5,21 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+- A function is a value: `Fn(A, B) -> R` is the type of a variable, a field, an item of
+  a list or a map, a variant's value and a function's result. The value is made from the
+  name of a function (`double`, `Tally.size`, a function with type parameters where the
+  place says the type), from a `fn`, which takes a copy of each variable it reads, or from
+  a function handed in; it is called as `f(x)`, `b.on_click(x)`, `steps[i](x)`,
+  `adder(1)(2)`. Effects are part of the type, `Fn(String) with io`; a pure function fits
+  where one with effects is taken. A function that cannot be kept is E0325, a new code:
+  a `fn` that changes a `var` around it, a function with `inout` parameters or one that
+  takes a qubit. A value that holds a function does not travel in a message, is not
+  actor state, is not packed and is not compared (two functions are never equal). Before,
+  a function type stood only as the type of a `def` parameter (E0323).
+- A `fn` handed to a function now has the effects its body has, not every effect of the
+  function around it.
+- Calling a variable that holds no function says so (E0302), instead of "there is no
+  function named".
 - A `fn` changes the `var`s of the function around it: `each(xs, fn(x) { total += x; });`.
   The variable is lent to the `fn` for the length of the call, as an `inout` argument is:
   the call stands on its own and uses the variable nowhere else. Before, a `fn` took a

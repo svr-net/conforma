@@ -1664,6 +1664,7 @@ struct Checker::Impl {
       put_types(e.lambda->body, bound);
     }
     for (MatchArm& arm : e.arms) {
+      if (arm.guard) put_types(*arm.guard, bound);
       if (arm.value) put_types(*arm.value, bound);
     }
   }
@@ -1680,6 +1681,7 @@ struct Checker::Impl {
         if (m.arg) put_types(*m.arg, bound);
       }
       for (MatchArm& arm : s.arms) {
+        if (arm.guard) put_types(*arm.guard, bound);
         if (arm.body) put_types(*arm.body, bound);
       }
       if (s.body) put_types(*s.body, bound);
@@ -1704,6 +1706,7 @@ struct Checker::Impl {
     if (e.block) each_expr(*e.block, visit);
     if (e.lambda) each_expr(e.lambda->body, visit);
     for (MatchArm& arm : e.arms) {
+      if (arm.guard) each_expr(*arm.guard, visit);
       if (arm.value) each_expr(*arm.value, visit);
     }
   }
@@ -1720,6 +1723,7 @@ struct Checker::Impl {
         if (m.arg) each_expr(*m.arg, visit);
       }
       for (MatchArm& arm : s.arms) {
+        if (arm.guard) each_expr(*arm.guard, visit);
         if (arm.body) each_expr(*arm.body, visit);
       }
       if (s.body) each_expr(*s.body, visit);
@@ -1745,10 +1749,10 @@ struct Checker::Impl {
       outside_names(e.lambda->body, std::move(inner), used, calls);
     }
     for (const MatchArm& arm : e.arms) {
-      if (!arm.value) continue;
       std::set<std::string> inner = own;
       for (const std::string& name : arm.binds) inner.insert(name);
-      outside_names(*arm.value, inner, used, calls);
+      if (arm.guard) outside_names(*arm.guard, inner, used, calls);
+      if (arm.value) outside_names(*arm.value, inner, used, calls);
     }
   }
   /// What a `fn` takes with it: the names `outside_names` finds, and the variables of the
@@ -1781,10 +1785,10 @@ struct Checker::Impl {
         used.push_back(s.name);
       }
       for (const MatchArm& arm : s.arms) {
-        if (!arm.body) continue;
         std::set<std::string> inner = own;
         for (const std::string& name : arm.binds) inner.insert(name);
-        outside_names(*arm.body, std::move(inner), used, calls);
+        if (arm.guard) outside_names(*arm.guard, inner, used, calls);
+        if (arm.body) outside_names(*arm.body, std::move(inner), used, calls);
       }
       if (s.body && (s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn)) {
         std::set<std::string> inner = own;
@@ -1859,10 +1863,10 @@ struct Checker::Impl {
       outside_changes(e.lambda->body, std::move(inner), changed);
     }
     for (const MatchArm& arm : e.arms) {
-      if (!arm.value) continue;
       std::set<std::string> inner = own;
       for (const std::string& name : arm.binds) inner.insert(name);
-      outside_changes(*arm.value, inner, changed);
+      if (arm.guard) outside_changes(*arm.guard, inner, changed);
+      if (arm.value) outside_changes(*arm.value, inner, changed);
     }
   }
   void outside_changes(const Block& block, std::set<std::string> own, std::set<std::string>& changed) {
@@ -1880,10 +1884,10 @@ struct Checker::Impl {
         if (!root.empty() && own.count(root) == 0) changed.insert(root);
       }
       for (const MatchArm& arm : s.arms) {
-        if (!arm.body) continue;
         std::set<std::string> inner = own;
         for (const std::string& name : arm.binds) inner.insert(name);
-        outside_changes(*arm.body, std::move(inner), changed);
+        if (arm.guard) outside_changes(*arm.guard, inner, changed);
+        if (arm.body) outside_changes(*arm.body, std::move(inner), changed);
       }
       if (s.body && (s.kind == Stmt::Kind::ForRange || s.kind == Stmt::Kind::ForIn)) {
         std::set<std::string> inner = own;
@@ -3259,7 +3263,7 @@ struct Checker::Impl {
       if (wildcard) error(arm.span, "E0311", "this case is never reached: the `_` before it takes every value");
       for (const Pattern& p : arm.alts) {
         if (p.variant == "_") {
-          wildcard = true;
+          if (!arm.guard) wildcard = true;  // `_ if ...` takes a value only when its condition holds
           if (arm.has_binds) error(arm.span, "E0311", "`_` names no values");
           if (arm.alts.size() > 1) error(p.span, "E0311", "`_` takes every value: nothing stands beside it in a case");
           continue;
@@ -3285,8 +3289,11 @@ struct Checker::Impl {
               for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
               error(p.span, "E0311", "`" + p.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
             }
-          } else if (!seen.insert(p.variant).second) {
-            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already");
+          } else if (arm.guard ? seen.count(p.variant) != 0 : !seen.insert(p.variant).second) {
+            // A case with a condition takes its variant only when the condition holds, so it
+            // stands before the case without one; after that case it is never reached.
+            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already",
+                  arm.guard ? "a case with `if` stands before the case of its variant that has none" : "");
           } else if (arm.alts.size() == 1) {
             known[i] = 1;
             held[i] = found->fields;
@@ -3326,8 +3333,10 @@ struct Checker::Impl {
           }
           continue;
         }
-        if (!seen.insert(whole ? from : format(*p.value)).second) {
-          error(p.span, "E0311", "the value " + format(*p.value) + " has a case already");
+        const std::string key = whole ? from : format(*p.value);
+        if (arm.guard ? seen.count(key) != 0 : !seen.insert(key).second) {
+          error(p.span, "E0311", "the value " + format(*p.value) + " has a case already",
+                arm.guard ? "a case with `if` stands before the case of its value that has none" : "");
         }
       }
     };
@@ -3345,6 +3354,12 @@ struct Checker::Impl {
         Var var;
         var.type = known[i] != 0 && b < held[i].size() ? held[i][b] : make(K::Error);
         declare(arm.binds[b], std::move(var), arm.span);
+      }
+      if (arm.guard) {  // read with the names of the case; it decides, it changes nothing
+        const Type cond = check_expr(*arm.guard);
+        if (!fits(cond, make(K::Bool))) {
+          error(arm.guard->span, "E0302", "the condition of a case needs a Bool, found " + cond.str());
+        }
       }
       if (!gives) {
         check_block(*arm.body);
@@ -3390,7 +3405,10 @@ struct Checker::Impl {
       }
     }
     if (!wildcard) {
+      bool guarded = false;
+      for (const MatchArm& arm : arms) guarded = guarded || arm.guard != nullptr;
       const std::string other = gives ? "`_ => value,`" : "`_ => { }`";
+      const std::string why = guarded ? "; a case with `if` takes a value only when its condition holds, so it does not count here" : "";
       std::string missing;
       if (by_variant) {
         for (const VariantInfo& v : variants) {
@@ -3402,10 +3420,11 @@ struct Checker::Impl {
         }
       }
       if (!missing.empty()) {
-        error(span, "E0311", "this `match` has no case for: " + missing, "add the missing cases, or " + other + " for every other value");
+        error(span, "E0311", "this `match` has no case for: " + missing,
+              "add the missing cases, or " + other + " for every other value" + why);
       } else if (by_value && subject.kind != K::Bool) {
         error(span, "E0311", std::string("this `match` has no case for every other ") + (whole ? "number" : "String"),
-              "add " + other + " for every other value");
+              "add " + other + " for every other value" + why);
       }
     }
     scopes = first ? before : joined;
@@ -3426,6 +3445,7 @@ struct Checker::Impl {
       if (a && mentions(*a, name)) return true;
     }
     for (const MatchArm& arm : e.arms) {
+      if (arm.guard && mentions(*arm.guard, name)) return true;
       if (arm.value && mentions(*arm.value, name)) return true;
     }
     return false;

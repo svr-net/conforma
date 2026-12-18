@@ -329,6 +329,49 @@ digit letter space other
 7 is odd
 ```
 
+A case may have a condition, after `if`: `Level(x) if x < floor => ...`. The condition is
+read once the names of the case are bound, and when it does not hold the next case is
+tried. A case with a condition takes its variant or its value only when the condition
+holds, so it does not count when the checker looks for a case of every value; it stands
+before the case of the same variant or value that has none (after it, it would never be
+reached: E0311). `_ if ...` takes every value for which its condition holds. The
+condition is a Bool (E0302 otherwise).
+
+```conforma
+enum Reading {
+  Level(Float),
+  Missing,
+}
+
+def label(r: Reading, floor: Float) -> String {
+  return match (r) {
+    Level(x) if x < floor => "low",
+    Level(x) if x > 2.0 * floor => "high",
+    Level(x) => "normal " + str(x),
+    Missing => "missing",
+  };
+}
+
+def size(n: Int) -> String {
+  return match (n) {
+    0 => "none",
+    _ if n < 0 => "less than none",
+    _ if n < 10 => "a few",
+    _ => "many",
+  };
+}
+
+print(label(Level(0.5), 1.0), label(Level(3.0), 1.0), label(Level(1.5), 1.0), label(Missing, 1.0));
+print(size(0), size(-2), size(3), size(40));
+```
+
+prints
+
+```
+low high normal 1.5 missing
+none less than none a few many
+```
+
 A field is of any type that holds data - numbers, strings, lists, maps, other structs
 and enums, `Option` - but not a qubit, a file or an actor's future (E0314). A struct may
 hold its own type where the chain can end: in a `List`, a `Map` or an `Option`. An enum
@@ -2168,7 +2211,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
-| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case, a case that is never reached or takes nothing |
+| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case that is never reached or takes nothing |
 | E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |

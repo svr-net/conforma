@@ -162,17 +162,21 @@ struct Pattern {
 };
 
 /// One case of a `match`: `Circle(r) => { ... }`, `Empty | Dot => { ... }`, `0 | 1 => { ... }`,
-/// `_ => { ... }`. Where the `match` gives a value the case holds an expression: `0 => "none",`.
+/// `_ => { ... }`, `Circle(r) if r > 1.0 => { ... }`. Where the `match` gives a value the case
+/// holds an expression: `0 => "none",`.
 struct MatchArm {
   std::vector<Pattern> alts;       ///< what the case takes: one, or several with `|` between them
   std::vector<std::string> binds;  ///< one name per value the variant holds; "_" leaves one unnamed
   bool has_binds = false;          ///< parentheses were written
+  ExprPtr guard;                   ///< the condition after `if`, tested once the names are bound; empty if none
   std::unique_ptr<Block> body;     ///< the case of a `match` statement
   ExprPtr value;                   ///< the case of a `match` that gives a value
   Span span;
   std::vector<std::string> comments;
   /// `_`: the case that takes every other value.
   bool takes_all() const noexcept { return alts.size() == 1 && alts[0].variant == "_"; }
+  /// `_` without a condition: nothing after it is reached.
+  bool takes_rest() const noexcept { return takes_all() && !guard; }
 };
 
 struct Expr {

@@ -237,9 +237,9 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 230 of 230 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 44 of 44 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 77 programs: the same standard output, standard error and exit status |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 254 of 254 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 48 of 48 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 87 programs: the same standard output, standard error and exit status |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
 a compiled executable, and as the same program written by hand in C++ (`g++ -O2`). Best

@@ -56,7 +56,9 @@ struct EngineOptions {
   /// Receives every printed line (without the newline), and what the program writes
   /// to `stdout()`, as written. Default: stdout. Called by the Console actor only.
   std::function<void(std::string_view)> out;
-  std::string snapshot_dir;           ///< non-empty: snapshots are files in this directory
+  /// Overrides `system { store }`: the directory that keeps the state of the program's
+  /// actors, a file for each. Empty: as the program says (without a store, in memory).
+  std::string store;
   std::string wal_path;               ///< non-empty: user messages are logged to this file
   std::vector<std::string> args;      ///< the program's own arguments: what `args()` gives
 };
@@ -90,6 +92,14 @@ class Engine {
   /// The same for a program already parsed: one read with load_program, which may be
   /// several files (each diagnostic's span names its file).
   bool run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics);
+
+  /// Ends the run: every active actor is passivated, as at the end of the process, and
+  /// with a store its state is written. False, with an error (E0900) for each, when an
+  /// actor's state could not be written. Nothing runs after it, and the trace and the
+  /// executed circuit, kept by actors of the runtime, are read before it (take_trace,
+  /// export_qasm). The destructor does the same for an engine that was not closed,
+  /// without reporting.
+  bool close(std::vector<Diagnostic>& diagnostics);
 
   /// Static part only: parse and check, nothing runs.
   static bool check(std::string_view source, std::vector<Diagnostic>& diagnostics);

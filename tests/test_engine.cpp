@@ -1357,6 +1357,195 @@ TEST(engine, records_and_maps_travel_in_messages_and_snapshots) {
   CHECK_EQ(out.lines[2], std::string("Some(Fact(subject: ice, weight: 9)) {water: 2, ice: 1}"));
 }
 
+namespace {
+
+/// A directory of its own for a test, empty at the start.
+std::filesystem::path fresh_directory(const std::string& name) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("conforma-" + name + "-" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  return dir;
+}
+
+/// One run of a program, as one process: run, then close (the state is written), then
+/// the engine goes. The diagnostics of the run and of close are both kept.
+Outcome run_and_close(const std::string& source, EngineOptions options = {}) {
+  Sink sink;
+  Outcome out;
+  {
+    options.out = sink.fn();
+    Engine engine(std::move(options));
+    out.ok = engine.run(source, out.diagnostics);
+    out.ok = engine.close(out.diagnostics) && out.ok;
+  }
+  out.lines = sink.lines;
+  return out;
+}
+
+/// The names of the files in a directory, sorted.
+std::vector<std::string> files_in(const std::filesystem::path& dir) {
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) names.push_back(entry.path().filename().string());
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+}  // namespace
+
+TEST(engine, the_state_of_actors_outlasts_the_run_in_the_store) {
+  const std::filesystem::path dir = fresh_directory("store");
+  const std::string program = "system { store: \"" + dir.string() + "\" }\n"
+                              "struct Entry { who: String, amount: Int }\n"
+                              "space S { dim: 2 }\n"
+                              "actor Ledger {\n"
+                              "  state total: Int = 0;\n"
+                              "  state entries: List<Entry> = [];\n"
+                              "  state by_name: Map<String, Int> = map();\n"
+                              "  state peers: List<Actor<Ledger>> = [];\n"
+                              "  state last: Option<Entry> = None;\n"
+                              "  on Add(who: String, amount: Int) -> Int {\n"
+                              "    total += amount;\n"
+                              "    append(entries, Entry(who, amount));\n"
+                              "    if (has(by_name, who)) { by_name[who] += amount; } else { by_name[who] = amount; }\n"
+                              "    last = Some(Entry(who, amount));\n"
+                              "    return total;\n"
+                              "  }\n"
+                              "  on Meet(other: Actor<Ledger>) { peers = push(peers, other); }\n"
+                              "  on Show() -> String { return str(total) + \" \" + str(len(entries)) + \" \" + str(by_name) + \" \" + str(len(peers)) + \" \" + str(last); }\n"
+                              "}\n"
+                              "insert(S, \"p\", [1.0, 0.0]);\n"
+                              "let book = Ledger(\"main\");\n"
+                              "print(await (book ? Show()));\n"
+                              "print(await (book ? Add(\"ann\", 5)), await (book ? Add(\"bob\", 7)));\n"
+                              "book ! Meet(Ledger(\"spare\"));\n"
+                              "print(await (book ? Show()));\n";
+  const Outcome first = run_and_close(program);
+  CHECK_MSG(first.ok, first.errors());
+  CHECK_EQ(first.text(), std::string("0 0 {} 0 None\n5 12\n12 2 {ann: 5, bob: 7} 1 Some(Entry(who: bob, amount: 7))\n"));
+  // One file for the actor that has state; spaces, entities and the runtime's own actors
+  // keep theirs in memory.
+  const std::vector<std::string> files = files_in(dir);
+  CHECK_EQ(files.size(), 1u);
+  if (!files.empty()) CHECK_EQ(files[0], std::string("Ledger@main.snap"));
+
+  // The next run starts where the last one ended.
+  const Outcome second = run_and_close(program);
+  CHECK_MSG(second.ok, second.errors());
+  CHECK_EQ(second.text(), std::string("12 2 {ann: 5, bob: 7} 1 Some(Entry(who: bob, amount: 7))\n17 24\n"
+                                      "24 4 {ann: 10, bob: 14} 2 Some(Entry(who: bob, amount: 7))\n"));
+
+  // Without the store the same program starts from nothing each time.
+  std::string memory = program.substr(program.find('\n') + 1);
+  const Outcome alone = run_and_close(memory);
+  CHECK_EQ(alone.lines.size(), 3u);
+  if (!alone.lines.empty()) CHECK_EQ(alone.lines[0], std::string("0 0 {} 0 None"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST(engine, a_stored_state_is_read_by_the_program_as_it_is_now) {
+  const std::filesystem::path dir = fresh_directory("store-change");
+  const std::string store = "system { store: \"" + dir.string() + "\" }\n";
+  const Outcome first = run_and_close(store + "struct Mark { at: Int }\n"
+                                              "actor Keeper {\n"
+                                              "  state n: Int = 0;\n"
+                                              "  state gone: String = \"old\";\n"
+                                              "  state mark: Mark = Mark(0);\n"
+                                              "  on Bump() -> Int { n += 1; mark = Mark(n); return n; }\n"
+                                              "}\n"
+                                              "print(await (Keeper(\"k\") ? Bump()), await (Keeper(\"k\") ? Bump()));\n");
+  CHECK_MSG(first.ok, first.errors());
+  CHECK_EQ(first.last(), std::string("1 2"));
+
+  // A field the program no longer declares is dropped; a new one starts from its initialiser.
+  const Outcome changed = run_and_close(store + "struct Mark { at: Int }\n"
+                                                "actor Keeper {\n"
+                                                "  state n: Int = 0;\n"
+                                                "  state mark: Mark = Mark(0);\n"
+                                                "  state fresh: Int = 7;\n"
+                                                "  on Bump() -> String { n += 1; return str(n) + \" \" + str(mark) + \" \" + str(fresh); }\n"
+                                                "}\n"
+                                                "print(await (Keeper(\"k\") ? Bump()));\n");
+  CHECK_MSG(changed.ok, changed.errors());
+  CHECK_EQ(changed.last(), std::string("3 Mark(at: 2) 7"));
+
+  // A field whose type changed is refused, the stored state left as it is.
+  const Outcome retyped = run_and_close(store + "struct Mark { at: Int }\n"
+                                                "actor Keeper {\n"
+                                                "  state n: Float = 0.0;\n"
+                                                "  on Bump() -> Float { n += 1.0; return n; }\n"
+                                                "}\n"
+                                                "print(await (Keeper(\"k\") ? Bump()));\n");
+  CHECK(!retyped.ok);
+  CHECK_MSG(retyped.errors().find("the stored state of `Keeper` holds `n` as `Int`, and the program declares it as `Float`") !=
+                std::string::npos,
+            retyped.errors());
+
+  // So is a field whose struct has other fields now, under the same name.
+  const Outcome reshaped = run_and_close(store + "struct Mark { at: Int, by: String }\n"
+                                                 "actor Keeper {\n"
+                                                 "  state n: Int = 0;\n"
+                                                 "  state mark: Mark = Mark(0, \"\");\n"
+                                                 "  on Bump() -> Int { n += 1; return n; }\n"
+                                                 "}\n"
+                                                 "print(await (Keeper(\"k\") ? Bump()));\n");
+  CHECK(!reshaped.ok);
+  CHECK_MSG(reshaped.errors().find("holds `mark` as a `Mark` of another shape") != std::string::npos, reshaped.errors());
+
+  // Neither refusal wrote over the state: the program of the second run still reads it.
+  const Outcome again = run_and_close(store + "struct Mark { at: Int }\n"
+                                              "actor Keeper {\n"
+                                              "  state n: Int = 0;\n"
+                                              "  on Bump() -> Int { n += 1; return n; }\n"
+                                              "}\n"
+                                              "print(await (Keeper(\"k\") ? Bump()));\n");
+  CHECK_MSG(again.ok, again.errors());
+  CHECK_EQ(again.last(), std::string("4"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST(engine, the_store_option_overrides_the_program_and_close_reports_what_it_cannot_write) {
+  const std::filesystem::path named = fresh_directory("store-named");
+  const std::filesystem::path given = fresh_directory("store-given");
+  const std::string program = "system { store: \"" + named.string() + "\" }\n"
+                              "actor Counter { state n: Int = 0; on Add() -> Int { n += 1; return n; } }\n"
+                              "print(await (Counter(\"c\") ? Add()));\n";
+  EngineOptions options;
+  options.store = given.string();
+  const Outcome out = run_and_close(program, options);
+  CHECK_MSG(out.ok, out.errors());
+  CHECK(!std::filesystem::exists(named));
+  CHECK_EQ(files_in(given).size(), 1u);
+  CHECK_EQ(run_and_close(program, options).last(), std::string("2"));
+
+  // The store is taken away while the program runs: close cannot write the state, and says so.
+  Sink sink;
+  EngineOptions lost;
+  lost.out = sink.fn();
+  lost.store = given.string();
+  Engine engine(lost);
+  std::vector<Diagnostic> diagnostics;
+  CHECK(engine.run(program, diagnostics));
+  std::filesystem::remove_all(given);
+  std::ofstream(given.string()) << "not a directory";
+  CHECK(!engine.close(diagnostics));
+  bool reported = false;
+  for (const Diagnostic& d : diagnostics) {
+    reported = reported || (d.code == "E0900" && d.message.find("the state of Counter/c was not saved") != std::string::npos);
+  }
+  CHECK_MSG(reported, "no E0900 for the state that was not written");
+  CHECK(engine.close(diagnostics));  // a second close has nothing left to do
+  std::filesystem::remove_all(given);
+
+  // A store that cannot be made is an error where the program names it.
+  std::ofstream(named.string()) << "a file";
+  const Outcome refused = run_and_close("system { store: \"" + named.string() + "/inside\" }\nprint(1);\n");
+  CHECK(!refused.ok);
+  CHECK_MSG(refused.errors().find("E0900 line 1: the store `" + named.string() + "/inside` cannot be made") != std::string::npos,
+            refused.errors());
+  std::filesystem::remove_all(named);
+}
+
 TEST(engine, constants_are_their_values_wherever_they_are_used) {
   const Outcome out = run_ok("const SIZE = STEP * 4;\nconst STEP = 16;\nconst MASK: U8 = 0x0f;\nconst RATE: Float = 2;\n"
                              "const NAME = \"unit\";\n"

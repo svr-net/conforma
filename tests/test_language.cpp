@@ -363,6 +363,15 @@ TEST(checker, names_and_types) {
   CHECK_ACCEPTS("let a: Angle = 90deg + 0.5rad;\nlet d: Duration = 3ns * 2;\nlet ratio: Float = 10ns / 5ns;\nprint(round(1.26, 1), round(2.5));");
 }
 
+TEST(checker, the_store_of_the_actors_is_named_by_a_string) {
+  CHECK_ACCEPTS("system { store: \"state\" }\nactor A { state n: Int = 0; on Add(k: Int) -> Int { n += k; return n; } }");
+  CHECK_ACCEPTS("system { seed: 3, store: \"/var/lib/app/state\" }");
+  CHECK_REJECTS("system { store: 5 }", "E0306");
+  CHECK_REJECTS("system { store: \"\" }", "E0306");
+  CHECK_REJECTS("system { store: true }", "E0306");
+  CHECK_REJECTS("system { keep: \"state\" }", "E0306");
+}
+
 TEST(checker, functions_do_not_see_top_level_variables) {
   // Isolation: a function or a handler reads its parameters (and an actor its state), nothing else.
   CHECK_REJECTS("let secret = 1;\ndef f() -> Int { return secret; }", "E0300");

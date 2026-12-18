@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -245,5 +246,26 @@ std::string serialize(const ValueList& values);
 /// Consumes one value from the front of `in`.
 RuntimeValue deserialize(std::string_view& in);
 ValueList deserialize_list(std::string_view in);
+
+/// One field of the state of an actor declared in a program: its name, its type as the
+/// program writes it, and the hash of its shape (state_shape in src/pack.cpp), which is
+/// the same for two types only when a value of one is a value of the other.
+struct StateField {
+  std::string name;
+  std::string type;
+  std::uint64_t shape = 0;
+};
+
+/// The snapshot of a program actor's state: each field with its name, type and shape,
+/// then its value. `values[i]` is the value of `fields[i]`.
+std::string save_state(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values);
+
+/// The values a snapshot written by save_state holds for the fields the program declares
+/// now, in their order: none for a field the snapshot does not hold (it starts from its
+/// initialiser). A field the program no longer declares is left out. std::runtime_error
+/// on a field whose shape changed, and on bytes save_state did not write. `actor` names
+/// the actor type in the message.
+std::vector<std::optional<RuntimeValue>> load_state(std::string_view bytes, const std::vector<StateField>& fields,
+                                                    const std::string& actor);
 
 }  // namespace conforma

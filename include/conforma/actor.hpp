@@ -348,8 +348,10 @@ class ActorSystem {
   /// Re-delivers logged messages in order, each one processed before the next.
   void replay(const std::vector<WalRecord>& records);
 
-  /// Stops the workers, passivates every active actor and fails pending asks.
-  void shutdown();
+  /// Stops the workers, passivates every active actor and fails pending asks. Gives the
+  /// actors whose passivation or snapshot failed (their state was not saved), each with
+  /// the error; nothing after the first call.
+  std::vector<RootFailure> shutdown();
 
   const SystemConfig& config() const noexcept { return config_; }
   bool deterministic() const noexcept { return config_.deterministic; }

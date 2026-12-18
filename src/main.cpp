@@ -1,10 +1,10 @@
 // conforma - command-line driver.
 //
-//   conforma run <file> [--seed N] [--threads N] [--] [the program's arguments]
+//   conforma run <file> [--seed N] [--threads N] [--store DIR] [--] [the program's arguments]
 //   conforma check <file> [--json]
 //   conforma fmt <file> [--write | --check]
-//   conforma explain <file> [--ir] [--json] [--seed N] [--threads N]
-//   conforma export-qasm <file> [-o out.qasm] [--seed N]
+//   conforma explain <file> [--ir] [--json] [--seed N] [--threads N] [--store DIR]
+//   conforma export-qasm <file> [-o out.qasm] [--seed N] [--store DIR]
 //   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
 //   conforma emit-cpp <file> [-o out.cpp]
 //   conforma repl [--seed N]
@@ -37,9 +37,10 @@ using conforma::Diagnostic;
 const char* const kUsage =
     "usage: conforma <command> [arguments]\n"
     "\n"
-    "  run <file> [--seed N] [--threads N] [--] [arguments]\n"
+    "  run <file> [--seed N] [--threads N] [--store DIR] [--] [arguments]\n"
     "                                            run a program (threads 0, the default, replays by seed); what\n"
-    "                                            follows the file, or `--`, are the program's own arguments\n"
+    "                                            follows the file, or `--`, are the program's own arguments;\n"
+    "                                            DIR keeps the state of its actors (as `system { store }`)\n"
     "  check <file> [--json]                     syntax, types, spaces, effects and qubit use; nothing runs\n"
     "  fmt <file> [--write | --check]            print the canonical form, rewrite the file, or compare\n"
     "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
@@ -75,6 +76,7 @@ struct Args {
   bool keep_cpp = false;
   std::optional<std::uint64_t> seed;
   std::optional<unsigned> threads;
+  std::string store;  ///< run, explain, export-qasm: the directory of the actors' state
   bool json = false;
   bool write = false;
   bool check = false;
@@ -146,6 +148,12 @@ Args parse_args(int argc, char** argv) {
       }
     } else if (arg == "--keep-cpp") {
       args.keep_cpp = true;
+    } else if (arg == "--store") {
+      if (i + 1 >= argc) {
+        args.error = "--store needs a directory";
+      } else {
+        args.store = argv[++i];
+      }
     } else if (arg == "--runtime" || arg == "--cxx" || arg == "--target") {
       if (i + 1 >= argc) {
         args.error = arg + " needs a value";
@@ -214,6 +222,7 @@ conforma::EngineOptions options_of(const Args& args) {
   conforma::EngineOptions options;
   options.seed = args.seed;
   options.threads = args.threads;
+  options.store = args.store;
   options.args = args.program_args;
   return options;
 }
@@ -231,7 +240,8 @@ int cmd_run(const Args& args) {
   auto program = load(args, sources, diagnostics);
   if (!program) return 2;
   conforma::Engine engine(options_of(args));
-  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  ok = engine.close(diagnostics) && ok;  // the actors' state is written before the run is reported
   std::fflush(stdout);
   report(diagnostics, sources, args.json);
   report_failures(engine);
@@ -290,7 +300,7 @@ int cmd_explain(const Args& args) {
   options.trace = true;
   options.out = [](std::string_view) {};  // printed lines appear in the trace, in order
   conforma::Engine engine(std::move(options));
-  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
   if (args.ir && !args.json) std::printf("== ir ==\n%s\n== trace ==\n", engine.ir().c_str());
   for (const conforma::TraceEvent& event : engine.take_trace()) {
     if (args.json) {
@@ -300,6 +310,7 @@ int cmd_explain(const Args& args) {
                   event.actor.c_str(), event.text.c_str());
     }
   }
+  ok = engine.close(diagnostics) && ok;  // after the trace is read: an actor of the runtime keeps it
   std::fflush(stdout);
   report(diagnostics, sources, args.json);
   report_failures(engine);
@@ -315,10 +326,11 @@ int cmd_export_qasm(const Args& args) {
   options.record_quantum = true;
   if (args.output.empty()) options.out = [](std::string_view) {};  // keep standard output pure OpenQASM
   conforma::Engine engine(std::move(options));
-  const bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
+  const std::string qasm = ok ? engine.export_qasm() : std::string();  // before close: an actor keeps it
+  ok = engine.close(diagnostics) && ok;
   report(diagnostics, sources, false);
   if (!ok) return 1;
-  const std::string qasm = engine.export_qasm();
   if (args.output.empty()) {
     std::fwrite(qasm.data(), 1, qasm.size(), stdout);
     return 0;

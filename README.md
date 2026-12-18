@@ -24,7 +24,8 @@ Three things are built in beyond that:
   over them (EC-HNSW);
 - **virtual actors** - every entity and every declared actor has an identity that always
   exists, a mailbox handled one message at a time, lazy activation, passivation with
-  snapshots, and supervision;
+  snapshots, supervision, and state kept in files from one run to the next
+  (`system { store: "state" }`);
 - **quantum operations** - gates with OpenQASM 3 style modifiers, mid-circuit
   measurement, timing, noise, and swap-test kernels, run on built-in simulators.
 
@@ -219,8 +220,9 @@ release of this repository takes no more files.
 ## The command line
 
 ```
-conforma run <file> [--seed N] [--threads N] [--] [arguments]
-                                                run a program in the interpreter
+conforma run <file> [--seed N] [--threads N] [--store DIR] [--] [arguments]
+                                                run a program in the interpreter; --store DIR keeps
+                                                the state of its actors in DIR (as `system { store }`)
 conforma build <file> [-o program]              compile ahead of time to a native executable
 conforma build --target wasm <file> [-o program]
                                                 compile to WebAssembly (needs Emscripten): program.wasm and
@@ -284,10 +286,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 267 of 267 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 54 of 54 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 96 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 96 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 271 of 271 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 60 of 60 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 97 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 97 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
@@ -361,9 +363,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   no values, and `|` stands only between whole cases (no `Some(1 | 2)`).
 - One process. Actors are addressed by identity, but there is no network transport and
   no cluster.
-- Actor state does not survive the process: snapshots live in memory. (The runtime has
-  a file snapshot store and a write-ahead log with replay, both tested, but the language
-  does not expose them.) A program keeps what it must with files.
+- Actor state outlasts the process only when the program names a store
+  (`system { store: "dir" }` or `--store DIR`), and it is written when an actor is
+  passivated and when the program ends: a process that is killed loses what changed
+  since. One process at a time uses a store. Messages are not logged (the runtime has a
+  write-ahead log with replay, tested, that the language does not expose).
 - The simulators are the only quantum backends. `export-qasm` writes the instructions
   that ran, with the branches that were taken - not the program with its `if`s.
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.

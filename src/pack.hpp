@@ -23,6 +23,15 @@ bool packable(const Type& type, const ProgramInfo& info, std::string& why);
 /// The layout of the values of a packable type, as text (the grammar is in pack.cpp).
 std::string pack_layout(const Type& type, const ProgramInfo& info);
 
+/// The type of an actor's state field as its stored state names it: every struct and
+/// enum written out to its fields and variants, in their order, so that two types have
+/// the same shape only when a stored value of one reads as a value of the other.
+std::string state_shape(const Type& type, const ProgramInfo& info);
+
+/// The state fields of an actor type, in the order they are declared, each with the
+/// hash of its shape (StateField in value.hpp).
+std::vector<StateField> state_fields(const ast::ActorDecl& decl, const ProgramInfo& info);
+
 /// The layout read from its text, as the value that the built-ins `pack` and `unpack`
 /// take as their second argument. Throws std::runtime_error on a text pack_layout did
 /// not write.

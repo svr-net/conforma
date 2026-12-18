@@ -2121,6 +2121,76 @@ Built-ins about actors: `is_active(a)`, `state_of(a)` (`idle`, `active`, `passiv
 `sweep()` (passivate what has been idle long enough; returns how many), `advance(d)`
 (move the clock of a deterministic run).
 
+### State that outlasts the program
+
+<!-- the store example: tests/cli.sh runs the program below twice and compares -->
+```
+system {
+  store: "tally.state",
+}
+
+actor Tally {
+  state count: Int = 0;
+  state words: Map<String, Int> = map();
+
+  on Note(word: String) -> Int {
+    count += 1;
+    if (has(words, word)) {
+      words[word] += 1;
+    } else {
+      words[word] = 1;
+    }
+    return count;
+  }
+
+  on Words() -> Map<String, Int> {
+    return words;
+  }
+}
+
+let t = Tally("main");
+print(await t ? Note("pear"), await t ? Note("fig"));
+print(await t ? Words());
+```
+
+The first run prints
+
+```
+1 2
+{pear: 1, fig: 1}
+```
+
+and the second starts where the first ended:
+
+```
+3 4
+{pear: 2, fig: 2}
+```
+
+- `system { store: "dir" }` keeps the state of each actor the program declares in a file
+  of its own in the directory `dir`, which is made when it is not there: `Tally@main.snap`
+  for `Tally("main")`. A relative path is taken from the directory the program runs in.
+  `conforma run --store DIR`, and `--store DIR` given to a compiled program, name another
+  directory for one run.
+- The file is written when the actor is passivated - when it has been idle for its
+  `idle` time, by `passivate(a)`, and for every active actor when the program ends - and
+  at `checkpoint()`. The next message to the actor reads it back, in the same run or a
+  later one. An actor's state is written whole, between two of its messages. A process
+  that is killed loses what changed after the last write; when a file cannot be written
+  at the end, the run ends with an error that names the actor (E0900) and exit status 1.
+- An actor that is not in use need not be in memory: with `idle`, it is passivated and
+  waits in its file until its next message.
+- Each field is stored with its type. A later version of the program reads back the
+  fields it still declares with the same type; a field it adds starts from its
+  initialiser, and a field it no longer declares is dropped. A field whose type changed -
+  also a struct or enum in it that now has other fields or variants - is refused: the
+  message to the actor fails with the field named, and the file stays as it was. Give the
+  field another name, or remove the actor's file.
+- Only the actors the program declares are stored. Spaces and their entities, and the
+  quantum machine, are built again by each run.
+- A store belongs to one process at a time: nothing stops two processes that share one
+  from writing the same actor's file.
+
 ### The system
 
 ```conforma
@@ -2136,6 +2206,8 @@ print("configured");
 
 With `threads: 0` the same seed gives the same run: the same order of messages, the
 same index, the same measurement results. See [concurrency](concurrency.md).
+`store: "dir"` keeps the state of the actors in files: see
+[State that outlasts the program](#state-that-outlasts-the-program).
 
 ## Quantum operations
 

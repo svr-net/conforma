@@ -1,0 +1,8 @@
+  activated main with 0 in 0 entries
+5 12
+passivated: 1 stored: true
+  activated main with 12 in 2 entries
+13
+13 {ann: 6, bob: 7} last Entry(who: ann, amount: 1)
+activations: 2
+exit 0

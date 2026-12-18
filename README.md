@@ -194,6 +194,8 @@ docker build --target native   -o out .   # every example, every program of the 
 docker build --target native-bench -o out .  # bench/: interpreter, compiled, hand-written C++ - time and peak memory
 docker build --target dist     -o out .   # the release build: the tarball for Linux x86_64 and its .sha256, made,
                                           #   then unpacked and used on another system (see Install)
+docker build --target wasm     -o out .   # the programs of `native`, compiled to WebAssembly (Emscripten) and run
+                                          #   by Node.js, compared with the interpreter
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
@@ -218,6 +220,9 @@ checksum that `dist` made in the same run (`.github/release.sh`).
 conforma run <file> [--seed N] [--threads N] [--] [arguments]
                                                 run a program in the interpreter
 conforma build <file> [-o program]              compile ahead of time to a native executable
+conforma build --target wasm <file> [-o program]
+                                                compile to WebAssembly (needs Emscripten): program.wasm and
+                                                program.js, run by `node program.js [arguments]`
 conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
 conforma check <file> [--json]                  report problems; nothing runs
 conforma fmt <file> [--write | --check]         the canonical form
@@ -322,7 +327,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 ## What it is not yet
 
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
-  that builds. It does not emit machine code itself, and it has no WebAssembly target.
+  that builds (Emscripten's for `--target wasm`). It does not emit machine code or
+  WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
+  of threads (`threads: N`) is refused, and there is no loader for a browser.
 - A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`), and a
   use with a type that lacks one is an error at the call. The body is not yet checked
   once against its traits: what it does with a `T` is still checked for each type it is

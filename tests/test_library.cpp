@@ -759,6 +759,104 @@ TEST(library, an_ed25519_seed_is_32_bytes) {
   }
 }
 
+TEST(library, inflate_reads_what_zlib_and_gzip_write) {
+  // Streams written by zlib (Python's zlib and gzip modules): a stored block (level 0), the
+  // fixed codes, codes of the block's own, raw DEFLATE, a gzip file of two members and one
+  // whose header names a file. Each line: the length and the CRC-32 of what comes out, as
+  // Python's zlib.crc32 gives them for the bytes that went in.
+  expect_lines(std::string("import \"std:deflate\";\nimport \"std:hash\";\n") + kUnhex +
+                   "def show(r: Result<Bytes, String>) {\n  match (r) {\n    Ok(b) => {\n      print(len(b), crc32(b));\n    }\n"
+                   "    Err(e) => {\n      print(e);\n    }\n  }\n}\n"
+                   "show(zlib_decompress(unhex(\"7801010d00f2ff68656c6c6f2c2073746f726564224a04f2\"), 1000));\n"
+                   "show(zlib_decompress(unhex(\"78dacb48cdc9c957c8402701680308b1\"), 1000));\n"
+                   "show(zlib_decompress(unhex(\"78da2594cb01c330084357c908e667f0fe8b558f5e1a37012c24c1f9eccbef7d763faf2fee97efbbf98d7d76ce67ae67a6be2ae22944315e7acefbc253f1ca565ca69e935ff9fbaaef771577f56cfd6fbd1f7d7f8a7b97ba4ab4a30a662a65d43457710b6e49ae2beebd00b8206921b2493008a11f501888fdbccfe3e4e7794cc894e19753f36ef8fa14176484ea035ac843f5225539b8235ab7c5e8de7842904758125419c29729a47985399b6e69a38efa29a3e1a0637df98a9eab393dbdbb475f9565625319b7947b5b55eea85e9f821c65b4eefcba746fb710f4139681fa71e19b448b2bcc3342ffe843113a09a5d854976fce6a0559c7f79c0782af2244b382cdc833f3e09cf068174a6d60d7ff4a079c7b41bf374af85b51569fc85a81502d1e02a6ddf506b942c97906e994a7df1011b69c580de7bbef6f107337fe42a5f5d6e9a4666ffd7edc357baf44e7bc78de01db5b9c6fcdf1c0af9ed58b1ffaf2d318c4fe0e092c62f0e024cb2ef0e37f9b38bc7918ef23d7474d7c6e6e067512e6e518ea177ac8fbe4162ab9d4d5fb8b762ee08a5f45bd8b09697476758111515f3343eec313fe4a3c8860712273361685ab388fb3e12aa1574c385e936d31aae3c00863f2025f46a8b4acccbd92e871c6c351819d6b9d7dd157965fbf0fd6ef9d82be0cc4ec6c684039333192f7ec289c9d6da6fbe49e47efd39839c46748c89572ac0d673e335cf5f55f776927ec666096a58df06431e159cd80dd9db07b19b1661b64d70e193b42bb84dc616fe45369fdb24bea1803b65c951dceb63b475660fbb087f49f110d7653c5a86625fb4a53aabbaab8570a3d4696bd5672a3629a5da7dd45ee686cf45beaa5641cc53c41d74cd3ef3da5de2155536e5a051af3237eeefaeac69e63dfe7c6e4c6d7e6d6d6b9d4a475c53477ddbd57ac090312e9fd039b50b21ece6e8a037ec1647f187db5d3636fbf1df4ae6d221e3ae1a40b7e7a6750bee17c771f377c76c36d2fcf3d70aeb153cd396831075d6677f3187a8da3dd383a4ea0e9acbeda50eca942f7293c20f8ea719a7e35b8ea7d06cfcce09fd1e6b21ff2af3933\"), 10000));\n"
+                   "show(inflate(unhex(\"f32c51284f2c5628c94855484a2d2e51c84f5328c9cc4d2dd651c844c894e717e1924a4c4f0549946716a7e4e7629349cbcfcfc92ccec84b2d2ed653f01cc6b60100\"), 1000));\n"
+                   "show(gunzip(unhex(\"1f8b08000000000002ff4bafca2c50c84dcd4d4a2d52c8cf4be50200390c84dd100000001f8b08000000000002ff4bcc4b512829cfe70200d4fd1d4708000000\"), 1000));\n"
+                   "show(gunzip(unhex(\"1f8b08080000000002ff6e6f7465732e74787400cb4bcc4d4d51c84dcd4d4a2de20200e7d2f4ed0d000000\"), 1000));\n",
+               {"13 2136993008", "23 2369606115", "1653 2971917357", "330 1898568537", "24 4001051344", "13 3992244967"});
+}
+
+TEST(library, deflate_gives_back_what_it_took) {
+  // Each input, its length, the length of its DEFLATE stream, whether inflate gives it back,
+  // and its Adler-32 (Python's zlib.adler32). Random bytes are stored (5 bytes more than they
+  // are); a repeating pattern of 70000 bytes takes 88. zlib_compress's bytes are those
+  // Python's zlib.decompress reads back as the squares, and are as long as zlib's at level 9.
+  expect_lines(
+      "import \"std:deflate\";\nimport \"std:hash\";\n"
+      "def squares() -> Bytes {\n  var t = \"0\";\n  for i in 1 .. 300 {\n    t = t + \" \" + str(i * i);\n  }\n  return bytes(t);\n}\n"
+      "def noise(n: Int) -> Bytes {\n  var x: U64 = 88172645463325252;\n  var out: Bytes = [];\n  for i in 0 .. n {\n"
+      "    x ^= x << 13;\n    x ^= x >> 7;\n    x ^= x << 17;\n    out.append(u8(x));\n  }\n  return out;\n}\n"
+      "def same(r: Result<Bytes, String>, want: Bytes) -> Bool {\n  match (r) {\n    Ok(b) => {\n      return b == want;\n    }\n"
+      "    Err(e) => {\n      print(e);\n      return false;\n    }\n  }\n}\n"
+      "let text = bytes(\"It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness. \");\n"
+      "var three: Bytes = [];\nfor i in 0 .. 3 {\n  for x in text {\n    three.append(x);\n  }\n}\n"
+      "var pattern: Bytes = [];\nfor i in 0 .. 70000 {\n  pattern.append(u8(97 + i % 3));\n}\n"
+      "let inputs: List<Bytes> = [[], bytes(\"a\"), three, squares(), noise(3000), pattern];\n"
+      "for x in inputs {\n  let c = deflate(x);\n  print(len(x), len(c), same(inflate(c, len(x)), x), adler32(x));\n}\n"
+      "let z = zlib_compress(squares());\n"
+      "print(len(z), hex(slice(z, 0, 8)), hex(slice(z, len(z) - 8, len(z))), same(zlib_decompress(z, 2000), squares()));\n"
+      "print(hex(gzip(three)), same(gunzip(gzip(three), 1000), three));\n"
+      "print(adler32_more(adler32(bytes(\"Wiki\")), bytes(\"pedia\")) == adler32(bytes(\"Wikipedia\")), adler32(bytes(\"Wikipedia\")) == 0x11e60398);\n",
+      {"0 2 true 1", "1 3 true 6422626", "330 65 true 1287287552", "1653 770 true 4071569715", "3000 3005 true 78826522",
+       "70000 88 true 2967974648", "776 789c2594cb01c330 da5cf603f2af3933 true",
+       "1f8b08000000000000fff32c51284f2c5628c94855484a2d2e51c84f5328c9cc4d2dd651c844c894e717e1924a4c4f0549946716a7e4e7629349cbcfcfc92ccec84b2d2ed65318ceb6010059db29714a010000 true",
+       "true true"});
+}
+
+TEST(library, deflate_and_inflate_go_a_piece_at_a_time) {
+  // The squares compressed 500 bytes at a time, each piece with the bytes before it as its
+  // window and a sync flush at its end: the pieces joined are one stream. The same pieces
+  // made by par_collect. The stream read back 7 bytes at a time by an Inflate, which gives
+  // bytes after three of the four pieces and the rest at finish; then a piece read with its
+  // window as a stream of its own, and the bytes kept after the end of a stream.
+  expect_lines(
+      "import \"std:deflate\";\nimport \"std:list\";\n"
+      "def squares() -> Bytes {\n  var t = \"0\";\n  for i in 1 .. 300 {\n    t = t + \" \" + str(i * i);\n  }\n  return bytes(t);\n}\n"
+      "let sq = squares();\n"
+      "var stream: Bytes = [];\nvar at = 0;\n"
+      "while (at < len(sq)) {\n  let to = min(len(sq), at + 500);\n"
+      "  for x in deflate_piece(slice(sq, 0, at), slice(sq, at, to), to == len(sq)) {\n    stream.append(x);\n  }\n  at = to;\n}\n"
+      "let parts = par_collect(range(0, 4), fn(k) => deflate_piece(slice(sq, 0, k * 500), slice(sq, k * 500, min(len(sq), k * 500 + 500)), k == 3));\n"
+      "var together: Bytes = [];\nfor part in parts {\n  for x in part {\n    together.append(x);\n  }\n}\n"
+      "match (inflate(stream, 2000)) {\n  Ok(b) => {\n    print(len(stream), b == sq, together == stream);\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n"
+      "var s = Inflate.start(2000);\nvar back: Bytes = [];\nvar pieces = 0;\nat = 0;\n"
+      "while (at < len(stream)) {\n  let to = min(len(stream), at + 7);\n"
+      "  match (s.add(slice(stream, at, to))) {\n    Ok(b) => {\n      if (len(b) > 0) {\n        pieces += 1;\n      }\n"
+      "      for x in b {\n        back.append(x);\n      }\n    }\n    Err(e) => {\n      print(e);\n    }\n  }\n  at = to;\n}\n"
+      "print(pieces, s.ended(), len(back));\n"
+      "match (s.finish()) {\n  Ok(b) => {\n    for x in b {\n      back.append(x);\n    }\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n"
+      "print(back == sq, s.ended());\n"
+      "let window = slice(sq, 0, 500);\nlet next = slice(sq, 500, 1000);\n"
+      "match (inflate_after(window, deflate_piece(window, next, true), 1000)) {\n  Ok(b) => {\n    print(b == next);\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n"
+      "var t = Inflate.start(100);\nlet more: Bytes = [1, 2, 3];\nvar both = deflate(bytes(\"abc\"));\nfor x in more {\n  both.append(x);\n}\n"
+      "match (t.add(both)) {\n  Ok(b) => {\n    print(text(b), t.ended(), t.rest());\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n",
+      {"813 true true", "3 false 1500", "true true", "true", "abc true [1, 2, 3]"});
+}
+
+TEST(library, inflate_turns_down_what_is_not_a_stream) {
+  // Each with the reason it gives: more bytes than the limit, a stream cut short, a block of
+  // type 3, a zlib stream with a wrong Adler-32 or a wrong header or bytes after it, a gzip
+  // file with a wrong CRC-32 or cut short, a stored block whose length and check differ.
+  expect_lines(std::string("import \"std:deflate\";\n") + kUnhex +
+                   "def show(r: Result<Bytes, String>) {\n  match (r) {\n    Ok(b) => {\n      print(len(b));\n    }\n"
+                   "    Err(e) => {\n      print(e);\n    }\n  }\n}\n"
+                   "let one = deflate(bytes(\"a line that is long enough, a line that is long enough\"));\n"
+                   "show(inflate(one, 10));\n"
+                   "show(inflate(slice(one, 0, len(one) - 2), 1000));\n"
+                   "show(inflate(unhex(\"07\"), 100));\n"
+                   "show(zlib_decompress(unhex(\"78dacb48cdc9c957c8402701680308b2\"), 1000));\n"
+                   "show(zlib_decompress(unhex(\"78dbcb48cdc9c957c8402701680308b1\"), 1000));\n"
+                   "show(zlib_decompress(unhex(\"78dacb48cdc9c957c8402701680308b100\"), 1000));\n"
+                   "show(gunzip(unhex(\"1f8b08000000000002ff4bcc4b512829cfe70200d4fd1d4808000000\"), 1000));\n"
+                   "show(gunzip(unhex(\"1f8b08000000000002ff4bcc4b512829cfe70200d4fd\"), 1000));\n"
+                   "show(inflate(unhex(\"010300fcff616263\"), 100));\n"
+                   "show(inflate(unhex(\"010300fdff616263\"), 100));\n",
+               {"inflated data longer than the limit of 10 bytes", "the deflate stream ends before its last block",
+                "a deflate block of type 3, which no block is", "a zlib stream whose Adler-32 does not match", "not a zlib header",
+                "bytes after the end of the zlib stream", "a gzip member whose CRC-32 or length does not match",
+                "a gzip member without its CRC-32 and length", "3", "a stored deflate block whose length does not match its check"});
+}
+
 TEST(library, the_reference_names_everything_a_module_offers) {
   // The library section of docs/language.md: every function, struct and constant a module
   // offers (what is not `private`) is written there. A function of a type is found as

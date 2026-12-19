@@ -225,6 +225,11 @@ std::string ctype(const Type& t) {
     case K::Result: return "cf::Result<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Map: return "cf::Map<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Atomic: return "cf::Atomic<" + (t.elem ? ctype(*t.elem) : std::string("std::int64_t")) + ">";
+    case K::Par:
+      if (t.name == "ParMap") return "cf::ParMap<" + part(t.elem) + ", " + part(t.elem2) + ">";
+      if (t.name == "ParSet") return "cf::ParSet<" + part(t.elem) + ">";
+      if (!t.params.empty()) return "cf::ParIndex<" + part(t.elem) + ", " + part(t.elem2) + ", " + ctype(t.params[0]) + ">";
+      return "cf::ParSetIndex<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Fn: {
       std::string out = "cf::Fn<" + (t.elem ? ctype(*t.elem) : std::string("cf::Unit")) + "(";
       for (std::size_t i = 0; i < t.params.size(); ++i) out += (i == 0 ? "" : ", ") + ctype(t.params[i]);
@@ -256,6 +261,7 @@ bool has_boxed(const Type& t) {
     case K::Struct:
     case K::Fn:
     case K::Atomic:
+    case K::Par:
     case K::Enum: return false;
     case K::List:
     case K::Option: return !t.elem || has_boxed(*t.elem);
@@ -620,6 +626,46 @@ class Generator {
     }
   }
 
+  /// Can values of `t` be the key of an order of a ParMap, a ParSet or an index (the checker's
+  /// orderable)? A struct or an enum that can be one gets a `cf_order_key`.
+  bool orderable(const Type& t, std::set<std::string>& seen) const {
+    if (t.integral() || t.floating() || t.kind == K::String || t.kind == K::Bool || t.kind == K::Vec) return true;
+    switch (t.kind) {
+      case K::List:
+      case K::Option: return t.elem && orderable(*t.elem, seen);
+      case K::Result: return t.elem && t.elem2 && (t.elem->kind == K::Unit || orderable(*t.elem, seen)) && orderable(*t.elem2, seen);
+      case K::Struct:
+      case K::Enum: {
+        if (!seen.insert(t.name).second) return true;
+        if (const auto* fields = struct_fields(t.name)) {
+          for (const auto& [field, type] : *fields) {
+            if (!orderable(type, seen)) return false;
+          }
+          return true;
+        }
+        const auto en = info_.enums.find(t.name);
+        if (en == info_.enums.end()) return false;
+        for (const VariantInfo& v : en->second.variants) {
+          for (const Type& type : v.fields) {
+            if (!orderable(type, seen)) return false;
+          }
+        }
+        return true;
+      }
+      default: return false;
+    }
+  }
+  /// Is the struct `name` a point: 1 to 16 numbers (integers of at most 64 bits, Floats, F32s)?
+  /// It gets a `cf_z_words`.
+  bool point_struct(const std::string& name) const {
+    const auto* fields = struct_fields(name);
+    if (fields == nullptr || fields->empty() || fields->size() > 16) return false;
+    for (const auto& [field, type] : *fields) {
+      if (!((type.integral() && !type.wide()) || type.floating())) return false;
+    }
+    return true;
+  }
+
   static void referenced(const Type& t, std::vector<std::string>& out) {
     if (t.kind == K::Struct || t.kind == K::Enum) out.push_back(t.name);
     if (t.elem) referenced(*t.elem, out);
@@ -761,6 +807,48 @@ class Generator {
       line("}");
     }
     if (!keys.empty()) out_ += "\n";
+    // The key of a struct or an enum in an order of a ParMap, a ParSet or an index: the bytes
+    // of its parts one after another (an enum's variant first), as the interpreter writes them
+    // (par::order_key); the coordinates of a point struct, one word each (par::z_words).
+    std::vector<std::string> ordered_types;
+    std::vector<std::string> points;
+    for (const std::string& name : order) {
+      Type t;
+      t.kind = struct_fields(name) != nullptr ? K::Struct : K::Enum;
+      t.name = name;
+      std::set<std::string> seen;
+      if (orderable(t, seen)) ordered_types.push_back(name);
+      if (point_struct(name)) points.push_back(name);
+    }
+    for (const std::string& name : ordered_types) {
+      line("[[maybe_unused]] inline void cf_order_key(std::string& out, const " + type_name(name) + "& x);");
+    }
+    for (const std::string& name : ordered_types) {
+      line("[[maybe_unused]] inline void cf_order_key(std::string& out, const " + type_name(name) + "& x) {");
+      ++indent_;
+      if (const auto* fields = struct_fields(name)) {
+        if (fields->empty()) line("(void)out; (void)x;");
+        for (const auto& [field, type] : *fields) line("cf::order_key(out, x.f_" + field + ");");
+      } else {
+        const EnumInfo& en = info_.enums.at(name);
+        line("out.push_back(static_cast<char>(x.v.index()));");
+        for (std::size_t tag = 0; tag < en.variants.size(); ++tag) {
+          const VariantInfo& v = en.variants[tag];
+          if (v.fields.empty()) continue;
+          line("if (const auto* a = std::get_if<" + std::to_string(tag) + ">(&x.v)) {");
+          for (std::size_t i = 0; i < v.fields.size(); ++i) line("  cf::order_key(out, a->p" + std::to_string(i) + ");");
+          line("}");
+        }
+      }
+      --indent_;
+      line("}");
+    }
+    for (const std::string& name : points) {
+      line("[[maybe_unused]] inline void cf_z_words(std::vector<std::uint64_t>& out, const " + type_name(name) + "& x) {");
+      for (const auto& [field, type] : *struct_fields(name)) line("  cf::z_words(out, x.f_" + field + ");");
+      line("}");
+    }
+    if (!ordered_types.empty() || !points.empty()) out_ += "\n";
     out_ += "}  // namespace\n\n";
 
     // Boxing: the form a value has in a message, in an actor's snapshot and for `print`.
@@ -1701,6 +1789,43 @@ class Generator {
     return {out, true};
   }
 
+  /// `m.put(k, v)`, `s.walk(f)`, `ix.pop_first()`, ... of a ParMap, a ParSet or a ParIndex:
+  /// a call of the method of the same name of cf::ParOf. Those that put a value (and call the
+  /// key functions of the indexes) and those that walk (and call the function they are handed)
+  /// take the context as well. The key of the order is `ord`, an entry is told by `ident`
+  /// and holds `val`, as in the checker's par_call.
+  Code par_call(const Expr& e, const std::string& op) {
+    const Type self = type_of(*e.args[0]);
+    const bool is_map = self.name == "ParMap";
+    const bool is_index = !is_map && self.name != "ParSet";
+    const Type ord = self.elem ? *self.elem : make(K::Any);
+    const Type ident = is_index ? (self.elem2 ? *self.elem2 : make(K::Any)) : ord;
+    const Type val = is_map ? (self.elem2 ? *self.elem2 : make(K::Any)) : !self.params.empty() ? self.params[0] : ident;
+    const auto want = [&](std::size_t i) -> std::optional<Type> {
+      if (op == "put" || op == "put_new") return i == 1 ? ident : val;
+      if (op == "add" || op == "remove") return ident;
+      if (op == "get" || op == "has") return ord;
+      if (op == "walk_from" || op == "walk_back_from") return i == 1 ? std::optional<Type>(ord) : std::nullopt;
+      if (op == "walk_between" || op == "walk_back_between" || op == "within") return i <= 2 ? std::optional<Type>(ord) : std::nullopt;
+      if (op == "keys_from" || op == "values_from") return i == 1 ? ord : make(K::Int);
+      return std::nullopt;  // a function: index, index_z and the walks take it as it is
+    };
+    std::vector<Code> parts{gen(*e.args[0])};
+    for (std::size_t i = 1; i < e.args.size(); ++i) {
+      const std::optional<Type> w = want(i);
+      parts.push_back(w ? as(*e.args[i], *w) : gen(*e.args[i]));
+    }
+    const bool with_ctx = op == "put" || op == "put_new" || op == "add" || op == "within" || op.rfind("walk", 0) == 0;
+    return {ordered(parts, ctype(type_of(e)),
+                    [&](const std::vector<std::string>& o) {
+                      std::string text = "(" + o[0] + ")." + op + "(" + (with_ctx ? "ctx" : "");
+                      for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 && !with_ctx ? "" : ", ") + o[i];
+                      if (op == "index" || op == "index_z") text += ", " + span(e.span);  // made too late: a run-time error here
+                      return text + ")";
+                    }),
+            true};
+  }
+
   Code call(const Expr& e) {
     const std::string& fn = e.text;
     const Type t = type_of(e);
@@ -1854,6 +1979,10 @@ class Generator {
               true};
     }
     if (is_mutator(fn) && n >= 1) return mutation(e);
+
+    // --- ParMap, ParSet and ParIndex: the lock-free ordered store (cf::ParOf) ------------------
+    if ((fn == "par_map" || fn == "par_set") && n == 0 && t.kind == K::Par) return {ctype(t) + "()", false};
+    if (n >= 1 && first_kind == K::Par && fn.rfind("Par", 0) == 0 && fn.find('.') != std::string::npos) return par_call(e, fn.substr(fn.find('.') + 1));
 
     // --- Atomic<Int> and Atomic<U64>: one atomic instruction each (cf::Atomic) ----------------
     if (fn == "atomic" && n == 1 && t.kind == K::Atomic && t.elem) {
@@ -2692,7 +2821,7 @@ class Generator {
     return holds_atomic(t, seen);
   }
   bool holds_atomic(const Type& t, std::set<std::string>& seen) const {
-    if (t.kind == K::Atomic) return true;
+    if (t.kind == K::Atomic || t.kind == K::Par) return true;  // shared by its copies: a read is ordered as a call is
     if ((t.elem && holds_atomic(*t.elem, seen)) || (t.elem2 && holds_atomic(*t.elem2, seen))) return true;
     if (t.kind == K::Struct && seen.insert(t.name).second) {
       if (const auto st = info_.structs.find(t.name); st != info_.structs.end()) {

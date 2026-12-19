@@ -2462,6 +2462,173 @@ class Vm {
     return std::nullopt;
   }
 
+  // --- ParMap, ParSet and ParIndex: the lock-free ordered store of par.hpp ----------------
+  /// Calls a function kept as a value with `args`; what it took along follows them.
+  RuntimeValue call_value(const RuntimeValue& f, std::vector<RuntimeValue> args) {
+    const std::shared_ptr<const FnBlock> block = f.as<FnV>().block;
+    const auto it = shared_.funcs.find(block->target);
+    if (it == shared_.funcs.end()) throw std::runtime_error("the function `" + block->target + "` is not loaded");
+    args.insert(args.end(), block->taken.begin(), block->taken.end());
+    return run(*it->second.module, *it->second.fn, std::move(args));
+  }
+  /// The key functions of an index are called through the machine of the thread that puts.
+  struct Calls final : par::Caller {
+    explicit Calls(Vm& machine) : vm(machine) {}
+    RuntimeValue call(const RuntimeValue& fn, std::vector<RuntimeValue> args) override { return vm.call_value(fn, std::move(args)); }
+    Vm& vm;
+  };
+  static RuntimeValue some(RuntimeValue v) {
+    RecordV out;
+    out.type = option_type();
+    out.tag = 1;
+    out.fields.push_back(std::move(v));
+    return out;
+  }
+  static RuntimeValue none() {
+    RecordV out;
+    out.type = option_type();
+    return out;
+  }
+  static std::string show_map_entry(const RuntimeValue& id, const RuntimeValue& v) { return id.to_string() + ": " + v.to_string(); }
+  static std::string show_set_entry(const RuntimeValue& id, const RuntimeValue&) { return id.to_string(); }
+  /// `par_map()` and `par_set()`: a store ordered by the key (a map's) or the value (a set's).
+  static RuntimeValue make_par(bool map) {
+    return OpaqueV{std::make_shared<const par::ValueStore>(
+        map ? par::Kind::Map : par::Kind::Set,
+        [](par::Caller&, const RuntimeValue& id, const RuntimeValue&, std::string& out) { par::order_key(out, id); },
+        map ? &show_map_entry : &show_set_entry)};
+  }
+
+  /// `ParMap.put`, `ParSet.walk`, `ParIndex.pop_first`, ...: the operation after the dot, on
+  /// the store (and the order of it) in the first argument, as a compiled program does it (cf::ParOf).
+  RuntimeValue par_op(const std::string& fn, const Args& a) {
+    using Entry = par::ValueStore::Entry;
+    const std::string op = fn.substr(fn.find('.') + 1);
+    const OpaqueV* opaque = std::get_if<OpaqueV>(&a.at(0).v);
+    std::shared_ptr<const par::ValueStore> store;
+    unsigned index = 0;
+    if (opaque != nullptr) {
+      if (auto s = std::dynamic_pointer_cast<const par::ValueStore>(opaque->payload)) {
+        store = std::move(s);
+      } else if (auto order = std::dynamic_pointer_cast<const par::ValueOrder>(opaque->payload)) {
+        store = order->store;
+        index = order->index;
+      }
+    }
+    if (!store) throw std::runtime_error("`" + op + "` needs a ParMap, a ParSet or a ParIndex, found " + a.at(0).type_name());
+    const bool mapish = store->kind() == par::Kind::Map;
+    const auto item = [mapish](const Entry& e) { return mapish ? e.val : e.id; };
+    const auto probe = [&](const RuntimeValue& k) {
+      std::string out;
+      if (store->order(index) == par::Order::Z) {
+        std::vector<std::uint64_t> w;
+        par::z_words(w, k);
+        par::put_z_key(out, w);
+      } else {
+        par::order_key(out, k);
+      }
+      return out;
+    };
+    const auto visit_with = [&](const RuntimeValue& f) {
+      return [this, f, mapish](const Entry& e) {
+        const RuntimeValue go = mapish ? call_value(f, {e.id, e.val}) : call_value(f, {e.id});
+        return go.as<bool>();
+      };
+    };
+    Calls calls(*this);
+    if (op == "put" || op == "put_new" || op == "add") {
+      bool done = false;
+      const std::optional<RuntimeValue> was = store->put(calls, a.at(1), op == "add" ? RuntimeValue(UnitV{}) : a.at(2), op == "put", done);
+      if (op != "put") return done;
+      return was.has_value() ? some(*was) : none();
+    }
+    if (op == "remove") {
+      std::string key;
+      par::order_key(key, a.at(1));
+      const auto got = store->remove(key);
+      if (!mapish) return got.has_value();
+      return got.has_value() ? some(got->second) : none();
+    }
+    if (op == "index" || op == "index_z") {
+      const RuntimeValue f = a.at(1);
+      const bool z = op == "index_z";
+      const unsigned n = store->add_order(z ? par::Order::Z : par::Order::Lex, 0,
+                                          [f, mapish, z](par::Caller& c, const RuntimeValue& id, const RuntimeValue& val, std::string& out) {
+                                            const RuntimeValue k = c.call(f, {mapish ? val : id});
+                                            if (z) {
+                                              std::vector<std::uint64_t> w;
+                                              par::z_words(w, k);
+                                              par::put_z_key(out, w);
+                                            } else {
+                                              par::order_key(out, k);
+                                            }
+                                          });
+      return OpaqueV{std::make_shared<const par::ValueOrder>(store, n)};
+    }
+    if (op == "size") return static_cast<std::int64_t>(store->size());
+    if (op == "get" || op == "has") {
+      const std::string key = probe(a.at(1));
+      std::optional<RuntimeValue> found;
+      store->walk(index, &key, &key, false, [&](const Entry& e) {
+        found = item(e);
+        return false;
+      });
+      if (op == "has") return found.has_value();
+      return found.has_value() ? some(*found) : none();
+    }
+    if (op == "first" || op == "last" || op == "first_key" || op == "last_key") {
+      const bool key = op == "first_key" || op == "last_key";
+      std::optional<RuntimeValue> found;
+      store->walk(index, nullptr, nullptr, op == "last" || op == "last_key", [&](const Entry& e) {
+        found = key ? e.id : item(e);
+        return false;
+      });
+      return found.has_value() ? some(*found) : none();
+    }
+    if (op == "pop_first" || op == "pop_last") {
+      const auto got = store->pop(index, op == "pop_last");
+      if (!got.has_value()) return none();
+      return some(mapish ? got->second : got->first);
+    }
+    if (op == "walk" || op == "walk_back") {
+      store->walk(index, nullptr, nullptr, op == "walk_back", visit_with(a.at(1)));
+      return UnitV{};
+    }
+    if (op == "walk_from" || op == "walk_back_from") {
+      const std::string from = probe(a.at(1));
+      const bool back = op == "walk_back_from";
+      store->walk(index, back ? nullptr : &from, back ? &from : nullptr, back, visit_with(a.at(2)));
+      return UnitV{};
+    }
+    if (op == "walk_between" || op == "walk_back_between") {
+      const std::string lo = probe(a.at(1));
+      const std::string hi = probe(a.at(2));
+      store->walk(index, &lo, &hi, op == "walk_back_between", visit_with(a.at(3)));
+      return UnitV{};
+    }
+    if (op == "within") {
+      std::vector<std::uint64_t> lo;
+      std::vector<std::uint64_t> hi;
+      par::z_words(lo, a.at(1));
+      par::z_words(hi, a.at(2));
+      store->within(index, lo, hi, visit_with(a.at(3)));
+      return UnitV{};
+    }
+    if (op == "keys_from" || op == "values_from") {
+      ValueList out;
+      const std::int64_t limit = to_int(a.at(2));
+      if (limit <= 0) return out;
+      const std::string from = probe(a.at(1));
+      const bool keys = op == "keys_from";
+      store->walk(index, &from, nullptr, false, [&](const Entry& e) {
+        out.push_back(keys ? e.id : item(e));
+        return static_cast<std::int64_t>(out.size()) < limit;
+      });
+      return out;
+    }
+    throw std::runtime_error("`" + op + "` is not an operation of a parallel map or set");
+  }
+
   /// load, store, exchange, fetch_add, fetch_sub and compare_exchange of an Atomic; the
   /// value an Atomic<Int> gives back is the Int of the same 64 bits.
   static RuntimeValue atomic_op(const AtomicCell& cell, const std::string& fn, const Args& a) {
@@ -2671,6 +2838,10 @@ class Vm {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
     // Atomic<Int> and Atomic<U64>: each operation one atomic instruction on the cell every copy
     // shares, as the compiled program does it (cf::Atomic).
+    // ParMap, ParSet and ParIndex: the operations are methods, settled by the checker as
+    // `ParMap.put` and the like.
+    if (fn == "par_map" || fn == "par_set") return make_par(fn == "par_map");
+    if (fn.size() > 4 && fn.compare(0, 3, "Par") == 0 && fn.find('.') != std::string::npos) return par_op(fn, a);
     if (fn == "atomic") {
       const bool is_unsigned = a.at(0).is<std::uint64_t>();
       return OpaqueV{std::make_shared<const AtomicCell>(static_cast<std::uint64_t>(to_int(a.at(0))), is_unsigned)};

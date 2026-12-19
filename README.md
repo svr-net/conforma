@@ -406,8 +406,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   lists, strings, maps, sets, numbers, time (UTC only: no time zones and no leap seconds),
   hashes (FNV-1a, CRC-32, SHA-1, SHA-256, SHA-512 and their HMACs), signatures (Ed25519),
   compression (DEFLATE, zlib, gzip) and JSON; there is no module yet for the network. A map
-  keeps its keys in the order they were first set, and so does a set: there is no map or
-  set ordered by its keys yet (`sorted(keys(m))` gives them in order).
+  keeps its keys in the order they were first set, and so does a set. `ParMap` and
+  `ParSet` keep theirs in the order of the keys, and in more orders - by a part of each
+  value, or by a point in a Z order with box queries - shared by threads without a lock;
+  their indexes are made before the first value goes in (at most 7), and an actor does not
+  keep one in its state.
 - Numbers are `Int`, `Float` (an IEEE 754 double, also named `F64`), `F32` (a 32-bit
   float, C++'s `float` in a compiled program) and integers of a fixed width from 8 to 128
   bits (`I128` and `U128` are the compiler's `__int128`). The bits of a Float or an

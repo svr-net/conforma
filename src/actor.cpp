@@ -1486,17 +1486,23 @@ struct ActorSystem::Impl {
       did = process_one(*cell);
     } catch (...) {
       --handler_depth;
+      hand_on(*cell);  // what the actor still holds runs at a later step
       throw;
     }
     --handler_depth;
-    cell->sys.drain();
-    cell->user.drain();
-    if (!cell->sys.local.empty() || (!cell->suspended && !cell->user.local.empty())) {
-      runnable.push_back(cell);
-    } else {
-      cell->scheduled.store(false, std::memory_order_release);
-    }
+    hand_on(*cell);
     return did;
+  }
+
+  /// Deterministic mode, after a step of `cell`: runnable again while it holds messages.
+  void hand_on(Cell& cell) {
+    cell.sys.drain();
+    cell.user.drain();
+    if (!cell.sys.local.empty() || (!cell.suspended && !cell.user.local.empty())) {
+      runnable.push_back(&cell);
+    } else {
+      cell.scheduled.store(false, std::memory_order_release);
+    }
   }
 
   /// Deterministic mode: one message of one actor chosen by the seeded Rng.

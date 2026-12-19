@@ -4,8 +4,9 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 28 (DEFLATE, zlib and gzip in the new module
-`std:deflate`).
+Last edited on 2026-12-19, in pull request 29 (JSON in the new module `std:json`, and two
+fixes it needed: a variant named as a type, and `conforma fmt` on bytes that only look like
+UTF-8).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -109,7 +110,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 28 once it is merged. Merged so far:
+`main` is at the merge of pull request 29 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -141,13 +142,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 26 | built-ins with `io`: `list_dir`, `make_dir`, `remove_dir`, `is_dir`, `modified_ms`, `env`, `random_bytes`; a WebAssembly program has the process's environment (item 4 below) |
 | 27 | `std:sign`: `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (RFC 8032), written in Conforma (item 4 below) |
 | 28 | `std:deflate`: `deflate`, `deflate_piece`, `inflate`, `inflate_after`, `Inflate`, `adler32`, `zlib_compress`, `zlib_decompress`, `gzip`, `gunzip`, written in Conforma (item 4 below) |
+| 29 | `std:json`: `Json`, `parse_json`, `json_text`, `json_pretty`, `json_quote`, `field`, `item`, `as_text` and the others, written in Conforma; a variant named as a type no longer hides the type; `conforma fmt` writes bytes that only look like UTF-8 as `\xHH` (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-28 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+29 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 304 of 304 unit tests, 64 of 64 command-line checks.
-- `native`: 119 programs give the same standard output, standard error and exit status
+- `test`: 308 of 308 unit tests, 67 of 67 command-line checks.
+- `native`: 121 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -379,12 +381,22 @@ come before a network transport, in this order:
 4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**;
    directories, `stat` (`is_dir`, `modified_ms`, `file_size`), environment variables and
    random bytes **in pull request 26**; Ed25519 **in pull request 27**; DEFLATE, zlib and
-   gzip **in pull request 28** (below). Still missing: JSON (read and written in the
-   engine's `cli.cpp`, `store.cpp`, `formats.cpp`, `meaning.cpp` and others).
+   gzip **in pull request 28**; JSON **in pull request 29** (below). Nothing is missing
+   here for the engine's own needs.
 5. Constant lists and maps; arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
+8. **Take this one next, before 5.** The C++ back end copies a value where it is used for
+   the last time. Found while measuring `std:json` (below): in the code `conforma
+   emit-cpp` writes for `value()`, `let item = try value(...); items.append(item);` is
+   `T_Json v_item = cf::held(t22); v_items.push_back(v_item);` (two copies of the whole
+   subtree), `Ok(Array(items))` copies the list again, and `fields[name] = item` copies
+   once more, so each value of a document is copied a few times for every level it is
+   nested in. Moving instead of copying where a variable is not read again (a `try`'s
+   temporary always; a local in a `return`; a `let` read once in the rest of its block, not
+   in a loop that comes back to it) would serve every program that builds values, the
+   engine's most of all. Measure it on the JSON benchmark below (470 ms to read 6.4 MB).
 
 After them: a network transport for actors and a module for the network. The
 write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
@@ -821,6 +833,54 @@ built:
   and the program of the `std:deflate` section of `docs/language.md`. No test was rewritten.
 - Not done: a streaming encoder with state (`deflate_piece` is the way to stream), levels,
   preset dictionaries in the zlib format (FDICT is refused), zip archives.
+
+**JSON: done in pull request 29.** As it was built:
+- A new module `std:json` (`kJson` in `src/stdlib.cpp`), written in Conforma. `enum Json {
+  Null, Boolean(Bool), Integer(Int), Number(Float), Text(String), Array(List<Json>),
+  Object(Map<String, Json>) }`. The variants are not named `Bool`, `Int` and `Float`: a
+  program reads `Int(3)` as a conversion more easily than as a JSON value.
+- `parse_json` is a recursive descent over the bytes of the text, one call per level of
+  nesting, at most 128 levels (serde_json's default; the interpreter allows 200 nested
+  calls, `kMaxCallDepth` in `engine.cpp`, so a deeper limit would make the two back ends
+  differ). Strings are checked as UTF-8 by RFC 3629 and `\u` escapes joined into pairs; a
+  lone half is an error, as are control characters. A number without a point or an
+  exponent is an `Integer` when it fits (19 digits compared with the largest Int as text),
+  else it goes to `parse_float`. Errors give the line and the column in bytes.
+- Writing: `json_text` and `json_pretty` write what Python's `json.dumps` writes with
+  `ensure_ascii=False` (compact separators; `indent`). A Float: the fewest digits of
+  `str(x, d)` for d = 1 .. 17 that `parse_float` reads back, then, for an exponent 0 .. 15,
+  `str(x, e + 1)` to write it without one, then `.0` when there is no point or exponent:
+  this is Python's `repr`. Not finite: `null`.
+- Two fixes in the compiler, found while writing it. `parser.cpp`, `type()`: a name that is
+  one of the file's own variants is no longer renamed in a type, so `Int(Int)` in a file
+  imported by a name (or a `private enum`) leaves the type `Int` alone (before: "`Int` is
+  not a type" everywhere in that file). `parser.cpp`, `is_utf8`: strict by RFC 3629, so
+  `conforma fmt` writes `"\xed\xa0\x80"` (a surrogate), `"\xc0\xaf"` (a longer form) and
+  bytes past U+10FFFF as `\xHH`, not as raw bytes that make the file not UTF-8.
+- Checked in docker against Python 3's `json` (the generator and the 414 texts are not
+  kept: no Python in the docker targets): 414 texts of random values (every escape, raw and
+  `\u` UTF-8, Ints over the whole range, random Float bits, nesting up to 6 levels, three kinds of
+  spacing) are read and written back, compact and with `indent=2`, exactly as Python wrote
+  them, in the interpreter and compiled.
+- Measured in docker, compiled (the program and its data are not kept): 18.3 MB of JSON
+  lines (10,000 records, a text of 100 to 500 words each) read and each record's text taken
+  in 132-135 ms over three runs; an array of 100,000 small objects (6.4 MB) read in 463-490
+  ms and written back in 174-180 ms, the same bytes. Python 3.13's `json` (C): 41, 98 and
+  68 ms. In the interpreter: 1.87 MB of the lines in 814 ms, a 297 KB array read in 701 ms
+  and written in 291 ms. Most of the compiled reading time is copies (item 8 above).
+- Tests: `library.json_reads_and_writes_as_python_does`,
+  `library.parse_json_says_what_is_wrong_and_where`,
+  `library.a_json_value_is_read_by_its_names_and_items`,
+  `library.a_program_with_variants_of_the_same_names_imports_json_by_a_name`,
+  `tests/native/library_json.conforma`, the program of the `std:json` section of
+  `docs/language.md`; in `test_language.cpp`, cases added to
+  `checker.a_private_name_is_its_files_own_and_a_file_is_reached_by_name` (a file with
+  `Int(Int)` imported by a name) and `format.a_string_is_written_so_that_it_reads_back_the_same`
+  (bytes that only look like UTF-8). `library.the_reference_names_everything_a_module_offers`
+  now asks for enums too. No test was rewritten.
+- Not done: a reader that streams (a document is read whole; JSON lines are read a line at
+  a time with `read_line`), `\u` escapes on output (`ensure_ascii`), a nesting limit the
+  program chooses, and integers past 64 bits (they are read as Floats).
 
 ### 5. Moving the meaning engine onto Conforma
 

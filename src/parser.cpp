@@ -1431,14 +1431,44 @@ int precedence(const Expr& e) noexcept {
   return 10;
 }
 
-/// Whether bytes are UTF-8 text: what a string literal may hold as it is.
+/// Whether bytes are UTF-8 text (RFC 3629: no longer form than a character needs, no
+/// surrogate, nothing past U+10FFFF): what a string literal may hold as it is.
 bool is_utf8(std::string_view text) {
   std::size_t i = 0;
   while (i < text.size()) {
     const auto c = static_cast<unsigned char>(text[i]);
-    const std::size_t more = c < 0x80 ? 0 : (c >> 5) == 0x6 ? 1 : (c >> 4) == 0xE ? 2 : (c >> 3) == 0x1E ? 3 : 4;
-    if (more == 4 || (more > 0 && i + more >= text.size())) return false;
-    for (std::size_t k = 1; k <= more; ++k) {
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    std::size_t more = 0;
+    unsigned char low = 0x80;  // the range of the second byte
+    unsigned char high = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) {
+      more = 1;
+    } else if (c == 0xE0) {
+      more = 2;
+      low = 0xA0;
+    } else if (c == 0xED) {
+      more = 2;
+      high = 0x9F;
+    } else if (c >= 0xE1 && c <= 0xEF) {
+      more = 2;
+    } else if (c == 0xF0) {
+      more = 3;
+      low = 0x90;
+    } else if (c == 0xF4) {
+      more = 3;
+      high = 0x8F;
+    } else if (c >= 0xF1 && c <= 0xF3) {
+      more = 3;
+    } else {
+      return false;
+    }
+    if (i + more >= text.size()) return false;
+    const auto second = static_cast<unsigned char>(text[i + 1]);
+    if (second < low || second > high) return false;
+    for (std::size_t k = 2; k <= more; ++k) {
       if ((static_cast<unsigned char>(text[i + k]) >> 6) != 0x2) return false;
     }
     i += more + 1;
@@ -2301,7 +2331,8 @@ class Namer {
       return;
     }
     if (type_params_ != nullptr && std::find(type_params_->begin(), type_params_->end(), ref.name) != type_params_->end()) return;
-    if (const std::string* mine = own(ref.name)) ref.name = *mine;
+    // A variant is no type: `Int(Int)` of an enum leaves the type `Int` as it is.
+    if (const std::string* mine = own(ref.name); mine != nullptr && names_.variants.count(*mine) == 0) ref.name = *mine;
   }
 
   /// The traits a name asks of its type, by the names they have in the program.

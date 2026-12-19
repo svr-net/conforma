@@ -857,10 +857,164 @@ TEST(library, inflate_turns_down_what_is_not_a_stream) {
                 "a gzip member without its CRC-32 and length", "3", "a stored deflate block whose length does not match its check"});
 }
 
+TEST(library, json_reads_and_writes_as_python_does) {
+  // What Python's json.loads read and json.dumps wrote, compact and with indent=2 (its lines
+  // joined by `|` here), when this was written: a name given twice, every escape, the
+  // largest and smallest Int and numbers past them, Floats at the edges of their digits,
+  // spaces around a value, UTF-8 as it is, empty arrays and objects, and a byte order mark
+  // (which Python was told to pass over).
+  expect_lines(R"cf(import "std:json";
+import "std:text";
+def show(s: String) {
+  match (parse_json(s)) {
+    Ok(v) => {
+      print(json_text(v));
+      print(replace(json_pretty(v, 2), "\n", "|"));
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+}
+show("{\"a\": [1, 2.5, -0.0, 1e2, true, null], \"b\": {\"c\": \"d\"}, \"a\": 7}");
+show("\"\\u00e9\\ud83d\\ude00\\/\\b\\f\\n\\r\\t\\u0001\\\"\\\\\"");
+show("[9223372036854775807, -9223372036854775808, 9223372036854775808, 12345678901234567890, 1E400, -0]");
+show("[-0.0, 1e2, 0.1, 0.30000000000000004, 1e15, 1e16, 1e-4, 1e-5, 5e-324, 1.7976931348623157e308, 123456789.0, 1.5e300, -2.5e-7]");
+show(" \t{\"text\": \"caf\u{E9} \u{2013} \u{1F600}\", \"n\": 0}\r\n ");
+show("[[[]], {}, [{}], \"\"]");
+show("\u{FEFF}[1]");
+)cf",
+               {"{\"a\":7,\"b\":{\"c\":\"d\"}}",
+                "{|  \"a\": 7,|  \"b\": {|    \"c\": \"d\"|  }|}",
+                "\"\303\251\360\237\230\200/\\b\\f\\n\\r\\t\\u0001\\\"\\\\\"",
+                "\"\303\251\360\237\230\200/\\b\\f\\n\\r\\t\\u0001\\\"\\\\\"",
+                "[9223372036854775807,-9223372036854775808,9.223372036854776e+18,1.2345678901234567e+19,null,0]",
+                "[|  9223372036854775807,|  -9223372036854775808,|  9.223372036854776e+18,|  1.2345678901234567e+19,|  null,|  0|]",
+                "[-0.0,100.0,0.1,0.30000000000000004,1000000000000000.0,1e+16,0.0001,1e-05,5e-324,1.7976931348623157e+308,123456789.0,1.5e+300,-2.5e-07]",
+                "[|  -0.0,|  100.0,|  0.1,|  0.30000000000000004,|  1000000000000000.0,|  1e+16,|  0.0001,|  1e-05,|  5e-324,|  1.7976931348623157e+308,|  123456789.0,|  1.5e+300,|  -2.5e-07|]",
+                "{\"text\":\"caf\303\251 \342\200\223 \360\237\230\200\",\"n\":0}",
+                "{|  \"text\": \"caf\303\251 \342\200\223 \360\237\230\200\",|  \"n\": 0|}",
+                "[[[]],{},[{}],\"\"]",
+                "[|  [|    []|  ],|  {},|  [|    {}|  ],|  \"\"|]",
+                "[1]",
+                "[|  1|]"});
+}
+
+TEST(library, parse_json_says_what_is_wrong_and_where) {
+  // A text cut short, a comma too many, separators missing, numbers JSON does not write,
+  // a string not closed, a control character, escapes that are none, half a UTF-16 pair,
+  // bytes that are not UTF-8 (one cut short, a surrogate, a longer form than needed, past
+  // U+10FFFF), more after the value, words JSON does not have, and nesting past 128.
+  expect_lines(R"cf(import "std:json";
+def show(s: String) {
+  match (parse_json(s)) {
+    Ok(v) => {
+      print("ok", json_text(v));
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+}
+def nested(n: Int) -> String {
+  var b: Bytes = [];
+  for i in 0 .. n {
+    b.append(91);
+  }
+  for i in 0 .. n {
+    b.append(93);
+  }
+  return text(b);
+}
+let cases: List<String> = ["", "[1,]", "[1 2]", "{\"a\" 1}", "{\"a\":1,}", "01", "1.", "1e+", "-x", ".5", "\"abc", "\"a\tb\"", "\"\\x\"", "\"\\u12g4\"", "\"\\ud800x\"", "\"\\udc00\"", "\"\xc3\x28\"", "\"\xed\xa0\x80\"", "\"\xc0\xaf\"", "\"\xf4\x90\x80\x80\"", "[1] x", "tru", "NaN", "\x01", "[\n1,\n  ]"];
+for s in cases {
+  show(s);
+}
+match (parse_json(nested(128))) {
+  Ok(v) => {
+    print("128 deep", len(json_text(v)));
+  }
+  Err(e) => {
+    print(e);
+  }
+}
+show(nested(129));
+)cf",
+               {"a value expected, found the end of the text at line 1, column 1", "a value expected, found `]` at line 1, column 4",
+                "`,` or `]` expected, found `2` at line 1, column 4", "`:` expected after the name, found `1` at line 1, column 6",
+                "a name in quotes expected, found `}` at line 1, column 8", "a number with a 0 in front of its digits at line 1, column 1",
+                "a digit expected after the point, found the end of the text at line 1, column 3",
+                "a digit expected in the exponent, found the end of the text at line 1, column 4",
+                "a digit expected after `-`, found `x` at line 1, column 2", "a value expected, found `.` at line 1, column 1",
+                "a string without its closing quote at line 1, column 1",
+                "a control character (0x09) inside a string, which JSON writes as \\u0009 at line 1, column 3",
+                "a backslash before `x`, which is no escape of JSON at line 1, column 2",
+                "a \\u escape without four hexadecimal digits at line 1, column 2",
+                "a \\u escape of half a UTF-16 pair without its other half at line 1, column 2",
+                "a \\u escape of half a UTF-16 pair without its other half at line 1, column 2",
+                "bytes that are not UTF-8 inside a string at line 1, column 2", "bytes that are not UTF-8 inside a string at line 1, column 2",
+                "bytes that are not UTF-8 inside a string at line 1, column 2", "bytes that are not UTF-8 inside a string at line 1, column 2",
+                "the text goes on after its value with `x` at line 1, column 5", "a value expected, found `t` at line 1, column 1",
+                "a value expected, found `N` at line 1, column 1", "a value expected, found the byte 0x01 at line 1, column 1",
+                "a value expected, found `]` at line 3, column 3", "128 deep 256",
+                "arrays and objects nested more than 128 deep at line 1, column 129"});
+}
+
+TEST(library, a_json_value_is_read_by_its_names_and_items) {
+  // What is missing is `Null`, and the `as_` functions give `None` for a value of another
+  // kind; a Number that is a whole number an Int holds is an Int too. Values made by the
+  // program are written as read ones are.
+  expect_lines(R"cf(import "std:json";
+import "std:text";
+let v = match (parse_json("{\"name\": \"x\", \"list\": [1, 2.5, \"three\", null, true, 7.0], \"big\": 1e300, \"n\": {}}")) {
+  Ok(v) => v,
+  Err(e) => Null,
+};
+let list = v.field("list");
+print(v.field("name").as_text(), list.item(1).as_float(), list.item(0).as_float(), list.item(0).as_int(), list.item(5).as_int());
+print(v.field("big").as_int(), list.item(2).as_int(), list.item(3).is_null(), v.field("nothing").is_null(), list.item(4).as_bool());
+print(list.item(9), list.item(-1), v.has("n"), v.has("z"), list.has("n"), v.field("name").field("x"));
+print(v.size(), list.size(), v.field("n").size(), v.field("name").size(), v.names(), len(list.items()), len(v.items()));
+print(json_quote("a\"b\\c\n\x01\u{E9}"), json_text(Number(0.1 + 0.2)), json_text(Number(1.0 / 0.0)), json_text(Integer(-9223372036854775807 - 1)));
+var m: Map<String, Json> = map();
+m["id"] = Integer(7);
+m["tags"] = Array([Text("a"), Boolean(false), Null]);
+m["empty"] = Object(map());
+print(json_text(Object(m)));
+print(replace(json_pretty(Object(m), 4), "\n", "|"));
+print(json_pretty(Array([]), 2), json_pretty(Integer(3), 2), parse_json(json_text(Object(m))) == Ok(Object(m)));
+)cf",
+               {"Some(x) Some(2.5) Some(1) Some(1) Some(7)", "None None true true Some(true)", "Null Null true false false Null",
+                "4 6 0 0 [name, list, big, n] 6 0", "\"a\\\"b\\\\c\\n\\u0001\303\251\" 0.30000000000000004 null -9223372036854775808",
+                "{\"id\":7,\"tags\":[\"a\",false,null],\"empty\":{}}",
+                "{|    \"id\": 7,|    \"tags\": [|        \"a\",|        false,|        null|    ],|    \"empty\": {}|}",
+                "[] 3 true"});
+}
+
+TEST(library, a_program_with_variants_of_the_same_names_imports_json_by_a_name) {
+  expect_lines(R"cf(import "std:json" as json;
+enum Shape {
+  Text(String),
+  Dot
+}
+let v = json.Array([json.Integer(1), json.Text("a"), json.Null]);
+print(json.json_text(v), Text("own"), v.item(1).as_text());
+match (v.item(0)) {
+  Integer(i) => {
+    print("integer", i);
+  }
+  _ => {
+    print("other");
+  }
+}
+)cf",
+               {"[1,\"a\",null] Text(own) Some(a)", "integer 1"});
+}
+
 TEST(library, the_reference_names_everything_a_module_offers) {
   // The library section of docs/language.md: every function, struct and constant a module
-  // offers (what is not `private`) is written there. A function of a type is found as
-  // `Type.name(` or, called on a value, as `.name(`.
+  // offers (what is not `private`) is written there: functions, structs, enums and constants.
+  // A function of a type is found as `Type.name(` or, called on a value, as `.name(`.
   std::ifstream in(std::filesystem::path(CONFORMA_DOCS_DIR) / "language.md", std::ios::binary);
   const std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   const std::size_t from = all.find("\n## The library\n");
@@ -885,6 +1039,10 @@ TEST(library, the_reference_names_everything_a_module_offers) {
       } else if (item.kind == ast::Item::Kind::Struct) {
         if (item.record->is_private) continue;
         name = item.record->name;
+        found = text.find("`" + name + "`") != std::string::npos;
+      } else if (item.kind == ast::Item::Kind::Enum) {
+        if (item.choice->is_private) continue;
+        name = item.choice->name;
         found = text.find("`" + name + "`") != std::string::npos;
       } else if (item.kind == ast::Item::Kind::Const) {
         if (item.constant->is_private) continue;

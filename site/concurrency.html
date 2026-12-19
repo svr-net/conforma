@@ -605,7 +605,7 @@ p43 3 4
 100 Some(Place(name: p0, at: At(x: 0, y: 0))) Some(Place(name: p99, at: At(x: 9, y: 9))) Some(Place(name: p99, at: At(x: 9, y: 9))) 99 1 1
 </code></pre>
 </figure>
-<p>Underneath, each order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a change to a chunk installs a copy of it by one compare-exchange, a full chunk is split in two by steps any thread can finish, and a walk reads a chunk as an array. An entry taken out is freed once no thread can still be reading it (epoch-based reclamation). A map is not kept in an actor's state (E0704), is not compared and has no packed form.</p>
+<p>Underneath, each order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a new key at the end of a chunk with room is written in place and counted in by one compare-exchange of the header's word, any other change installs a copy of the chunk by one compare-exchange, a full chunk is split in two by steps any thread can finish, and a walk reads a chunk as an array. An entry taken out is freed once no thread can still be reading it (epoch-based reclamation). A map is not kept in an actor's state (E0704), is not compared and has no packed form.</p>
 
 <h2 id="no-locks">How the runtime works without locks</h2>
 <p>The library holds no mutex, no condition variable and no <code>std::promise</code> / <code>std::future</code>, and no thread blocks: none sleeps in the kernel (no futex, no timed sleep) and none joins another. A thing is claimed by compare-exchange, and a thread that waits spins on a 32-bit word until another thread changes it.</p>

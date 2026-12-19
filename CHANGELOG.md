@@ -23,6 +23,61 @@ notes of a release are its section here (see `.github/release.sh`).
   artifact; a push to `main` builds and deploys it with GitHub Pages (Settings > Pages >
   Source: GitHub Actions). Every action is pinned to a commit.
 
+### The ParMap store: a put at a chunk's end appends in place, and Z-order heads
+
+- A header's word now holds its chunk and the number of the chunk's cells in use (bits 48 to
+  54 with 64-bit pointers, chunks aligned as malloc aligns them; bits 1 to 7 with 32-bit
+  pointers, chunks on multiples of 256). A put whose key goes after the last cell of a chunk
+  with room claims the next cell (a compare-exchange from empty, so one thread writes each
+  cell), writes it, and counts it in by one compare-exchange on the header's word, in place
+  of copying the chunk (about 1 KB). A reader loads the word once and reads the cells it
+  counts, which never change, so readers still never wait. When there is no room or the
+  cell is taken, the put copies the chunk as before; when the word changed, it looks again.
+  A copy that puts a key at the end is made with room for 64 cells, and a thread whose new
+  key comes right after its last one in a full chunk splits that chunk at the new key, so
+  its run goes on by appends.
+- Z-order keys get a real head word: the first 64 bits of the interleaved coordinates (the
+  order `z_compare` gives), in place of 0, so searches in Z order compare cells and links by
+  one word until two heads are equal.
+- Fixed, older than this change: a split that found a redirect already linked after its
+  header (one whose freeze had failed) linked another, and since a plan splits at the first,
+  every later split happened one redirect behind: chunks filled by four threads were left at
+  21 and 43 cells (with the appends in, 1,025 to 2,253 headers for 40,000 rising keys put
+  in blocks of 1,000, against 625 for one thread). A split now uses the pending redirect:
+  640 to 664 headers.
+- What stays the same: no lock, readers never wait, an entry goes live in every order by one
+  compare-exchange, epoch-based reclamation, `within` with BIGMIN, and the language surface.
+- Tests: the existing tests are unchanged; three new store tests in tests/test_par.cpp: four
+  threads putting rising runs of keys in blocks while walks go on in both orders (with a
+  bound on the number of headers), four threads appending at one end at once and then
+  removing while walking back, and Z-order heads (2, 3 and 16 coordinates) keeping the order
+  of `z_compare` in walks both ways and in `within`. The store tests ran clean three times
+  each under ThreadSanitizer and under AddressSanitizer with UndefinedBehaviorSanitizer, and
+  once each with the chunk cache off (so that every chunk is freed where LeakSanitizer sees
+  it).
+- Measured, compiled, in the docker image on the shared 4-core machine, the store before
+  this change and after it back to back in one container, three runs each (the range of the
+  three), nanoseconds per operation, load average about 1. By `par_for` on four threads,
+  put in ascending order: 298 to 468 before, 43 to 150 now (238 to 269 for the store with a
+  node for each key, before 0.8.0). The other rows: four threads, put scattered 705 to 940
+  before, 719 to 993 now; get scattered 204 to 261 and 202 to 351; get ascending 68 to 74
+  and 55 to 112. One thread, 10^6 Int keys: put scattered 506 to 763 and 584 to 672; get
+  in that order 472 to 682 and 546 to 631; get ascending 137 to 156 and 137 to 157; put
+  ascending 153 to 159 and 138 to 145 (a `Map` in the same runs, the same code in both:
+  put 66 to 72 and 67 to 85, get 33 to 40 and 38 to 48). Walks, per entry: 10^5 keys of
+  10^6 forwards 16 to 20 and 18 to 28, backwards 13 to 18 and 13 to 22; the whole map 28 to
+  34 and 33 to 39 forwards, 38 to 46 and 37 to 44 backwards. Boxes, microseconds a box: 100
+  x 100 of 1000 x 1000 by `within` in Z order 2,538 to 3,068 and 2,356 to 2,526, by
+  `within` on the order of the keys 9,269 to 11,452 and 7,974 to 9,581, a walk over every
+  point 58,960 to 68,057 and 57,282 to 63,211; 20 x 20 x 20 of 100^3: 3,298 to 3,764 and
+  3,263 to 4,245; 20,837 to 25,148 and 20,516 to 28,236; 58,016 to 62,976 and 58,206 to
+  75,896. Peak resident memory for 10^6 entries less a run without them: 87.7 to 87.8
+  bytes an entry before, 87.6 now for a ParMap<Int, Int>; 170.2 to 170.5 and 170.2 to
+  170.4 with one index. The `Map` rows, the same code in both, differ by up to 20% between
+  the two, which is the noise of these runs; four more runs with the order of the two
+  turned every other time gave medians within it for every row but the forward walk of the
+  whole map (35 before, 42.5 now; 32 and 33 in the runs above), which is not settled.
+
 ## 0.8.0
 
 Ordered maps, sets and indexes shared by threads and actors without a lock (ParMap, ParSet,

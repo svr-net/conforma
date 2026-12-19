@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Getting started — Conforma</title>
+<meta name="description" content="Install Conforma from a release, run and compile programs, build it from source with docker, and the commands of the conforma tool.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html" aria-current="page">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Getting started</h1>
+<p class="lead">Install a release, run a program in the interpreter, compile it to a native executable or to WebAssembly, or build Conforma from source with docker.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#install">Install a release</a>
+</li>
+<li><a href="#first-program">A first program</a>
+</li>
+<li><a href="#build">Compile ahead of time</a>
+<ul>
+<li><a href="#wasm">WebAssembly</a></li>
+</ul></li>
+<li><a href="#commands">The commands</a>
+</li>
+<li><a href="#from-source">Build from source</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="install">Install a release</h2>
+<p>Each release from 0.2.1 on carries a build for Linux x86_64 beside the source (releases 0.1.0 and 0.2.0 are the source alone): <code>conforma-&lt;version&gt;-linux-x86_64.tar.gz</code> and its checksum <code>conforma-&lt;version&gt;-linux-x86_64.tar.gz.sha256</code>. Download both from the page of the <a href="https://github.com/svr-net/conforma/releases/tag/v0.8.0">release 0.8.0</a>, then, in the directory they are in:</p>
+<pre data-lang="sh"><code>sha256sum -c conforma-0.8.0-linux-x86_64.tar.gz.sha256
+tar -xzf conforma-0.8.0-linux-x86_64.tar.gz
+export PATH="$PWD/conforma-0.8.0/bin:$PATH"
+conforma --version
+</code></pre>
+<p>The tree is used from wherever it is unpacked, and a link to <code>bin/conforma</code> from a directory of the <code>PATH</code> does as well: <code>conforma build</code> finds its headers (<code>include/</code>) and its library (<code>lib/libconforma.a</code>) from the place of the binary itself. The tarball also holds the README, the changelog, the license and <code>docs/language.md</code>.</p>
+<ul>
+<li><code>bin/conforma</code> is linked statically: it asks for no library of the system it runs on, the C++ library included.</li>
+<li><code>conforma build</code> needs more, because it hands generated C++ to the compiler of the machine: a C++20 compiler there, called as <code>c++</code> (or <code>$CXX</code>, or <code>--cxx COMPILER</code>), and C and C++ libraries that have what the library in the tarball was built against: g++ 13.3.0 and glibc 2.39, on Ubuntu 24.04.</li>
+</ul>
+<p><code>docker build --target dist</code> makes the tarball, then uses it in an image that did not build it. What that showed:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>System</th><th>As the image comes, with no compiler</th><th>With the g++ of that system added</th></tr></thead>
+<tbody>
+<tr><td>Debian 13, glibc 2.41</td><td>the checksum holds; <code>--version</code>, and <code>run</code>, <code>check</code> and <code>fmt --check</code> on every example, are as expected</td><td>g++ 14.2.0: <code>conforma build</code> compiles every example, and each program prints what is expected</td></tr>
+<tr><td>Debian 12, glibc 2.36 (tried once by hand)</td><td>the same</td><td>g++ 12.2.0: <code>conforma build</code> fails at the link; the library asks for <code>__isoc23_strtoull</code> and <code>std::string::_M_replace_cold</code>, which that system's libraries do not have</td></tr>
+</tbody></table></div>
+<p class="note">Not verified: other distributions, clang++ as the compiler of <code>conforma build</code>, a C library other than glibc. There is no build for other processors or other operating systems.</p>
+
+<h2 id="first-program">A first program</h2>
+<p>A program is a list of declarations and statements. Statements at the top level run in order; a program that declares <code>main</code> starts there instead. <code>main</code> takes nothing or the program's arguments, and its result is the exit status:</p>
+<figure class="code">
+<figcaption><a href="examples/first.conforma">first.conforma</a><span>conforma run first.conforma Ada Grace</span></figcaption>
+<pre data-example="first"><code>// A first program: its arguments come in as a list, and what main returns is the exit status.
+def greeting(name: String) -&gt; String {
+  return "hello, " + name + "!";
+}
+
+def main(args: List&lt;String&gt;) -&gt; Int {
+  if (len(args) == 0) {
+    print(greeting("world"));
+    return 0;
+  }
+  for name in args {
+    print(greeting(name));
+  }
+  return 0;
+}
+</code></pre>
+<div class="code-label">with the arguments <code>Ada Grace</code>, prints</div>
+<pre data-output="first.out"><code>hello, Ada!
+hello, Grace!
+</code></pre>
+</figure>
+<p><code>conforma run</code> checks the program and runs it in the interpreter; what follows the file name (or <code>--</code>) are the program's own arguments. <code>conforma check first.conforma</code> only checks it, and <code>conforma fmt</code> prints it in its canonical form.</p>
+
+<h2 id="build">Compile ahead of time</h2>
+<pre data-lang="sh"><code>conforma build first.conforma -o first
+./first Ada Grace
+</code></pre>
+<p><code>build</code> checks the program, translates it to one C++20 translation unit with static types and compiles that with the system's C++ compiler at <code>-O2</code>, linked with the runtime library for actors, spaces and the quantum simulators. The executable holds no interpreter and no program text; it starts in <code>main</code> (or at the first statement), takes its arguments from the command line, and exits with the status <code>main</code> returns. <code>conforma emit-cpp first.conforma</code> prints the translation unit, and <code>--keep-cpp</code> keeps it beside the program.</p>
+<ul>
+<li>The compiler is found as <code>--cxx COMPILER</code>, <code>$CXX</code> or <code>c++</code>; the runtime as <code>--runtime DIR</code>, <code>$CONFORMA_HOME</code>, or beside the <code>conforma</code> binary. The machine that runs the executable needs neither.</li>
+<li><code>--link ARG</code> (as often as needed) hands the linker a library or an object file, for programs that call C++ (see <a href="interop.html">interop</a>).</li>
+<li><code>--lib</code> builds the functions the program exports (<code>export def</code>) as a library for C or JavaScript.</li>
+</ul>
+<p>Both back ends are held to the same behaviour: every example, every program of the language reference and every program of <code>tests/native/</code> is run by the interpreter and as a compiled executable, and standard output, standard error and the exit status are compared.</p>
+
+<h3 id="wasm">WebAssembly</h3>
+<pre data-lang="sh"><code>conforma build --target wasm first.conforma -o first
+node first.js Ada Grace
+</code></pre>
+<p>With <code>--target wasm</code> the same translation unit is compiled by Emscripten's <code>em++</code> (<code>--cxx</code>, <code>$EMXX</code> or <code>em++</code>) and linked with the runtime compiled for WebAssembly, <code>lib/wasm/libconforma.a</code> beside the native library (the <code>wasm</code> target of the Dockerfile shows the two commands that make it). The result is <code>first.wasm</code> and <code>first.js</code>, which loads and starts it. <code>node first.js</code> takes the program's arguments and <code>--seed N</code>, reads standard input, writes standard output and standard error, and ends with the status <code>main</code> returns. Files are the machine's files, and the two clocks are the machine's.</p>
+<p>A WebAssembly program runs on one thread: a pool of threads is refused (<code>system { threads: 4 }</code> when it is built, E0801; <code>--threads 4</code> when it is started). To call a program from a page, see <a href="interop.html#browser">the WebAssembly library in a browser</a>.</p>
+
+<h2 id="commands">The commands</h2>
+<pre data-lang="text"><code>conforma run &lt;file&gt; [--seed N] [--threads N] [--store DIR] [--verbose] [--] [arguments]
+conforma build &lt;file&gt; [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...
+conforma build --target wasm &lt;file&gt; [-o program]
+conforma build --lib &lt;file&gt; [-o name] [--target wasm]
+conforma emit-cpp &lt;file&gt; [-o out.cpp] [--lib]
+conforma check &lt;file&gt; [--json]
+conforma fmt &lt;file&gt; [--write | --check]
+conforma explain &lt;file&gt; [--ir] [--json]
+conforma export-qasm &lt;file&gt; [-o out.qasm]
+conforma repl [--seed N]
+conforma lib [module]
+conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
+conforma version
+</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>run</code></td><td>Runs a program in the interpreter. <code>--seed N</code> replays a run, <code>--threads N</code> runs the actors on a pool of N threads (0, the default, replays by seed), <code>--store DIR</code> keeps the state of its actors in DIR (as <code>system { store }</code>), <code>--verbose</code> prints afterwards, on standard error, the level its math backend ran at. A program that calls C++ (<code>extern</code>) is built first and run compiled. The file may be <code>-</code> for standard input.</td></tr>
+<tr><td><code>build</code></td><td>Compiles ahead of time: a native executable, WebAssembly with <code>--target wasm</code>, or a library with <code>--lib</code>.</td></tr>
+<tr><td><code>emit-cpp</code></td><td>Prints the C++ translation unit <code>build</code> compiles.</td></tr>
+<tr><td><code>check</code></td><td>Reports problems (syntax, types, spaces, effects, qubit use); nothing runs. <code>--json</code> prints one JSON object per diagnostic.</td></tr>
+<tr><td><code>fmt</code></td><td>Prints the canonical form, rewrites the file with <code>--write</code>, or compares with <code>--check</code>.</td></tr>
+<tr><td><code>explain</code></td><td>Runs the program and prints the trace: every route (the plan, each layer with its hops and distance evaluations), every quantum block as it was scheduled, every actor's activation, passivation and failure, every message and printed line. <code>--ir</code> prints the lowered program first.</td></tr>
+<tr><td><code>export-qasm</code></td><td>Runs the program and writes the executed circuit as OpenQASM 3.</td></tr>
+<tr><td><code>repl</code></td><td>One statement or declaration at a time; each is checked and run on its own and sees everything before it.</td></tr>
+<tr><td><code>lib</code></td><td>Lists the modules of the library, or prints the source of one (<code>conforma lib std:list</code>).</td></tr>
+<tr><td><code>bench</code></td><td>EC-HNSW recall@k, hops and latency against the exact scan.</td></tr>
+<tr><td><code>version</code></td><td>Prints the version (also <code>--version</code>).</td></tr>
+</tbody></table></div>
+<p>The exit status is 0 on success, 1 when the program has errors, 2 for a wrong command line; <code>run</code> and a built program exit with what <code>main</code> returns.</p>
+
+<h2 id="from-source">Build from source</h2>
+<p>Conforma is built and tested through its Dockerfile only. To build the <code>conforma</code> binary:</p>
+<pre data-lang="sh"><code>git clone https://github.com/svr-net/conforma
+cd conforma
+docker build --target cli -o out .    # out/conforma
+</code></pre>
+<p>Without docker or CMake, the compiler alone is enough:</p>
+<pre data-lang="sh"><code>g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conforma -pthread
+</code></pre>
+<p>The other targets of the Dockerfile, each writing what it ran into <code>out/</code>:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Target</th><th>What it runs</th></tr></thead>
+<tbody>
+<tr><td><code>test</code></td><td>g++, warnings are errors: the test suite (one process for each processor), then the binary on every example and command, then the checks of this website</td></tr>
+<tr><td><code>clang</code></td><td>the same suite with clang++</td></tr>
+<tr><td><code>sanitize</code>, <code>tsan</code></td><td>AddressSanitizer with UndefinedBehaviorSanitizer; ThreadSanitizer</td></tr>
+<tr><td><code>gpu</code></td><td>built with the Vulkan level of the backend <code>gpu</code> and run on Mesa's lavapipe (Vulkan in software)</td></tr>
+<tr><td><code>native</code></td><td>every example, every program of the reference and of <code>tests/native/</code>, compiled ahead of time and compared with the interpreter</td></tr>
+<tr><td><code>wasm</code></td><td>the same programs compiled to WebAssembly and run by Node.js</td></tr>
+<tr><td><code>browser</code></td><td>the WebAssembly libraries of <code>tests/native/exported/</code> called from a page in Chromium's headless shell</td></tr>
+<tr><td><code>dist</code></td><td>the release tarball and its checksum, made, then unpacked and used on another system</td></tr>
+<tr><td><code>bench</code>, <code>native-bench</code></td><td>recall, hops, latency and simulator speed; interpreter, compiled and hand-written C++ timed</td></tr>
+<tr><td><code>direct</code></td><td>the plain g++ command above, then one example</td></tr>
+</tbody></table></div>
+<p>CMake build types are <code>Debug</code>, <code>Release</code>, <code>ASan</code>, <code>UBSan</code>, <code>ASanUBSan</code> and <code>TSan</code>; <code>-DCONFORMA_CXX_STANDARD=23</code> selects C++23.</p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="index.html"><span class="pager-label">Previous</span><span class="pager-title">Overview</span></a>
+<a class="next" href="basics.html"><span class="pager-label">Next</span><span class="pager-title">Values and statements</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

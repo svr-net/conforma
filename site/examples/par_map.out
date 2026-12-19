@@ -1,0 +1,7 @@
+None None None Some(3) false
+ParMap{apple: 7, fig: 30, pear: 12} ParIndex{apple: 7, pear: 12, fig: 30} Some(30) Some(apple) [pear, fig]
+fig 30
+pear 12
+apple 7
+between fig 30
+Some(7) false Some(30) ParMap{pear: 12}

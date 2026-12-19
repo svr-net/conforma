@@ -1,0 +1,13 @@
+let x = ga_point([1.0, 2.0, 3.0]);
+let y = ga_point([0.0, 1.0, 1.0]);
+print(len(x), ga_inner(x, y)[0], ga_inner(x, x)[0]);
+print(ga_unpoint(ga_apply(ga_translator([0.5, -1.0, 2.0]), x)));
+let big = ga_unpoint(ga_apply(ga_dilator(3, 2.0), x));
+print(round(big[0], 9), round(big[1], 9), round(big[2], 9));
+let quarter = ga_rotor(ga_outer(ga_blade(3, 1), ga_blade(3, 2)), 1.5707963267948966);
+let p = ga_unpoint(ga_apply(quarter, ga_point([2.0, 0.0, 0.0])));
+print(round(p[0], 9), round(p[1], 9), round(p[2], 9));
+let unit_sphere = ga_sphere([0.0, 0.0, 0.0], 1.0);
+print(ga_inner(ga_point([0.0, 1.0, 0.0]), unit_sphere)[0], ga_inner(ga_point([0.0, 0.0, 2.0]), unit_sphere)[0]);
+let a = ga_point([1.0, 0.0, 0.0]);
+print(ga_dist(a, ga_point([0.0, 0.0, 1.0])), ga_dist(a, ga_point([-1.0, 0.0, 0.0])));

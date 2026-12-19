@@ -1,5 +1,8 @@
 # Conforma
 
+Website: https://svr-net.github.io/conforma/ - the language explained page by page, with
+every example run by the tests (`site/`, `tests/site.sh`).
+
 A statically typed, compiled programming language. Programs are checked before they
 start, and `conforma build` turns one into a native executable ahead of time; the same
 program also runs in an interpreter, and the two are held to the same output.

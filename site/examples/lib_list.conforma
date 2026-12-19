@@ -1,0 +1,16 @@
+import "std:list";
+
+struct Run {
+  name: String,
+  km: Float,
+}
+
+let runs = [Run("tue", 5.0), Run("thu", 12.5), Run("sat", 21.1), Run("sun", 5.0)];
+let km = collect(runs, fn(r) => r.km);
+print(fold(km, 0.0, fn(sum, x) => sum + x), largest(km), count(runs, fn(r) => r.km > 10.0));
+print(find(runs, fn(r) => r.km > 20.0), any(runs, fn(r) => r.name == "mon"), all(km, fn(x) => x > 0.0));
+var ns: List<Int> = [5, 3, 9, 3, 1];
+sort(inout ns);
+print(ns, dedup(ns), binary_search(ns, 9), lower_bound(ns, 4), reversed(ns));
+let by_length = sorted_by(runs, fn(a, b) => a.km > b.km);
+print(collect(by_length, fn(r) => r.name), range(0, 5), index_of(ns, 9), first(ns), last(ns));

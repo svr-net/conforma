@@ -1,0 +1,48 @@
+enum Token {
+  Number(Int),
+  Word(String),
+  Space,
+  Newline,
+  Other
+}
+
+def kind(b: U8) -> String {
+  return match (b) {
+    48 .. 58 => "digit",
+    65 .. 91 | 97 .. 123 => "letter",
+    9 | 10 | 32 => "space",
+    _ => "other",
+  };
+}
+
+def width(t: Token) -> Int {
+  return match (t) {
+    Number(n) => len(str(n)),
+    Word(w) => len(w),
+    Space | Newline => 1,
+    Other => 0,
+  };
+}
+
+def month(name: String) -> Option<Int> {
+  match (name) {
+    "january" | "jan" => {
+      return Some(1);
+    }
+    "february" | "feb" => {
+      return Some(2);
+    }
+    _ => {
+      return None;
+    }
+  }
+}
+
+let n = 7;
+let parity = match (n % 2 == 0) {
+  true => "even",
+  false => "odd",
+};
+print(kind(55), kind(104), kind(10), kind(200));
+print(width(Number(1024)), width(Word("ice")), width(Newline), month("feb"), month("mai"));
+print(str(n) + " is " + parity);

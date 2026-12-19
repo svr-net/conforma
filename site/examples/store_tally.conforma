@@ -1,0 +1,26 @@
+system {
+  store: "tally.state",
+}
+
+actor Tally {
+  state count: Int = 0;
+  state words: Map<String, Int> = map();
+
+  on Note(word: String) -> Int {
+    count += 1;
+    if (has(words, word)) {
+      words[word] += 1;
+    } else {
+      words[word] = 1;
+    }
+    return count;
+  }
+
+  on Words() -> Map<String, Int> {
+    return words;
+  }
+}
+
+let t = Tally("main");
+print(await t ? Note("pear"), await t ? Note("fig"));
+print(await t ? Words());

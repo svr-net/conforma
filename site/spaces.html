@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Spaces and the EC-HNSW index — Conforma</title>
+<meta name="description" content="Curved similarity spaces in Conforma: elliptic and spherical manifolds, the conformal field, EC-HNSW search, concepts as caps, tags, graph walks, batches, saving and loading.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html" aria-current="page">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Spaces and EC-HNSW search</h1>
+<p class="lead">A space is a declared manifold - elliptic or spherical, with a conformal field on it - and an index over its points: an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; that is checked when the program is compiled.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#declare">Declaring a space</a>
+</li>
+<li><a href="#points">Points, distances and the conformal field</a>
+</li>
+<li><a href="#search">Searching</a>
+</li>
+<li><a href="#entities">Entities</a>
+</li>
+<li><a href="#tags">Tags and filtered search</a>
+</li>
+<li><a href="#caps">Concepts as caps</a>
+</li>
+<li><a href="#graph">Walking the graph</a>
+</li>
+<li><a href="#batches">Batches</a>
+</li>
+<li><a href="#save-load">Saving and loading</a>
+</li>
+<li><a href="#whole-program">A whole program</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="declare">Declaring a space</h2>
+<p>A <code>space</code> declaration gives the number of coordinates and the geometry, and the settings of its index. Its entries are inserted by name and searched by distance:</p>
+<figure class="code">
+<figcaption><a href="examples/space_words.conforma">space_words.conforma</a><span>conforma run space_words.conforma</span></figcaption>
+<pre data-example="space_words"><code>space Words { dim: 3, model: elliptic }
+
+insert(Words, "north", [0.0, 1.0, 0.0]);
+insert(Words, "east", [1.0, 0.0, 0.0]);
+
+let q = point(Words, [0.2, 0.9, 0.1]);
+for hit in nearest(Words, q, 2) {
+  print(hit.name, round(hit.dist, 3));
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="space_words.out"><code>north 0.244
+east 1.353
+</code></pre>
+</figure>
+<p>A search is approximate, and the run says so: <code>conforma explain</code> prints the trace of a run, the actors activated, each route through the index with its hops and distance evaluations, and what was printed.</p>
+<figure class="code">
+<figcaption><code>conforma explain space_words.conforma</code> prints</figcaption>
+<pre data-output="space_words.explain"><code>    2  actor    QuantumExecutor/main         activated
+    5  actor    SpaceCoordinator/Words       activated
+    7  actor    LayerRouter/Words            activated
+    9  actor    Query/main                   activated
+   10  route    Query/main                   nearest in Words: descend -&gt; beam -&gt; take   [approximate: the index may miss true neighbours; the distance is not a metric]
+   11  route    Query/main                     descend layer 0: entry #1, exit #1, hops 1, distance evaluations 1, best 0.243521
+   12  route    Query/main                     beam layer 0: entry #1, exit #1, hops 2, distance evaluations 1, best 0.243521
+   13  route    Query/main                     result: north 0.243521; east 1.35342;
+   14  print    main                         north 0.244
+   15  print    main                         east 1.353
+</code></pre>
+</figure>
+<p>All the settings of a space, with what each one does:</p>
+<figure class="code">
+<figcaption><a href="examples/space_settings.conforma">space_settings.conforma</a><span>conforma run space_settings.conforma</span></figcaption>
+<pre data-example="space_settings"><code>space Docs {
+  dim: 16,              // coordinates of a point (required)
+  model: elliptic,      // elliptic: u and -u are one point; spherical: they differ
+  kappa: 1.0,           // curvature; the radius is 1/sqrt(kappa)
+  omega0: 1.0,          // the conformal scale where no anchor acts
+  M: 8,                 // links per node on the upper layers
+  ef_construction: 64,  // beam width while inserting
+  ef_search: 32,        // beam width while searching
+  seed: 7,              // seed of the index (layer assignment)
+  embedding: hash,      // how embed(Docs, text) places a text
+}
+
+for title in ["curved space", "actor mailbox", "qubit register"] {
+  insert(Docs, title, embed(Docs, title));
+}
+print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), layers(Docs) &gt;= 1);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="space_settings.out"><code>qubit register 3 true
+</code></pre>
+</figure>
+<p>The full list: <code>dim</code>, <code>kappa</code>, <code>model</code>, <code>omega0</code>, <code>M</code>, <code>M_max</code> (links on layer 0), <code>ef_construction</code>, <code>ef_search</code>, <code>alpha</code> (how strongly a large conformal scale lifts a point to upper layers), <code>gamma</code>, <code>min_angle_deg</code>, <code>prune_mode</code> (<code>point</code> or <code>edge</code>) and <code>backfill</code> (neighbour selection), <code>max_level</code>, <code>seed</code>, <code>metric</code> (<code>midpoint</code>, <code>path</code>, or a registered plugin), <code>path_steps</code>, and <code>embedding</code> (<code>hash</code> or a registered plugin).</p>
+
+<h2 id="points">Points, distances and the conformal field</h2>
+<p>A position is a <code>Vec</code> of <code>dim</code> coordinates, normalised to a unit vector. Points of two spaces never mix (E0301), and a literal of the wrong length is an error (E0308).</p>
+<figure class="code">
+<figcaption><a href="examples/points.conforma">points.conforma</a><span>conforma run points.conforma</span></figcaption>
+<pre data-example="points"><code>space S { dim: 3, model: elliptic }
+
+let u = point(S, [1.0, 2.0, 2.0]);
+let v = point(S, [-1.0, -2.0, -2.0]);
+print(u == v, dist(u, v));                 // antipodes are one point
+
+let a = point(S, [1.0, 0.0, 0.0]);
+let b = point(S, [1.0, 1.0, 0.0]);
+print(round(dist(a, b), 4), angle(a, b) / 1deg);
+
+let id = anchor(S, a, 2.0, 0.5);           // the field: weight 2, width 0.5, centred on a
+print(omega(a), round(omega(b), 4));
+print(round(a ~ b, 4), round(dist(a, b), 4));
+zoom(S, 2.0);
+print(round(a ~ b, 4));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="points.out"><code>true 0
+0.7854 45
+3 1.5824
+1.7995 0.7854
+3.599
+</code></pre>
+</figure>
+<ul>
+<li><code>dist(a, b)</code> is the geodesic distance, <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space (without the absolute value in a spherical one). An angle under about 2.6 degrees is taken from the chord, where <code>acos</code> would lose half of its digits.</li>
+<li><code>omega(p)</code> is the conformal scale at <code>p</code>: <code>omega0</code> plus one Gaussian bump per anchor, times the zoom.</li>
+<li><code>a ~ b</code>, also written <code>cdist(a, b)</code>, is the conformal distance <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>; <code>pathdist(a, b, steps)</code> integrates the scale along the arc instead. Neither is a metric (the repository's <code>docs/tradeoffs.md</code> says what that costs).</li>
+<li><code>anchor(S, position, weight, width)</code> adds a bump; <code>set_anchor</code> changes it, <code>zoom(S, factor)</code> scales the whole field, and <code>adapt(S, position, target, rate)</code> moves the field at a position towards a target value.</li>
+</ul>
+
+<h2 id="search">Searching</h2>
+<figure class="code">
+<figcaption><a href="examples/search.conforma">search.conforma</a><span>conforma run search.conforma</span></figcaption>
+<pre data-example="search"><code>space S { dim: 4, M: 6, ef_search: 32, seed: 3 }
+
+for i in 0 .. 200 {
+  let t = float(i);
+  insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+let q = point(S, [0.3, 0.5, -0.2, 0.7]);
+
+let found = nearest(S, q, 5);                   // approximate
+let truth = exact(S, q, 5);                     // the full scan
+print(recall(found, truth));
+
+let coarse = hop(S, q, 1);                      // descend to layer 1
+let fine = refine(coarse, 32);                  // beam search on layer 0
+let staged = take(fine, 5);                     // the best five
+print(coarse.layer, fine.refined, staged[0].name == found[0].name);
+
+print(len(within(S, q, 0.3)) &lt;= 200, len(arc(S, q, lookup(S, "p7"), 4, 1)) &gt;= 1);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="search.out"><code>1
+1 true true
+true true
+</code></pre>
+</figure>
+<div class="table-wrap"><table>
+<thead><tr><th>Call</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td><code>nearest(S, q, k)</code></td><td>the <code>k</code> nearest by conformal distance, found through the index: approximate</td></tr>
+<tr><td><code>exact(S, q, k)</code></td><td>the same by scanning every point: exact, and costs a pass over the space</td></tr>
+<tr><td><code>hop(S, q, layer)</code></td><td>a <code>Route</code>: greedy descent from the top layer down to <code>layer</code></td></tr>
+<tr><td><code>refine(route, ef)</code></td><td>the route continued down to layer 0 with a beam of <code>ef</code></td></tr>
+<tr><td><code>take(route, k)</code></td><td>the best <code>k</code> hits of a route</td></tr>
+<tr><td><code>within(S, q, radius)</code></td><td>every point found within a conformal radius</td></tr>
+<tr><td><code>arc(S, a, b, steps, k)</code></td><td>the <code>k</code> nearest to each of <code>steps + 1</code> points along the arc from <code>a</code> to <code>b</code>, without repeats</td></tr>
+<tr><td><code>recall(found, truth)</code></td><td>the share of <code>truth</code> that is in <code>found</code></td></tr>
+</tbody></table></div>
+<p><code>nearest(S, q, k)</code> is <code>take(refine(hop(S, q, 1), ef_search), k)</code>. Entries are managed with <code>insert</code>, <code>update</code>, <code>remove</code>, <code>lookup</code>, <code>size</code>, <code>layers</code> and <code>layer</code>; <code>repair(S)</code> relinks around removed entries and <code>compact(S)</code> drops them. The index keeps the points side by side in one block of memory, and a search takes the distances to the neighbours it has not seen in one batch: one kernel of dot products, then one of the distances, with a lower bound that passes over a neighbour that cannot enter the beam without taking its <code>acos</code>. The hits, their digits and the graph are those of computing every distance.</p>
+
+<h2 id="entities">Entities</h2>
+<p>Every inserted name is also a virtual actor, reached through a hit's <code>.entity</code>. It answers <code>Vector()</code>, <code>Name()</code>, <code>Space()</code>, <code>Touch()</code>, <code>Set(key, value)</code> and <code>Get(key)</code>; it is created by its first message, passivated when idle (<code>system { entity_idle: 30s }</code>) and restored with its data by the next message.</p>
+<figure class="code">
+<figcaption><a href="examples/entities.conforma">entities.conforma</a><span>conforma run entities.conforma</span></figcaption>
+<pre data-example="entities"><code>space S { dim: 3 }
+
+insert(S, "a", [1.0, 0.0, 0.0]);
+let e = nearest(S, [1.0, 0.1, 0.0], 1)[0].entity;
+print(is_active(e));                         // nothing has been created yet
+e ! Set("colour", "red");
+print(await e ? Get("colour"), await e ? Name(), await e ? Touch(), is_active(e));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="entities.out"><code>false
+red a 1 true
+</code></pre>
+</figure>
+
+<h2 id="tags">Tags and filtered search</h2>
+<p>An entry can carry tags, given at insert or later (<code>tag</code>, <code>untag</code>). <code>nearest_where(S, q, k, tag)</code> filters inside the search, so <code>k</code> matches come back where a filter on the hits afterwards would leave few or none. It takes whichever of two ways evaluates fewer distances: the beam on layer 0, filling its results only with tagged entries (approximate), or a scan of the list of entries with the tag (exact, the hits of <code>exact_where</code>).</p>
+<figure class="code">
+<figcaption><a href="examples/tags.conforma">tags.conforma</a><span>conforma run tags.conforma</span></figcaption>
+<pre data-example="tags"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+for i in 0 .. 400 {
+  let t = float(i);
+  let at: Vec = [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)];
+  if (i % 40 == 0) {
+    insert(S, "p" + str(i), at, ["rare"]);
+  } else {
+    insert(S, "p" + str(i), at);
+  }
+}
+let q: Vec = [1.0, 0.0, 0.0, 0.0];
+let found = nearest_where(S, q, 5, "rare");      // through the index
+let truth = exact_where(S, q, 5, "rare");        // the full scan
+print(len(found), recall(found, truth), tags(S, found[0].name));
+
+var kept = 0;                                    // a filter on the hits afterwards
+for h in nearest(S, q, 5) {
+  if (len(tags(S, h.name)) &gt; 0) {
+    kept += 1;
+  }
+}
+print(kept);
+
+print(tag(S, "p1", "rare"), tag(S, "p1", "rare"), untag(S, "p0", "rare"), tag(S, "nobody", "rare"));
+print(len(exact_where(S, q, 100, "rare")));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="tags.out"><code>5 1 [rare]
+0
+true false true false
+10
+</code></pre>
+</figure>
+
+<h2 id="caps">Concepts as caps</h2>
+<p><code>insert_cap(S, name, centre, radius)</code> inserts a cap: the closed ball of the space around <code>centre</code> whose geodesic radius is the concept's scope. A cap is an entry like a point (a point is a cap of radius 0). How two entries meet is read from the distance between their centres and their radii, and is exact:</p>
+<div class="table-wrap"><table>
+<thead><tr><th><code>cap_relation(S, a, b)</code></th><th>When</th></tr></thead>
+<tbody>
+<tr><td><code>"equal"</code></td><td>the same centre and radius</td></tr>
+<tr><td><code>"contains"</code></td><td><code>d + rb &lt;= ra</code>: <code>a</code> holds <code>b</code> - <code>b</code> is an <code>a</code></td></tr>
+<tr><td><code>"inside"</code></td><td><code>b</code> holds <code>a</code></td></tr>
+<tr><td><code>"overlaps"</code></td><td><code>d &lt; ra + rb</code>, neither holds the other: some <code>a</code> are <code>b</code></td></tr>
+<tr><td><code>"touches"</code></td><td><code>d == ra + rb</code>: the boundaries meet at one point</td></tr>
+<tr><td><code>"disjoint"</code></td><td><code>d &gt; ra + rb</code>: no <code>a</code> is a <code>b</code></td></tr>
+</tbody></table></div>
+<figure class="code">
+<figcaption><a href="examples/caps.conforma">caps.conforma</a><span>conforma run caps.conforma</span></figcaption>
+<pre data-example="caps"><code>space Kinds { dim: 3, seed: 1 }
+
+def names(hits: List&lt;Hit&lt;Kinds&gt;&gt;) -&gt; List&lt;String&gt; {
+  var out: List&lt;String&gt; = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Kinds, "animal", [1.0, 0.0, 0.0], 0.8);
+insert_cap(Kinds, "mammal", [1.0, 0.2, 0.0], 0.4);
+insert_cap(Kinds, "dog", [1.0, 0.25, 0.05], 0.1, ["species"]);
+insert_cap(Kinds, "pet", [1.0, 0.6, 0.3], 0.3);
+insert_cap(Kinds, "plant", [0.0, 0.0, 1.0], 0.5);
+insert(Kinds, "rex", [1.0, 0.26, 0.05]);
+
+print(cap_relation(Kinds, "animal", "dog"), cap_relation(Kinds, "dog", "mammal"),
+      cap_relation(Kinds, "mammal", "pet"), cap_relation(Kinds, "animal", "plant"));
+print(names(caps_over(Kinds, "rex")));           // what rex is, the most specific first
+print(names(caps_under(Kinds, "mammal")));       // what is inside mammal, the nearest first
+print(names(caps_overlapping(Kinds, "mammal")), names(caps_disjoint(Kinds, "dog", 1)));
+print(names(caps_containing(Kinds, [1.0, 0.25, 0.05])));
+print(str(cap_depth(Kinds, "animal", "dog"), 6), str(cap_lens(Kinds, "mammal", "pet"), 6),
+      str(cap_gap(Kinds, "dog", "plant"), 6));
+print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kinds, "mammal", "pet"));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="caps.out"><code>contains inside overlaps disjoint
+[dog, mammal, animal]
+[dog, rex]
+[pet] [plant]
+[dog, mammal, animal]
+0.450367 0.277453 0.922327
+0 true disjoint
+</code></pre>
+</figure>
+<p>The queries <code>caps_containing</code>, <code>caps_over</code> (an entry's kinds, the most specific first), <code>caps_under</code>, <code>caps_overlapping</code> and <code>caps_disjoint</code>, and the measures <code>cap_gap</code>, <code>cap_depth</code> and <code>cap_lens</code>, are exact: each is one pass over the caps, its distances worked out in batches by the kernels.</p>
+
+<h2 id="graph">Walking the graph</h2>
+<p>The index is a graph, and a reasoning engine can walk it: <code>neighbors(S, name, layer)</code> gives the entry's links on a layer, <code>expand(S, name, hops, limit)</code> a breadth-first walk of layer 0 as one call, and <code>graph_path(S, from, to, max_hops)</code> the fewest links between two entries.</p>
+<figure class="code">
+<figcaption><a href="examples/graph.conforma">graph.conforma</a><span>conforma run graph.conforma</span></figcaption>
+<pre data-example="graph"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+for i in 0 .. 200 {
+  let t = float(i);
+  insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+let links = neighbors(S, "p10", 0);
+print(len(links) &gt; 0, len(neighbors(S, "p10", layers(S))));
+
+let ring = expand(S, "p10", 2, 6);               // two hops, at most six entries
+for h in ring {
+  print(h.name, str(h.dist, 6));
+}
+let path = graph_path(S, "p10", "p150", 16);
+print(path[0], path[len(path) - 1], len(path) &lt;= 17, graph_path(S, "p10", "p10", 0));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="graph.out"><code>true 0
+p51 0.196403
+p73 0.197524
+p114 0.204
+p29 0.233033
+p177 0.300098
+p136 0.343319
+p10 p150 true [p10]
+</code></pre>
+</figure>
+
+<h2 id="batches">Batches</h2>
+<p><code>insert_all(S, names, positions)</code> inserts many entries in one message, and <code>nearest_all(S, queries, k)</code> answers many queries. Both share their work out among the program's threads; each list of links is changed by one thread at a time, and no thread waits on a lock: the others spin until the last one is done. What they give does not depend on the number of threads.</p>
+<figure class="code">
+<figcaption><a href="examples/batches.conforma">batches.conforma</a><span>conforma run batches.conforma</span></figcaption>
+<pre data-example="batches"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+var names: List&lt;String&gt; = [];
+var places: List&lt;Vec&gt; = [];
+for i in 0 .. 1000 {
+  let t = float(i);
+  names = push(names, "p" + str(i));
+  places = push(places, [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+print(insert_all(S, names, places), size(S));
+
+let queries: List&lt;Vec&gt; = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.3, 0.5, -0.2, 0.7]];
+let all = nearest_all(S, queries, 10);
+var hits = 0.0;
+for i in 0 .. len(queries) {
+  hits += recall(all[i], exact(S, queries[i], 10));
+}
+print(len(all), hits / float(len(queries)) &gt;= 0.9, all[2][0].name == nearest(S, queries[2], 1)[0].name);
+print(space_bytes(S) / size(S) &gt; 4 * 8);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="batches.out"><code>1000 1000
+3 true true
+true
+</code></pre>
+</figure>
+
+<h2 id="save-load">Saving and loading</h2>
+<p><code>save(S, path)</code> writes the space to a binary file - its settings, its field, every entry with its links, tags, radius and removal, and the names - and <code>load(S, path)</code> reads it into an empty space, whose searches give the same hits with the same digits. Both need <code>io</code> and give a <code>Result</code>.</p>
+<figure class="code">
+<figcaption><a href="examples/save_load.conforma">save_load.conforma</a><span>conforma run save_load.conforma</span></figcaption>
+<pre data-example="save_load"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space Again { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+def main() -&gt; Result&lt;Unit, String&gt; with io, actor_io, approx_route {
+  for i in 0 .. 500 {
+    let t = float(i);
+    insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+  }
+  insert_cap(S, "near_x", [1.0, 0.0, 0.0, 0.0], 0.3, ["concept"]);
+  let path = "space_example.space";
+  let whole = try save(S, path);                 // the first save writes it all
+  insert(S, "late", [0.3, 0.5, -0.2, 0.7]);
+  let added = try save(S, path);                 // the next one appends what changed
+  print(added &lt; whole / 10, try file_size(path) == whole + added);
+
+  print(try load(Again, path), size(Again), tags(Again, "near_x"));
+  let q: Vec = [0.3, 0.5, -0.2, 0.7];
+  print(nearest(S, q, 3)[2].name == nearest(Again, q, 3)[2].name,
+        str(nearest(S, q, 3)[2].dist, 17) == str(nearest(Again, q, 3)[2].dist, 17));
+  match (load(Again, path)) {
+    Ok(n) =&gt; { print(n); }
+    Err(e) =&gt; { print(e); }
+  }
+  return remove_file(path);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="save_load.out"><code>true true
+502 502 [concept]
+true true
+`load` needs an empty space: `Again` holds 502 entries
+</code></pre>
+</figure>
+<p>The format is described on the <a href="binary.html#space-files">binary data</a> page: records with a CRC-32 each, a commit record at the end of each save, appends of only what changed, and a load that holds one record at a time.</p>
+
+<h2 id="whole-program">A whole program</h2>
+<p>The repository's <code>examples/semantic_search.conforma</code> puts these together: antipodes, a route stage by stage, the exact scan, the field, <code>within</code>, <code>arc</code> and an entity.</p>
+<figure class="code">
+<figcaption><a href="examples/semantic_search.conforma">semantic_search.conforma</a><span>conforma run semantic_search.conforma</span></figcaption>
+<pre data-example="semantic_search"><code>// Semantic search in an elliptic conformal space.
+//
+// Docs is an elliptic manifold: a unit vector and its negation are one point, and the
+// geodesic distance between two points is at most pi/2. Routing through the index uses
+// the conformal distance (the geodesic distance scaled by the field omega). That
+// distance is not a metric and the index is approximate, so every approximate answer
+// below is compared with the exact scan.
+space Docs {
+  dim: 32,
+  model: elliptic,
+  embedding: hash,
+  M: 6,
+  ef_construction: 48,
+  ef_search: 24,
+  seed: 5,
+}
+
+def add(title: String) with actor_io {
+  insert(Docs, title, embed(Docs, title));
+}
+
+def show(label: String, hits: List&lt;Hit&lt;Docs&gt;&gt;) {
+  print(label);
+  for h in hits {
+    print("  " + h.name + "  " + str(round(h.dist, 4)));
+  }
+}
+
+add("conformal maps preserve angles");
+add("conformal scaling of a metric");
+add("elliptic geometry identifies antipodes");
+add("geodesics on the sphere are great circles");
+add("hierarchical navigable small world graphs");
+add("greedy routing in layered graphs");
+add("virtual actors are activated on demand");
+add("actors passivate when they are idle");
+add("supervisors restart failed actors");
+add("quantum gates are unitary matrices");
+add("measurement collapses a quantum state");
+add("controlled gates entangle qubits");
+print("documents:", size(Docs), "- layers:", layers(Docs));
+// 1. Antipodal equivalence: u and -u are the same point of an elliptic space.
+let u = point(Docs, embed(Docs, "conformal maps").vec);
+let minus_u = point(Docs, embed(Docs, "conformal maps").vec * -1.0);
+print("u == -u:", u == minus_u, "- dist(u, -u):", round(dist(u, minus_u), 9));
+let from_u = nearest(Docs, u, 3);
+let from_minus_u = nearest(Docs, minus_u, 3);
+print("same neighbours from u and from -u:", recall(from_u, from_minus_u) == 1.0);
+// 2. One call, or the same route stage by stage: hop (coarse layers) -&gt; refine (beam on layer 0) -&gt; take.
+let q = embed(Docs, "angle preserving conformal maps");
+show("nearest:", nearest(Docs, q, 3));
+let coarse = hop(Docs, q, 1);
+print("after hop: layer", coarse.layer, "- candidates", coarse.size);
+let fine = refine(coarse, 24);
+show("hop -&gt; refine -&gt; take:", take(fine, 3));
+print("recall against the exact scan:", recall(nearest(Docs, q, 3), exact(Docs, q, 3)));
+// 3. The conformal field: an anchor at the quantum documents stretches that region
+//    (omega &gt; 1 there), so conformal distances inside it grow while geodesic distances stay.
+let g = embed(Docs, "quantum gates");
+let m = lookup(Docs, "measurement collapses a quantum state");
+print("before the anchor: omega", round(omega(g), 4), "geodesic", round(dist(g, m), 4), "conformal", round(g ~ m, 4));
+let a = anchor(Docs, g, 2.0, 0.6);
+print("after the anchor:  omega", round(omega(g), 4), "geodesic", round(dist(g, m), 4), "conformal", round(g ~ m, 4));
+print("far from the anchor: omega", round(omega(u), 4));
+show("nearest to the quantum query under the new field:", nearest(Docs, g, 3));
+// 4. A whole-space zoom scales every conformal distance by the same factor: the order of the hits stays.
+zoom(Docs, 2.0);
+print("zoom 2: conformal", round(g ~ m, 4));
+zoom(Docs, 1.0);
+set_anchor(Docs, a, 0.0, 0.6);
+print("anchor switched off: omega", round(omega(g), 4));
+// 5. Radius and arc queries.
+show("within 0.9 of the actor query:", within(Docs, embed(Docs, "idle actors"), 0.9));
+show("along the arc from actors to graphs:", arc(Docs, embed(Docs, "actors"), embed(Docs, "graphs"), 4, 1));
+// 6. A hit is an entity actor: it exists only once a message reaches it.
+let best = nearest(Docs, q, 1)[0];
+print("entity active before:", is_active(best.entity));
+print("its name:", await best.entity ? Name(), "- touched:", await best.entity ? Touch());
+print("entity active after:", is_active(best.entity));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="semantic_search.out"><code>documents: 12 - layers: 4
+u == -u: true - dist(u, -u): 0
+same neighbours from u and from -u: true
+nearest:
+  conformal maps preserve angles  0.6969
+  measurement collapses a quantum state  1.2108
+  conformal scaling of a metric  1.2152
+after hop: layer 1 - candidates 1
+hop -&gt; refine -&gt; take:
+  conformal maps preserve angles  0.6969
+  measurement collapses a quantum state  1.2108
+  conformal scaling of a metric  1.2152
+recall against the exact scan: 1
+before the anchor: omega 1 geodesic 1.0604 conformal 1.0604
+after the anchor:  omega 3 geodesic 1.0604 conformal 2.3432
+far from the anchor: omega 1.065
+nearest to the quantum query under the new field:
+  quantum gates are unitary matrices  1.838
+  measurement collapses a quantum state  2.3432
+  hierarchical navigable small world graphs  2.5745
+zoom 2: conformal 4.6865
+anchor switched off: omega 1
+within 0.9 of the actor query:
+  virtual actors are activated on demand  0.7726
+along the arc from actors to graphs:
+  virtual actors are activated on demand  0.636
+  greedy routing in layered graphs  1.1503
+entity active before: false
+its name: conformal maps preserve angles - touched: 1
+entity active after: true
+</code></pre>
+</figure>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="math.html"><span class="pager-label">Previous</span><span class="pager-title">Math and geometric algebra</span></a>
+<a class="next" href="quantum.html"><span class="pager-label">Next</span><span class="pager-title">Quantum</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,47 @@
+name: Website
+# The website in site/: static pages and files, published with GitHub Pages as they are (no build step).
+# A pull request that touches the site builds the Pages artifact only; a push to main builds it and deploys it.
+# The examples the pages show are run by tests/site.sh in the Dockerfile's test target (ci.yml), not here.
+# Pages must be set to deploy from GitHub Actions (Settings > Pages > Source) before deploy can succeed.
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  pull_request:
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+# Least privilege: build only reads the repository; only deploy can publish Pages (pages + OIDC token).
+# Actions are pinned to commit SHAs (a tag can be moved; a commit cannot), with the release in a comment.
+permissions:
+  contents: read
+concurrency:
+  # A PR run only cancels older runs of the same PR. Deploys share one queue and are never cancelled midway.
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # nothing is pushed
+      # (No configure-pages step: it reads Pages settings for static site generators, and nothing here uses it.)
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

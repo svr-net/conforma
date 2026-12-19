@@ -1,0 +1,79 @@
+// Semantic search in an elliptic conformal space.
+//
+// Docs is an elliptic manifold: a unit vector and its negation are one point, and the
+// geodesic distance between two points is at most pi/2. Routing through the index uses
+// the conformal distance (the geodesic distance scaled by the field omega). That
+// distance is not a metric and the index is approximate, so every approximate answer
+// below is compared with the exact scan.
+space Docs {
+  dim: 32,
+  model: elliptic,
+  embedding: hash,
+  M: 6,
+  ef_construction: 48,
+  ef_search: 24,
+  seed: 5,
+}
+
+def add(title: String) with actor_io {
+  insert(Docs, title, embed(Docs, title));
+}
+
+def show(label: String, hits: List<Hit<Docs>>) {
+  print(label);
+  for h in hits {
+    print("  " + h.name + "  " + str(round(h.dist, 4)));
+  }
+}
+
+add("conformal maps preserve angles");
+add("conformal scaling of a metric");
+add("elliptic geometry identifies antipodes");
+add("geodesics on the sphere are great circles");
+add("hierarchical navigable small world graphs");
+add("greedy routing in layered graphs");
+add("virtual actors are activated on demand");
+add("actors passivate when they are idle");
+add("supervisors restart failed actors");
+add("quantum gates are unitary matrices");
+add("measurement collapses a quantum state");
+add("controlled gates entangle qubits");
+print("documents:", size(Docs), "- layers:", layers(Docs));
+// 1. Antipodal equivalence: u and -u are the same point of an elliptic space.
+let u = point(Docs, embed(Docs, "conformal maps").vec);
+let minus_u = point(Docs, embed(Docs, "conformal maps").vec * -1.0);
+print("u == -u:", u == minus_u, "- dist(u, -u):", round(dist(u, minus_u), 9));
+let from_u = nearest(Docs, u, 3);
+let from_minus_u = nearest(Docs, minus_u, 3);
+print("same neighbours from u and from -u:", recall(from_u, from_minus_u) == 1.0);
+// 2. One call, or the same route stage by stage: hop (coarse layers) -> refine (beam on layer 0) -> take.
+let q = embed(Docs, "angle preserving conformal maps");
+show("nearest:", nearest(Docs, q, 3));
+let coarse = hop(Docs, q, 1);
+print("after hop: layer", coarse.layer, "- candidates", coarse.size);
+let fine = refine(coarse, 24);
+show("hop -> refine -> take:", take(fine, 3));
+print("recall against the exact scan:", recall(nearest(Docs, q, 3), exact(Docs, q, 3)));
+// 3. The conformal field: an anchor at the quantum documents stretches that region
+//    (omega > 1 there), so conformal distances inside it grow while geodesic distances stay.
+let g = embed(Docs, "quantum gates");
+let m = lookup(Docs, "measurement collapses a quantum state");
+print("before the anchor: omega", round(omega(g), 4), "geodesic", round(dist(g, m), 4), "conformal", round(g ~ m, 4));
+let a = anchor(Docs, g, 2.0, 0.6);
+print("after the anchor:  omega", round(omega(g), 4), "geodesic", round(dist(g, m), 4), "conformal", round(g ~ m, 4));
+print("far from the anchor: omega", round(omega(u), 4));
+show("nearest to the quantum query under the new field:", nearest(Docs, g, 3));
+// 4. A whole-space zoom scales every conformal distance by the same factor: the order of the hits stays.
+zoom(Docs, 2.0);
+print("zoom 2: conformal", round(g ~ m, 4));
+zoom(Docs, 1.0);
+set_anchor(Docs, a, 0.0, 0.6);
+print("anchor switched off: omega", round(omega(g), 4));
+// 5. Radius and arc queries.
+show("within 0.9 of the actor query:", within(Docs, embed(Docs, "idle actors"), 0.9));
+show("along the arc from actors to graphs:", arc(Docs, embed(Docs, "actors"), embed(Docs, "graphs"), 4, 1));
+// 6. A hit is an entity actor: it exists only once a message reaches it.
+let best = nearest(Docs, q, 1)[0];
+print("entity active before:", is_active(best.entity));
+print("its name:", await best.entity ? Name(), "- touched:", await best.entity ? Touch());
+print("entity active after:", is_active(best.entity));

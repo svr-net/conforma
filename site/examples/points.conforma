@@ -1,0 +1,15 @@
+space S { dim: 3, model: elliptic }
+
+let u = point(S, [1.0, 2.0, 2.0]);
+let v = point(S, [-1.0, -2.0, -2.0]);
+print(u == v, dist(u, v));                 // antipodes are one point
+
+let a = point(S, [1.0, 0.0, 0.0]);
+let b = point(S, [1.0, 1.0, 0.0]);
+print(round(dist(a, b), 4), angle(a, b) / 1deg);
+
+let id = anchor(S, a, 2.0, 0.5);           // the field: weight 2, width 0.5, centred on a
+print(omega(a), round(omega(b), 4));
+print(round(a ~ b, 4), round(dist(a, b), 4));
+zoom(S, 2.0);
+print(round(a ~ b, 4));

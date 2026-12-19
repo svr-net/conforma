@@ -1,0 +1,13 @@
+let stock: ParMap<String, Int> = par_map();
+let by_count = stock.index(fn(n) => n);
+print(stock.put("pear", 12), stock.put("fig", 3), stock.put("apple", 7), stock.put("fig", 30), stock.put_new("pear", 1));
+print(stock, by_count, stock.get("fig"), by_count.first_key(), by_count.keys_from(10, 5));
+by_count.walk_back(fn(name, n) {
+  print(name, n);
+  return n > 10;
+});
+stock.walk_between("b", "g", fn(name, n) {
+  print("between", name, n);
+  return true;
+});
+print(by_count.pop_first(), stock.has("apple"), stock.remove("fig"), stock);

@@ -1,0 +1,53 @@
+// Noise-aware simulation on the density-matrix backend.
+//
+// Every gate is followed by a depolarizing channel, idle time decays with T1 and T2, and
+// a measurement misreports with the readout probabilities. Channels can also be applied
+// by hand. The statevector backend refuses all of these: a mixed state is not a vector.
+quantum {
+  backend: density,
+  seed: 9,
+  depolarizing: 0.02,
+  readout_p01: 0.02,
+  readout_p10: 0.06,
+  t1: 40us,
+  t2: 60us,
+}
+
+gate bell(a, b) {
+  h a;
+  cx a, b;
+}
+
+let pair = qreg(2);
+bell pair[0], pair[1];
+print("Bell pair with gate noise: <ZZ> =", round(expect("ZZ", pair), 4), "<XX> =", round(expect("XX", pair), 4));
+delay[20us] pair;
+print("after 20us of idling:      <ZZ> =", round(expect("ZZ", pair), 4), "<XX> =", round(expect("XX", pair), 4));
+// Explicit channels.
+let q = qubit();
+x q;
+print("after x: P(1) =", round(prob(q), 4));
+channel amplitude_damping(0.3) q;
+print("after amplitude_damping(0.3): P(1) =", round(prob(q), 4));
+h q;
+channel phase_damping(0.5) q;
+print("after h and phase_damping(0.5): <X> =", round(expect("X", q), 4));
+// depolarizing(p) applies X, Y or Z with probability p/3 each; p = 0.75 leaves the fully mixed state.
+channel depolarizing(0.75) q;
+print("after depolarizing(0.75): <X> =", round(expect("X", q), 4), "P(1) =", round(prob(q), 4));
+// Readout errors: |0> read as 1, and |1> read as 0.
+var zero_as_one = 0;
+var one_as_zero = 0;
+for shot in 0 .. 2000 {
+  let z = qubit();
+  if (measure z == 1) {
+    zero_as_one = zero_as_one + 1;
+  }
+  let o = qubit();
+  x o;
+  if (measure o == 0) {
+    one_as_zero = one_as_zero + 1;
+  }
+}
+print("|0> read as 1:", zero_as_one, "of 2000 (readout_p01 = 0.02)");
+print("|1> read as 0:", one_as_zero, "of 2000 (readout_p10 = 0.06 plus the gate noise of x)");

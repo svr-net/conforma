@@ -1,0 +1,32 @@
+actor Account [idle: 5s] {
+  state balance: Int = 0;
+
+  on activate {
+    print("  activated", self.key);
+  }
+
+  on Deposit(amount: Int) -> Int {
+    balance = balance + amount;
+    return balance;
+  }
+
+  on Withdraw(amount: Int) -> Int {
+    assert(amount <= balance, "not enough money");
+    balance = balance - amount;
+    return balance;
+  }
+}
+
+actor Teller {
+  on Move(source: Actor<Account>, target: Actor<Account>, amount: Int) -> Int {
+    let left = await source ? Withdraw(amount);
+    target ! Deposit(amount);
+    return left;
+  }
+}
+
+let alice = Account("alice");                // a reference; no actor exists yet
+alice ! Deposit(100);                        // tell: send and go on
+let left = await Teller("desk") ? Move(alice, Account("bob"), 30);   // ask: wait for the reply
+settle();                                    // let every sent message be handled
+print(left, await Account("bob") ? Deposit(0));

@@ -1,0 +1,20 @@
+import "std:list";
+
+def steps(n: Int) -> Int {
+  var x = n;
+  var count = 0;
+  while (x != 1) {
+    if (x % 2 == 0) {
+      x = x / 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+let counts = par_collect(range(1, 10001), steps);
+let limit = 100;
+print(largest(counts), count(counts, fn(c) => c > limit));
+print(par_collect(range(1, 6), fn(n) => steps(n) * limit), par_collect(["a", "bb"], fn(s) => len(s) + limit));

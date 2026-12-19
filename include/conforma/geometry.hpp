@@ -36,13 +36,19 @@
 //    neighbours. `brute_force` is the exact reference.
 //  * Level sampling is stochastic; it is reproducible because the index owns
 //    a seeded Rng.
-//  * Concurrency: none of the classes here is thread-safe. An EcHnsw instance
-//    is meant to be owned by exactly one actor (the LayerRouterActor) and
-//    reached through messages.
+//  * Concurrency: an EcHnsw instance is meant to be owned by exactly one actor
+//    (the LayerRouterActor) and reached through messages, which serialise every
+//    change. Its const queries keep their search state per thread (no member is
+//    written by a search), so any number of threads may search one index at once
+//    while nothing changes it: search_batch and the search phase of insert_batch
+//    do that, on threads that claim work by fetch-add and are awaited by spinning
+//    (no lock, no join). Changing an index while another thread searches it is a
+//    data race; nothing here guards against it.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -143,6 +149,10 @@ class ConformalField {
 
   double omega(const Manifold& m, const Vec& u) const noexcept;
 
+  /// Puts back a field as it was saved: the anchors' positions are taken as they are (they
+  /// were normalised when added), so a loaded field gives the saved values to the last digit.
+  void restore(double omega0, double zoom, std::vector<Anchor> anchors);
+
   /// Online adaptation: one least-mean-squares step moving Omega(u) toward
   /// `target`. Anchors near u have their weights adjusted; if none is near
   /// (all basis values below 1e-3) a new anchor is created at u.
@@ -191,6 +201,9 @@ class IDistanceMetric {
   virtual const char* name() const noexcept = 0;
   /// True only when the triangle inequality is guaranteed.
   virtual bool is_metric() const noexcept = 0;
+  /// True when distances may be asked from several threads at once (the batches of
+  /// EcHnsw::search_batch and insert_batch). False unless a metric says otherwise.
+  virtual bool concurrent() const noexcept { return false; }
 };
 
 /// d_E. A true metric.
@@ -202,6 +215,7 @@ class GeodesicMetric final : public IDistanceMetric {
                         double* out) const override;
   const char* name() const noexcept override { return "geodesic"; }
   bool is_metric() const noexcept override { return true; }
+  bool concurrent() const noexcept override { return m_.backend == nullptr; }
 
  private:
   Manifold m_;
@@ -220,6 +234,7 @@ class MidpointConformalMetric final : public IDistanceMetric {
                         double* out) const override;
   const char* name() const noexcept override { return "conformal-midpoint"; }
   bool is_metric() const noexcept override { return false; }
+  bool concurrent() const noexcept override { return space_->manifold.backend == nullptr; }
 
  private:
   const Space* space_;
@@ -237,6 +252,7 @@ class PathIntegralConformalMetric final : public IDistanceMetric {
   double distance(const Vec& u, const Vec& v) const override;
   const char* name() const noexcept override { return "conformal-path-integral"; }
   bool is_metric() const noexcept override { return false; }
+  bool concurrent() const noexcept override { return space_->manifold.backend == nullptr; }
   std::size_t steps() const noexcept { return steps_; }
 
  private:
@@ -338,6 +354,26 @@ struct RouteState {
   std::vector<Hit> candidates;  ///< ascending distance
 };
 
+/// How two entries of an index meet, each a cap (a closed ball of the manifold: a centre
+/// and a geodesic radius, its scope) or a point (radius 0). d is d_E between the centres;
+/// every field is exact given d, because d_E is a true metric and a geodesic reaches every
+/// distance up to the diameter.
+struct CapRelation {
+  double d = 0.0;      ///< d_E(c_a, c_b)
+  double gap = 0.0;    ///< max(0, d - r_a - r_b): how far apart the boundaries are
+  double depth = 0.0;  ///< r_a - d - r_b: >= 0 exactly when a contains b (how far inside)
+  double lens = 0.0;   ///< max(0, min(r_a + r_b - d, 2 min(r_a, r_b))): the lens along the centres
+  /// "equal", "contains" (a holds b), "inside" (b holds a), "overlaps" (a proper lens),
+  /// "touches" (the boundaries meet in a point) or "disjoint".
+  const char* relation = "disjoint";
+};
+
+/// The records of a saved index (conforma/space_file.hpp writes and reads them).
+namespace spacefile {
+class Writer;
+class In;
+}  // namespace spacefile
+
 struct GraphStats {
   std::size_t nodes = 0;       ///< stored nodes including tombstones
   std::size_t live = 0;
@@ -371,6 +407,20 @@ class EcHnsw {
   /// sampled level. Throws std::invalid_argument on a duplicate label or a
   /// dimension mismatch.
   int insert(Label label, const Vec& v);
+  /// insert(label, v) for an entry with a scope and tags: `radius` > 0 makes it a cap (a
+  /// ball of geodesic radius `radius` centred on v; a radius over the diameter is the
+  /// diameter, the whole space), and each tag is one the filtered searches can ask for.
+  /// The graph routes on the centre either way.
+  int insert(Label label, const Vec& v, double radius, const std::vector<std::string>& tags);
+  /// Many inserts at once, in the order given; returns how many. The search for each new
+  /// entry's neighbours runs on `threads` threads (0: one per core, at most 16) over the
+  /// graph as it was before the part of the batch (up to 256 entries) the entry is in;
+  /// then, on one thread and in order, each entry is linked to the best of what it found
+  /// and of the entries of its part before it (exact distances). Levels are drawn in order
+  /// from the index's Rng. The result does not depend on the number of threads, but it is
+  /// not the graph one insert after another builds (recall is measured, not assumed).
+  /// Throws, inserting nothing, on a duplicate label or a wrong dimension.
+  std::size_t insert_batch(const std::vector<Label>& labels, const std::vector<Vec>& vs, unsigned threads = 0);
   /// Moves an existing point: repairs the lists of its former neighbours and
   /// relinks the node on every layer it lives on. In-edges from nodes that
   /// were not its out-neighbours are kept as they are (they stay valid edges).
@@ -409,12 +459,98 @@ class EcHnsw {
   /// Exact reference: scans every live node.
   std::vector<Hit> brute_force(const Vec& q, std::size_t k, const IDistanceMetric* metric = nullptr) const;
   std::vector<Hit> brute_force_radius(const Vec& q, double radius) const;
+  /// search() for many queries: queries[i]'s hits in place i, the same hits and digits
+  /// search() gives, the queries shared out among `threads` threads (0: one per core, at
+  /// most 16; one when the routing metric is not concurrent()).
+  std::vector<std::vector<Hit>> search_batch(const std::vector<Vec>& queries, std::size_t k, std::size_t ef = 0,
+                                             unsigned threads = 0) const;
+
+  // --- tags and the filter inside the beam ----------------------------------------
+  /// Adds a tag to an entry (false if the label is unknown or the entry has it already).
+  bool add_tag(Label label, const std::string& tag);
+  bool remove_tag(Label label, const std::string& tag);
+  /// The entry's tags in the order they were first used in the index.
+  std::vector<std::string> tags_of(Label label) const;
+  /// How search_tagged finds the entries with a tag.
+  enum class TagPlan {
+    Auto,  ///< Scan when the tag is selective enough that a scan costs less (see below), else Beam.
+    Beam,  ///< The filter inside the beam: approximate.
+    Scan,  ///< Every entry with the tag: exact, brute_force_tagged.
+  };
+  /// The k nearest entries that carry `tag`. With Beam, the filter acts inside the beam on
+  /// layer 0: every entry still routes the search, but only those with the tag fill the
+  /// beam's results, so the search goes on until it holds k of them (or has reached every
+  /// entry it can); approximate, as search() is. Such a beam evaluates about
+  /// ef * M_max0 * live / m distances for a tag on m entries, a scan m: Auto scans when
+  /// m * m <= ef * M_max0 * live, so a rare tag is answered exactly and fast.
+  std::vector<Hit> search_tagged(const Vec& q, std::size_t k, const std::string& tag, std::size_t ef = 0,
+                                 SearchStats* stats = nullptr, TagPlan plan = TagPlan::Auto) const;
+  /// The same by scanning the entries with the tag (a list kept for each tag): exact.
+  std::vector<Hit> brute_force_tagged(const Vec& q, std::size_t k, const std::string& tag) const;
+  /// The entries that carry the tag, removed ones included until compact().
+  std::size_t tag_count(const std::string& tag) const;
+
+  // --- caps: entries with a scope -------------------------------------------------
+  /// Changes an entry's radius (0 makes it a point again). False if the label is unknown.
+  bool set_radius(Label label, double radius);
+  /// The entry's radius, or -1 if the label is unknown.
+  double radius_of(Label label) const;
+  /// How the entries a and b meet. Throws std::invalid_argument on an unknown label.
+  CapRelation relate(Label a, Label b) const;
+  /// The caps whose ball holds q: Hit.dist is the cap's radius, the smallest (the most
+  /// specific) first. Exact: one scan of the caps, the distances in batches of kernels.
+  std::vector<Hit> caps_containing(const Vec& q) const;
+  /// The caps that hold the entry `label` (a point or a cap), itself left out; as above.
+  std::vector<Hit> caps_over(Label label) const;
+  /// The entries (points and caps) inside the cap `label`, itself left out: Hit.dist is
+  /// d_E from the cap's centre to theirs, the nearest first. Exact: one scan of every entry.
+  std::vector<Hit> caps_under(Label label) const;
+  /// The caps that overlap the entry `label` without either holding the other: Hit.dist is
+  /// d - r_a - r_b (negative: the deepest lens first). Exact.
+  std::vector<Hit> caps_overlapping(Label label) const;
+  /// The k caps nearest to the entry `label` that do not meet it: Hit.dist is the gap
+  /// d - r_a - r_b (> 0), the smallest first. Exact.
+  std::vector<Hit> caps_disjoint(Label label, std::size_t k) const;
+
+  // --- the graph, for reasoning -----------------------------------------------------
+  /// Breadth-first over the live entries of layer 0 from `start`, at most `hops` links
+  /// away and at most `limit` entries: Hit.dist is the routing distance from `start`; the
+  /// entries one hop away first, each hop by distance (then label). `start` is left out.
+  std::vector<Hit> expand(Label start, std::size_t hops, std::size_t limit) const;
+  /// The fewest links of layer 0 from `from` to `to` through live entries, both ends
+  /// included; empty when `to` is more than `max_hops` links away or not reached. Of the
+  /// shortest paths, the one whose entries come first in breadth-first order (neighbour
+  /// lists in their stored order).
+  std::vector<Label> graph_path(Label from, Label to, std::size_t max_hops) const;
+
+  // --- persistence (conforma/space_file.hpp) ----------------------------------------
+  /// Writes the index's records: all of them when `full` (or when its nodes were renumbered
+  /// since the last save), otherwise only what changed since the last save - the new
+  /// entries, the lists, flags, tags and radii that changed, the tags first used - and the
+  /// state. Marks the index saved. Returns false (with the writer's reason) on an I/O error;
+  /// the next save then writes everything.
+  bool save_records(spacefile::Writer& out, bool full);
+  /// True when the next save_records(out, false) would have to write everything.
+  bool needs_full_save() const noexcept { return renumbered_; }
+  /// Reads one record into an index being loaded (an empty one). Throws on a record that
+  /// does not fit (an id out of order, a wrong length, a value out of range).
+  void load_record(std::uint8_t type, spacefile::In& in);
+  /// Ends a load: checks the structure (check_invariants) and the counters, and marks the
+  /// index saved. Throws std::runtime_error with the reason if they do not hold.
+  void finish_load();
+  /// What the index holds in memory, in bytes (vectors, lists, tags and maps as allocated;
+  /// the allocator's own overhead is not counted).
+  std::uint64_t memory_bytes() const;
+  /// A digest of the live labels that does not depend on their order: the sum of
+  /// Rng::mix(label, 0). A load checks the directory of names against it.
+  std::uint64_t label_digest() const;
 
   // --- introspection -----------------------------------------------------------
   bool contains(Label label) const;
   /// Top layer of the node, or -1 if the label is unknown or deleted.
   int level_of(Label label) const;
   const Vec* vector_of(Label label) const;
+  /// The entry's links on `layer`, live entries only, in their stored order.
   std::vector<Label> neighbors(Label label, int layer) const;
   std::size_t size() const noexcept { return live_; }
   std::size_t tombstones() const noexcept { return tombstones_; }
@@ -443,10 +579,31 @@ class EcHnsw {
   void connect_from_top(std::uint32_t id);
   void reselect(std::uint32_t id, int layer, const std::vector<std::uint32_t>& extra);
   void pick_new_entry();
-  bool mark_visited(std::uint32_t id) const;
-  void begin_visit() const;
   void record_layer(SearchStats* stats, int layer, std::uint32_t entry, const std::vector<Cand>& out,
                     const Counters& before, const Counters& after) const;
+  /// The search state of the calling thread (visit marks and the batch buffers), sized for
+  /// this index: searches write nothing of the index, so threads can search it together.
+  struct Scratch;
+  static Scratch& scratch();
+  std::vector<Cand> search_layer_tagged(const Vec& q, double omega_q, const std::vector<Cand>& entries,
+                                        std::size_t ef, Counters& c, std::uint32_t tag) const;
+  bool has_tag(std::uint32_t id, std::uint32_t tag) const noexcept;
+  std::uint32_t tag_id(const std::string& tag) const noexcept;
+  std::uint32_t node_of(Label label) const;  ///< throws std::invalid_argument when unknown
+  double clamp_radius(double radius) const;
+  CapRelation relation_of(std::uint32_t a, std::uint32_t b, double d) const noexcept;
+  /// d_E from the centre of `from` to each node of ids, into out (batches of kernels).
+  void geodesic_batch(const Vec& from, const std::vector<std::uint32_t>& ids, std::vector<double>& out) const;
+  std::vector<std::uint32_t> live_caps() const;
+  /// Runs body(i) for i in [0, n) on up to `threads` threads (detached helpers that claim
+  /// runs of items by fetch-add; the caller works too and spins until the helpers are out).
+  static void parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body);
+  /// One new entry of a batch: what the parallel phase found for it on each layer.
+  struct Found;
+  void find_for(std::uint32_t id, Found& out) const;
+  // What changed since the last save, for the next incremental save.
+  enum Dirty : std::uint8_t { kDirtyLinks = 1, kDirtyMeta = 2, kDirtyNode = 4 };
+  void touch(std::uint32_t id, std::uint8_t what);
 
   Space space_;
   HnswParams params_;
@@ -459,14 +616,19 @@ class EcHnsw {
   std::size_t live_ = 0;
   std::size_t tombstones_ = 0;
   Rng rng_;
-  // Search scratch space; the reason the index is single-threaded.
-  mutable std::vector<std::uint32_t> visit_stamp_;
-  mutable std::uint32_t stamp_ = 0;
-  // The batch a search hands to the metric: the nodes, their points and their Omega.
-  mutable std::vector<std::uint32_t> batch_ids_;
-  mutable std::vector<const Vec*> batch_points_;
-  mutable std::vector<double> batch_omegas_;
-  mutable std::vector<double> batch_dists_;
+  // Tags: the names in the order of first use; each node holds the ids of its own, sorted.
+  std::vector<std::string> tag_names_;
+  std::unordered_map<std::string, std::uint32_t> tag_ids_;
+  std::vector<std::vector<std::uint32_t>> tag_members_;  ///< by tag id: the nodes with the tag
+  void rebuild_tag_members();
+  // Nodes that have had a radius > 0 (the scans of the caps look only at these).
+  std::vector<std::uint32_t> cap_ids_;
+  // Persistence: what changed since the last save.
+  std::vector<std::uint8_t> dirty_;        ///< Dirty bits per node
+  std::vector<std::uint32_t> dirty_list_;  ///< the nodes with bits set, each once
+  std::size_t saved_nodes_ = 0;            ///< nodes_.size() at the last save
+  std::size_t saved_tags_ = 0;             ///< tag_names_.size() at the last save
+  bool renumbered_ = true;                 ///< nothing saved yet, or compact() renumbered
 };
 
 }  // namespace conforma

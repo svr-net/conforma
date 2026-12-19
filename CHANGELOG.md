@@ -66,6 +66,53 @@ notes of a release are its section here (see `.github/release.sh`).
   the interpreter and in compiled programs. The language reference lists every `ga_`
   built-in with its signature.
 
+### Spaces as the basis of a meaning engine
+
+- Tags and filtered search: `insert(S, name, position, tags)`, `tag`, `untag`, `tags`, and
+  `nearest_where(S, q, k, tag)`, which keeps to the tag inside the search and so gives `k`
+  matches where a filter on the hits afterwards gives few. It scans the entries with the
+  tag (exact) when that costs fewer distances than the beam, otherwise filters inside the
+  beam on layer 0, where every entry still routes; `exact_where` is the full scan.
+- Concepts as caps: `insert_cap(S, name, centre, radius[, tags])` inserts a ball of the
+  space whose radius is the concept's scope; `cap_relation` (equal, contains, inside,
+  overlaps, touches, disjoint), `cap_gap`, `cap_depth`, `cap_lens`, `cap_radius`,
+  `set_radius`, and the queries `caps_containing`, `caps_over` (an entry's kinds, the most
+  specific first), `caps_under`, `caps_overlapping` and `caps_disjoint`. Exact: one pass
+  over the caps, the distances in batches of kernels.
+- The graph for reasoning: `neighbors(S, name, layer)`, `expand(S, name, hops, limit)` (a
+  breadth-first walk of layer 0 in one call) and `graph_path(S, from, to, max_hops)`.
+  `neighbors` of the index no longer lists removed entries.
+- Batches: `insert_all(S, names, positions)` and `nearest_all(S, queries, k)` share their
+  work out among the program's threads (`system { threads: N }`), with search state per
+  thread (thread-local visit marks; the index's members for them are gone), helper threads
+  that claim work with a fetch-add, and a spin until they are done: no lock, no join. The
+  results do not depend on the number of threads. `insert_all` searches each part of 256
+  entries in the graph as it was, on the threads, then links in order on one thread.
+- Saving and loading: `save(S, path)` and `load(S, path)` (`io`, `Result`) write and read a
+  binary file (`include/conforma/space_file.hpp`): records with a CRC-32 each and a commit
+  record at the end of each save. A save to the file the last save or load left appends
+  only what changed; a load reads it a record at a time and applies it up to the last
+  commit, so a file cut short loads to the save before; index and names load together or
+  not at all. `space_bytes(S)` is what the space holds in memory.
+- Measured (`test_conforma --bench --filter=space_basis`, 100000 entries of 32 coordinates,
+  M 16, ef_construction 200, ef_search 64, 1000 queries, on 4 cores that two other builds
+  shared, load average 3.5 to 6.5, so the times are rough): one insert after another
+  273 s, recall@10 0.8510, 519 us a query; 616 bytes an entry resident (588 counted by
+  `space_bytes`); `insert_all` 288 s on one thread and 177 s on four, recall@10 0.8519;
+  `nearest_all` of 1000 queries 0.637 s on one thread and 0.315 s on four. The filter in
+  the beam: recall@10 0.9948 at 5264 us a query for a tag on every 10th entry, 1.0000 at
+  102918 us for every 1000th, which is why `nearest_where` now scans such tags (the scan's
+  times were not measured at this size). A whole save 41.9 MB in 0.32 s, a load in 0.50 s
+  (9.9 MB resident more than the index it builds), 1000 more entries appended as 4.50 MB
+  in 0.044 s. Against the tree before (the same program, one insert after another): build
+  246 s before and 254 s after, recall@10 0.8510 in both, 584 and 616 bytes an entry (each
+  entry now holds a radius and a list of tags), 769 and 932 us a query, measured one after
+  the other at load averages 6.3 and 1.5.
+- Tests: `tests/test_space.cpp` (17 tests and the benchmark `space_basis_at_1e5_entries`),
+  `tests/native/space_basis.conforma` and `tests/native/space_threads.conforma` (the
+  interpreter and the compiled program print the same), and six programs in the language
+  reference.
+
 ## 0.5.0
 
 Elliptic conformal geometry on the fused kernels: the operations on one value in `math.h`

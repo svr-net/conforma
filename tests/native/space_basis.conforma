@@ -1,0 +1,92 @@
+// A space as the basis of a meaning engine: concepts as caps whose radius is their scope,
+// tags that a search keeps to while it routes through every entry, the neighbour graph
+// walked in one call, batches, and a saved space that another run loads and grows.
+// The first argument is a directory to write in.
+import "std:text";
+
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space T { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space U { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space W { dim: 3, M: 6, seed: 5 }
+
+def names_of(hits: List<Hit<S>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+def main() -> Result<Unit, String> with io, actor_io, approx_route {
+  let dir = args()[0];
+  var names: List<String> = [];
+  var places: List<Vec> = [];
+  for i in 0 .. 300 {
+    let t = float(i);
+    names = push(names, "p" + str(i));
+    places = push(places, [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+  }
+  print(insert_all(S, names, places), size(S));
+
+  // Tags given at insert or later; a tagged search fills its beam with matches only.
+  insert(S, "q", [1.0, 0.2, 0.0, 0.0], ["kind", "rare"]);
+  print(tags(S, "q"), tag(S, "p3", "kind"), tag(S, "p3", "kind"), untag(S, "p4", "kind"), tag(S, "nobody", "kind"));
+  let near = nearest_where(S, [1.0, 0.0, 0.0, 0.0], 5, "kind");
+  let truth = exact_where(S, [1.0, 0.0, 0.0, 0.0], 5, "kind");
+  print(names_of(near), names_of(truth), recall(near, truth));
+
+  // Concepts as caps: containment is is-a, a crossing is "some A are B".
+  insert_cap(S, "animal", [1.0, 0.0, 0.0, 0.0], 0.6);
+  insert_cap(S, "dog", [1.0, 0.1, 0.0, 0.0], 0.2, ["concept"]);
+  insert_cap(S, "pet", [1.0, -0.3, 0.0, 0.0], 0.25);
+  insert_cap(S, "plant", [0.0, 0.0, 1.0, 0.0], 0.3);
+  print(cap_relation(S, "animal", "dog"), cap_relation(S, "dog", "animal"), cap_relation(S, "dog", "pet"), cap_relation(S, "animal", "plant"));
+  print(str(cap_gap(S, "dog", "plant"), 6), str(cap_depth(S, "animal", "dog"), 6), str(cap_lens(S, "dog", "pet"), 6));
+  print(cap_radius(S, "dog"), set_radius(S, "dog", 0.25), cap_radius(S, "dog"), set_radius(S, "nobody", 1.0));
+  print(names_of(caps_over(S, "dog")), names_of(caps_under(S, "animal")), names_of(caps_overlapping(S, "dog")));
+  print(names_of(caps_containing(S, [1.0, 0.05, 0.0, 0.0])), names_of(caps_disjoint(S, "dog", 1)));
+
+  // The neighbour graph: links, a walk of a few hops, a path between two entries.
+  let links = neighbors(S, "p10", 0);
+  let ring = expand(S, "p10", 1, 1000);
+  print(len(links) == len(ring), len(expand(S, "p10", 2, 50)), len(neighbors(S, "p10", 99)));
+  let path = graph_path(S, "p10", "p200", 32);
+  print(path[0], path[len(path) - 1], graph_path(S, "p10", "p10", 0));
+
+  // Many queries in one call: the same hits as one query at a time.
+  let many = nearest_all(S, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], 3);
+  print(len(many), names_of(many[1]) == names_of(nearest(S, [0.0, 1.0, 0.0, 0.0], 3)));
+
+  // Saved whole, then appended to; loaded back, the same hits and digits.
+  let file = dir + "/s.space";
+  let whole = try save(S, file);
+  insert(S, "late", [0.3, 0.5, -0.2, 0.7]);
+  let more = try save(S, file);
+  print(whole > 0, more > 0, more < whole / 4, try file_size(file) == whole + more);
+  print(try load(T, file), size(T), tags(T, "q"), cap_relation(T, "animal", "dog"));
+  let q: Vec = [0.2, 0.4, 0.1, 0.6];
+  let a = nearest(S, q, 8);
+  let b = nearest(T, q, 8);
+  var same = len(a) == len(b);
+  for i in 0 .. len(a) {
+    same = same && a[i].name == b[i].name && str(a[i].dist, 17) == str(b[i].dist, 17);
+  }
+  var tagged: List<String> = [];
+  for h in nearest_where(T, [1.0, 0.0, 0.0, 0.0], 5, "kind") {
+    tagged = push(tagged, h.name);
+  }
+  print(same, tagged);
+  match (load(T, file)) {
+    Ok(n) => { print("loaded again", n); }
+    Err(e) => { print("refused:", e); }
+  }
+  match (load(U, dir + "/none.space")) {
+    Ok(n) => { print("loaded", n); }
+    Err(e) => { print("refused:", replace(e, dir, "<dir>")); }
+  }
+  match (load(W, file)) {
+    Ok(n) => { print("loaded", n); }
+    Err(e) => { print("refused:", replace(e, dir, "<dir>")); }
+  }
+  return Ok();
+}

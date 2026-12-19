@@ -3183,6 +3183,305 @@ red a 1 true
 An entity answers `Vector()`, `Name()`, `Space()`, `Touch()` (how often it was touched),
 `Set(key, value)` and `Get(key)`. It is created by its first message, passivated when
 idle (`system { entity_idle: 30s }`) and restored with its data by the next message.
+### Tags and filtered search
+
+An entry can carry tags, given at insert (`insert(S, name, position, tags)`) or later
+(`tag`, `untag`). `nearest_where(S, q, k, tag)` filters inside the search, so `k` matches
+come back where a filter on the hits afterwards would leave few or none. It takes one of
+two ways, whichever evaluates fewer distances. For a tag on `m` of the space's `n`
+entries, the beam on layer 0 still routes through every entry, but only entries with the
+tag fill its results, and it goes on until it holds `ef` of them, `ef` being the larger of
+`k` and `ef_search` (or until it has reached every entry it can): about
+`ef * M_max * n / m` distances, approximate. The other way scans the `m` entries with the
+tag (the index keeps a list for each tag): `m` distances, exact, the hits of
+`exact_where`. It scans when `m * m <= ef * M_max * n`.
+
+```conforma
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+for i in 0 .. 400 {
+  let t = float(i);
+  let at: Vec = [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)];
+  if (i % 40 == 0) {
+    insert(S, "p" + str(i), at, ["rare"]);
+  } else {
+    insert(S, "p" + str(i), at);
+  }
+}
+let q: Vec = [1.0, 0.0, 0.0, 0.0];
+let found = nearest_where(S, q, 5, "rare");      // through the index
+let truth = exact_where(S, q, 5, "rare");        // the full scan
+print(len(found), recall(found, truth), tags(S, found[0].name));
+
+var kept = 0;                                    // a filter on the hits afterwards
+for h in nearest(S, q, 5) {
+  if (len(tags(S, h.name)) > 0) {
+    kept += 1;
+  }
+}
+print(kept);
+
+print(tag(S, "p1", "rare"), tag(S, "p1", "rare"), untag(S, "p0", "rare"), tag(S, "nobody", "rare"));
+print(len(exact_where(S, q, 100, "rare")));
+```
+
+prints
+
+```
+5 1 [rare]
+0
+true false true false
+10
+```
+
+`tag` and `untag` give `false` when nothing changed (the tag was already there, or was
+not) and when the name is unknown. A tag no entry carries finds nothing. Here the tag is
+on 10 of 400 entries, so `nearest_where` scanned them; on 100000 entries of 32
+coordinates, a tag on every second entry goes through the beam (see the measurements in
+the changelog).
+
+### Concepts as caps
+
+`insert_cap(S, name, centre, radius)` inserts a cap: the closed ball of the space around
+`centre` whose geodesic radius is the concept's scope. A cap is an entry like a point (it
+is found by `nearest`, has a name, tags and an entity); a point is a cap of radius 0. How
+two entries meet is read from the distance `d` between their centres and their radii
+`ra` and `rb`, and is exact, because the geodesic distance is a metric and a geodesic
+reaches every distance up to the diameter:
+
+| `cap_relation(S, a, b)` | when |
+|---|---|
+| `"equal"` | the same centre and radius |
+| `"contains"` | `d + rb <= ra` (or `ra` is the diameter): `a` holds `b` - `b` is an `a` |
+| `"inside"` | `b` holds `a` |
+| `"overlaps"` | `d < ra + rb`, neither holds the other: some `a` are `b` |
+| `"touches"` | `d == ra + rb`: the boundaries meet at one point |
+| `"disjoint"` | `d > ra + rb`: no `a` is a `b` |
+
+```conforma
+space Kinds { dim: 3, seed: 1 }
+
+def names(hits: List<Hit<Kinds>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Kinds, "animal", [1.0, 0.0, 0.0], 0.8);
+insert_cap(Kinds, "mammal", [1.0, 0.2, 0.0], 0.4);
+insert_cap(Kinds, "dog", [1.0, 0.25, 0.05], 0.1, ["species"]);
+insert_cap(Kinds, "pet", [1.0, 0.6, 0.3], 0.3);
+insert_cap(Kinds, "plant", [0.0, 0.0, 1.0], 0.5);
+insert(Kinds, "rex", [1.0, 0.26, 0.05]);
+
+print(cap_relation(Kinds, "animal", "dog"), cap_relation(Kinds, "dog", "mammal"),
+      cap_relation(Kinds, "mammal", "pet"), cap_relation(Kinds, "animal", "plant"));
+print(names(caps_over(Kinds, "rex")));           // what rex is, the most specific first
+print(names(caps_under(Kinds, "mammal")));       // what is inside mammal, the nearest first
+print(names(caps_overlapping(Kinds, "mammal")), names(caps_disjoint(Kinds, "dog", 1)));
+print(names(caps_containing(Kinds, [1.0, 0.25, 0.05])));
+print(str(cap_depth(Kinds, "animal", "dog"), 6), str(cap_lens(Kinds, "mammal", "pet"), 6),
+      str(cap_gap(Kinds, "dog", "plant"), 6));
+print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kinds, "mammal", "pet"));
+```
+
+prints
+
+```
+contains inside overlaps disjoint
+[dog, mammal, animal]
+[dog, rex]
+[pet] [plant]
+[dog, mammal, animal]
+0.450367 0.277453 0.922327
+0 true disjoint
+```
+
+| Call | Gives |
+|---|---|
+| `insert_cap(S, name, centre, radius)`, `insert_cap(S, name, centre, radius, tags)` | the entry's top layer, as `insert` does; a radius over the diameter is the diameter, a negative one or one not finite is an error |
+| `cap_radius(S, name)`, `set_radius(S, name, r)` | the radius (0 for a point); `set_radius` gives `false` for an unknown name, and 0 makes a cap a point again |
+| `cap_relation(S, a, b)` | how `a` meets `b`, from the table above |
+| `cap_gap(S, a, b)` | `max(0, d - ra - rb)`: how far apart the boundaries are |
+| `cap_depth(S, a, b)` | `ra - d - rb`: at least 0 exactly when `a` contains `b`, and how deep |
+| `cap_lens(S, a, b)` | `max(0, min(ra + rb - d, 2 min(ra, rb)))`: the length of the lens along the line of the centres |
+| `caps_containing(S, q)` | the caps that hold the position `q`, the smallest radius first (`.dist` is the radius) |
+| `caps_over(S, name)` | the caps that hold the entry, itself left out, the smallest radius first: its kinds, the most specific first |
+| `caps_under(S, name)` | the entries (points and caps) the cap holds, itself left out, nearest its centre first (`.dist` is `d`) |
+| `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
+| `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
+
+The cap queries are exact: each is one pass over the caps (`caps_under` over every
+entry), its distances worked out in batches by the kernels. They do not go through the
+index. A removed entry is left out of every answer. Names that are not in the space are
+an error, as with `lookup`.
+
+### The graph
+
+The index is a graph, and a reasoning engine can walk it: `neighbors(S, name, layer)` is
+the entry's links on a layer (none above its top layer), `expand(S, name, hops, limit)` a
+breadth-first walk of layer 0 as one call, and `graph_path(S, from, to, max_hops)` the
+fewest links between two entries. Removed entries are passed over. The hits of `expand`
+are those one link away first, then two, each hop by its routing distance from the
+start (`.dist`), at most `limit` of them; the start is left out.
+
+```conforma
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+for i in 0 .. 200 {
+  let t = float(i);
+  insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+let links = neighbors(S, "p10", 0);
+print(len(links) > 0, len(neighbors(S, "p10", layers(S))));
+
+let ring = expand(S, "p10", 2, 6);               // two hops, at most six entries
+for h in ring {
+  print(h.name, str(h.dist, 6));
+}
+let path = graph_path(S, "p10", "p150", 16);
+print(path[0], path[len(path) - 1], len(path) <= 17, graph_path(S, "p10", "p10", 0));
+```
+
+prints
+
+```
+true 0
+p51 0.196403
+p73 0.197524
+p114 0.204
+p29 0.233033
+p177 0.300098
+p136 0.343319
+p10 p150 true [p10]
+```
+
+`graph_path` gives both ends, and nothing when `to` is more than `max_hops` links away;
+of several shortest paths, the one breadth-first order reaches first. Each actor of a
+pool can take a part of what `expand` gave and walk on from there: the calls only read the
+index, and the router answers them one after another.
+
+### Batches
+
+`insert_all(S, names, positions)` inserts many entries in one message, and
+`nearest_all(S, queries, k)` answers many queries. Both share their work out among the
+program's threads (`system { threads: 4 }`; one without it). Each thread searches with
+state of its own, the graph is changed by one thread only, and no thread waits on a lock:
+the others spin until the last one is done. What they give does not depend on the number
+of threads: `nearest_all` gives what `nearest` gives for each query, and `insert_all`
+builds the same graph on one thread or many.
+
+```conforma
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+var names: List<String> = [];
+var places: List<Vec> = [];
+for i in 0 .. 1000 {
+  let t = float(i);
+  names = push(names, "p" + str(i));
+  places = push(places, [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+print(insert_all(S, names, places), size(S));
+
+let queries: List<Vec> = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.3, 0.5, -0.2, 0.7]];
+let all = nearest_all(S, queries, 10);
+var hits = 0.0;
+for i in 0 .. len(queries) {
+  hits += recall(all[i], exact(S, queries[i], 10));
+}
+print(len(all), hits / float(len(queries)) >= 0.9, all[2][0].name == nearest(S, queries[2], 1)[0].name);
+print(space_bytes(S) / size(S) > 4 * 8);
+```
+
+prints
+
+```
+1000 1000
+3 true true
+true
+```
+
+`insert_all` takes the names in parts of 256: each entry of a part is searched for in the
+graph as it was before the part (on the threads), then linked in order (on one thread),
+with the earlier entries of its part as candidates too. That graph is not the one that
+`insert` one name at a time builds, but its recall is as high (see the measurements in
+the changelog). All the names, or none, are inserted: a name that is already there is an
+error before anything changes. `space_bytes(S)` is what the index and the directory of
+names hold in memory, in bytes.
+
+### Saving and loading
+
+`save(S, path)` writes the space to a file: its settings, its field, every entry with its
+links, tags, radius and removal, and the names. `load(S, path)` reads it into an empty
+space declared with the same `dim`, `model`, `kappa`, `metric` and `path_steps`, and then
+searches give the same hits with the same digits. Both need `io` and give a `Result`:
+the number of bytes written, and the number of entries loaded.
+
+```conforma
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space Again { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+def main() -> Result<Unit, String> with io, actor_io, approx_route {
+  for i in 0 .. 500 {
+    let t = float(i);
+    insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+  }
+  insert_cap(S, "near_x", [1.0, 0.0, 0.0, 0.0], 0.3, ["concept"]);
+  let path = "space_example.space";
+  let whole = try save(S, path);                 // the first save writes it all
+  insert(S, "late", [0.3, 0.5, -0.2, 0.7]);
+  let added = try save(S, path);                 // the next one appends what changed
+  print(added < whole / 10, try file_size(path) == whole + added);
+
+  print(try load(Again, path), size(Again), tags(Again, "near_x"));
+  let q: Vec = [0.3, 0.5, -0.2, 0.7];
+  print(nearest(S, q, 3)[2].name == nearest(Again, q, 3)[2].name,
+        str(nearest(S, q, 3)[2].dist, 17) == str(nearest(Again, q, 3)[2].dist, 17));
+  match (load(Again, path)) {
+    Ok(n) => { print(n); }
+    Err(e) => { print(e); }
+  }
+  return remove_file(path);
+}
+```
+
+prints
+
+```
+true true
+502 502 [concept]
+true true
+`load` needs an empty space: `Again` holds 502 entries
+```
+
+The file is binary (no JSON): a header (`CFSPACE`, the version of the format) and then
+records, each a type, a length, the payload and a CRC-32 of the three; a commit record
+ends each save. A save to the file the last save or load of the space left, unchanged
+since, appends only what changed: the new entries, the lists, tags, radii and removals
+that changed, the new names. Otherwise, and after `compact`, which renumbers the
+entries, it writes the whole space to `path.part` and renames that over `path` in one
+step, so the file is always a whole save. Once the file is larger than twice what the
+index holds in memory plus 1 MiB, the next save writes it whole again, so the file stays
+in proportion to the space however often it is appended to.
+
+A load applies the records up to the last commit. A file cut short in its last save (the
+program stopped while writing) loads to the save before; a record whose CRC does not
+match anywhere else, a record that does not fit the space (an id out of order, a link to
+no entry, names that are not the labels of the entries) and a file of another format are
+errors, and the space stays empty: the index and the names load together or not at all.
+A load reads the file a record at a time, three times over (to find the last commit, to
+build the index, to read the names), and never holds the whole file: besides the space it
+builds, it holds one record, which is one entry with its links, or at most 4096 names or
+tag names (about 1 MiB).
+
+| Call | Gives |
+|---|---|
+| `save(S, path)` | `Result<Int, String>`: the bytes this save wrote (the whole file, or what it appended) |
+| `load(S, path)` | `Result<Int, String>`: the entries loaded; an error if `S` is not empty or the file does not fit it |
+| `space_bytes(S)` | `Int`: the bytes the index and its names hold in memory |
+
 
 ## Geometric algebra
 

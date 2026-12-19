@@ -1,0 +1,39 @@
+// Batches of a space shared out among the program's four threads: the graph insert_all
+// builds and the hits nearest_all finds do not depend on the number of threads, so the
+// interpreter and the compiled program print the same digits as a run on one thread.
+system {
+  threads: 4,
+}
+
+space S { dim: 8, M: 8, ef_construction: 64, ef_search: 48, seed: 11 }
+
+def point(i: Int) -> Vec {
+  let t = float(i);
+  return [sin(t), cos(t * 1.7), sin(t * 0.3), cos(t * 2.9), sin(t * 5.1), cos(t * 0.11), sin(t * 3.3), cos(t * 0.7)];
+}
+
+var names: List<String> = [];
+var places: List<Vec> = [];
+for i in 0 .. 3000 {
+  names = push(names, "e" + str(i));
+  places = push(places, point(i));
+}
+print(insert_all(S, names, places), size(S));
+var queries: List<Vec> = [];
+for i in 0 .. 200 {
+  queries = push(queries, point(100000 + i * 7));
+}
+let all = nearest_all(S, queries, 10);
+var same = true;
+var total = 0.0;
+for i in 0 .. len(queries) {
+  let one = nearest(S, queries[i], 10);
+  same = same && len(one) == len(all[i]);
+  for j in 0 .. len(one) {
+    same = same && one[j].name == all[i][j].name && one[j].dist == all[i][j].dist;
+    total += all[i][j].dist;
+  }
+}
+print(same, str(total, 17), all[0][0].name, all[199][9].name);
+let walk = expand(S, "e0", 2, 40);
+print(len(walk), walk[0].name, len(neighbors(S, "e0", 0)) > 0);

@@ -86,6 +86,8 @@ set(CONFORMA_TEST_SOURCES
   tests/test_ecga.cpp
   tests/test_par.cpp
   tests/test_cov_c_front.cpp
+  tests/test_cov_c_codegen.cpp
+  tests/test_cov_c_native.cpp
 )
 
 function(conforma_configure target)

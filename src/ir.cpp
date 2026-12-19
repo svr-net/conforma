@@ -532,7 +532,25 @@ class Lowerer {
       std::vector<std::pair<std::string, Reg>> names;
       for (std::size_t i = 0; i < arm.alts.size() && !arm.takes_all(); ++i) {
         std::vector<int> fails;  // the jumps taken when this way does not hold
-        test_pattern(subject, arm.alts[i], tag, fails, names);
+        std::vector<std::pair<std::string, Reg>> mine;
+        test_pattern(subject, arm.alts[i], tag, fails, mine);
+        if (arm.alts.size() == 1) {
+          names = std::move(mine);
+        } else if (i == 0) {
+          // The names of a case with several ways: each way that holds puts its values in
+          // the same registers, which the body reads.
+          for (const auto& [name, reg] : mine) names.emplace_back(name, move_to_fresh(reg, arm.alts[i].span));
+        } else {
+          for (const auto& [name, reg] : mine) {
+            for (const auto& [known, into] : names) {
+              if (known != name) continue;
+              Op& op = emit(OpCode::Move, arm.alts[i].span);
+              op.dst = into;
+              op.a = reg;
+              break;
+            }
+          }
+        }
         if (i + 1 < arm.alts.size()) {
           to_body.push_back(here());
           emit(OpCode::Jump, arm.alts[i].span);

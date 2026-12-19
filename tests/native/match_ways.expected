@@ -1,0 +1,9 @@
+1.5 3 2 0
+big and round, 3 / round / round / not round / nothing
+(1 * 7 + 0) -> 1 * 7 -> 7
+0 4 5
+3 12 9 0 -1
+few / some / many 40 / an error with no message / error: no file
+a Bool / none / none
+short: hi / long: broken / long: words
+exit 0

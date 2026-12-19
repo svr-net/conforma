@@ -1932,9 +1932,51 @@ TEST(checker, a_case_looks_inside_the_value_a_variant_holds) {
   CHECK_REJECTS(decl + "match (o) { Some(3) => { } _ => { } }", "E0311");
   CHECK_REJECTS(decl + "match (r) { Ok(\"a\") => { } _ => { } }", "E0311");
   CHECK_REJECTS(decl + "match (r) { Ok(1 .. 1) => { } _ => { } }", "E0311");
-  // A case with `|` names no values, and a name is given once.
+  // Each way of a case with `|` names the same values, and a name is given once.
   CHECK_REJECTS(decl + "match (o) { Some(Circle(r)) | None => { } _ => { } }", "E0311");
   CHECK_REJECTS(decl + "match (o) { Some(Rect(x, x)) => { } _ => { } }", "E0305");
+}
+
+TEST(checker, a_case_takes_one_of_several_values_at_a_place_and_each_way_names_the_same_values) {
+  const std::string decl =
+      "enum Shape { Circle(Float), Rect(Float, Float), Dot }\nlet o: Option<Shape> = Some(Dot);\nlet r: Result<Int, String> = Ok(3);\n"
+      "let pp: Option<Option<Bool>> = None;\n";
+  // `|` inside the parentheses, at any depth; the cases cover the value together.
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(_) | Dot) => { } Some(Rect(_, _)) => { } None => { } }");
+  CHECK_ACCEPTS(decl + "match (r) { Ok(0 | 1 | 5 .. 9) => { } Ok(n) => { print(n); } Err(\"\" | \"none\") => { } Err(_) => { } }");
+  CHECK_ACCEPTS(decl + "match (pp) { Some(Some(true | false)) => { } Some(None) | None => { } }");
+  // Each way names the same values, each of one type; a condition reads them.
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(x) | Rect(x, _)) => { print(x); } Some(Dot) | None => { } }");
+  CHECK_ACCEPTS(decl + "match (o) { Some(Circle(x)) | Some(Rect(_, x)) if x > 1.0 => { print(x); } _ => { } }");
+  CHECK_ACCEPTS(decl + "let t = match (o) { Some(Rect(w, h) | Rect(h, w)) if w > h => w, _ => 0.0, };\nprint(t);");
+  // A value no case takes, and a way that the ways before it take.
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(_) | Dot) => { } None => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (r) { Ok(1 | 1) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(_ | Dot) => { } _ => { } }", "E0311");
+  // Ways that name different values, or one value of two types.
+  CHECK_REJECTS(decl + "match (o) { Some(Circle(x) | Dot) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (o) { Some(Dot) | Some(Circle(x)) => { } _ => { } }", "E0311");
+  CHECK_REJECTS(decl + "match (r) { Ok(x) | Err(x) => { } }", "E0311");
+  // The messages say which way and which name.
+  std::vector<Diagnostic> found;
+  (void)Engine::check(decl + "match (r) { Ok(x) | Err(x) => { } }\nmatch (o) { Some(Circle(x) | Dot) => { } _ => { } }\n"
+                             "match (r) { Ok(1 | 2 | 1) => { } _ => { } }\n",
+                      found);
+  std::string messages;
+  for (const Diagnostic& d : found) messages += d.message + "\n";
+  CHECK_MSG(messages.find("`x` is Int in the first way of the case, and String in this one") != std::string::npos, messages);
+  CHECK_MSG(messages.find("this way of the case does not name `x`, which its first way names") != std::string::npos, messages);
+  CHECK_MSG(messages.find("`Ok(1)`, one way of this case, is never reached") != std::string::npos, messages);
+  // A part the ways share is reported once.
+  std::vector<Diagnostic> once;
+  (void)Engine::check(decl + "enum Two { T(Shape, Int) }\nlet two = T(Dot, 0);\nmatch (two) { T(Square(_), 1 | 2) => { } _ => { } }\n", once);
+  std::size_t square = 0;
+  for (const Diagnostic& d : once) square += d.message.find("`Square` is not a variant") != std::string::npos ? 1 : 0;
+  CHECK_EQ(square, std::size_t{1});
+  // Each `|` multiplies the ways: a case takes at most 256.
+  const std::string wide = "enum Wide { W(Int, Int, Int, Int, Int, Int, Int, Int, Int) }\nlet w = W(0, 0, 0, 0, 0, 0, 0, 0, 0);\n";
+  CHECK_ACCEPTS(wide + "match (w) { W(0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, _) => { } _ => { } }");
+  CHECK_REJECTS(wide + "match (w) { W(0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1, 0 | 1) => { } _ => { } }", "E0311");
 }
 
 TEST(format, a_match_is_printed_with_a_case_on_each_line) {
@@ -1975,6 +2017,14 @@ TEST(format, a_case_that_looks_inside_a_variant_is_printed_as_it_is_written) {
   CHECK_EQ(formatted(text), text);
   CHECK_EQ(formatted("match (o) { Some( Circle( r ) ) => { } _ => { } }\n"),
            std::string("match (o) {\n  Some(Circle(r)) => {\n  }\n  _ => {\n  }\n}\n"));
+}
+
+TEST(format, a_case_with_several_values_at_a_place_is_printed_as_it_is_written) {
+  const std::string text =
+      "match (o) {\n  Some(Circle(x) | Rect(x, _)) if x > 1.0 => {\n    print(x);\n  }\n"
+      "  Some(Some(true | false)) | None => {\n  }\n  Ok(0 | 1 .. 10 | -3) => {\n  }\n  _ => {\n  }\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("match (r) { Ok( 0|1 ) => { } _ => { } }\n"), std::string("match (r) {\n  Ok(0 | 1) => {\n  }\n  _ => {\n  }\n}\n"));
 }
 
 TEST(format, a_case_with_a_condition_is_printed_after_its_names) {

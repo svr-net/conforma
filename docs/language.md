@@ -380,8 +380,7 @@ otherwise it names the value. Such a case takes only some of the values of its v
 so the checker reads the cases of a variant together: a `match` whose cases leave a value
 out is E0311, and the message names a value no case takes (`no case for: Some(Dot)`); a
 case whose values the cases before it take already is never reached (E0311). A case that
-looks inside its variant stands before the case that takes all of it. A case with `|`
-names no values, but may look inside them (`Some(0) | None`).
+looks inside its variant stands before the case that takes all of it.
 
 ```conforma
 enum Expr {
@@ -425,6 +424,62 @@ prints
 ```
 --7 (2 + 3)
 none a few many no file
+```
+
+A place inside the parentheses may take one of several patterns, with `|` between them
+(`Some(1 | 2)`, `Some(Circle(_) | Dot)`, `Ok(0 .. 10 | 100)`), at any depth. The case then
+takes the value in one way for each choice: `Some(1 | 2)` is `Some(1) | Some(2)`. A case
+takes a value in at most 256 ways; each `|` inside parentheses multiplies them (E0311 past
+that).
+
+A case with `|` may name values when each of its ways names the same ones, each of one
+type: `Circle(r) | Ring(_, r) => r`. The body reads them from the way that took the
+value. A way that names a value the others do not, or names it with another type, is
+E0311, and so is a way that the ways and cases before it take already.
+
+```conforma
+enum Shape {
+  Circle(Float),
+  Ring(Float, Float),
+  Dot,
+}
+
+def outer(s: Shape) -> Float {
+  return match (s) {
+    Circle(r) | Ring(_, r) => r,
+    Dot => 0.0,
+  };
+}
+
+def kind(o: Option<Shape>) -> String {
+  return match (o) {
+    Some(Circle(r) | Ring(_, r)) if r > 2.0 => "big",
+    Some(Circle(_) | Ring(_, _)) => "round",
+    Some(Dot) | None => "none",
+  };
+}
+
+def size(r: Result<Int, String>) -> String {
+  return match (r) {
+    Ok(0 | 1 | 2) => "few",
+    Ok(3 .. 10 | 100) => "some",
+    Ok(_) => "many",
+    Err("" | "none") => "no message",
+    Err(message) => message,
+  };
+}
+
+print(outer(Circle(1.5)), outer(Ring(1.0, 3.0)), outer(Dot));
+print(kind(Some(Ring(1.0, 3.0))), kind(Some(Circle(1.0))), kind(None));
+print(size(Ok(2)), size(Ok(100)), size(Ok(40)), size(Err("none")), size(Err("no file")));
+```
+
+prints
+
+```
+1.5 3 0
+big round none
+few some many no message no file
 ```
 
 A field is of any type that holds data - numbers, strings, lists, maps, other structs
@@ -2452,7 +2507,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0215 | a package: one its own package does not need, a version a `needs` line does not take, a path that leaves the package, a manifest that says what it may not, no `conforma.package` for an import that names a package |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
-| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there |
+| E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case or a way of a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there, ways of a case with `|` that name different values or one value with two types, a case of more than 256 ways |
 | E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |

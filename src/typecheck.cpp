@@ -215,6 +215,9 @@ struct Checker::Impl {
   // --- state of one check() call --------------------------------------------
   std::vector<Diagnostic>* diags = nullptr;
   int silent = 0;
+  /// While the ways of a case written with `|` inside parentheses are checked: the problems
+  /// reported already, so that a part the ways share is reported once.
+  std::set<std::string>* once_in_case = nullptr;
   Scopes scopes;
   unsigned allowed = kAllEffects;   ///< effects of the body being checked
   std::string body_name = "the top level";
@@ -295,6 +298,7 @@ struct Checker::Impl {
   void error(Span span, std::string code, std::string message, std::string hint = {}) {
     if (silent > 0) return;
     const std::string key = std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col) + ":" + code;
+    if (once_in_case != nullptr && !once_in_case->insert(key + ":" + message).second) return;
     if (!instance_note.empty()) {
       if (!instance_reports.insert(key).second) return;
       if (message.find(instance_note) == std::string::npos) message += " (in " + instance_note + ")";
@@ -3492,6 +3496,41 @@ struct Checker::Impl {
     }
   }
 
+  /// A way of a case as it would be written: `Some(1)`, `Pair(0, x)`, `Ok(1 .. 10)`.
+  static std::string way_text(const Pattern& p) {
+    std::string out = !p.variant.empty() ? plain_name(p.variant)
+                      : !p.name.empty()  ? plain_name(p.name)
+                      : p.value          ? format(*p.value) + (p.upto ? " .. " + format(*p.upto) : std::string())
+                                         : std::string("_");
+    if (!p.has_held) return out;
+    out += "(";
+    for (std::size_t k = 0; k < p.held.size(); ++k) out += (k > 0 ? ", " : "") + way_text(p.held[k]);
+    return out + ")";
+  }
+
+  /// The names a later way of a case gives (`mine`) against those of its first way
+  /// (`first`): each way names the same values, each of one type, since the case's body reads
+  /// them whichever way took the value.
+  void same_names(const std::vector<std::pair<std::string, Type>>& first, const std::vector<std::pair<std::string, Type>>& mine,
+                  Span span) {
+    const std::string hint = "each way of a case with `|` names the same values, each of one type: the body reads them whichever way took the value";
+    for (const auto& [name, type] : mine) {
+      const auto at = std::find_if(first.begin(), first.end(), [&](const auto& f) { return f.first == name; });
+      if (at == first.end()) {
+        error(span, "E0311", "this way of the case names `" + plain_name(name) + "`, and its first way does not", hint);
+      } else if (type.kind != K::Error && at->second.kind != K::Error && type.str() != at->second.str()) {
+        error(span, "E0311",
+              "`" + plain_name(name) + "` is " + at->second.str() + " in the first way of the case, and " + type.str() + " in this one",
+              hint);
+      }
+    }
+    for (const auto& [name, type] : first) {
+      if (std::none_of(mine.begin(), mine.end(), [&](const auto& m) { return m.first == name; })) {
+        error(span, "E0311", "this way of the case does not name `" + plain_name(name) + "`, which its first way names", hint);
+      }
+    }
+  }
+
   /// The names inside a pattern whose place has no known type: each is known, of no type, so
   /// that the case says nothing more about them.
   void unknown_names(const Pattern& p, std::vector<std::pair<std::string, Type>>& names) const {
@@ -3530,111 +3569,128 @@ struct Checker::Impl {
     const auto patterns = [&](std::size_t i) {
       const MatchArm& arm = arms[i];
       if (wildcard) error(arm.span, "E0311", "this case is never reached: the `_` before it takes every value");
-      for (const Pattern& p : arm.alts) {
-        if (p.variant == "_") {
-          if (!arm.guard) wildcard = true;  // `_ if ...` takes a value only when its condition holds
-          if (p.has_held) error(arm.span, "E0311", "`_` names no values");
-          if (arm.alts.size() > 1) error(p.span, "E0311", "`_` takes every value: nothing stands beside it in a case");
-          unknown_names(p, named[i]);
-          continue;
-        }
-        if (!p.variant.empty()) {
-          if (by_value) {
-            error(p.span, "E0311",
-                  "the `match` is on " + subject.str() + ": a case is a value written out or `_`, found `" + p.variant + "`",
-                  "a value that has a name is compared with `==`");
-            unknown_names(p, named[i]);
-            continue;
+      // A case written with `|` inside parentheses repeats in each way the parts the ways
+      // share: a problem in such a part is reported once.
+      std::set<std::string> reports;
+      if (!arm.written.empty()) once_in_case = &reports;
+      for (std::size_t w = 0; w < arm.alts.size(); ++w) {
+        const Pattern& p = arm.alts[w];
+        std::vector<std::pair<std::string, Type>> mine;  // the names this way gives
+        const auto one = [&]() {
+          if (p.variant == "_") {
+            if (!arm.guard) wildcard = true;  // `_ if ...` takes a value only when its condition holds
+            if (p.has_held) error(arm.span, "E0311", "`_` names no values");
+            if (arm.alts.size() > 1) error(p.span, "E0311", "`_` takes every value: nothing stands beside it in a case");
+            unknown_names(p, mine);
+            return;
           }
-          const VariantInfo* found = nullptr;
-          for (const VariantInfo& v : variants) {
-            // The value's type says which enum this is, so a case names a variant as it is
-            // written, also where the enum is another file's own (`Circle$2`).
-            if (v.name != p.variant && plain_name(v.name) != p.variant) continue;
-            if (v.name != p.variant) const_cast<Pattern&>(p).variant = v.name;
-            found = &v;
-          }
-          if (found == nullptr) {
-            if (!variants.empty()) {
-              std::string all;
-              for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
-              error(p.span, "E0311", "`" + p.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
+          if (!p.variant.empty()) {
+            if (by_value) {
+              error(p.span, "E0311",
+                    "the `match` is on " + subject.str() + ": a case is a value written out or `_`, found `" + p.variant + "`",
+                    "a value that has a name is compared with `==`");
+              unknown_names(p, mine);
+              return;
             }
-            unknown_names(p, named[i]);
-            continue;
-          }
-          // What the variant holds: each place's pattern is checked against the value there.
-          Pattern& written = const_cast<Pattern&>(p);
-          if (p.has_held) {
-            if (p.held.size() != found->fields.size()) {
-              error(arm.span, "E0311",
-                    "`" + p.variant + "` holds " + std::to_string(found->fields.size()) + " value(s), but this case names " +
-                        std::to_string(p.held.size()),
-                    "name each one, or write `_` for a value the case does not use");
+            const VariantInfo* found = nullptr;
+            for (const VariantInfo& v : variants) {
+              // The value's type says which enum this is, so a case names a variant as it is
+              // written, also where the enum is another file's own (`Circle$2`).
+              if (v.name != p.variant && plain_name(v.name) != p.variant) continue;
+              if (v.name != p.variant) const_cast<Pattern&>(p).variant = v.name;
+              found = &v;
             }
-            for (std::size_t k = 0; k < p.held.size(); ++k) {
-              if (k < found->fields.size()) {
-                check_inner(written.held[k], found->fields[k], named[i]);
-              } else {
-                unknown_names(p.held[k], named[i]);
+            if (found == nullptr) {
+              if (!variants.empty()) {
+                std::string all;
+                for (const VariantInfo& v : variants) all += (all.empty() ? "" : ", ") + v.name;
+                error(p.span, "E0311", "`" + p.variant + "` is not a variant of " + subject.str(), "its variants: " + all);
+              }
+              unknown_names(p, mine);
+              return;
+            }
+            // What the variant holds: each place's pattern is checked against the value there.
+            Pattern& written = const_cast<Pattern&>(p);
+            if (p.has_held) {
+              if (p.held.size() != found->fields.size()) {
+                error(arm.span, "E0311",
+                      "`" + p.variant + "` holds " + std::to_string(found->fields.size()) + " value(s), but this case names " +
+                          std::to_string(p.held.size()),
+                      "name each one, or write `_` for a value the case does not use");
+              }
+              for (std::size_t k = 0; k < p.held.size(); ++k) {
+                if (k < found->fields.size()) {
+                  check_inner(written.held[k], found->fields[k], mine);
+                } else {
+                  unknown_names(p.held[k], mine);
+                }
               }
             }
-          }
-          const Cover cover = cover_of(p, subject);
-          bool whole_variant = true;  // every place takes any value
-          for (const Cover& c : cover.held) whole_variant = whole_variant && c.kind == Cover::Kind::Any;
-          std::vector<Row>& rows = partly[p.variant];
-          if (seen.count(p.variant) != 0) {
-            // A case with a condition, or one that looks inside its variant, takes the variant
-            // only in part, so it stands before the case that takes all of it.
-            error(p.span, "E0311", "the variant `" + p.variant + "` has a case already",
-                  arm.guard        ? "a case with `if` stands before the case of its variant that has none"
-                  : !whole_variant ? "a case that looks inside its variant stands before the case that takes all of it"
-                                   : "");
-          } else if (!of_use(rows, cover.held, found->fields)) {
-            error(p.span, "E0311", "this case is never reached: the cases before it take every value it takes");
-          } else if (!arm.guard) {
-            if (whole_variant) {
-              seen.insert(p.variant);
-            } else {
-              rows.push_back(cover.held);
+            const Cover cover = cover_of(p, subject);
+            bool whole_variant = true;  // every place takes any value
+            for (const Cover& c : cover.held) whole_variant = whole_variant && c.kind == Cover::Kind::Any;
+            std::vector<Row>& rows = partly[p.variant];
+            if (seen.count(p.variant) != 0) {
+              // A case with a condition, or one that looks inside its variant, takes the variant
+              // only in part, so it stands before the case that takes all of it.
+              error(p.span, "E0311", "the variant `" + p.variant + "` has a case already",
+                    arm.guard        ? "a case with `if` stands before the case of its variant that has none"
+                    : !whole_variant ? "a case that looks inside its variant stands before the case that takes all of it"
+                                     : "");
+            } else if (!of_use(rows, cover.held, found->fields)) {
+              error(p.span, "E0311",
+                  arm.alts.size() > 1 ? "`" + way_text(p) + "`, one way of this case, is never reached: the cases and the ways before it take every value it takes"
+                                      : "this case is never reached: the cases before it take every value it takes");
+            } else if (!arm.guard) {
+              if (whole_variant) {
+                seen.insert(p.variant);
+              } else {
+                rows.push_back(cover.held);
+              }
             }
+            return;
           }
-          continue;
-        }
-        // A value written out, or a range of whole numbers.
-        if (by_variant) {
-          error(p.span, "E0311", "the `match` is on " + subject.str() + ": a case names one of its variants, found " + format(*p.value));
-          continue;
-        }
-        if (!by_value || !fits_case(*p.value)) continue;
-        std::string from;
-        bool from_negative = false;
-        std::uint64_t from_size = 0;
-        if (whole) (void)case_number(*p.value, from, from_negative, from_size);
-        if (p.upto) {
-          if (!whole) {
-            error(p.span, "E0311", "a range is of whole numbers, and the `match` is on " + subject.str());
-            continue;
+          // A value written out, or a range of whole numbers.
+          if (by_variant) {
+            error(p.span, "E0311", "the `match` is on " + subject.str() + ": a case names one of its variants, found " + format(*p.value));
+            return;
           }
-          if (!fits_case(*p.upto)) continue;
-          std::string to;
-          bool to_negative = false;
-          std::uint64_t to_size = 0;
-          (void)case_number(*p.upto, to, to_negative, to_size);
-          const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
-          if (!rises) {
-            error(p.span, "E0311", "the range " + format(*p.value) + " .. " + format(*p.upto) + " holds no value",
-                  "a range runs up to its end, which is not part of it");
+          if (!by_value || !fits_case(*p.value)) return;
+          std::string from;
+          bool from_negative = false;
+          std::uint64_t from_size = 0;
+          if (whole) (void)case_number(*p.value, from, from_negative, from_size);
+          if (p.upto) {
+            if (!whole) {
+              error(p.span, "E0311", "a range is of whole numbers, and the `match` is on " + subject.str());
+              return;
+            }
+            if (!fits_case(*p.upto)) return;
+            std::string to;
+            bool to_negative = false;
+            std::uint64_t to_size = 0;
+            (void)case_number(*p.upto, to, to_negative, to_size);
+            const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
+            if (!rises) {
+              error(p.span, "E0311", "the range " + format(*p.value) + " .. " + format(*p.upto) + " holds no value",
+                    "a range runs up to its end, which is not part of it");
+            }
+            return;
           }
-          continue;
-        }
-        const std::string key = whole ? from : format(*p.value);
-        if (arm.guard ? seen.count(key) != 0 : !seen.insert(key).second) {
-          error(p.span, "E0311", "the value " + format(*p.value) + " has a case already",
-                arm.guard ? "a case with `if` stands before the case of its value that has none" : "");
+          const std::string key = whole ? from : format(*p.value);
+          if (arm.guard ? seen.count(key) != 0 : !seen.insert(key).second) {
+            error(p.span, "E0311", "the value " + format(*p.value) + " has a case already",
+                  arm.guard ? "a case with `if` stands before the case of its value that has none" : "");
+          }
+        };
+        one();
+        if (w == 0) {
+          named[i] = std::move(mine);
+        } else {
+          same_names(named[i], mine, p.span);
         }
       }
+      once_in_case = nullptr;
     };
     const Scopes before = scopes;
     Scopes joined;

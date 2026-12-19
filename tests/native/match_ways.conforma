@@ -1,0 +1,119 @@
+// A case that takes one of several values at a place inside it (`Some(1 | 2)`), and a case
+// with `|` whose ways name the same values (`Circle(r) | Ring(r, _)`).
+enum Shape {
+  Circle(Float),
+  Ring(Float, Float),
+  Square(Float),
+  Dot,
+}
+
+enum Expr {
+  Num(Int),
+  Neg(Expr),
+  Add(Expr, Expr),
+  Mul(Expr, Expr),
+}
+
+// The outer radius of a round shape, whichever way it is held.
+def outer(s: Shape) -> Float {
+  return match (s) {
+    Circle(r) | Ring(_, r) => r,
+    Square(side) => side / 2.0,
+    Dot => 0.0,
+  };
+}
+
+def kind(o: Option<Shape>) -> String {
+  return match (o) {
+    Some(Circle(r) | Ring(r, _)) if r > 2.0 => "big and round, " + str(r),
+    Some(Circle(_) | Ring(_, _)) => "round",
+    Some(Square(_) | Dot) => "not round",
+    None => "nothing",
+  };
+}
+
+// 0 + x, x + 0, x * 1, 1 * x and - - x are x; x * 0 and 0 * x are 0.
+def simplify(e: Expr) -> Expr {
+  return match (e) {
+    Add(Num(0), x) | Add(x, Num(0)) | Mul(x, Num(1)) | Mul(Num(1), x) | Neg(Neg(x)) => x,
+    Mul(_, Num(0)) | Mul(Num(0), _) => Num(0),
+    _ => e,
+  };
+}
+
+def show(e: Expr) -> String {
+  return match (e) {
+    Num(n) => str(n),
+    Neg(x) => "-" + show(x),
+    Add(a, b) => "(" + show(a) + " + " + show(b) + ")",
+    Mul(a, b) => show(a) + " * " + show(b),
+  };
+}
+
+def grade(r: Result<Int, String>) -> String {
+  var out = "";
+  match (r) {
+    Ok(0 | 1 | 2) => {
+      out = "few";
+    }
+    Ok(3 .. 10 | 100) => {
+      out = "some";
+    }
+    Ok(n) => {
+      out = "many " + str(n);
+    }
+    Err("" | "none") => {
+      out = "an error with no message";
+    }
+    Err(message) => {
+      out = "error: " + message;
+    }
+  }
+  return out;
+}
+
+def area(s: Shape) -> Float {
+  var a = 0.0;
+  match (s) {
+    Circle(r) | Ring(_, r) if r > 10.0 => {
+      a = -1.0;
+    }
+    Circle(r) | Ring(_, r) => {
+      a = 3.0 * r * r;
+    }
+    Square(side) => {
+      a = side * side;
+    }
+    Dot => {
+    }
+  }
+  return a;
+}
+
+def both(p: Option<Option<Bool>>) -> String {
+  return match (p) {
+    Some(Some(true | false)) => "a Bool",
+    Some(None) | None => "none",
+  };
+}
+
+// Names of Strings, read from the way that took the value.
+def label(r: Result<String, String>) -> String {
+  return match (r) {
+    Ok(text) | Err(text) if len(text) > 3 => "long: " + text,
+    Ok(text) | Err(text) => "short: " + text,
+  };
+}
+
+def main() -> Int {
+  print(outer(Circle(1.5)), outer(Ring(1.0, 3.0)), outer(Square(4.0)), outer(Dot));
+  print(kind(Some(Circle(3.0))), "/", kind(Some(Ring(1.0, 2.5))), "/", kind(Some(Ring(1.0, 2.0))), "/", kind(Some(Dot)), "/", kind(None));
+  let e = Add(Mul(Num(1), Num(7)), Num(0));
+  print(show(e), "->", show(simplify(e)), "->", show(simplify(simplify(e))));
+  print(show(simplify(Mul(Num(0), Num(9)))), show(simplify(Neg(Neg(Num(4))))), show(simplify(Num(5))));
+  print(area(Circle(1.0)), area(Ring(0.5, 2.0)), area(Square(3.0)), area(Dot), area(Ring(1.0, 20.0)));
+  print(grade(Ok(1)), "/", grade(Ok(100)), "/", grade(Ok(40)), "/", grade(Err("none")), "/", grade(Err("no file")));
+  print(both(Some(Some(false))), "/", both(Some(None)), "/", both(None));
+  print(label(Ok("hi")), "/", label(Err("broken")), "/", label(Ok("words")));
+  return 0;
+}

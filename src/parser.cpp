@@ -97,6 +97,11 @@ namespace {
 
 using namespace ast;
 
+Pattern copy_pattern(const Pattern& p);
+
+/// The most ways one case may take a value: each `|` inside parentheses multiplies them.
+constexpr std::size_t kMostWays = 256;
+
 bool is_keyword(std::string_view text) noexcept {
   static const char* const kWords[] = {"let",   "var",     "if",    "else",  "while",  "for",    "in",
                                        "return", "true",   "false", "measure", "reset", "delay",  "barrier",
@@ -1091,8 +1096,20 @@ class Parser {
   }
 
   /// What stands at one place inside the parentheses of a case: a name for the value
-  /// there, `_`, a value or a range, or a variant with what it holds (`Circle(r)`).
+  /// there, `_`, a value or a range, or a variant with what it holds (`Circle(r)`); or
+  /// several of these with `|` between them (`1 | 2`, `Dot | Circle(_)`).
   Pattern parse_inner_pattern() {
+    Pattern first = parse_inner_one();
+    if (!is_punct("|")) return first;
+    Pattern p;
+    p.span = first.span;
+    p.either.push_back(std::move(first));
+    while (accept("|")) p.either.push_back(parse_inner_one());
+    return p;
+  }
+
+  /// One pattern at a place inside the parentheses of a case.
+  Pattern parse_inner_one() {
     const Token& t = peek();
     if (t.kind == Token::Kind::Ident && t.text != "true" && t.text != "false" && t.text != "_" && !is_punct("(", 1)) {
       Pattern p;
@@ -1103,6 +1120,46 @@ class Parser {
     Pattern p = parse_pattern();
     parse_held(p);
     return p;
+  }
+
+  /// How many whole patterns `p` stands for: one for each choice at each place with `|`
+  /// (saturating, well past kMostWays; 64 bits also where a size is 32).
+  static std::uint64_t ways(const Pattern& p) {
+    constexpr std::uint64_t kCap = std::uint64_t{1} << 40;
+    std::uint64_t n = 0;
+    if (!p.either.empty()) {
+      for (const Pattern& q : p.either) n = std::min(kCap, n + ways(q));
+      return n;
+    }
+    n = 1;
+    for (const Pattern& q : p.held) n = std::min(kCap, n * ways(q));
+    return n;
+  }
+
+  /// The whole patterns `p` stands for, added to `out` in the order they are written: the
+  /// choices at the first place with `|` vary slowest.
+  static void expand(const Pattern& p, std::vector<Pattern>& out) {
+    if (!p.either.empty()) {
+      for (const Pattern& q : p.either) expand(q, out);
+      return;
+    }
+    std::vector<Pattern> made;
+    made.push_back(copy_pattern(p));
+    for (Pattern& m : made) m.held.clear();
+    for (const Pattern& inner : p.held) {
+      std::vector<Pattern> choices;
+      expand(inner, choices);
+      std::vector<Pattern> next;
+      for (const Pattern& m : made) {
+        for (const Pattern& c : choices) {
+          Pattern grown = copy_pattern(m);
+          grown.held.push_back(copy_pattern(c));
+          next.push_back(std::move(grown));
+        }
+      }
+      made = std::move(next);
+    }
+    for (Pattern& m : made) out.push_back(std::move(m));
   }
 
   /// After a variant, the patterns of the values it holds, when parentheses follow.
@@ -1125,20 +1182,26 @@ class Parser {
       MatchArm arm;
       arm.comments = peek().comments;
       arm.span = peek().span;
+      const Token start = peek();
       for (;;) {
         Pattern p = parse_pattern();
         parse_held(p);
-        const bool named = p.binds();
         arm.alts.push_back(std::move(p));
         if (!accept("|")) break;
-        if (named) {
-          fail(peek(), "E0311", "a case that takes several variants names no values",
-               "write a case of its own for a variant whose values are used");
-        }
       }
-      if (arm.alts.size() > 1 && arm.alts.back().binds()) {
-        fail(peek(), "E0311", "a case that takes several variants names no values",
-             "write a case of its own for a variant whose values are used");
+      // `|` inside parentheses: the case takes a value in one way for each choice there.
+      std::uint64_t count = 0;
+      for (const Pattern& p : arm.alts) count += ways(p);
+      if (count > kMostWays) {
+        fail(start, "E0311",
+             "this case takes a value in " + std::string(count > 1000000 ? "more than a million" : std::to_string(count)) +
+                 " ways, one for each choice at each `|`; a case takes at most " + std::to_string(kMostWays),
+             "write it as several cases, or take the value with a name and test it after `if`");
+      }
+      if (count > arm.alts.size()) {
+        arm.written = std::move(arm.alts);
+        arm.alts.clear();
+        for (const Pattern& p : arm.written) expand(p, arm.alts);
       }
       if (accept_word("if")) arm.guard = parse_expr();
       expect("=>", "after the case");
@@ -1591,9 +1654,14 @@ class Formatter {
     return "";
   }
 
-  /// One pattern as it is written: `Circle(r)`, `_`, `0 .. 10`, `Some(Circle(_))`, `r`.
+  /// One pattern as it is written: `Circle(r)`, `_`, `0 .. 10`, `Some(Circle(_))`, `r`,
+  /// `Some(1 | 2)`.
   static std::string pattern_text(const Pattern& p) {
     std::string out;
+    if (!p.either.empty()) {
+      for (const Pattern& q : p.either) out += (out.empty() ? "" : " | ") + pattern_text(q);
+      return out;
+    }
     if (!p.variant.empty()) {
       out = plain_name(p.variant);
     } else if (!p.name.empty()) {
@@ -1612,7 +1680,7 @@ class Formatter {
   /// A case as it is written, up to its `=>`: `Circle(r)`, `Red | Green`, `0 .. 10 | 99`, `_`.
   static std::string case_head(const MatchArm& arm) {
     std::string head;
-    for (const Pattern& p : arm.alts) head += (head.empty() ? "" : " | ") + pattern_text(p);
+    for (const Pattern& p : arm.written.empty() ? arm.alts : arm.written) head += (head.empty() ? "" : " | ") + pattern_text(p);
     if (arm.guard) head += " if " + expr(*arm.guard);
     return head;
   }
@@ -3015,6 +3083,7 @@ Pattern copy_pattern(const Pattern& p) {
   if (p.upto) q.upto = copy_expr(*p.upto);
   q.name = p.name;
   for (const Pattern& inner : p.held) q.held.push_back(copy_pattern(inner));
+  for (const Pattern& inner : p.either) q.either.push_back(copy_pattern(inner));
   q.has_held = p.has_held;
   q.span = p.span;
   return q;
@@ -3023,6 +3092,7 @@ Pattern copy_pattern(const Pattern& p) {
 MatchArm copy_arm(const MatchArm& from) {
   MatchArm to;
   for (const Pattern& p : from.alts) to.alts.push_back(copy_pattern(p));
+  for (const Pattern& p : from.written) to.written.push_back(copy_pattern(p));
   if (from.guard) to.guard = copy_expr(*from.guard);
   if (from.body) to.body = copy_block(*from.body);
   if (from.value) to.value = copy_expr(*from.value);

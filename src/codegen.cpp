@@ -32,6 +32,7 @@
 // or enum by value (a tree, a list cell) is kept behind a cf::Box.
 #include "codegen.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -1034,11 +1035,28 @@ class Generator {
 
   /// When a case takes the value `m` of type `subject`: the test, in C++. `held` gets the
   /// names of the case, each with how its value is read.
+  /// A case with several ways that names values reads each from the way that took the value:
+  /// `(way 1) ? read 1 : (way 2) ? read 2 : read 3`, the test of each way read again (it
+  /// only reads the value).
   std::string case_cond(const MatchArm& arm, const Type& subject, const std::string& m, std::vector<Bound>& held) {
+    if (arm.alts.size() == 1) return pattern_cond(arm.alts[0], subject, m, held);
     std::string cond;
-    for (const Pattern& p : arm.alts) {
-      const std::string one = pattern_cond(p, subject, m, held);
-      cond += (cond.empty() ? "" : " || ") + (arm.alts.size() == 1 ? one : "(" + one + ")");
+    std::vector<std::string> tests;
+    std::vector<std::vector<Bound>> names(arm.alts.size());
+    for (std::size_t i = 0; i < arm.alts.size(); ++i) {
+      std::string one = pattern_cond(arm.alts[i], subject, m, names[i]);
+      if (one.empty()) one = "true";
+      tests.push_back("(" + one + ")");
+      cond += (cond.empty() ? "" : " || ") + tests.back();
+    }
+    for (const Bound& first : names[0]) {
+      std::string read;
+      for (std::size_t i = names.size(); i-- > 0;) {
+        const auto at = std::find_if(names[i].begin(), names[i].end(), [&](const Bound& b) { return b.name == first.name; });
+        const std::string mine = at != names[i].end() ? at->read : first.read;
+        read = read.empty() ? mine : tests[i] + " ? " + mine + " : " + read;
+      }
+      held.push_back(Bound{first.name, names.size() > 1 ? "(" + read + ")" : read, first.type});
     }
     return cond;
   }

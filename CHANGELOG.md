@@ -52,6 +52,11 @@ notes of a release are its section here (see `.github/release.sh`).
 - A file offers the files it imports by name: `geo.shapes.area(c)`, `geo.shapes.SIDES`,
   the type `geo.shapes.Circle`. `private import "x.conforma" as x;` keeps the name to its
   file.
+- A place inside the parentheses of a case may take one of several patterns:
+  `Some(1 | 2)`, `Some(Circle(_) | Dot)`, `Ok(0 .. 10 | 100)`, at any depth. A case
+  takes a value in at most 256 ways (E0311 past that).
+- A case with `|` may name values when each of its ways names the same ones, each of one
+  type: `Circle(r) | Ring(_, r) => r`. Before, such a case was refused (E0311).
 
 **Actors**
 

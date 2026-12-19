@@ -166,6 +166,7 @@ using ExprPtr = std::unique_ptr<Expr>;
 
 /// What a case of a `match` takes: a variant (`Circle`), every value (`_`), a value written
 /// out (`3`, `-1`, `"red"`, `true`), or a range of whole numbers (`0 .. 10`, the end not in it).
+/// Inside parentheses a place may take one of several patterns (`Some(1 | 2)`): `either`.
 struct Pattern {
   std::string variant;  ///< a variant's name, or "_"; empty for a value, a range or a name
   ExprPtr value;        ///< the value written out; the start of a range
@@ -176,29 +177,48 @@ struct Pattern {
   std::string name;
   std::vector<Pattern> held;  ///< inside the parentheses: one pattern per value the variant holds
   bool has_held = false;      ///< parentheses were written
+  /// Inside the parentheses, the patterns written with `|` between them at one place
+  /// (`1 | 2` in `Some(1 | 2)`); the other fields are empty then. Only `MatchArm::written`
+  /// holds such a place: the parser makes of it one way of the case for each choice.
+  std::vector<Pattern> either;
   Span span;
   /// Takes every value at its place: `_` or a name.
-  bool takes_any() const noexcept { return variant == "_" || (variant.empty() && !name.empty()); }
+  bool takes_any() const noexcept { return either.empty() && (variant == "_" || (variant.empty() && !name.empty())); }
   /// Names a value somewhere inside.
   bool binds() const noexcept {
     if (!name.empty()) return true;
     for (const Pattern& p : held) {
       if (p.binds()) return true;
     }
+    for (const Pattern& p : either) {
+      if (p.binds()) return true;
+    }
     return false;
   }
-  /// The names it gives, in the order they are written.
+  /// The names it gives, in the order they are written (of a place with `|`, those of its
+  /// first choice: each choice names the same ones).
   void names(std::vector<std::string>& out) const {
+    if (!either.empty()) {
+      either[0].names(out);
+      return;
+    }
     if (!name.empty()) out.push_back(name);
     for (const Pattern& p : held) p.names(out);
   }
 };
 
 /// One case of a `match`: `Circle(r) => { ... }`, `Empty | Dot => { ... }`, `0 | 1 => { ... }`,
-/// `_ => { ... }`, `Circle(r) if r > 1.0 => { ... }`, `Some(Circle(r)) => { ... }`. Where the
-/// `match` gives a value the case holds an expression: `0 => "none",`.
+/// `_ => { ... }`, `Circle(r) if r > 1.0 => { ... }`, `Some(Circle(r)) => { ... }`,
+/// `Ring(r, _) | Disc(r) => { ... }`, `Some(1 | 2) => { ... }`. Where the `match` gives a
+/// value the case holds an expression: `0 => "none",`.
 struct MatchArm {
-  std::vector<Pattern> alts;       ///< what the case takes: one, or several with `|` between them
+  /// The ways the case takes a value: one, or several with `|` between them. Each is a whole
+  /// pattern: a case written with `|` inside parentheses has one way for each choice there
+  /// (`Some(1 | 2)` is `Some(1)` and `Some(2)`). Each way names the same values.
+  std::vector<Pattern> alts;
+  /// The patterns as they are written, when one holds `|` inside parentheses; empty
+  /// otherwise (then `alts` is as written). The formatter prints these.
+  std::vector<Pattern> written;
   ExprPtr guard;                   ///< the condition after `if`, tested once the names are bound; empty if none
   std::unique_ptr<Block> body;     ///< the case of a `match` statement
   ExprPtr value;                   ///< the case of a `match` that gives a value
@@ -208,10 +228,11 @@ struct MatchArm {
   bool takes_all() const noexcept { return alts.size() == 1 && alts[0].variant == "_"; }
   /// `_` without a condition: nothing after it is reached.
   bool takes_rest() const noexcept { return takes_all() && !guard; }
-  /// The names the case gives its values, in the order they are written.
+  /// The names the case gives its values, in the order they are written (those of its first
+  /// way: each way names the same ones).
   std::vector<std::string> names() const {
     std::vector<std::string> out;
-    for (const Pattern& p : alts) p.names(out);
+    if (!alts.empty()) alts[0].names(out);
     return out;
   }
 };

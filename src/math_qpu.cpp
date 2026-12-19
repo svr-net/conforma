@@ -228,11 +228,8 @@ bool qpu_simulated_run(const conforma_math_kernel& k, double* out, GpuRun on_gpu
         double uu = 0.0;
         double vv = 0.0;
         if (!gpu.squares(u.data(), k.n, &uu)) return false;
-        if (same) {
-          vv = uu;
-        } else if (!gpu.squares(w.data(), k.n, &vv)) {
-          return false;
-        }
+        if (same) vv = uu;
+        if (!same && !gpu.squares(w.data(), k.n, &vv)) return false;
         if (!std::isfinite(uu) || !std::isfinite(vv)) return false;  // infinities and NaNs: the CPU's digits
         double cosine = 0.0;  // a vector of zeros has no state: its inner product is 0
         if (uu > 0.0 && vv > 0.0 && !hadamard(gpu, u, uu, w, vv, &cosine)) return false;
@@ -240,8 +237,8 @@ bool qpu_simulated_run(const conforma_math_kernel& k, double* out, GpuRun on_gpu
         out[r * k.cols + c] = k.shape == CONFORMA_MATH_SUM_SQRT ? std::sqrt(total) : total;
       }
     }
-  } catch (const std::exception&) {
-    return false;  // no memory for the state: the CPU does it
+  } catch (const std::exception&) {  // GCOVR_EXCL_LINE: reached only when the machine has no memory for the state
+    return false;  // GCOVR_EXCL_LINE: no memory for the state: the CPU does it
   }
   return true;
 }

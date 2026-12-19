@@ -1,0 +1,26 @@
+None None None Some(3) false
+ParMap{apple: 7, fig: 30, pear: 12} ParIndex{apple: 7, pear: 12, fig: 30} Some(apple) Some(apple) Some(30)
+[pear, fig] [7, 12] [fig, pear]
+back fig 30
+back pear 12
+back apple 7
+between fig 30
+Some(7) None Some(30) None ParMap{pear: 12} ParIndex{pear: 12}
+16 Some(Person(name: p0, age: 20, x: -1.5, y: 0)) Some(Person(name: p12, age: 24, x: -1.5, y: 1.5)) [Person(name: p4, age: 23, x: -1.5, y: 0.5), Person(name: p9, age: 23, x: -0.5, y: 1)]
+box p5 -0.5 0.5
+box p9 -0.5 1
+box p6 0.5 0.5
+box p10 0.5 1
+from 24 p2 24
+from 24 p7 24
+from 24 p12 24
+Some(Person(name: p15, age: 20, x: 1.5, y: 1.5)) Some(Person(name: p12, age: 24, x: -1.5, y: 1.5)) 14 Some(Person(name: p0, age: 20, x: -1.5, y: 0))
+32 32 Some(Cell(x: 0, y: 0, z: 0)) Some(Cell(x: 7, y: 7, z: 7))
+None None None None None
+ParMap{Fail: f, Pass(-1): p-1, Pass(70): p70, Merit(2, a): m2a, Merit(2, b): m2b}
+true true true false ParSet{None, Some(-2), Some(2)}
+4000 21325334000 Some(15992001) Some(3999)
+1 1 79800
+10 10 0
+100 100 Some(0) Some(1099)
+exit 0

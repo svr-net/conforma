@@ -1,0 +1,5 @@
+true true ParSet{a, b}
+par_map_index_error.conforma:5:17: error[E0900]: an index is made before the first value goes in: make it right after the map or set
+ 5 | let by_length = names.index(fn(s) => len(s));
+   |                 ^^^^^
+exit 1

@@ -5,6 +5,52 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Ordered maps and sets shared by threads: ParMap, ParSet and ParIndex
+
+- `ParMap<K, V>` and `ParSet<T>`, made by `par_map()` and `par_set()`: entries kept in the
+  order of their keys, shared by every copy (as an Atomic is) and by the threads of
+  `par_for`, `par_fold`, `par_collect` and actors, without a lock: a lock-free skip list
+  whose removed nodes are freed by epoch-based reclamation (`include/conforma/par.hpp`). The
+  same store in the interpreter and in a compiled program (`cf::ParOf`).
+- `put`, `put_new`, `add`, `remove`, `get`, `has`, `size`, `first`, `last`, `first_key`,
+  `last_key`, `pop_first`, `pop_last`, `walk`, `walk_back`, `walk_from`, `walk_back_from`,
+  `walk_between`, `walk_back_between` (a walk stops where its function gives false),
+  `keys_from`, `values_from` and `within`.
+- More orders of the same entries: `index(f)` orders them by a key worked out from each value
+  (a map is reached from its values this way), `index_z(f)` by a point of 1 to 16 numbers in
+  Z order, where `within(lo, hi, f)` finds the entries in a box and jumps over the stretches
+  of the order outside it (BIGMIN, by the most significant differing bit). An index reads as
+  its map does (`ParIndex<I, K, V>`, `ParIndex<I, T>`); an entry goes into every order and
+  leaves every order by one compare-exchange, and `pop_first` and `pop_last` work on each.
+  Indexes are made before the first value goes in (E0900 after it), at most 7.
+- Keys: numbers by value (a Float -0 is 0; NaN last), Strings byte by byte, lists item by
+  item, structs field by field, enums (Option and Result too) by variant and then what they
+  hold. Two puts of one key take effect one after the other: one finds what was there, and
+  the value that stays is the one no put gave back.
+- The checker refuses a key with no order, `==`, a map key, `pack`, a write through an index,
+  `within` on a key that is no point, a key function with effects (E0327) and a ParMap in
+  actor state (E0704); `par_map()` with no type is E0312. A message may carry one.
+- Tests: tests/test_par.cpp (the store: puts, walks both ways, Z order and BIGMIN, two
+  threads on one key, four threads putting, removing, reading, walking and popping at once),
+  six tests in tests/test_library.cpp, and tests/native/par_map.conforma (threads: 4, left out
+  of the WebAssembly run) and par_map_index_error.conforma for both back ends. The store tests
+  ran clean five times each under ThreadSanitizer and AddressSanitizer with
+  UndefinedBehaviorSanitizer, and par_map.conforma compiled against a ThreadSanitizer runtime
+  three times.
+- Measured, compiled, inside the docker image on the shared 4-core machine, three runs each
+  (the range of the three; another build ran on the machine meanwhile). 10^6 Int keys on one
+  thread, nanoseconds per operation: ParMap put 2,028 to 2,828, get in the order of the puts
+  2,646 to 3,700, get in ascending order 351 to 515; `Map` put 95 to 100, get 35 to 42 and 34
+  to 44. By `par_for` on four threads (wall time over all of them): put 746 to 801, get 900 to
+  1,000 and 180 to 203 (on one thread of the pool: 2,119 to 2,359, 2,586 to 3,321, 332 to
+  364). Walks over 10^5 keys of 10^6: 126 to 197 ns an entry forwards, 324 to 435 backwards
+  (each step back is a search); the whole map 188 to 222. Boxes in 10^6 points, per box:
+  100 x 100 of a 1000 x 1000 grid (10^4 points) 2.1 to 3.4 ms by `within` in Z order, 24 to
+  31 ms by `within` on the order of the keys, 247 to 256 ms by a walk over every point;
+  20 x 20 x 20 of a 100^3 grid (8,000 points) 4.0 to 5.0 ms, 46 to 60 ms and 232 to 307 ms.
+  Peak resident memory for 10^6 entries, less a run of the same loop without them: 121
+  bytes an entry for a ParMap<Int, Int>, 221 with one index, 33 for a `Map<Int, Int>`.
+
 ## 0.7.0
 
 Parallel folds and loops over ranges without a list, atomics shared by threads and actors,

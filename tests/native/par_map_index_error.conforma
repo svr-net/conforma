@@ -1,0 +1,6 @@
+// An index is made before the first value goes in: made later, it is a run-time error, in
+// the interpreter and in the compiled program alike.
+let names: ParSet<String> = par_set();
+print(names.add("b"), names.add("a"), names);
+let by_length = names.index(fn(s) => len(s));
+print(by_length);

@@ -238,6 +238,376 @@ TEST(library, an_atomic_is_checked_where_it_is_made_used_kept_and_compared) {
            std::string());
 }
 
+// --- ParMap, ParSet and ParIndex -----------------------------------------------------------
+
+TEST(library, a_par_map_puts_gets_removes_and_walks_its_keys_in_order_both_ways) {
+  // Copies share the map. A walk stops where its function gives false; `walk_from`,
+  // `walk_back_from`, `walk_between` and `walk_back_between` take their ends inclusively.
+  expect_lines(
+      "let m: ParMap<Int, String> = par_map();\n"
+      "let n = m;\n"
+      "print(m.put(3, \"c\"), m.put(1, \"a\"), n.put(2, \"b\"), m.put(3, \"C\"), m.put_new(1, \"x\"), m.put_new(4, \"d\"));\n"
+      "print(m, n.size(), m.get(3), m.get(9), m.has(2), m.first(), m.last(), m.first_key(), m.last_key());\n"
+      "print(m.keys_from(2, 10), m.values_from(0, 2), m.keys_from(5, 3), m.keys_from(0, 0));\n"
+      "m.walk_from(2, fn(k, v) {\n"
+      "  print(\"from\", k, v);\n"
+      "  return k < 3;\n"
+      "});\n"
+      "m.walk_back_from(3, fn(k, v) {\n"
+      "  print(\"back from\", k, v);\n"
+      "  return true;\n"
+      "});\n"
+      "m.walk_between(2, 3, fn(k, v) {\n"
+      "  print(\"between\", k, v);\n"
+      "  return true;\n"
+      "});\n"
+      "m.walk_back_between(1, 3, fn(k, v) {\n"
+      "  print(\"back between\", k, v);\n"
+      "  return k > 2;\n"
+      "});\n"
+      "let count = atomic(0);\n"
+      "m.walk(fn(k, v) => count.fetch_add(k) < 100);\n"
+      "m.walk_back(fn(k, v) => count.fetch_add(10 * k) < 0);\n"
+      "print(count.load(), m.remove(2), m.remove(2), m.pop_first(), m.pop_last(), m, str(n));\n"
+      "let e: ParMap<String, Int> = par_map();\n"
+      "print(e.first(), e.pop_last(), e.last_key(), e.size(), e.keys_from(\"\", 3), e);\n",
+      {"None None None Some(c) false true",
+       "ParMap{1: a, 2: b, 3: C, 4: d} 4 Some(C) None true Some(a) Some(d) Some(1) Some(4)",
+       "[2, 3, 4] [a, b] [] []",
+       "from 2 b",
+       "from 3 C",
+       "back from 3 C",
+       "back from 2 b",
+       "back from 1 a",
+       "between 2 b",
+       "between 3 C",
+       "back between 3 C",
+       "back between 2 b",
+       "50 Some(b) None Some(a) Some(d) ParMap{3: C} ParMap{3: C}",
+       "None None None 0 [] ParMap{}"});
+}
+
+TEST(library, the_keys_of_a_par_set_are_ordered_by_their_values) {
+  // Numbers by value (a Float -0 is 0), texts byte by byte, lists item by item, a struct
+  // field by field, an enum (Option and Result too) by its variant and then what it holds.
+  expect_lines(
+      "enum Shape {\n"
+      "  Dot,\n"
+      "  Line(Int),\n"
+      "  Box(Int, Int),\n"
+      "}\n"
+      "struct Name {\n"
+      "  last: String,\n"
+      "  first: String,\n"
+      "}\n"
+      "let shapes: ParSet<Shape> = par_set();\n"
+      "print(shapes.add(Box(1, 2)), shapes.add(Dot), shapes.add(Line(5)), shapes.add(Line(-3)), shapes.add(Box(1, 1)), shapes.add(Dot));\n"
+      "print(shapes);\n"
+      "let fs: ParSet<Float> = par_set();\n"
+      "print(fs.add(-1.5), fs.add(0.0), fs.add(-0.0), fs.add(2.0), fs.add(-10.0), fs.add(1e300), fs);\n"
+      "let ws: ParSet<String> = par_set();\n"
+      "print(ws.add(\"b\"), ws.add(\"a\"), ws.add(\"ab\"), ws.add(\"\"), ws.add(\"a\"), ws);\n"
+      "let os: ParSet<Option<Int>> = par_set();\n"
+      "print(os.add(Some(3)), os.add(None), os.add(Some(-5)), os);\n"
+      "let ls: ParSet<List<Int>> = par_set();\n"
+      "print(ls.add([1]), ls.add([1, 2]), ls.add([]), ls.add([0, 5]), ls);\n"
+      "let us: ParSet<U8> = par_set();\n"
+      "print(us.add(u8(200)), us.add(u8(3)), us.add(u8(255)), us);\n"
+      "let big: ParSet<U64> = par_set();\n"
+      "let top: U64 = 18446744073709551615;\n"
+      "let half: U64 = 9223372036854775808;\n"
+      "print(big.add(top), big.add(u64(0)), big.add(half), big);\n"
+      "let names: ParSet<Name> = par_set();\n"
+      "print(names.add(Name(\"Lee\", \"Bo\")), names.add(Name(\"Ash\", \"Cy\")), names.add(Name(\"Lee\", \"Al\")), names);\n"
+      "let rs: ParSet<Result<Unit, String>> = par_set();\n"
+      "print(rs.add(Err(\"x\")), rs.add(Ok()), rs.add(Err(\"a\")), rs);\n",
+      {"true true true true true false",
+       "ParSet{Dot, Line(-3), Line(5), Box(1, 1), Box(1, 2)}",
+       "true true false true true true ParSet{-10, -1.5, 0, 2, 1e+300}",
+       "true true true true false ParSet{, a, ab, b}",
+       "true true true ParSet{None, Some(-5), Some(3)}",
+       "true true true true ParSet{[], [0, 5], [1], [1, 2]}",
+       "true true true ParSet{3, 200, 255}",
+       "true true true ParSet{0, 9223372036854775808, 18446744073709551615}",
+       "true true true ParSet{Name(last: Ash, first: Cy), Name(last: Lee, first: Al), Name(last: Lee, first: Bo)}",
+       "true true true ParSet{Ok, Err(a), Err(x)}"});
+}
+
+TEST(library, the_indexes_of_a_par_set_or_a_par_map_order_its_entries_other_ways) {
+  // An entry is in every index at once; popping it from one takes it out of all of them.
+  // A map is reached from its values by an index on them; `within` finds the points in a
+  // box in Z order (and the keys between two numbers of an ordinary index).
+  expect_lines(
+      "struct Person {\n"
+      "  name: String,\n"
+      "  age: Int,\n"
+      "  x: Float,\n"
+      "  y: Float,\n"
+      "}\n"
+      "struct At {\n"
+      "  x: Float,\n"
+      "  y: Float,\n"
+      "}\n"
+      "struct Cell {\n"
+      "  x: Int,\n"
+      "  y: Int,\n"
+      "  z: Int,\n"
+      "}\n"
+      "let people: ParSet<Person> = par_set();\n"
+      "let by_age = people.index(fn(p) => p.age);\n"
+      "let near = people.index_z(fn(p) => At(p.x, p.y));\n"
+      "for i in 0 .. 12 {\n"
+      "  people.add(Person(\"p\" + str(i), 30 + i % 3, float(i % 4), float(i / 4)));\n"
+      "}\n"
+      "print(people.size(), by_age.first(), by_age.last_key(), by_age.keys_from(31, 3));\n"
+      "near.within(At(1.0, 1.0), At(2.0, 2.0), fn(p) {\n"
+      "  print(\"box\", p.name, p.x, p.y);\n"
+      "  return true;\n"
+      "});\n"
+      "by_age.walk_between(31, 31, fn(p) {\n"
+      "  print(\"31\", p.name);\n"
+      "  return p.name != \"p4\";\n"
+      "});\n"
+      "print(by_age.pop_last(), near.pop_first(), people.size(), people.has(Person(\"p0\", 30, 0.0, 0.0)), by_age.get(32));\n"
+      "let ages: ParMap<String, Int> = par_map();\n"
+      "let by_value = ages.index(fn(a) => a);\n"
+      "print(ages.put(\"ann\", 31), ages.put(\"bob\", 25), ages.put(\"cy\", 31), ages.put(\"ann\", 20));\n"
+      "print(by_value, by_value.first_key(), by_value.get(31), by_value.pop_first(), ages.get(\"ann\"), ages);\n"
+      "let cells: ParMap<Cell, String> = par_map();\n"
+      "let grid = cells.index_z(fn(v) => Cell(len(v), 0, 0));\n"
+      "print(grid, grid.size(), cells.put(Cell(1, 2, 3), \"abc\"), grid);\n"
+      "let pts: ParSet<Cell> = par_set();\n"
+      "let z = pts.index_z(fn(c) => c);\n"
+      "for i in 0 .. 64 {\n"
+      "  pts.add(Cell(i % 4, i / 4 % 4, i / 16));\n"
+      "}\n"
+      "let found = atomic(0);\n"
+      "z.within(Cell(1, 1, 1), Cell(2, 3, 2), fn(c) => found.fetch_add(1) >= 0);\n"
+      "print(found.load(), z.first(), z.last(), z.keys_from(Cell(3, 3, 3), 2));\n"
+      "let line: ParSet<Int> = par_set();\n"
+      "for i in 0 .. 20 {\n"
+      "  line.add(i * 7 % 20 - 10);\n"
+      "}\n"
+      "line.within(-2, 3, fn(i) {\n"
+      "  print(\"in\", i);\n"
+      "  return i < 1;\n"
+      "});\n",
+      {"12 Some(Person(name: p0, age: 30, x: 0, y: 0)) Some(Person(name: p11, age: 32, x: 3, y: 2)) [Person(name: p1, age: 31, x: 1, y: 0), Person(name: p4, age: 31, x: 0, y: 1), Person(name: p7, age: 31, x: 3, y: 1)]",
+       "box p5 1 1",
+       "box p9 1 2",
+       "box p6 2 1",
+       "box p10 2 2",
+       "31 p1",
+       "31 p4",
+       "Some(Person(name: p11, age: 32, x: 3, y: 2)) Some(Person(name: p0, age: 30, x: 0, y: 0)) 10 false Some(Person(name: p2, age: 32, x: 2, y: 0))",
+       "None None None Some(31)",
+       "ParIndex{bob: 25, cy: 31} Some(ann) Some(31) Some(20) None ParMap{bob: 25, cy: 31}",
+       "ParIndex{Cell(x: 1, y: 2, z: 3): abc} 0 None ParIndex{Cell(x: 1, y: 2, z: 3): abc}",
+       "12 Some(Cell(x: 0, y: 0, z: 0)) Some(Cell(x: 3, y: 3, z: 3)) [Cell(x: 3, y: 3, z: 3)]",
+       "in -2",
+       "in -1",
+       "in 0",
+       "in 1"});
+}
+
+TEST(library, the_calls_of_par_for_put_add_and_pop_in_one_par_map) {
+  // The interpreter makes the calls one after another; a compiled program shares them out
+  // among four threads (tests/native/par_map.conforma), and par.four_threads_... runs the
+  // store itself on four. 400 puts of one key: one finds no value, and each value but the
+  // last one is given back by exactly one put (0 + 1 + ... + 399 = 79800). 1000 adds of 10
+  // values: 10 are new. 20 pops of 10 entries: 10 find one.
+  expect_lines(
+      "import \"std:list\";\n"
+      "system {\n"
+      "  threads: 4,\n"
+      "}\n"
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let by_value = m.index(fn(v) => -v);\n"
+      "par_for(range(0, 2000), fn(i) => m.put(i, i * 2));\n"
+      "let total = atomic(0);\n"
+      "m.walk(fn(k, v) => total.fetch_add(v) >= 0);\n"
+      "print(m.size(), total.load(), by_value.first(), m.last());\n"
+      "let one: ParMap<Int, Int> = par_map();\n"
+      "let none = atomic(0);\n"
+      "let returned = atomic(0);\n"
+      "par_for(range(0, 400), fn(i) {\n"
+      "  let was = one.put(7, i);\n"
+      "  if (is_none(was)) {\n"
+      "    none.fetch_add(1);\n"
+      "  }\n"
+      "  returned.fetch_add(unwrap_or(was, 0));\n"
+      "});\n"
+      "print(one.size(), none.load(), returned.load() + unwrap(one.get(7)));\n"
+      "let s: ParSet<Int> = par_set();\n"
+      "let won = atomic(0);\n"
+      "par_for(range(0, 1000), fn(i) {\n"
+      "  if (s.add(i % 10)) {\n"
+      "    won.fetch_add(1);\n"
+      "  }\n"
+      "});\n"
+      "let popped = atomic(0);\n"
+      "par_for(range(0, 20), fn(i) {\n"
+      "  if (is_some(s.pop_first())) {\n"
+      "    popped.fetch_add(1);\n"
+      "  }\n"
+      "});\n"
+      "print(won.load(), popped.load(), s.size());\n",
+      {"2000 3998000 Some(3998) Some(3998)",
+       "1 1 79800",
+       "10 10 0"});
+}
+
+TEST(library, a_par_map_is_checked_where_it_is_made_used_kept_and_compared) {
+  CHECK_EQ(first_error(
+      "let m = par_map();\n"),
+           std::string("E0312"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int> = par_map();\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let s: ParSet<Atomic<Int>> = par_set();\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Map<Int, Int>, Int> = par_map();\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let a: ParSet<Int> = par_set();\n"
+      "let b = a;\n"
+      "print(a == b);\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let k: Map<ParSet<Int>, Int> = map();\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let a: ParSet<Int> = par_set();\n"
+      "print(pack(a));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(m.put(1));\n"),
+           std::string("E0303"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(m.put(\"a\", 1));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(m.get(\"x\"));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(m.keys_from(0, 1.5));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let s: ParSet<Int> = par_set();\n"
+      "print(s.put(1, 2));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(m.add(1));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix = m.index(fn(v) => v);\n"
+      "print(ix.put(1, 2));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix = m.index(fn(v) => v);\n"
+      "print(ix.remove(1));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix = m.index(fn(v) => v);\n"
+      "let iy = ix.index(fn(v) => v);\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "m.walk(fn(k) => true);\n"),
+           std::string("E0303"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix = m.index(fn(v) => print(v));\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, String> = par_map();\n"
+      "let ix = m.index_z(fn(v) => v);\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<String, Int> = par_map();\n"
+      "m.within(\"a\", \"b\", fn(k, v) => true);\n"),
+           std::string("E0302"));
+  CHECK_EQ(first_error(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix: ParIndex<Int, Int, Int> = m.index(fn(v) => v * 2);\n"
+      "let iy: ParIndex<String, Int> = m.index(fn(v) => str(v));\n"),
+           std::string("E0302"));
+  // The key function of an index is called by the thread that puts a value: it does nothing else.
+  CHECK_EQ(first_error(
+      "def shout(v: Int) -> Int with io {\n"
+      "  print(v);\n"
+      "  return v;\n"
+      "}\n"
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "let ix = m.index(shout);\n"),
+           std::string("E0327"));
+  // A walk's function is kept: it changes no variable of the function around it.
+  CHECK_EQ(first_error(
+      "def main() {\n"
+      "  let m: ParMap<Int, Int> = par_map();\n"
+      "  var total = 0;\n"
+      "  m.walk(fn(k, v) {\n"
+      "    total += v;\n"
+      "    return true;\n"
+      "  });\n"
+      "  print(total);\n"
+      "}\n"),
+           std::string("E0325"));
+  // An actor's state is written to snapshots: no ParMap in it. A message may carry one.
+  CHECK_EQ(first_error(
+      "actor Keeper {\n"
+      "  state m: ParMap<Int, Int> = par_map();\n"
+      "}\n"),
+           std::string("E0704"));
+  CHECK_EQ(first_error(
+      "actor Filler {\n"
+      "  on Fill(m: ParMap<Int, Int>, n: Int) -> Int {\n"
+      "    m.put(n, n * n);\n"
+      "    return m.size();\n"
+      "  }\n"
+      "}\n"
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(await Filler(\"a\") ? Fill(m, 3), await Filler(\"b\") ? Fill(m, 4), m);\n"),
+           std::string(""));
+  expect_lines(
+      "actor Filler {\n"
+      "  on Fill(m: ParMap<Int, Int>, n: Int) -> Int {\n"
+      "    m.put(n, n * n);\n"
+      "    return m.size();\n"
+      "  }\n"
+      "}\n"
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "print(await Filler(\"a\") ? Fill(m, 3), await Filler(\"b\") ? Fill(m, 4), m);\n",
+      {"1 2 ParMap{3: 9, 4: 16}"});
+}
+
+TEST(library, an_index_is_made_before_the_first_value_goes_in) {
+  std::vector<Diagnostic> diagnostics;
+  Engine engine;
+  CHECK(!engine.run(
+      "let m: ParMap<Int, Int> = par_map();\n"
+      "m.put(1, 1);\n"
+      "let ix = m.index(fn(v) => v);\n"
+      "print(ix);\n",
+      diagnostics));
+  CHECK_EQ(diagnostics.size(), std::size_t{1});
+  if (!diagnostics.empty()) {
+    CHECK_EQ(diagnostics[0].code, std::string("E0900"));
+    CHECK_EQ(diagnostics[0].span.line, 3);
+    CHECK_EQ(diagnostics[0].message, std::string("an index is made before the first value goes in: make it right after the map or set"));
+  }
+}
+
 TEST(library, a_map_is_read_entry_by_entry) {
   expect_lines(
       "import \"std:map\";\n"

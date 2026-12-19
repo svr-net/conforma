@@ -92,6 +92,12 @@ std::string Type::str() const {
       return "Map<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
     case Kind::File: return "File";
     case Kind::Atomic: return "Atomic<" + (elem ? elem->str() : std::string("Int")) + ">";
+    case Kind::Par: {
+      std::string out = name + "<" + (elem ? elem->str() : std::string("Any"));
+      if (elem2) out += ", " + elem2->str();
+      for (const Type& p : params) out += ", " + p.str();
+      return out + ">";
+    }
     case Kind::Fn: {
       std::string out = "Fn(";
       for (std::size_t i = 0; i < params.size(); ++i) out += (i == 0 ? "" : ", ") + params[i].str();
@@ -109,6 +115,12 @@ std::string Type::str() const {
 
 bool operator==(const Type& a, const Type& b) {
   if (a.kind != b.kind || a.name != b.name) return false;
+  if (a.kind == Type::Kind::Par) {  // a map's index holds the map's value type too
+    if (a.params.size() != b.params.size()) return false;
+    for (std::size_t i = 0; i < a.params.size(); ++i) {
+      if (!(a.params[i] == b.params[i])) return false;
+    }
+  }
   if (a.kind == Type::Kind::Fn) {  // what it gives is part of it: none is nothing, not "any"
     if (a.effects != b.effects || a.params.size() != b.params.size() || !a.elem != !b.elem) return false;
     for (std::size_t i = 0; i < a.params.size(); ++i) {
@@ -176,6 +188,15 @@ Type map_of(Type key, Type value) {
   Type t = make(K::Map);
   t.elem = std::make_shared<Type>(std::move(key));
   t.elem2 = std::make_shared<Type>(std::move(value));
+  return t;
+}
+/// ParMap<K, V>, ParSet<T>, ParIndex<I, K, V> (a map's) and ParIndex<I, T> (a set's).
+Type par_of(const char* name, Type first, std::optional<Type> second = std::nullopt, std::optional<Type> third = std::nullopt) {
+  Type t = make(K::Par);
+  t.name = name;
+  t.elem = std::make_shared<Type>(std::move(first));
+  if (second) t.elem2 = std::make_shared<Type>(std::move(*second));
+  if (third) t.params.push_back(std::move(*third));
   return t;
 }
 /// Atomic<Int>, Atomic<U64>: `item` is what it holds.
@@ -502,6 +523,7 @@ struct Checker::Impl {
     }
     if (const auto g = generic_structs.find(ref.name); g != generic_structs.end()) return use_pattern(ref, g->second->type_params, true);
     if (const auto g = generic_enums.find(ref.name); g != generic_enums.end()) return use_pattern(ref, g->second->type_params, false);
+    if (ref.name == "ParMap" || ref.name == "ParSet" || ref.name == "ParIndex") return resolve_par(ref);
     if (!ref.args.empty()) {  // `Fact<Int>` where `Fact` has no type parameters
       TypeRef plain = ref;
       plain.args.clear();
@@ -919,6 +941,250 @@ struct Checker::Impl {
     std::set<std::string> seen;
     return holds(t, K::Atomic, seen);
   }
+  // --- ParMap, ParSet and ParIndex --------------------------------------------------------------
+  /// The operations of the lock-free ordered map and set: methods, settled as `ParMap.put` and
+  /// the like (settle_call), and checked by par_call.
+  static bool is_par_op(const std::string& name) {
+    static const std::set<std::string> ops = {"put",       "put_new",        "add",          "remove",           "get",       "has",
+                                              "size",      "first",          "last",         "first_key",        "last_key",  "pop_first",
+                                              "pop_last",  "walk",           "walk_back",    "walk_from",        "walk_back_from",
+                                              "walk_between", "walk_back_between", "within", "keys_from",        "values_from",
+                                              "index",     "index_z"};
+    return ops.count(name) != 0;
+  }
+  /// Can values of `t` be the key of an order: numbers (Floats too), Strings, Bools, and lists,
+  /// Options, Results, structs and enums made of them?
+  bool orderable(const Type& t) const {
+    std::set<std::string> seen;
+    return orderable(t, seen);
+  }
+  bool orderable(const Type& t, std::set<std::string>& seen) const {
+    if (t.integral() || t.floating() || t.kind == K::String || t.kind == K::Bool || t.kind == K::Vec || t.kind == K::Error ||
+        standin_of(t) != nullptr) {
+      return true;
+    }
+    switch (t.kind) {
+      case K::List:
+      case K::Option: return t.elem && orderable(*t.elem, seen);
+      case K::Result: return t.elem && t.elem2 && (t.elem->kind == K::Unit || orderable(*t.elem, seen)) && orderable(*t.elem2, seen);
+      case K::Struct: {
+        if (!seen.insert(t.name).second) return true;
+        const auto st = info.structs.find(t.name);
+        if (st == info.structs.end()) return false;
+        for (const auto& field : st->second.fields) {
+          if (!orderable(field.second, seen)) return false;
+        }
+        return true;
+      }
+      case K::Enum: {
+        if (!seen.insert(t.name).second) return true;
+        const auto en = info.enums.find(t.name);
+        if (en == info.enums.end()) return false;
+        for (const VariantInfo& v : en->second.variants) {
+          for (const Type& held : v.fields) {
+            if (!orderable(held, seen)) return false;
+          }
+        }
+        return true;
+      }
+      default: return false;
+    }
+  }
+  bool check_order_key(const Type& t, Span span) {
+    if (orderable(t)) return true;
+    error(span, "E0302",
+          "the key of a ParMap, a ParSet or an index is ordered: a number (a Float too), a String, a Bool, or a list, an Option, "
+          "a Result, a struct or an enum made of them; not " + t.str(),
+          holds_fn(t) || holds_atomic(t) || holds_par(t) ? "order the entries by a part of them that is such a value: `s.index(fn(x) => x.name)`" : "");
+    return false;
+  }
+  /// A point: a struct of 1 to 16 numbers (integers of at most 64 bits, Floats, F32s), or
+  /// (`alone`) one such number.
+  bool point_type(const Type& t, bool alone) const {
+    const auto coordinate = [](const Type& c) { return (c.integral() && !c.wide()) || c.floating(); };
+    if (t.kind == K::Error || standin_of(t) != nullptr) return true;
+    if (alone && coordinate(t)) return true;
+    if (t.kind != K::Struct) return false;
+    const auto st = info.structs.find(t.name);
+    if (st == info.structs.end() || st->second.fields.empty() || st->second.fields.size() > 16) return false;
+    for (const auto& field : st->second.fields) {
+      if (!coordinate(field.second)) return false;
+    }
+    return true;
+  }
+  /// `ParMap<K, V>`, `ParSet<T>`, `ParIndex<I, T>` (of a set) and `ParIndex<I, K, V>` (of a map).
+  Type resolve_par(const TypeRef& ref) {
+    const bool set = ref.name == "ParSet";
+    const bool map = ref.name == "ParMap";
+    const std::size_t n = ref.args.size();
+    if ((set && n != 1) || (map && n != 2) || (!set && !map && n != 2 && n != 3)) {
+      error(ref.span, "E0302",
+            "`" + ref.name + "` needs " +
+                (set   ? std::string("the type of its values, as in `ParSet<Int>`")
+                 : map ? std::string("its key and value types, as in `ParMap<String, Int>`")
+                       : std::string("the key of its order and what it orders: `ParIndex<Int, T>` for a set of T, `ParIndex<Int, K, V>` for a map")));
+      return make(K::Error);
+    }
+    std::vector<Type> parts;
+    for (const TypeRef& a : ref.args) {
+      parts.push_back(resolve(a));
+      if (parts.back().kind == K::Error) return make(K::Error);
+    }
+    if (!check_order_key(parts[0], ref.args[0].span)) return make(K::Error);
+    if (!set && !map && !check_order_key(parts[1], ref.args[1].span)) return make(K::Error);
+    const std::size_t value = map ? 1 : n == 3 ? 2 : 0;
+    if (value != 0 && (!data(parts[value]) || affine(parts[value]))) {
+      error(ref.args[value].span, "E0302", "a ParMap cannot hold a " + parts[value].str());
+      return make(K::Error);
+    }
+    if (set) return par_of("ParSet", parts[0]);
+    if (map) return par_of("ParMap", parts[0], parts[1]);
+    return n == 3 ? par_of("ParIndex", parts[0], parts[1], parts[2]) : par_of("ParIndex", parts[0], parts[1]);
+  }
+
+  /// `m.put(k, v)`, `s.walk(f)`, `ix.pop_first()`, ...: what each operation takes and gives.
+  /// The key of the order is `ord` (a map's key, a set's value, an index's key); an entry is
+  /// told by `ident` (a map's key, a set's value) and holds `val` (a map's value, a set's
+  /// value). A walk hands a map's entries to `Fn(K, V) -> Bool` and a set's to `Fn(T) -> Bool`.
+  Type par_call(const Expr& e, const std::string& op) {
+    const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
+    const auto check_rest = [&]() {
+      for (std::size_t i = 1; i < e.args.size(); ++i) check_expr(arg(i));
+    };
+    if (e.args.empty()) {
+      error(e.span, "E0303", "`" + op + "` is called on a ParMap, a ParSet or a ParIndex: `m." + op + "(...)`");
+      return make(K::Error);
+    }
+    const Type self = check_expr(arg(0));
+    if (self.kind != K::Par || !self.elem) {
+      if (self.kind != K::Error) error(arg(0).span, "E0302", "`" + op + "` works on a ParMap, a ParSet or a ParIndex, found " + self.str());
+      check_rest();
+      return make(K::Error);
+    }
+    const bool is_map = self.name == "ParMap";
+    const bool is_set = self.name == "ParSet";
+    const bool is_index = !is_map && !is_set;
+    const bool mapish = is_map || (is_index && !self.params.empty());
+    const Type ord = *self.elem;
+    const Type ident = is_index ? (self.elem2 ? *self.elem2 : make(K::Error)) : ord;
+    const Type val = is_map ? (self.elem2 ? *self.elem2 : make(K::Error)) : mapish ? self.params[0] : ident;
+    const std::size_t given = e.args.size() - 1;
+    const auto values = [](std::size_t k) { return std::to_string(k) + (k == 1 ? " value" : " values"); };
+    const auto takes = [&](std::size_t k) {
+      if (given == k) return true;
+      error(e.span, "E0303", "`" + op + "` of a " + self.str() + " takes " + values(k) + ", found " + values(given));
+      check_rest();
+      return false;
+    };
+    const auto refuse = [&](const std::string& what) {
+      error(e.span, "E0302", "`" + op + "` " + what + "; this is a " + self.str());
+      check_rest();
+      return make(K::Error);
+    };
+    Type walker = make(K::Fn);
+    if (mapish) walker.params.push_back(ident);
+    walker.params.push_back(val);
+    walker.elem = std::make_shared<Type>(make(K::Bool));
+    const std::string calls = "the function `" + op + "` calls with each entry (false stops it)";
+
+    if (op == "put" || op == "put_new") {
+      if (!is_map) return refuse("puts a key and its value in a ParMap");
+      if (takes(2)) {
+        expect_type(arg(1), ident, "the key of `" + op + "`");
+        expect_type(arg(2), val, "the value of `" + op + "`");
+      }
+      return op == "put" ? option_of(val) : make(K::Bool);
+    }
+    if (op == "add") {
+      if (!is_set) return refuse("puts a value in a ParSet; a ParMap takes `put(key, value)`");
+      if (takes(1)) expect_type(arg(1), ident, "the value of `add`");
+      return make(K::Bool);
+    }
+    if (op == "remove") {
+      if (is_index) return refuse("takes an entry out of a ParMap or a ParSet; an index is changed through them (or `pop_first`)");
+      if (takes(1)) expect_type(arg(1), ident, "what `remove` takes out");
+      return is_map ? option_of(val) : make(K::Bool);
+    }
+    if (op == "index" || op == "index_z") {
+      if (is_index) return refuse("makes an index of a ParMap or a ParSet");
+      if (!takes(1)) return make(K::Error);
+      Type want = make(K::Fn);
+      want.params.push_back(val);
+      want.elem = std::make_shared<Type>(make(K::Any));
+      const Type f = flow(arg(1), want);
+      if (f.kind == K::Error) return make(K::Error);
+      if (f.kind != K::Fn || f.params.size() != 1 || !(f.params[0] == val) || !f.elem || f.elem->kind == K::Unit || f.elem->kind == K::Any) {
+        error(arg(1).span, "E0302", "`" + op + "` takes the function that gives the key of each entry: a Fn(" + val.str() + ") -> K, found " + f.str());
+        return make(K::Error);
+      }
+      if (f.effects != kPure) {
+        error(arg(1).span, "E0327", "the key function of an index is called by every thread that puts a value: it gives the key and does nothing else",
+              "take the `with` away; work out what it needs before the entries go in");
+      }
+      const Type key = *f.elem;
+      if (op == "index" && !check_order_key(key, arg(1).span)) return make(K::Error);
+      if (op == "index_z" && !point_type(key, false)) {
+        error(arg(1).span, "E0302",
+              "the key of `index_z` is a point: a struct of 1 to 16 numbers (integers of at most 64 bits, Floats, F32s), not " + key.str(),
+              "declare one: `struct At { x: Float, y: Float }`");
+        return make(K::Error);
+      }
+      return mapish ? par_of("ParIndex", key, ident, val) : par_of("ParIndex", key, ident);
+    }
+    if (op == "size") {
+      takes(0);
+      return make(K::Int);
+    }
+    if (op == "get" || op == "has") {
+      if (takes(1)) expect_type(arg(1), ord, "the key `" + op + "` looks for");
+      return op == "has" ? make(K::Bool) : option_of(val);
+    }
+    if (op == "first" || op == "last" || op == "pop_first" || op == "pop_last") {
+      takes(0);
+      return option_of(val);
+    }
+    if (op == "first_key" || op == "last_key") {
+      takes(0);
+      return option_of(ident);
+    }
+    if (op == "walk" || op == "walk_back") {
+      if (takes(1)) expect_type(arg(1), walker, calls);
+      return make(K::Unit);
+    }
+    if (op == "walk_from" || op == "walk_back_from") {
+      if (takes(2)) {
+        expect_type(arg(1), ord, "the key `" + op + "` starts from");
+        expect_type(arg(2), walker, calls);
+      }
+      return make(K::Unit);
+    }
+    if (op == "walk_between" || op == "walk_back_between" || op == "within") {
+      if (op == "within" && !point_type(ord, true)) {
+        return refuse("finds the entries whose key lies in a box: the key is a number or a struct of numbers");
+      }
+      if (takes(3)) {
+        expect_type(arg(1), ord, "the low end of `" + op + "`");
+        expect_type(arg(2), ord, "the high end of `" + op + "`");
+        expect_type(arg(3), walker, calls);
+      }
+      return make(K::Unit);
+    }
+    if (op == "keys_from" || op == "values_from") {
+      if (takes(2)) {
+        expect_type(arg(1), ord, "the key the list starts from");
+        expect_type(arg(2), make(K::Int), "how many `" + op + "` gives at most");
+      }
+      return list_of(op == "keys_from" ? ident : val);
+    }
+    return refuse("is not an operation of a parallel map or set");
+  }
+
+  /// Does a value of this type hold a ParMap, a ParSet or a ParIndex somewhere inside? It is
+  /// shared by its copies, as an Atomic is.
+  bool holds_par(const Type& t) const {
+    std::set<std::string> seen;
+    return holds(t, K::Par, seen);
+  }
   /// Does a value of type `t` hold a value of the kind `kind` somewhere inside?
   bool holds(const Type& t, K kind, std::set<std::string>& seen) const {
     if (t.kind == kind) return true;
@@ -1295,12 +1561,14 @@ struct Checker::Impl {
     }
     for (const StateDecl& s : decl.state) {
       Type t = resolve(s.type);
-      if (!travels(t) || t.kind == K::Route || holds_atomic(t)) {
+      if (!travels(t) || t.kind == K::Route || holds_atomic(t) || holds_par(t)) {
         error(s.span, "E0704", "the state variable `" + s.name + "` has type " + t.str() + ", which cannot be kept in a snapshot",
               affine(t) ? "a qubit lives in the quantum executor; an actor can only hold classical values"
               : holds_fn(t) ? "a function cannot be written to a snapshot; keep what tells which function to call, and choose it in the handler"
               : holds_atomic(t) ? "an Atomic is shared by its copies, and a snapshot holds values; keep the number, or hand the Atomic over in each message"
-                                : "");
+              : holds_par(t) ? "a ParMap, a ParSet or a ParIndex is shared by its copies, and a snapshot holds values (every actor's state is "
+                               "written to one when it is passivated and when the system stops); hand it over in each message that uses it"
+                             : "");
       }
       if (actor.state.count(s.name) != 0) error(s.span, "E0305", "the state variable `" + s.name + "` is declared twice");
       if (s.name == "pi" || s.name == "self") error(s.span, "E0305", "`" + s.name + "` is a reserved name");
@@ -1855,6 +2123,12 @@ struct Checker::Impl {
       lost_receivers.insert(&e);
       return;
     }
+    // The operations of a ParMap, a ParSet and a ParIndex are methods: `m.put(k, v)` is the
+    // built-in `ParMap.put`, whatever functions of the same name a program or a library has.
+    if (type.kind == K::Par && is_par_op(e.text)) {
+      e.text = type.name + "." + e.text;
+      return;
+    }
     const std::string owner = owner_name(type);
     if (!owner.empty() && is_function(owner + "." + e.text)) {
       e.text = owner + "." + e.text;
@@ -1910,7 +2184,8 @@ struct Checker::Impl {
     static const std::set<std::string> built_in = {"Unit",   "Bool",  "Int",    "Float", "String", "Angle", "Duration", "Stretch", "Vec",
                                                    "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
                                                    "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
-                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128", "Array", "Atomic"};
+                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128", "Array", "Atomic",
+                                                   "ParMap", "ParSet", "ParIndex"};
     return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0 ||
            is_pattern_type(name);
   }
@@ -1932,6 +2207,12 @@ struct Checker::Impl {
       case K::Future: ref.name = "Future"; ref.elem = inner(t.elem); break;
       case K::Option: ref.name = "Option"; ref.elem = inner(t.elem); break;
       case K::Atomic: ref.name = "Atomic"; ref.elem = inner(t.elem); break;
+      case K::Par:
+        ref.name = t.name;
+        if (t.elem) ref.args.push_back(written(*t.elem, span));
+        if (t.elem2) ref.args.push_back(written(*t.elem2, span));
+        for (const Type& p : t.params) ref.args.push_back(written(p, span));
+        break;
       case K::Result: ref.name = "Result"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
       case K::Map: ref.name = "Map"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
       case K::Point: ref.name = "Point"; ref.arg = t.name; break;
@@ -2001,6 +2282,15 @@ struct Checker::Impl {
       if (got.kind != K::Fn || got.params.size() != ref.fn_params.size()) return;
       for (std::size_t i = 0; i < ref.fn_params.size(); ++i) bind(names, ref.fn_params[i], got.params[i], bound);
       if (ref.elem && got.elem) bind(names, *ref.elem, *got.elem, bound);
+      return;
+    }
+    // `ParMap<K, V>` against a `ParMap<String, Int>`: each name takes the type in its place.
+    if (got.kind == K::Par && ref.name == got.name) {
+      std::vector<const Type*> parts;
+      if (got.elem) parts.push_back(got.elem.get());
+      if (got.elem2) parts.push_back(got.elem2.get());
+      for (const Type& p : got.params) parts.push_back(&p);
+      for (std::size_t i = 0; i < ref.args.size() && i < parts.size(); ++i) bind(names, ref.args[i], *parts[i], bound);
       return;
     }
     // `Pair<A, B>` against a `Pair<Int, String>`: each name takes the type in its place.
@@ -2997,7 +3287,7 @@ struct Checker::Impl {
     bool unknown = false;
     if (!lam.ret.empty()) {
       made->ret = lam.ret;
-    } else if (typed) {
+    } else if (typed && !(want->elem && want->elem->kind == K::Any && lam.arrow)) {  // Any: what the body gives says
       if (want->elem) {
         made->ret = written(*want->elem, a.span);
       } else {
@@ -3335,6 +3625,7 @@ struct Checker::Impl {
     if (want.kind == K::F32 && number_literal_only(e)) return true;
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
+    if (e.kind == Expr::Kind::Call && (e.text == "par_map" || e.text == "par_set") && e.args.empty()) return true;
     if (!built_pattern(e).empty()) return true;
     return e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map || e.kind == Expr::Kind::Repeat;
   }
@@ -3454,7 +3745,8 @@ struct Checker::Impl {
     bool negative = false;
     std::uint64_t magnitude = 0;
     const bool open_l = (lhs.kind == Expr::Kind::Ident && lhs.text == "None") ||
-                        (lhs.kind == Expr::Kind::Call && (lhs.text == "Ok" || lhs.text == "Err" || lhs.text == "map")) ||
+                        (lhs.kind == Expr::Kind::Call && (lhs.text == "Ok" || lhs.text == "Err" || lhs.text == "map" || lhs.text == "par_map" ||
+                                                          lhs.text == "par_set")) ||
                         int_literal(lhs, negative, magnitude) || literal_only(lhs) || !built_pattern(lhs).empty();
     if (open_l) {
       b = check_expr(rhs);
@@ -3506,6 +3798,11 @@ struct Checker::Impl {
       }
     }
     if (e.kind == Expr::Kind::Call && e.text == "map" && e.args.empty() && want.kind == K::Map && info.funcs.count("map") == 0) {
+      return remember(e, want);
+    }
+    // `par_map()` and `par_set()` make what the place they go to holds.
+    if (e.kind == Expr::Kind::Call && (e.text == "par_map" || e.text == "par_set") && e.args.empty() && want.kind == K::Par &&
+        want.name == (e.text == "par_map" ? "ParMap" : "ParSet") && info.funcs.count(e.text) == 0) {
       return remember(e, want);
     }
     // `Ok()`: the success of a Result<Unit, E>, which holds nothing.
@@ -3687,6 +3984,11 @@ struct Checker::Impl {
               "compare what `load` gives");
         return make(K::Bool);
       }
+      if (holds_par(a) || holds_par(b)) {
+        error(e.span, "E0302", "`" + op + "` cannot compare a " + (holds_par(a) ? a : b).str() + ": it changes while it is read",
+              "compare what it gives: `m.size()`, `m.get(k)`");
+        return make(K::Bool);
+      }
       if (a.kind == K::Point && b.kind == K::Point) {
         if (a.name != b.name) {
           error(e.span, "E0301", "`" + op + "` compares points of the spaces `" + a.name + "` and `" + b.name + "`",
@@ -3835,7 +4137,7 @@ struct Checker::Impl {
     if (e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map) return e.args.empty() ? 0 : 2;
     if (e.kind == Expr::Kind::Repeat) return 2;
     if (e.kind == Expr::Kind::Call && info.funcs.count(e.text) == 0) {
-      if (e.text == "Ok" || e.text == "Err" || (e.text == "map" && e.args.empty())) return 0;
+      if (e.text == "Ok" || e.text == "Err" || ((e.text == "map" || e.text == "par_map" || e.text == "par_set") && e.args.empty())) return 0;
       if (e.text == "Some" && e.args.size() == 1) return says_type(*e.args[0]);
     }
     if (e.kind == Expr::Kind::Match) {
@@ -4942,6 +5244,19 @@ struct Checker::Impl {
         if (m.kind != K::Error) error(arg(0).span, "E0302", "`erase` needs a map, found " + m.str());
       }
       return make(K::Bool);
+    }
+
+    // --- ParMap, ParSet and ParIndex: lock-free and ordered, shared by every copy ---------------
+    if (fn == "par_map" || fn == "par_set") {
+      for (const ExprPtr& a : e.args) check_expr(*a);
+      error(e.span, "E0312", "the type of this `" + fn + "()` is not known here",
+            fn == "par_map" ? "say what the map holds: `let m: ParMap<String, Int> = par_map();`"
+                            : "say what the set holds: `let s: ParSet<Int> = par_set();`");
+      return make(K::Error);
+    }
+    if (const std::size_t dot = fn.find('.'); dot != std::string::npos && (fn.compare(0, dot, "ParMap") == 0 || fn.compare(0, dot, "ParSet") == 0 ||
+                                                                           fn.compare(0, dot, "ParIndex") == 0)) {
+      return par_call(e, fn.substr(dot + 1));
     }
 
     // --- Atomic<Int> and Atomic<U64>: one integer, shared by every copy, changed by atomic instructions ---
@@ -7141,7 +7456,7 @@ struct Checker::Impl {
       static const std::set<std::string> builtin_types = {
           "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
           "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
-          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128", "Array", "Atomic"};
+          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128", "Array", "Atomic", "ParMap", "ParSet", "ParIndex"};
       if (builtin_types.count(name) != 0 || reserved_variant(name)) {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||

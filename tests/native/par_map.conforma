@@ -1,0 +1,137 @@
+// ParMap, ParSet and ParIndex on a pool of four threads: the compiled program puts from all
+// four at once, the interpreter one after another, and both print the same. A map is
+// reached by its keys and by its values; a set of points by a name, an age and a Z order;
+// keys that are structs, enums and Options are ordered as the interpreter orders them.
+import "std:list";
+
+system {
+  threads: 4,
+}
+
+struct Person {
+  name: String,
+  age: Int,
+  x: Float,
+  y: Float,
+}
+
+struct At {
+  x: Float,
+  y: Float,
+}
+
+struct Cell {
+  x: U32,
+  y: U32,
+  z: U32,
+}
+
+enum Grade {
+  Fail,
+  Pass(Int),
+  Merit(Int, String),
+}
+
+actor Filler {
+  on Fill(m: ParMap<Int, Int>, n: Int) -> Int {
+    par_for(range(0, n), fn(i) => m.put(1000 + i, i));
+    return m.size();
+  }
+}
+
+def in_box(c: Cell) -> Int {
+  if (c.x >= u32(2) && c.x <= u32(5) && c.y >= u32(1) && c.y <= u32(2) && c.z >= u32(3) && c.z <= u32(6)) {
+    return 1;
+  }
+  return 0;
+}
+
+def older(p: Person) -> Int {
+  return p.age;
+}
+
+// A map and its values: the index orders the same entries by what they hold.
+let stock: ParMap<String, Int> = par_map();
+let by_count = stock.index(fn(n) => n);
+print(stock.put("pear", 12), stock.put("fig", 3), stock.put("apple", 7), stock.put("fig", 30), stock.put_new("pear", 1));
+print(stock, by_count, stock.first_key(), by_count.first_key(), by_count.last());
+print(by_count.keys_from(10, 5), by_count.values_from(0, 2), stock.keys_from("b", 9));
+by_count.walk_back(fn(name, n) {
+  print("back", name, n);
+  return n > 10;
+});
+stock.walk_between("b", "g", fn(name, n) {
+  print("between", name, n);
+  return true;
+});
+print(by_count.pop_first(), stock.get("apple"), stock.remove("fig"), stock.remove("fig"), stock, by_count);
+// A set of people with two more orders: an entry is in each of them, and leaves all at once.
+let people: ParSet<Person> = par_set();
+let by_age = people.index(older);
+let near = people.index_z(fn(p) => At(p.x, p.y));
+for i in 0 .. 16 {
+  people.add(Person("p" + str(i), 20 + i * 7 % 5, float(i % 4) - 1.5, float(i / 4) * 0.5));
+}
+print(people.size(), by_age.first(), by_age.last(), by_age.keys_from(23, 2));
+near.within(At(-0.5, 0.25), At(0.5, 1.0), fn(p) {
+  print("box", p.name, p.x, p.y);
+  return true;
+});
+by_age.walk_from(24, fn(p) {
+  print("from 24", p.name, p.age);
+  return p.name != "p12";
+});
+print(near.pop_last(), by_age.pop_last(), people.size(), near.first());
+// A Z order in three coordinates against a scan of every point.
+let cells: ParSet<Cell> = par_set();
+let z = cells.index_z(fn(c) => c);
+for i in 0 .. 512 {
+  cells.add(Cell(u32(i % 8), u32(i / 8 % 8), u32(i / 64)));
+}
+let inside = atomic(0);
+let scanned = atomic(0);
+z.within(Cell(u32(2), u32(1), u32(3)), Cell(u32(5), u32(2), u32(6)), fn(c) => inside.fetch_add(1) >= 0);
+cells.walk(fn(c) => scanned.fetch_add(in_box(c)) >= 0);
+print(inside.load(), scanned.load(), z.first(), z.last());
+// Keys that are enums and Options.
+let grades: ParMap<Grade, String> = par_map();
+print(grades.put(Merit(2, "b"), "m2b"), grades.put(Fail, "f"), grades.put(Pass(70), "p70"), grades.put(Merit(2, "a"), "m2a"), grades.put(Pass(-1), "p-1"));
+print(grades);
+let maybe: ParSet<Option<Int>> = par_set();
+print(maybe.add(Some(2)), maybe.add(None), maybe.add(Some(-2)), maybe.add(None), maybe);
+// Four threads at once: 4000 puts of 4000 keys; 400 puts of one key, of which one finds
+// none and each value but the last is given back once; 40 pops of 10 entries.
+let squares: ParMap<Int, Int> = par_map();
+let by_square = squares.index(fn(v) => -v);
+par_for(range(0, 4000), fn(i) => squares.put(i, i * i));
+let sum = atomic(0);
+squares.walk(fn(k, v) => sum.fetch_add(v) >= 0);
+print(squares.size(), sum.load(), by_square.first(), squares.last_key());
+let one: ParMap<Int, Int> = par_map();
+let none = atomic(0);
+let given = atomic(0);
+par_for(range(0, 400), fn(i) {
+  let was = one.put(7, i);
+  if (is_none(was)) {
+    none.fetch_add(1);
+  }
+  given.fetch_add(unwrap_or(was, 0));
+});
+print(one.size(), none.load(), given.load() + unwrap(one.get(7)));
+let ten: ParSet<Int> = par_set();
+let added = atomic(0);
+par_for(range(0, 1000), fn(i) {
+  if (ten.add(i % 10)) {
+    added.fetch_add(1);
+  }
+});
+let popped = atomic(0);
+par_for(range(0, 40), fn(i) {
+  if (is_some(ten.pop_last())) {
+    popped.fetch_add(1);
+  }
+});
+print(added.load(), popped.load(), ten.size());
+// A message carries a map: the actor puts in the same entries.
+let shared: ParMap<Int, Int> = par_map();
+print(await Filler("a") ? Fill(shared, 100), shared.size(), shared.first(), shared.last_key());

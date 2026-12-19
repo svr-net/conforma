@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 38 (release 0.3.0).
+Last edited on 2026-12-19, in pull request 39 (release 0.3.1).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -70,7 +70,11 @@ results, and do not stop to ask what the order of work is: it is the order below
   permissions refuse the merge, do not get it done another way: the owner decides.
 - **Checks.** `.github/workflows/ci.yml` runs the docker targets `test`, `native`,
   `clang`, `sanitize`, `tsan`, `direct`, `dist`, `wasm`, `browser` on every pull request,
-  and `release-plan`.
+  as eleven jobs (`native` and `wasm` in two parts each, `CONFORMA_SHARD=i/2`), and
+  `release-plan`. The unit tests run as one process for each processor
+  (`tests/run_tests.sh`, `test_conforma --shard=i/n`); a test that writes a file puts the
+  process id in its name. Each job keeps its layers in the registry cache
+  `ghcr.io/svr-net/conforma-cache:<job>`, shared by pull requests and `main`.
 - **Docker images and cache.** Keep the layer cache between local builds: do not run
   `docker builder prune` without a filter (when the disk runs short, `docker builder prune
   -f --filter until=24h` drops only what no recent build used). Each stage installs only
@@ -86,8 +90,9 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1 and 0.3.0 are released (0.3.0 by pull request 38: pull requests 13
-  to 37); everything since is under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
+  0.1.0, 0.2.0, 0.2.1, 0.3.0 and 0.3.1 are released (0.3.0 by pull request 38: pull
+  requests 13 to 37; 0.3.1 by pull request 39, which made CI faster); everything since is
+  under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
   built in the same run (`conforma-<version>-linux-x86_64.tar.gz`). **This repository's
   releases are immutable once published**: GitHub refuses a file sent to a published
   release ("gh: Cannot upload assets to an immutable release. (HTTP 422)"). So the script
@@ -118,7 +123,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 36 once it is merged. Merged so far:
+`main` is at the merge of pull request 39 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -160,6 +165,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 39 | release 0.3.1: faster CI. Each job keeps its layers in the registry cache `ghcr.io/svr-net/conforma-cache`; stages copy only what they read (`native`, `wasm` and `browser` compile the command without the unit tests, `CONFORMA_TESTS=OFF`); the unit tests run as one process for each processor (`tests/run_tests.sh`); `native` and `wasm` run in two parts each (`CONFORMA_SHARD`) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
 38 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of

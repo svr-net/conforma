@@ -24,27 +24,70 @@ jobs:
     # are let out; a release carries the two files this job uploads as the artifact "dist".
     # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     # browser: the WebAssembly libraries of tests/native/exported called from a page in Chromium's headless shell.
-    name: ${{ matrix.target }}
+    # native and wasm are each run as two jobs, part 1 and part 2 of the programs (CONFORMA_SHARD, tests/native.sh);
+    # the unit tests run as one process for each processor (tests/run_tests.sh).
+    name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write  # the layer cache, ghcr.io/svr-net/conforma-cache
     strategy:
       fail-fast: false
       matrix:
-        target: [test, native, clang, sanitize, tsan, direct, dist, wasm, browser]
+        include:
+          - target: test
+          - target: native
+            part: 1
+          - target: native
+            part: 2
+          - target: clang
+          - target: sanitize
+          - target: tsan
+          - target: direct
+          - target: dist
+          - target: wasm
+            part: 1
+          - target: wasm
+            part: 2
+          - target: browser
+    env:
+      # The name of this job's artifact, output directory and cache: the target, and its part when it has parts.
+      JOB_KEY: ${{ matrix.target }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false  # the build runs repository code; it needs no token left in .git/config
       - name: Keep the address space layout within what the sanitizers of this toolchain map
         run: sudo sysctl -w vm.mmap_rnd_bits=28
-      - name: docker build --target ${{ matrix.target }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          # The builder runs every build step, so its image is pinned too (buildx-stable-1 as of this pin).
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Log in to the layer cache
         env:
-          TARGET: ${{ matrix.target }}
-        run: docker build --progress=plain --target "$TARGET" -o "_out/$TARGET" .
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: docker build --target ${{ matrix.target }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          build-args: CONFORMA_SHARD=${{ matrix.part || 1 }}/${{ matrix.part && 2 || 1 }}
+          outputs: type=local,dest=_out/${{ env.JOB_KEY }}
+          provenance: false
+          sbom: false
+          # Each job keeps its layers, every stage (mode=max), in a registry cache of its own
+          # (ghcr.io/svr-net/conforma-cache:<job>), which pull requests and main share: a layer whose inputs have not
+          # changed is not made again - not the packages a stage installs, not a compile, not a run of tests over the
+          # same files. A cache that cannot be read or written makes the build slower, never different or failed.
+          cache-from: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }}
+          cache-to: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }},mode=max,ignore-error=true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:
-          name: ${{ matrix.target }}
+          name: ${{ env.JOB_KEY }}
           path: _out
           if-no-files-found: ignore
   release:

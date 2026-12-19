@@ -185,24 +185,26 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
       token.text = std::string(source.substr(i, end - i));
     } else if (c == '0' && i + 2 < source.size() && (source[i + 1] == 'x' || source[i + 1] == 'X') &&
                std::isxdigit(static_cast<unsigned char>(source[i + 2])) != 0) {
-      // A hexadecimal integer: 0xFF, 0xcbf29ce484222325. Up to 64 bits.
+      // A hexadecimal integer: 0xFF, 0xcbf29ce484222325. Up to 128 bits; more than 64 only an
+      // I128 or a U128 takes (the checker says so).
       std::size_t end = i + 2;
-      std::uint64_t value = 0;
+      uint128 value = 0;
       bool overflow = false;
       while (end < source.size() && std::isxdigit(static_cast<unsigned char>(source[end])) != 0) {
         const char d = source[end];
         const unsigned digit = d <= '9' ? static_cast<unsigned>(d - '0') : static_cast<unsigned>((d | 0x20) - 'a') + 10u;
-        if ((value >> 60) != 0) overflow = true;
+        if ((value >> 124) != 0) overflow = true;
         value = (value << 4) | digit;
         ++end;
       }
       token.kind = Token::Kind::Int;
       token.text = std::string(source.substr(i, end - i));
-      token.integer = static_cast<std::int64_t>(value);
+      token.integer = static_cast<std::int64_t>(static_cast<std::uint64_t>(value));
+      token.high = static_cast<std::uint64_t>(value >> 64);
       token.number = static_cast<double>(value);
       if (overflow) {
         error(line, col, static_cast<int>(end - i), "E0102", "the integer " + token.text + " is too large",
-              "integers have at most 64 bits");
+              "integers have at most 128 bits (an I128 or a U128)");
       }
       token.span.len = static_cast<int>(end - i);
       col += static_cast<int>(end - i);
@@ -237,13 +239,20 @@ std::vector<Token> lex(std::string_view source, std::vector<Diagnostic>& diagnos
       if (unit.empty()) {
         token.kind = is_float ? Token::Kind::Float : Token::Kind::Int;
         if (!is_float) {
-          errno = 0;
-          const unsigned long long parsed = std::strtoull(digits.c_str(), nullptr, 10);
-          token.integer = static_cast<std::int64_t>(parsed);
-          // Up to 18446744073709551615 here: above 9223372036854775807 only a U64 takes it (the checker says so).
-          if (errno == ERANGE) {
+          // Up to 2^128 - 1 here: above 9223372036854775807 only a U64, an I128 or a U128
+          // takes it, and above 18446744073709551615 only the last two (the checker says so).
+          uint128 parsed = 0;
+          bool overflow = false;
+          for (const char d : digits) {
+            const auto digit = static_cast<unsigned>(d - '0');
+            if (parsed > (~uint128{0} - digit) / 10) overflow = true;
+            parsed = parsed * 10 + digit;
+          }
+          token.integer = static_cast<std::int64_t>(static_cast<std::uint64_t>(parsed));
+          token.high = static_cast<std::uint64_t>(parsed >> 64);
+          if (overflow) {
             error(line, col, static_cast<int>(digits.size()), "E0102", "the integer " + digits + " is too large",
-                  "integers have 64 bits; write a Float (1e20) for larger magnitudes");
+                  "integers have at most 128 bits (an I128 or a U128); write a Float (1e40) for larger magnitudes");
           }
         }
       } else if (unit == "ns" || unit == "us" || unit == "ms" || unit == "s" || unit == "dt") {

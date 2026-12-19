@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 23 (the type F32, the 32-bit float). Work that is not
+Last edited on 2026-12-19, in pull request 24 (the types I128 and U128). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -135,13 +135,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 21 | a map's key may be a struct, an enum, an Option, a Result or a List made of integers, Strings and Bools; the trait `Key`; `std:set` (`Set<T: Key>`, written in Conforma) (item 4 below) |
 | 22 | number functions built into the language: `atan2`, `log2`, `fmod`, `frexp`/`ldexp` (`mantissa`, `exponent`, `ldexp`), the bits of a Float and of an integer, `str(x, digits)`, `fixed`, `parse_float` (item 4 below) |
 | 23 | the type `F32`, the 32-bit float (C++'s `float` in a compiled program), `f32(x)`, `f32_bits`, `f32_from_bits`; `F64` is another name of `Float` (item 4 below) |
+| 24 | the types `I128` and `U128` (`__int128` in a compiled program), literals of up to 128 bits, `i128(x)`, `u128(x)` (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-23 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+24 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 289 of 289 unit tests, 64 of 64 command-line checks.
-- `native`: 109 programs give the same standard output, standard error and exit status
+- `test`: 292 of 292 unit tests, 64 of 64 command-line checks.
+- `native`: 111 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -369,8 +370,7 @@ come before a network transport, in this order:
    Still missing: a map sorted by its keys (with range reads: first, last, the keys
    between two), which needs a list insert or a tree in the library.
 3. Numbers: the functions are **done in pull request 22**, the type F32 **in pull request
-   23** (below). Still missing: the types I128 and U128 (the engine's `__int128`, 75
-   places).
+   23**, the types I128 and U128 **in pull request 24** (below). Nothing is missing here.
 4. The library: SHA-256 and SHA-512, HMAC, Ed25519, CRC-32, DEFLATE, random bytes,
    directories, `stat`, environment variables, JSON (the engine's `crypto.cpp`,
    `progcore.cpp`, `store.cpp`, `cli.cpp`).
@@ -669,12 +669,49 @@ built:
   `docs/language.md`. No test was rewritten. The values were checked by hand against
   IEEE 754 single precision.
 
+**The types I128 and U128: done in pull request 24.** As it was built:
+- `Type::Kind` has `U128` after `U64` and `I128` after `I32`; nothing depends on the order
+  of the kinds but `fixed()` (`U8` .. `I128`) and `is_unsigned()` (`U8` .. `U128`).
+  `Type::wide()` is true for the two, and `bits()` is 128. `int128` and `uint128` are
+  typedefs of `common.hpp` (made with `__extension__`, so `-Wpedantic` accepts them), with
+  `u128_text`, `i128_text` and `i128_of_double`.
+- Literals: a token and an `Expr` keep bits 64 .. 127 in `high`. The lexer reads decimal
+  and hexadecimal literals of up to 128 bits. `wide_literal` (ast.hpp) reads a literal of
+  any width, `int_literal` only one that fits 64 bits, so every older use is unchanged. The
+  checker's `adapt_literal`, `literal_only` and `case_number` read wide literals; an Int
+  literal with `high` set is E0102 with a hint naming I128 and U128.
+- Interpreter: two new kinds of runtime value at the end of the variant, `I128V` (tag 23)
+  and `U128V` (tag 24); serialized as the low and then the high 64 bits. `wide_binary`
+  (engine.cpp) does every operator on them (one side may be an Int); `to_wide` reads any
+  integer as 128 bits (an Int with its sign carried up, a U64 without); `wrap_int` codes
+  +-128 make them. `narrowed` in the IR skips 128 as it skips 64: the values are made at
+  their width. The bit functions, `min`, `max`, `unary`, `equal`, map-key hashing and
+  `to_int` (the low 64 bits) and `to_double` take them.
+- Compiled: `cf::int128` and `cf::uint128`. libstdc++ in strict `-std=c++20` does not count
+  `__int128` as integral (`is_integral_v`, `make_unsigned_t`, `std::popcount` refuse it)
+  while libc++ (Emscripten) does, so `NarrowInt`, `AnyInt` and `is_narrow_int` leave the two
+  out explicitly and `native.hpp` has its own `WideInt` templates (`add` .. `shr`, `min2`,
+  `max2`), `wide_count_ones` and the other bit functions, `wide_rotate`, `Boxer`s, `str`,
+  `key_hash` and a branch in `conv`. C++ has no 128-bit literal: `fixed_literal` writes the
+  high and low 64 bits.
+- Packed: a varint of up to 19 bytes (an I128 in the zigzag form); layout letters `x`
+  (I128) and `X` (U128).
+- Tests: `checker.an_i128_and_a_u128_hold_128_bits_and_never_mix_by_themselves`,
+  `engine.an_i128_and_a_u128_wrap_around_in_128_bits`,
+  `engine.an_i128_shifted_by_128_places_or_more_is_an_error`,
+  `tests/native/int128.conforma` (the ends of both ranges and wrapping around them, the
+  smallest I128 divided by -1, products beyond 64 bits, shifts, the bit functions,
+  conversions both ways, comparisons, `min`, `max`, `match` with ranges past 64 bits, a
+  generic function, a map keyed by U128, a struct, lists, `pack`), and the program of the
+  new section "128-bit integers: I128 and U128" of `docs/language.md`. No test was
+  rewritten. The values were worked out separately in Python.
+
 ### 5. Moving the meaning engine onto Conforma
 
 A separate project in `svr-net/meaning`; not started. What the engine needs from the
 language is item 4's list above. Besides it, the survey found: Conforma already covers
 error values, function values, streaming files, arguments and standard input, sorting
-(no priority queue), UTF-8 at the byte level, Bytes, U8 .. U64 and bit operations;
+(no priority queue), UTF-8 at the byte level, Bytes, U8 .. U128 and bit operations;
 `pack` cannot write the engine's `.synprog` (its layout is fixed); parts of the engine
 are graphs of pointers and globals that would become values (about 22,000 lines); and
 two smaller needs, complex amplitudes for the quantum parts and control of the heap, are

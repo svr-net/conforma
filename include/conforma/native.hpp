@@ -46,6 +46,13 @@
 
 namespace conforma::native {
 
+using conforma::int128;
+using conforma::uint128;
+/// An I128 or a U128. (The C++ library may not count them as integral types, so each
+/// operation on them is written out below.)
+template <class T>
+inline constexpr bool is_wide_int = std::is_same_v<T, int128> || std::is_same_v<T, uint128>;
+
 /// A run-time error with the place in the source where it happened.
 class Failure : public std::runtime_error {
  public:
@@ -276,8 +283,8 @@ struct Boxer<std::vector<T>> {
 
 /// U8, U16, U32, I8, I16, I32: an Int inside the type's range when boxed.
 template <class T>
-inline constexpr bool is_narrow_int =
-    std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t> && !std::is_same_v<T, std::uint64_t>;
+inline constexpr bool is_narrow_int = std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t> &&
+                                      !std::is_same_v<T, std::uint64_t> && !is_wide_int<T>;
 template <class T>
 struct Boxer<T, std::enable_if_t<is_narrow_int<T>>> {
   static RuntimeValue box(T x) { return static_cast<std::int64_t>(x); }
@@ -287,6 +294,23 @@ template <>
 struct Boxer<std::uint64_t> {
   static RuntimeValue box(std::uint64_t x) { return x; }
   static std::uint64_t unbox(const RuntimeValue& v) { return static_cast<std::uint64_t>(as_int(v)); }
+};
+/// An integer of 128 bits from a boxed value: an Int with its sign carried up.
+inline uint128 as_wide(const RuntimeValue& v) {
+  if (const auto* w = std::get_if<I128V>(&v.v)) return static_cast<uint128>(w->v);
+  if (const auto* w = std::get_if<U128V>(&v.v)) return w->v;
+  if (const auto* u = std::get_if<std::uint64_t>(&v.v)) return *u;
+  return static_cast<uint128>(static_cast<int128>(as_int(v)));
+}
+template <>
+struct Boxer<int128> {
+  static RuntimeValue box(int128 x) { return I128V{x}; }
+  static int128 unbox(const RuntimeValue& v) { return static_cast<int128>(as_wide(v)); }
+};
+template <>
+struct Boxer<uint128> {
+  static RuntimeValue box(uint128 x) { return U128V{x}; }
+  static uint128 unbox(const RuntimeValue& v) { return as_wide(v); }
 };
 template <>
 struct Boxer<std::vector<std::uint8_t>> {
@@ -475,6 +499,9 @@ std::size_t key_hash(const K& key) {
     return std::hash<std::string_view>{}(key);
   } else if constexpr (std::is_same_v<K, bool>) {
     return key ? 1 : 0;
+  } else if constexpr (is_wide_int<K>) {  // as the interpreter hashes it
+    const auto bits = static_cast<uint128>(key);
+    return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(bits) ^ mix_key(static_cast<std::uint64_t>(bits >> 64))));
   } else if constexpr (std::is_integral_v<K>) {
     return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(key)));
   } else if constexpr (std::is_same_v<K, std::vector<std::uint8_t>>) {
@@ -530,7 +557,7 @@ To conv(const From& x) {
     return box(x);
   } else if constexpr (std::is_same_v<From, RuntimeValue>) {
     return unbox<To>(x);
-  } else if constexpr (std::is_arithmetic_v<To> && std::is_arithmetic_v<From>) {
+  } else if constexpr ((std::is_arithmetic_v<To> || is_wide_int<To>) && (std::is_arithmetic_v<From> || is_wide_int<From>)) {
     return static_cast<To>(x);
   } else if constexpr (IsVector<To>::value && IsVector<From>::value) {
     To out;
@@ -576,6 +603,8 @@ std::string str(const T& value) {
     return box(value).to_string();
   }
 }
+inline std::string str(int128 value) { return conforma::i128_text(value); }
+inline std::string str(uint128 value) { return conforma::u128_text(value); }
 inline std::string str(const std::string& value) { return value; }
 inline std::string str(const RuntimeValue& value) { return value.to_string(); }
 
@@ -640,9 +669,12 @@ inline double round_to(double x, std::int64_t decimals) {
 // --- integers of a fixed width: every operation wraps in the type's own width -------------
 
 template <class T>
-concept NarrowInt = std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t>;
+concept NarrowInt = std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, std::int64_t> && !is_wide_int<T>;
 template <class T>
-concept AnyInt = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+concept AnyInt = std::is_integral_v<T> && !std::is_same_v<T, bool> && !is_wide_int<T>;
+/// An I128 or a U128.
+template <class T>
+concept WideInt = is_wide_int<T>;
 
 template <NarrowInt T>
 constexpr T add(T a, T b) {
@@ -723,6 +755,110 @@ T shr(T a, N n, Span where) {
   } else {
     return static_cast<T>(static_cast<std::uint64_t>(a) >> count);
   }
+}
+
+// --- I128 and U128: every operation wraps in 128 bits --------------------------------------
+
+template <WideInt T>
+constexpr T add(T a, T b) {
+  return static_cast<T>(static_cast<uint128>(a) + static_cast<uint128>(b));
+}
+template <WideInt T>
+constexpr T sub(T a, T b) {
+  return static_cast<T>(static_cast<uint128>(a) - static_cast<uint128>(b));
+}
+template <WideInt T>
+constexpr T mul(T a, T b) {
+  return static_cast<T>(static_cast<uint128>(a) * static_cast<uint128>(b));
+}
+template <WideInt T>
+constexpr T neg(T a) {
+  return static_cast<T>(uint128{0} - static_cast<uint128>(a));
+}
+template <WideInt T>
+T div(T a, T b, Span where) {
+  if (b == 0) fail("division by zero", where);
+  if constexpr (std::is_same_v<T, int128>) {
+    if (b == -1) return neg(a);  // the smallest I128 / -1 wraps to itself
+  }
+  return static_cast<T>(a / b);
+}
+template <WideInt T>
+T rem(T a, T b, Span where) {
+  if (b == 0) fail("remainder of a division by zero", where);
+  if constexpr (std::is_same_v<T, int128>) {
+    if (b == -1) return 0;
+  }
+  return static_cast<T>(a % b);
+}
+template <WideInt T>
+constexpr T min2(T a, T b) {
+  return a <= b ? a : b;
+}
+template <WideInt T>
+constexpr T max2(T a, T b) {
+  return a >= b ? a : b;
+}
+template <WideInt T>
+constexpr T band(T a, T b) {
+  return static_cast<T>(a & b);
+}
+template <WideInt T>
+constexpr T bor(T a, T b) {
+  return static_cast<T>(a | b);
+}
+template <WideInt T>
+constexpr T bxor(T a, T b) {
+  return static_cast<T>(a ^ b);
+}
+template <WideInt T>
+constexpr T bnot(T a) {
+  return static_cast<T>(~a);
+}
+/// The count of a shift of 128 bits: 0 up to 127. A negative count is a huge unsigned one.
+template <class N>
+unsigned wide_shift_count(N n, Span where) {
+  uint128 count = 0;
+  if constexpr (std::is_same_v<N, int128> || std::is_signed_v<N>) {
+    count = static_cast<uint128>(static_cast<int128>(n));
+  } else {
+    count = static_cast<uint128>(n);
+  }
+  if (count >= 128) {
+    if constexpr (is_wide_int<N>) {
+      fail_shift(str(n), 128, where);
+    } else {
+      fail_shift(std::to_string(n), 128, where);
+    }
+  }
+  return static_cast<unsigned>(count);
+}
+template <WideInt T, class N>
+T shl(T a, N n, Span where) {
+  return static_cast<T>(static_cast<uint128>(a) << wide_shift_count(n, where));
+}
+template <WideInt T, class N>
+T shr(T a, N n, Span where) {
+  return static_cast<T>(a >> wide_shift_count(n, where));  // an I128 fills in its sign bit
+}
+inline std::int64_t wide_count_ones(uint128 x) {
+  return std::popcount(static_cast<std::uint64_t>(x)) + std::popcount(static_cast<std::uint64_t>(x >> 64));
+}
+inline std::int64_t wide_leading_zeros(uint128 x) {
+  const auto high = static_cast<std::uint64_t>(x >> 64);
+  return high != 0 ? std::countl_zero(high) : 64 + std::countl_zero(static_cast<std::uint64_t>(x));
+}
+inline std::int64_t wide_trailing_zeros(uint128 x) {
+  const auto low = static_cast<std::uint64_t>(x);
+  return low != 0 ? std::countr_zero(low) : 64 + std::countr_zero(static_cast<std::uint64_t>(x >> 64));
+}
+template <WideInt T>
+T wide_rotate(T x, std::int64_t places, bool left) {
+  std::int64_t by = places % 128;
+  if (by < 0) by += 128;
+  if (!left) by = (128 - by) % 128;
+  const auto bits = static_cast<uint128>(x);
+  return static_cast<T>(by == 0 ? bits : (bits << by) | (bits >> (128 - by)));
 }
 
 [[noreturn]] void fail_index(std::int64_t i, std::size_t size, Span where);

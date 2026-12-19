@@ -14,6 +14,7 @@ here is what both back ends do.
 - [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
 - [Numbers: their bits and their text](#numbers-their-bits-and-their-text)
 - [32-bit floats: F32](#32-bit-floats-f32)
+- [128-bit integers: I128 and U128](#128-bit-integers-i128-and-u128)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
@@ -74,6 +75,7 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `Duration` | `50ns`, `20us`, `3ms`, `2s`, and `4dt` (steps of the device clock, see `quantum { dt }`) |
 | `Stretch` | a duration the scheduler chooses, see [timing](#timing) |
 | `I8 I16 I32 I64`, `U8 U16 U32 U64` | integers of a fixed width, see [integers](#integers-of-a-fixed-width-bytes); `Int` is `I64` |
+| `I128`, `U128` | integers of 128 bits, see [128-bit integers](#128-bit-integers-i128-and-u128) |
 | `F32`, `F64` | a 32-bit float, see [32-bit floats](#32-bit-floats-f32); `Float` is `F64` |
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
@@ -565,7 +567,8 @@ exit status is 1.
 
 ## Integers of a fixed width, bytes
 
-`I8 I16 I32 I64` and `U8 U16 U32 U64` wrap in their own width: `U8` 250 plus 10 is 4.
+`I8 I16 I32 I64` and `U8 U16 U32 U64` wrap in their own width: `U8` 250 plus 10 is 4
+(`I128` and `U128`, [below](#128-bit-integers-i128-and-u128), too).
 `Int` is `I64`. A literal takes the type the place asks for (`var h: U64 = 0xcbf2...;`),
 `u8(x) ... i64(x)` convert and wrap, and two different widths do not mix without a
 conversion. `& | ^ ~ << >>` work on the bits; `>>` of a signed integer keeps the sign.
@@ -692,6 +695,48 @@ prints
 true 0.300000012 0.30000000447034836 1050253722
 1.00000012 16777216 1.41421354 [0, 0, 128, 63]
 [0.5, 1.25, 2] 13 0 false
+```
+
+## 128-bit integers: I128 and U128
+
+`I128` and `U128` are integers of 128 bits, with a sign and without one: exact products
+of two 64-bit numbers, sums of squares that would overflow an `Int`, identifiers and
+hashes of 128 bits. A compiled program holds them as the compiler's `__int128` and
+`unsigned __int128`.
+
+- They work as the other widths do: `+ - * / %` wrap around in 128 bits, `& | ^ ~ << >>`
+  work on the bits (a shift by 128 places or more is a run-time error), the comparisons,
+  `min`, `max`, the bit functions (`count_ones`, `leading_zeros`, `trailing_zeros`,
+  `rotate_left`, `rotate_right`) and `match` on values and ranges take them.
+- A literal beside one is one, up to 39 digits (or 32 hexadecimal ones):
+  `let top: U128 = 0xffffffffffffffffffffffffffffffff;`. Written alone, a literal of
+  more than 64 bits is an error (E0102), since an `Int` holds 64.
+- They do not mix with another number by themselves. `i128(x)` and `u128(x)` convert an
+  integer or a `Bool`: an `Int` carries its sign up (`u128(-1)` is the largest `U128`), a
+  `U64` does not. `int(x)` and `u64(x)` keep the low 64 bits, `float(x)` gives the nearest
+  Float.
+- They have the traits `Number`, `Ordered`, `Integer` and `Key`: a generic function takes
+  them, and a map is keyed by them. Packed, each is a varint of up to 19 bytes (an `I128`
+  in the zigzag form, as an `Int`).
+
+```conforma
+let top: U128 = 0xffffffffffffffffffffffffffffffff;
+let big: I128 = 3037000500;
+print(top, top + 1, big * big * big, -big * big > 0);
+let one: U128 = 1;
+print(one << 100, count_ones(top), leading_zeros(one), int(top), u64((one << 64) + 7));
+var seen: Map<U128, String> = map();
+seen[one << 64] = "far";
+let xs: List<I128> = [-1, 170141183460469231731687303715884105727];
+print(seen, len(pack(xs)), i128(top), u128(-2));
+```
+
+prints
+
+```
+340282366920938463463374607431768211455 0 28011385488055777750125000000 false
+1267650600228229401496703205376 128 127 -1 7
+{18446744073709551616: far} 21 -1 340282366920938463463374607431768211454
 ```
 
 ## Maps, and changing a value where it is

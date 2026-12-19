@@ -957,6 +957,37 @@ TEST(checker, an_f32_works_with_f32_values_and_literals_only) {
   CHECK_REJECTS("var m: Map<F32, Int> = map();", "E0302");  // not a key, as a Float is not
 }
 
+TEST(checker, an_i128_and_a_u128_hold_128_bits_and_never_mix_by_themselves) {
+  // A literal beside one is one, up to 39 digits; the operators, the bit functions and the
+  // conversions take them as they take the other widths.
+  CHECK_ACCEPTS("let a: I128 = 170141183460469231731687303715884105727;\nlet b: I128 = -170141183460469231731687303715884105728;\n"
+                "let c: U128 = 340282366920938463463374607431768211455;\nlet d: U128 = 0xffffffffffffffffffffffffffffffff;\n"
+                "print(a, b, c, d, a + 1, c * 2, -a, ~c, a < 0, c >> 64, d & 0xff, 1 << 100 == d);");
+  CHECK_ACCEPTS("let x: I128 = i128(-5) * i128(3);\nlet y: U128 = u128(u64(7)) << 100;\nlet n: Int = int(x) + count_ones(y) + leading_zeros(y) + trailing_zeros(x);\n"
+                "let f: Float = float(y);\nlet r: U128 = rotate_left(y, 3);\nvar z = x;\nz *= 99999999999999999999;\nprint(x, y, n, f, r, min(x, 2), max(y, 1), z, str(y));");
+  CHECK_ACCEPTS("var m: Map<U128, String> = map();\nm[1 << 100] = \"far\";\nlet xs: List<I128> = [1, -2, 99999999999999999999999];\n"
+                "let b: Bytes = pack(xs);\nlet back: Result<List<I128>, String> = unpack(b);\nprint(m, back);");
+  CHECK_ACCEPTS("def f(v: I128) -> String {\n  return match (v) {\n    0 => \"zero\",\n    1 .. 100000000000000000000 => \"some\",\n    _ => \"other\",\n  };\n}\nprint(f(5));");
+  CHECK_ACCEPTS("def total<T: Number>(xs: List<T>) -> T {\n  var s: T = 0;\n  for x in xs {\n    s = s + x;\n  }\n  return s;\n}\nlet xs: List<U128> = [1, 2];\nprint(total(xs));");
+  CHECK_ACCEPTS("struct Big {\n  v: I128,\n}\nconst ONE: U128 = 1;\nlet b = Big(-1);\nprint(b, ONE, b.v + 1);");
+  // Each holds its range, and no more.
+  CHECK_REJECTS("let a: I128 = 170141183460469231731687303715884105728;", "E0102");
+  CHECK_REJECTS("let a: I128 = -170141183460469231731687303715884105729;", "E0102");
+  CHECK_REJECTS("let a: U128 = -1;", "E0102");
+  CHECK_REJECTS("let a: U128 = 340282366920938463463374607431768211456;", "E0102");  // above 128 bits: no integer
+  CHECK_REJECTS("let a: U128 = 0x1ffffffffffffffffffffffffffffffff;", "E0102");
+  CHECK_REJECTS("let x = 18446744073709551616;", "E0102");  // an Int has 64 bits
+  CHECK_REJECTS("let a: U64 = 18446744073709551616;", "E0102");
+  // Never mixed with another number by itself.
+  CHECK_REJECTS("let a: I128 = 1;\nlet n = 2;\nprint(a + n);", "E0302");
+  CHECK_REJECTS("let a: I128 = 1;\nlet b: U128 = 1;\nprint(a == b);", "E0302");
+  CHECK_REJECTS("let a: I128 = 1;\nlet n: Int = a;", "E0302");
+  CHECK_REJECTS("let a: U64 = 1;\nlet b: U128 = a;", "E0302");
+  CHECK_REJECTS("let a: I128 = 1;\nprint(a + 1.5);", "E0302");
+  CHECK_REJECTS("print(i128(1.5));", "E0302");
+  CHECK_REJECTS("struct I128 {\n  v: Int,\n}", "E0305");
+}
+
 TEST(checker, a_key_is_made_of_integers_strings_and_bools_all_the_way_down) {
   const std::string decls =
       "struct Cell {\n  row: Int,\n  col: Int,\n}\n"

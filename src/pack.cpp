@@ -6,6 +6,7 @@
 //
 //   Int, I8, I16, I32    a varint of the zigzag form (small numbers of either sign are short)
 //   U16, U32, U64        a varint: seven bits a byte, low bits first, in its shortest form
+//   I128, U128           the same, of 128 bits (up to 19 bytes)
 //   U8, Bool             one byte (a Bool is 0 or 1)
 //   Float                eight bytes, IEEE 754, low byte first
 //   F32                  four bytes, IEEE 754, low byte first
@@ -22,7 +23,7 @@
 // The layout of a type as text, which the two back ends hand to the built-ins:
 //
 //   i b w d  Int I8 I16 I32      B W D Q  U8 U16 U32 U64      f t s u  Float Bool String Unit
-//   g  F32
+//   g  F32                       x X  I128 U128
 //   v  Vec or List<Float>        y  Bytes                     L<T>  M<K><V>  O<T>  R<T><E>
 //   S<name>{<field>:<T>;...}     a struct, where it is first met
 //   E<name>{<variant>:<T>...;...}  an enum, where it is first met
@@ -43,7 +44,7 @@ namespace conforma {
 namespace {
 
 struct Layout final : MessagePayload {
-  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record, F32 };
+  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record, F32, I128, U128 };
   struct Node {
     Kind kind = Kind::Unit;
     int a = -1;  ///< the item of a List, the key of a Map, the inside of an Option, the Ok of a Result; the record of a Record
@@ -81,6 +82,8 @@ bool packable_part(const Type& t, const ProgramInfo& info, std::set<std::string>
     case K::U16:
     case K::U32:
     case K::U64:
+    case K::I128:
+    case K::U128:
     case K::Float:
     case K::F32:
     case K::Bool:
@@ -129,6 +132,8 @@ void write_layout(const Type& t, const ProgramInfo& info, std::set<std::string>&
     case K::U16: out += 'W'; return;
     case K::U32: out += 'D'; return;
     case K::U64: out += 'Q'; return;
+    case K::I128: out += 'x'; return;
+    case K::U128: out += 'X'; return;
     case K::Float: out += 'f'; return;
     case K::F32: out += 'g'; return;
     case K::Bool: out += 't'; return;
@@ -224,6 +229,8 @@ struct LayoutReader {
       case 'W': return leaf(Kind::U16);
       case 'D': return leaf(Kind::U32);
       case 'Q': return leaf(Kind::U64);
+      case 'x': return leaf(Kind::I128);
+      case 'X': return leaf(Kind::U128);
       case 'f': return leaf(Kind::Float);
       case 'g': return leaf(Kind::F32);
       case 't': return leaf(Kind::Bool);
@@ -292,6 +299,13 @@ std::uint64_t integer(const RuntimeValue& v) {
   throw std::runtime_error(std::string("`pack` found a ") + v.type_name() + " where the type has an integer");
 }
 
+uint128 integer128(const RuntimeValue& v) {
+  if (const auto* w = std::get_if<I128V>(&v.v)) return static_cast<uint128>(w->v);
+  if (const auto* w = std::get_if<U128V>(&v.v)) return w->v;
+  if (const auto* i = std::get_if<std::int64_t>(&v.v)) return static_cast<uint128>(static_cast<int128>(*i));
+  return integer(v);
+}
+
 const RecordV& record(const RuntimeValue& v) {
   if (const auto* r = std::get_if<RecordV>(&v.v)) return *r;
   throw std::runtime_error(std::string("`pack` found a ") + v.type_name() + " where the type has a struct, an enum, an Option or a Result");
@@ -302,6 +316,13 @@ struct Packer {
   std::vector<std::uint8_t>& out;
 
   void varint(std::uint64_t x) {
+    while (x >= 0x80) {
+      out.push_back(static_cast<std::uint8_t>(x) | 0x80);
+      x >>= 7;
+    }
+    out.push_back(static_cast<std::uint8_t>(x));
+  }
+  void varint128(uint128 x) {
     while (x >= 0x80) {
       out.push_back(static_cast<std::uint8_t>(x) | 0x80);
       x >>= 7;
@@ -329,6 +350,12 @@ struct Packer {
       case Kind::U16:
       case Kind::U32:
       case Kind::U64: varint(integer(v)); break;
+      case Kind::I128: {
+        const uint128 x = integer128(v);
+        varint128((x << 1) ^ static_cast<uint128>(static_cast<int128>(x) >> 127));
+        break;
+      }
+      case Kind::U128: varint128(integer128(v)); break;
       case Kind::Float: real(v.number()); break;
       case Kind::F32: {
         const std::uint32_t bits = f32_bits(v.number());
@@ -440,6 +467,21 @@ struct Unpacker {
     }
     return fail("the number at " + start + " does not fit in 64 bits");
   }
+  bool varint128(uint128& x) {
+    x = 0;
+    const std::string start = here();
+    for (int shift = 0; shift < 128; shift += 7) {
+      if (at == end) return ended("a number");
+      const std::uint8_t byte = *at++;
+      if (shift == 126 && byte > 3) return fail("the number at " + start + " does not fit in 128 bits");
+      x |= static_cast<uint128>(byte & 0x7F) << shift;
+      if ((byte & 0x80) == 0) {
+        if (byte == 0 && shift != 0) return fail("the number at " + start + " is not in its shortest form");
+        return true;
+      }
+    }
+    return fail("the number at " + start + " does not fit in 128 bits");
+  }
   /// A count of things that take at least `least` bytes each: more than fit in what is left is an error.
   bool count(std::uint64_t& n, std::size_t least) {
     const std::string start = here();
@@ -521,6 +563,18 @@ struct Unpacker {
         std::uint64_t x = 0;
         if (!varint(x)) return false;
         out = x;
+        return true;
+      }
+      case Kind::I128: {
+        uint128 x = 0;
+        if (!varint128(x)) return false;
+        out = I128V{static_cast<int128>(x >> 1) ^ -static_cast<int128>(x & 1)};
+        return true;
+      }
+      case Kind::U128: {
+        uint128 x = 0;
+        if (!varint128(x)) return false;
+        out = U128V{x};
         return true;
       }
       case Kind::Float: {

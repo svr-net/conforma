@@ -199,6 +199,8 @@ double to_double(const RuntimeValue& v) {
   if (const auto* p = std::get_if<bool>(&v.v)) return *p ? 1.0 : 0.0;
   if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<double>(p->to_uint());
   if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<double>(*p);
+  if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<double>(p->v);
+  if (const auto* p = std::get_if<U128V>(&v.v)) return static_cast<double>(p->v);
   throw std::runtime_error(std::string("a number is needed here, found ") + v.type_name());
 }
 
@@ -211,12 +213,31 @@ std::int64_t to_int(const RuntimeValue& v) {
     throw std::runtime_error("the number " + format_double(*p) + " has no integer value");
   }
   if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<std::int64_t>(*p);  // the same 64 bits
+  if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<std::int64_t>(static_cast<std::uint64_t>(p->v));  // the low 64 bits
+  if (const auto* p = std::get_if<U128V>(&v.v)) return static_cast<std::int64_t>(static_cast<std::uint64_t>(p->v));
   throw std::runtime_error(std::string("an integer is needed here, found ") + v.type_name());
+}
+
+bool is_wide(const RuntimeValue& v) noexcept { return v.is<I128V>() || v.is<U128V>(); }
+
+/// An integer as 128 bits: an Int (and an I128) with its sign carried up, a U64 as it is.
+uint128 to_wide(const RuntimeValue& v) {
+  if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<uint128>(p->v);
+  if (const auto* p = std::get_if<U128V>(&v.v)) return p->v;
+  if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return *p;
+  if (const auto* p = std::get_if<double>(&v.v)) {
+    int128 out = 0;
+    if (!i128_of_double(*p, out)) throw std::runtime_error("the number " + format_double(*p) + " has no integer value");
+    return static_cast<uint128>(out);
+  }
+  return static_cast<uint128>(static_cast<int128>(to_int(v)));
 }
 
 /// `v` as an integer of `code` bits (negative: signed): the low bits are kept. A U64 is
 /// held as an unsigned value of its own; the narrower widths as an Int inside their range.
 RuntimeValue wrap_int(const RuntimeValue& v, int code) {
+  if (code == 128) return U128V{to_wide(v)};
+  if (code == -128) return I128V{static_cast<int128>(to_wide(v))};
   const auto raw = static_cast<std::uint64_t>(to_int(v));
   switch (code) {
     case 8: return static_cast<std::int64_t>(static_cast<std::uint8_t>(raw));
@@ -1350,6 +1371,7 @@ class Vm {
   // --- operators ----------------------------------------------------------------------
   bool equal(const RuntimeValue& a, const RuntimeValue& b) const {
     if (a.is<std::int64_t>() && b.is<std::int64_t>()) return a.as<std::int64_t>() == b.as<std::int64_t>();
+    if ((is_wide(a) && (is_wide(b) || b.is<std::int64_t>())) || (is_wide(b) && a.is<std::int64_t>())) return to_wide(a) == to_wide(b);
     if (a.is_number() && b.is_number()) return to_double(a) == to_double(b);
     const bool bits_a = a.is<BitsV>();
     const bool bits_b = b.is<BitsV>();
@@ -1374,6 +1396,7 @@ class Vm {
   RuntimeValue binary(const std::string& op, const RuntimeValue& a, const RuntimeValue& b, int bits = 64) const {
     if (op == "==") return equal(a, b);
     if (op == "!=") return !equal(a, b);
+    if (is_wide(a) || is_wide(b)) return wide_binary(op, a, b);
     if (op == "<" || op == "<=" || op == ">" || op == ">=") {
       int order = 0;
       if (a.is<std::string>() && b.is<std::string>()) {
@@ -1480,8 +1503,60 @@ class Vm {
     throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
   }
 
+  /// An operator on two 128-bit integers (one may be an Int literal's value): + - * wrap
+  /// around in 128 bits, as they do in 64 for an Int.
+  static RuntimeValue wide_binary(const std::string& op, const RuntimeValue& a, const RuntimeValue& b) {
+    const bool sign = a.is<I128V>() || (!a.is<U128V>() && b.is<I128V>());
+    const uint128 x = to_wide(a);
+    const uint128 y = to_wide(b);
+    const auto out = [sign](uint128 r) -> RuntimeValue {
+      if (sign) return I128V{static_cast<int128>(r)};
+      return U128V{r};
+    };
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      const int order = sign ? (static_cast<int128>(x) < static_cast<int128>(y) ? -1 : static_cast<int128>(x) > static_cast<int128>(y) ? 1 : 0)
+                             : (x < y ? -1 : x > y ? 1 : 0);
+      if (op == "<") return order < 0;
+      if (op == "<=") return order <= 0;
+      if (op == ">") return order > 0;
+      return order >= 0;
+    }
+    if (op == "<<" || op == ">>") {
+      const bool count_ok = b.is<I128V>() ? b.as<I128V>().v >= 0 && b.as<I128V>().v < 128
+                            : is_wide(b)  ? y < 128
+                                          : (to_int(b) >= 0 && to_int(b) < 128);
+      if (!count_ok) throw std::runtime_error("a shift count of " + b.to_string() + " is outside 0 .. 127");
+      const auto n = static_cast<unsigned>(y);
+      if (op == "<<") return out(x << n);
+      return sign ? out(static_cast<uint128>(static_cast<int128>(x) >> n)) : out(x >> n);
+    }
+    const char c = op.empty() ? '?' : op[0];
+    switch (c) {
+      case '+': return out(x + y);
+      case '-': return out(x - y);
+      case '*': return out(x * y);
+      case '/':
+      case '%':
+        if (y == 0) throw std::runtime_error(c == '/' ? "division by zero" : "remainder of a division by zero");
+        if (!sign) return out(c == '/' ? x / y : x % y);
+        if (static_cast<int128>(y) == -1) return out(c == '/' ? 0 - x : 0);  // the smallest I128 / -1 wraps to itself
+        return out(static_cast<uint128>(c == '/' ? static_cast<int128>(x) / static_cast<int128>(y)
+                                                 : static_cast<int128>(x) % static_cast<int128>(y)));
+      case '&': return out(x & y);
+      case '|': return out(x | y);
+      case '^': return out(x ^ y);
+      default: break;
+    }
+    throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
+  }
+
   static RuntimeValue unary(const std::string& op, const RuntimeValue& a) {
     if (op == "!") return !a.as<bool>();
+    if (const auto* w = std::get_if<I128V>(&a.v)) {
+      const auto bits = static_cast<uint128>(w->v);
+      return I128V{static_cast<int128>(op == "~" ? ~bits : 0 - bits)};
+    }
+    if (const auto* w = std::get_if<U128V>(&a.v)) return U128V{op == "~" ? ~w->v : 0 - w->v};
     if (op == "~") {
       if (const auto* u = std::get_if<std::uint64_t>(&a.v)) return ~*u;
       return ~to_int(a);
@@ -1729,6 +1804,19 @@ class Vm {
       // The last argument is the width and sign of the integer, as `Wrap` takes it (Int: -64).
       const int code = static_cast<int>(to_int(a.at(a.size() - 1)));
       const int width = code < 0 ? -code : code;
+      if (width == 128) {
+        const uint128 x = to_wide(a.at(0));
+        const auto low = static_cast<std::uint64_t>(x);
+        const auto high = static_cast<std::uint64_t>(x >> 64);
+        if (fn == "count_ones") return static_cast<std::int64_t>(std::popcount(low) + std::popcount(high));
+        if (fn == "leading_zeros") return static_cast<std::int64_t>(high != 0 ? std::countl_zero(high) : 64 + std::countl_zero(low));
+        if (fn == "trailing_zeros") return static_cast<std::int64_t>(low != 0 ? std::countr_zero(low) : 64 + std::countr_zero(high));
+        const std::int64_t places = to_int(a.at(1)) % 128;
+        int left = static_cast<int>(places < 0 ? places + 128 : places);
+        if (fn == "rotate_right") left = (128 - left) % 128;
+        const uint128 turned = left == 0 ? x : (x << left) | (x >> (128 - left));
+        return wrap_int(RuntimeValue(U128V{turned}), code);
+      }
       const std::uint64_t mask = width >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
       const std::uint64_t x = static_cast<std::uint64_t>(to_int(a.at(0))) & mask;
       if (fn == "count_ones") return static_cast<std::int64_t>(std::popcount(x));
@@ -1762,6 +1850,10 @@ class Vm {
         const std::uint64_t x = a[0].as<std::uint64_t>();
         const std::uint64_t y = a[1].as<std::uint64_t>();
         return (fn == "min" ? x <= y : x >= y) ? x : y;
+      }
+      if (is_wide(a.at(0)) || is_wide(a.at(1))) {
+        const bool first = wide_binary(fn == "min" ? "<=" : ">=", a[0], a[1]).as<bool>();
+        return first ? a[0] : a[1];
       }
       const bool first = fn == "min" ? num(0) <= num(1) : num(0) >= num(1);
       return first ? num(0) : num(1);

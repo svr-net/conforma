@@ -126,6 +126,7 @@ struct Token {
   std::string text;      ///< identifier, punctuation, string contents, or the literal as written
   double number = 0.0;   ///< Int / Float value; seconds for Duration; radians for Angle
   std::int64_t integer = 0;
+  std::uint64_t high = 0;  ///< Int: bits 64 .. 127 of a literal that needs more than 64 (only an I128 or a U128 takes it)
   Span span;
   std::vector<std::string> comments;  ///< `// ...` lines that precede the token
 };
@@ -260,6 +261,7 @@ struct Expr {
   Kind kind = Kind::Int;
   Span span;
   std::int64_t integer = 0;
+  std::uint64_t high = 0;  ///< Int: bits 64 .. 127 of a literal wider than 64 bits
   double number = 0.0;  ///< Float value, seconds, radians
   bool boolean = false;
   std::string text;
@@ -279,8 +281,10 @@ struct Expr {
 };
 
 /// The value of an integer literal, or of `-` applied to one: what a typed
-/// place (`let x: I8 = -128;`) takes as a constant of its own type.
-inline bool int_literal(const Expr& e, bool& negative, std::uint64_t& magnitude) noexcept {
+/// place (`let x: I8 = -128;`) takes as a constant of its own type. With 128 bits
+/// (`wide_literal`) a literal wider than 64 bits is one too; `int_literal` takes
+/// only those of 64 bits.
+inline bool wide_literal(const Expr& e, bool& negative, uint128& magnitude) noexcept {
   const Expr* at = &e;
   negative = false;
   if (at->kind == Expr::Kind::Unary && at->text == "-" && at->args.size() == 1) {
@@ -288,7 +292,13 @@ inline bool int_literal(const Expr& e, bool& negative, std::uint64_t& magnitude)
     at = at->args[0].get();
   }
   if (at->kind != Expr::Kind::Int) return false;
-  magnitude = static_cast<std::uint64_t>(at->integer);
+  magnitude = (static_cast<uint128>(at->high) << 64) | static_cast<std::uint64_t>(at->integer);
+  return true;
+}
+inline bool int_literal(const Expr& e, bool& negative, std::uint64_t& magnitude) noexcept {
+  uint128 wide = 0;
+  if (!wide_literal(e, negative, wide) || (wide >> 64) != 0) return false;
+  magnitude = static_cast<std::uint64_t>(wide);
   return true;
 }
 
@@ -574,7 +584,7 @@ struct Type {
   enum class Kind {
     Error, Unit, Bool, Int, Float, String, Angle, Duration, Stretch, Vec, Point, Hit, Route, List,
     Qubit, QReg, CBit, CReg, Actor, Future, Space, Any,
-    U8, U16, U32, U64, I8, I16, I32,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
+    U8, U16, U32, U64, U128, I8, I16, I32, I128,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
     Struct, Enum, Option, Result, Map,
     File,  ///< an open file or a standard stream: a handle, shared by its copies
     Fn,    ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
@@ -592,10 +602,12 @@ struct Type {
   bool numeric() const noexcept { return kind == Kind::Int || kind == Kind::Float; }
   /// Float or F32.
   bool floating() const noexcept { return kind == Kind::Float || kind == Kind::F32; }
-  /// U8 .. I32: arithmetic wraps in the type's width and never mixes with another type.
-  bool fixed() const noexcept { return kind >= Kind::U8 && kind <= Kind::I32; }
+  /// U8 .. I128: arithmetic wraps in the type's width and never mixes with another type.
+  bool fixed() const noexcept { return kind >= Kind::U8 && kind <= Kind::I128; }
   bool integral() const noexcept { return kind == Kind::Int || fixed(); }
-  bool is_unsigned() const noexcept { return kind >= Kind::U8 && kind <= Kind::U64; }
+  bool is_unsigned() const noexcept { return kind >= Kind::U8 && kind <= Kind::U128; }
+  /// I128 or U128: held in 128 bits, beyond what an Int holds.
+  bool wide() const noexcept { return kind == Kind::U128 || kind == Kind::I128; }
   int bits() const noexcept {
     switch (kind) {
       case Kind::U8:
@@ -606,6 +618,8 @@ struct Type {
       case Kind::I32: return 32;
       case Kind::U64:
       case Kind::Int: return 64;
+      case Kind::U128:
+      case Kind::I128: return 128;
       default: return 0;
     }
   }

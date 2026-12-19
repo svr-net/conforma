@@ -286,6 +286,31 @@ double f32_from_bits(std::uint32_t bits) noexcept {
   return static_cast<double>(f);
 }
 
+std::string u128_text(uint128 value) {
+  char digits[40];
+  int n = 0;
+  do {
+    digits[n++] = static_cast<char>('0' + static_cast<int>(value % 10));
+    value /= 10;
+  } while (value != 0);
+  std::string out;
+  out.reserve(static_cast<std::size_t>(n));
+  while (n > 0) out += digits[--n];
+  return out;
+}
+
+std::string i128_text(int128 value) {
+  if (value >= 0) return u128_text(static_cast<uint128>(value));
+  return "-" + u128_text(uint128{0} - static_cast<uint128>(value));
+}
+
+bool i128_of_double(double value, int128& out) noexcept {
+  constexpr double kLimit = 170141183460469231731687303715884105728.0;  // 2^127
+  if (!std::isfinite(value) || value >= kLimit || value < -kLimit) return false;
+  out = static_cast<int128>(value);
+  return true;
+}
+
 std::string json_escape(std::string_view text) {
   std::string out;
   out.reserve(text.size() + 8);

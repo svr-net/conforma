@@ -1,0 +1,5 @@
+pure:               half the angle to x is 6.976 degrees
+approx_route:       closest to p is x
+quantum_stochastic: coins 0 1 0 0 0 0 1 1
+both:               a random one of the two nearest is z
+through an actor:   closest to z is z

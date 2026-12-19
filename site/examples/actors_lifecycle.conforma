@@ -1,0 +1,105 @@
+// Virtual actors: location-transparent references, lazy activation, passivation with a
+// snapshot, supervision, and ask (?) / tell (!).
+//
+// Nothing here shares memory: every actor owns its state and sees one message at a time.
+// The system runs in replay mode (threads: 0), so the output is the same on every run
+// with this seed.
+system {
+  seed: 7,
+  threads: 0,
+}
+
+// An account exists as soon as someone names it; it is activated by its first message
+// and passivated after 5 s without one. Its state is kept in a snapshot in between.
+actor Account [idle: 5s] {
+  state balance: Int = 0;
+  state moves: Int = 0;
+
+  on activate {
+    print("  [" + self.key + " activated, balance " + str(balance) + "]");
+  }
+
+  on passivate {
+    print("  [" + self.key + " passivated, balance " + str(balance) + "]");
+  }
+
+  on Deposit(amount: Int) -> Int {
+    balance = balance + amount;
+    moves = moves + 1;
+    return balance;
+  }
+
+  on Withdraw(amount: Int) -> Int {
+    assert(amount <= balance, "the account " + self.key + " cannot pay " + str(amount));
+    balance = balance - amount;
+    moves = moves + 1;
+    return balance;
+  }
+
+  on Balance() -> Int {
+    return balance;
+  }
+}
+
+// A transfer is orchestrated by its own actor: it asks one account, then the other.
+actor Teller {
+  on Transfer(source: Actor<Account>, target: Actor<Account>, amount: Int) -> Int {
+    let left = await source ? Withdraw(amount);
+    target ! Deposit(amount);
+    return left;
+  }
+}
+
+// A worker that fails on bad input, and the supervisor that decides what happens then.
+actor Clerk [supervisor: Office("main"), max_restarts: 2] {
+  state done: Int = 0;
+
+  on Work(n: Int) -> Int {
+    assert(n >= 0, "negative work");
+    done = done + n;
+    checkpoint();
+    return done;
+  }
+}
+
+actor Office {
+  state failures: Int = 0;
+
+  on failure(child, error) {
+    failures = failures + 1;
+    print("  [office: " + child + " failed: " + error + "]");
+    if (failures > 2) {
+      return "stop";
+    }
+    return "restart";
+  }
+
+  on Failures() -> Int {
+    return failures;
+  }
+}
+
+let alice = Account("alice");
+let bob = Account("bob");
+print("alice exists before any message:", is_active(alice));
+print("tell, then ask:");
+alice ! Deposit(100);
+print("alice has", await alice ? Balance());
+print("a transfer through the teller:");
+let left = await Teller("desk") ? Transfer(alice, bob, 30);
+settle();
+print("alice has", left, "and bob has", await bob ? Balance());
+print("idle passivation (the clock is advanced by hand in replay mode):");
+advance(6s);
+print("swept:", sweep(), "- alice active:", is_active(alice), "- state:", state_of(alice));
+print("alice still has", await alice ? Balance(), "after", activations(alice), "activations");
+print("supervision:");
+let clerk = Clerk("c1");
+print("work done:", await clerk ? Work(5));
+clerk ! Work(-1);
+settle();
+print("after the failure the clerk was restarted", restarts(clerk), "time(s) and remembers", await clerk ? Work(1));
+clerk ! Work(-1);
+clerk ! Work(-1);
+settle();
+print("after three failures the office stopped it:", state_of(clerk), "- failures seen:", await Office("main") ? Failures());

@@ -1,0 +1,16 @@
+import "std:list";
+
+def square(acc: Int, i: Int) -> Int {
+  return acc + i * i;
+}
+
+def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+let n = 1000000;
+print(par_fold(range(0, n), 0, square, add));
+let harmonic = par_fold(range(1, n + 1), 0.0, fn(acc: Float, i: Int) -> Float => acc + 1.0 / float(i), fn(a: Float, b: Float) -> Float => a + b);
+print(str(harmonic, 17));
+let marks = par_fold(range(0, 3000), "", fn(s, i) => s + ".", fn(a, b) => a + "|" + b);
+print(len(marks), slice(marks, 1020, 1030));

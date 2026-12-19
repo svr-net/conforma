@@ -1,0 +1,46 @@
+struct Button {
+  label: String,
+  on_click: Fn(Int) -> Int,
+}
+
+def double(x: Int) -> Int {
+  return x * 2;
+}
+
+def adder(n: Int) -> Fn(Int) -> Int {
+  return fn(x) => x + n;
+}
+
+def run_all(fs: List<Fn(Int) -> Int>, start: Int) -> Int {
+  var acc = start;
+  for f in fs {
+    acc = f(acc);
+  }
+  return acc;
+}
+
+def keep(xs: List<Int>, test: Fn(Int) -> Bool) -> List<Int> {
+  var out: List<Int> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+let k = 10;
+let steps = [double, adder(3), fn(x) => x * k];
+print(run_all(steps, 1), steps[1](1), adder(1)(2));
+let b = Button("ok", fn(x) => x - 1);
+print(b.label, b.on_click(5), b);
+var table: Map<String, Fn(Int, Int) -> Int> = map();
+table["add"] = fn(a, b) => a + b;
+table["max"] = fn(a, b) => match (a > b) {
+  true => a,
+  false => b,
+};
+print(table["add"](2, 3), table["max"](2, 3));
+let even = fn(x: Int) => x % 2 == 0;
+let xs: List<Int> = [1, 2, 3, 4];
+print(keep(xs, even), xs.keep(fn(x) => x > 2));

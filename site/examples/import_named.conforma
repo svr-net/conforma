@@ -1,0 +1,12 @@
+import "std:list" as list;
+
+private def sort(n: Int) -> Int {
+  return n * 2;
+}
+
+def main() -> Int {
+  var ns: List<Int> = [3, 1, 2];
+  list.sort(inout ns);
+  print(sort(4), ns, list.keep(ns, fn(n) => n > 1));
+  return 0;
+}

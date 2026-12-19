@@ -1,0 +1,25 @@
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int,
+  shape: Shape
+}
+
+def read(data: Bytes) -> Result<Fact, String> {
+  return unpack(data);
+}
+
+def main() -> Result<Unit, String> {
+  let f = Fact("water", 3, -5, Rect(1.5, 2));
+  let data = pack(f);
+  let back = try read(data);
+  print(len(data), back == f, back);
+  print(read(slice(data, 0, 10)));
+  return Ok();
+}

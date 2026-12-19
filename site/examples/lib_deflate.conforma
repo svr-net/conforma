@@ -1,0 +1,55 @@
+import "std:deflate";
+import "std:list";
+
+def main() -> Int {
+  var text: Bytes = [];
+  for i in 0 .. 1000 {
+    for x in bytes("line " + str(i % 7) + " of the example\n") {
+      text.append(x);
+    }
+  }
+  let packed = gzip(text);
+  match (gunzip(packed, 100000)) {
+    Ok(back) => {
+      print(len(text), len(packed), back == text);
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  // Pieces of 4096 bytes, each compressed with the bytes before it as its window, on the
+  // threads of the pool; joined, they are one stream.
+  let starts = range(0, (len(text) + 4095) / 4096);
+  let parts = par_collect(starts, fn(k) => deflate_piece(slice(text, 0, k * 4096), slice(text, k * 4096, min(len(text), k * 4096 + 4096)), k == len(starts) - 1));
+  var stream: Bytes = [];
+  for part in parts {
+    for x in part {
+      stream.append(x);
+    }
+  }
+  // Read back 100 bytes at a time.
+  var s = Inflate.start(100000);
+  var got = 0;
+  var at = 0;
+  while (at < len(stream)) {
+    match (s.add(slice(stream, at, min(len(stream), at + 100)))) {
+      Ok(b) => {
+        got += len(b);
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+    at += 100;
+  }
+  match (s.finish()) {
+    Ok(b) => {
+      got += len(b);
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  print(len(parts), len(stream), got, s.ended());
+  return 0;
+}

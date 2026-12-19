@@ -1,0 +1,25 @@
+quantum { seed: 5 }
+
+gate bell(a, b) {
+  h a;
+  cx a, b;
+}
+
+let pair = qreg(2);
+bell pair[0], pair[1];
+print(round(expect("ZZ", pair), 6), round(expect("XX", pair), 6), prob(pair[0]));
+
+let bits = measure pair;         // collapses the pair
+print(bits[0] == bits[1]);
+reset pair;                      // usable again
+
+let c = qubit();
+let t = qubit();
+x c;
+ctrl @ x c, t;                   // controlled: fires because c is 1
+negctrl @ x c, t;                // fires when the control is 0: not here
+inv @ s t;                       // the inverse gate
+pow(0.5) @ x t;                  // a power of a gate: twice makes one x
+pow(0.5) @ x t;
+ctrl(2) @ z c, t, pair[0];       // two controls
+print(round(prob(t), 6));

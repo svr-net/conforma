@@ -159,8 +159,10 @@ bool Writer::close(bool sync) {
   if (!ok) fail("cannot write " + path_);
   errno = 0;
   if (std::fclose(f_) != 0 && ok) {
+    // GCOVR_EXCL_START: reached only when the system fails to close a file it has flushed
     ok = false;
     fail("cannot finish writing " + path_);
+    // GCOVR_EXCL_STOP
   }
   f_ = nullptr;
   return ok && why_.empty();
@@ -171,7 +173,7 @@ Reader::~Reader() {
   if (f_ != nullptr) std::fclose(f_);
 }
 
-bool Reader::open(const std::string& path, std::string& why) {
+bool Reader::open(const std::string& path, std::string& why, const char* magic, std::uint32_t version, const char* what) {
   errno = 0;
   f_ = std::fopen(path.c_str(), "rb");
   if (f_ == nullptr) {
@@ -180,18 +182,20 @@ bool Reader::open(const std::string& path, std::string& why) {
   }
   struct stat st {};
   if (::fstat(fileno(f_), &st) != 0) {
+    // GCOVR_EXCL_START: reached only when the system cannot describe a file it has just opened
     why = "cannot look at " + path + os_reason();
     return false;
+    // GCOVR_EXCL_STOP
   }
   size_ = static_cast<std::uint64_t>(st.st_size);
   std::uint8_t header[kHeaderBytes];
-  if (std::fread(header, 1, sizeof header, f_) != sizeof header || std::memcmp(header, kMagic, sizeof kMagic) != 0) {
-    why = path + " is not a saved space";
+  if (std::fread(header, 1, sizeof header, f_) != sizeof header || std::memcmp(header, magic, sizeof kMagic) != 0) {
+    why = path + " is not " + what;
     return false;
   }
-  if (le32(header + 8) != kVersion) {
-    why = path + " is a saved space of version " + std::to_string(le32(header + 8)) + "; this build reads version " +
-          std::to_string(kVersion);
+  if (le32(header + 8) != version) {
+    why = path + " is " + what + " of version " + std::to_string(le32(header + 8)) + "; this build reads version " +
+          std::to_string(version);
     return false;
   }
   at_ = kHeaderBytes;

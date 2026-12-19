@@ -1,0 +1,15 @@
+// Qubits are affine: one owner, no copies, and no use after measurement without a reset.
+let q = qubit();
+h q;
+let bit = measure q;
+x q;
+let a = qubit();
+let b = a;
+h a;
+let c = qubit();
+cx c, c;
+let d = qubit();
+if (bit == 1) {
+  let seen = measure d;
+}
+h d;

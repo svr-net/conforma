@@ -1,0 +1,39 @@
+def largest<T: Ordered>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sort<T: Ordered>(inout xs: List<T>) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && xs[j] < xs[j - 1]) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def get_or<K, V>(m: Map<K, V>, key: K, otherwise: V) -> V {
+  if (m.has(key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+var words = ["pear", "apple", "fig"];
+words.sort();
+var raw: Bytes = bytes("conforma");
+sort(inout raw);
+var ages: Map<String, Int> = map();
+ages["ada"] = 36;
+print(words, largest(words, ""), raw[0], largest(raw, 0), largest([2.5, 9.25], 0.0));
+print(ages.get_or("ada", 0), get_or(ages, "zed", -1));

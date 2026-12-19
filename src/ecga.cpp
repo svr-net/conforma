@@ -230,7 +230,7 @@ void sparse_product(Product kind, const Vec& a, const Vec& b, Vec& out, const ma
     const conforma_math_kernel k{CONFORMA_MATH_SUM_ACCURATE, code, sizeof code, in, 2, nullptr, 0, width, r1 - r0, 1};
     const double* x = t.xa.data();
     const double* const* y = t.yr.data();
-    math::offer_accurate_grid(backend, k, t.got.data(), [x, y](std::size_t r, std::size_t, std::size_t i) { return math::Two{x[i], y[r][i]}; });
+    math::offer_accurate_column(backend, k, t.got.data(), [x, y](std::size_t r, std::size_t, std::size_t i) { return math::Two{x[i], y[r][i]}; });
     for (std::size_t r = r0; r < r1; ++r) out[t.rows[r]] = t.got[r - r0] + 0.0;
   }
   t.busy = false;

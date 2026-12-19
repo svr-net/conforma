@@ -1,0 +1,7 @@
+space S { dim: 4 }
+quantum { seed: 3, shots: 2000 }
+
+let u = point(S, [0.5, 0.1, 0.8, 0.2]);
+let v = point(S, [0.6, 0.0, 0.7, 0.3]);
+let estimate = q_swap_kernel(u, v, S);
+print(abs(estimate - cos(dist(u, v)) * cos(dist(u, v))) < 0.1);

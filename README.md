@@ -1,5 +1,8 @@
 # Conforma
 
+Website: https://svr-net.github.io/conforma/ - the language explained page by page, with
+every example run by the tests (`site/`, `tests/site.sh`).
+
 A statically typed, compiled programming language. Programs are checked before they
 start, and `conforma build` turns one into a native executable ahead of time; the same
 program also runs in an interpreter, and the two are held to the same output.
@@ -30,8 +33,8 @@ Three things are built in beyond that:
   to a binary file that later saves append to and a later run loads;
 - **virtual actors** - every entity and every declared actor has an identity that always
   exists, a mailbox handled one message at a time, lazy activation, passivation with
-  snapshots, supervision, and state kept in files from one run to the next
-  (`system { store: "state" }`);
+  snapshots, supervision, and state kept in files from one run to the next, every change
+  logged before the message is acknowledged (`system { store: "state" }`);
 - **quantum operations** - gates with OpenQASM 3 style modifiers, mid-circuit
   measurement, timing, noise, and swap-test kernels, run on built-in simulators.
 
@@ -424,10 +427,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - One process. Actors are addressed by identity, but there is no network transport and
   no cluster.
 - Actor state outlasts the process only when the program names a store
-  (`system { store: "dir" }` or `--store DIR`), and it is written when an actor is
-  passivated and when the program ends: a process that is killed loses what changed
-  since. One process at a time uses a store. Messages are not logged (the runtime has a
-  write-ahead log with replay, tested, that the language does not expose).
+  (`system { store: "dir" }` or `--store DIR`). Its log keeps every acknowledged change
+  through a kill, but finding what a message changed packs the actor's whole state, and a
+  changed field is logged whole (a map that gained one entry is written again). One
+  process at a time uses a store, and a WebAssembly program keeps no log (its state is
+  written when an actor is passivated and when the program ends).
 - The simulators are the only quantum backends. `export-qasm` writes the instructions
   that ran, with the branches that were taken - not the program with its `if`s.
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.

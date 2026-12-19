@@ -1,0 +1,92 @@
+// The log of the store: with `durability`, each change a handled message makes is written
+// to the store's log before the message is acknowledged - its answer, and what its handler
+// tells - and a log longer than `log_bytes` is checkpointed into the actors' files. What a
+// run prints does not depend on the log (it shows only when a process is killed), so the
+// interpreter, the compiled program and WebAssembly (which keeps no log) print the same.
+// Each run starts by removing what the run before it left.
+system {
+  store: "actor_log.state",
+  durability: "sync",
+  log_bytes: 4096,
+}
+
+actor Audit {
+  state seen: Int = 0;
+  state kinds: Map<String, Int> = map();
+
+  on Note(kind: String) {
+    seen += 1;
+    if (has(kinds, kind)) {
+      kinds[kind] += 1;
+    } else {
+      kinds[kind] = 1;
+    }
+  }
+
+  on Seen() -> String {
+    return str(seen) + " " + str(kinds);
+  }
+}
+
+actor Account [max_restarts: 5] {
+  state balance: Int = 0;
+  state history: List<Int> = [];
+  state boots: Int = 0;
+
+  on activate {
+    boots += 1;
+  }
+
+  on Deposit(n: Int) -> Int {
+    balance += n;
+    append(history, n);
+    Audit("main") ! Note("deposit");
+    checkpoint();
+    return balance;
+  }
+
+  on Withdraw(n: Int) -> Int {
+    balance -= n;
+    assert(balance >= 0, "overdrawn");
+    append(history, 0 - n);
+    Audit("main") ! Note("withdraw");
+    checkpoint();
+    return balance;
+  }
+
+  on Show() -> String {
+    return str(balance) + " in " + str(len(history)) + " changes, activated " + str(boots) + " times";
+  }
+}
+
+def clean() -> Result<Unit, String> with io {
+  for name in ["Account@a", "Account@b", "Audit@main"] {
+    let file = "actor_log.state/" + name + ".snap";
+    if (file_exists(file)) {
+      try remove_file(file);
+    }
+  }
+  return Ok();
+}
+
+print("cleaned", clean());
+let a = Account("a");
+var total = 0;
+var i = 1;
+while (i <= 200) {
+  total = await a ? Deposit(i);
+  i += 1;
+}
+print("deposited", total);
+print("withdrawn", await a ? Withdraw(100));
+// A handler that fails keeps nothing it changed: the restart starts from the last checkpoint.
+a ! Withdraw(1000000);
+settle();
+print("restarts", restarts(a), await a ? Show());
+passivate(a);
+print("passivated", passivations(a), "stored", file_exists("actor_log.state/Account@a.snap"));
+print(await a ? Show());
+let b = Account("b");
+print(await b ? Deposit(7), await b ? Withdraw(2));
+settle();
+print("audit", await Audit("main") ? Seen());

@@ -114,6 +114,17 @@ notes of a release are its section here (see `.github/release.sh`).
   zero, stops the program before its first statement, in the interpreter and compiled.
   `conforma fmt` writes a list too long for one line with as many items to a line as fit.
   Before, a list was refused as a constant (E0318).
+- A map is written with its entries: `["http": 80, "https": 443]`, and an empty one as
+  `[:]` (`map()` still works). The keys have one type and the values one; an `Int` among
+  `Float`s becomes a `Float`, and the place a map goes to (`let e: Map<Int, String> =
+  [:];`, a parameter, a result) types its entries. Keys and values are worked out in the
+  order they are written, each key before its value; a key written twice keeps its first
+  place and its last value. `[:]` with nothing to say what it holds is E0312.
+- A constant may be a map, as it may be a list: `const PORTS: Map<String, Int> =
+  ["http": 80, "https": 443];`, built once when the program starts and never changed.
+- In a list or a map, an item that only its place can type - `None`, `[:]` - takes the
+  type of the other items: `[Some(1), None]`, `["a": ["x": 1], "b": [:]]`. Before, it was
+  E0312.
 
 **Actors**
 
@@ -199,7 +210,8 @@ notes of a release are its section here (see `.github/release.sh`).
   is at, found without a lookup. A body that changes `s` or `m` walks a copy made before
   the loop, as before. Writing a 6.4 MB JSON document went from 177-199 ms to 154-172 ms.
 - A compiled program holds each list constant in one vector, built when it starts, that
-  every function reads where it is.
+  every function reads where it is; a map constant likewise, in one map. A map literal
+  sets its entries in place, one after another, in the map it gives.
 
 ## 0.2.1
 

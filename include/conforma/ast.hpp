@@ -243,6 +243,7 @@ struct Expr {
     Int, Float, String, Bool, Duration, Angle,
     Ident,       ///< text = name
     List,        ///< args = items
+    Map,         ///< [k: v, ...]: args = each key and then its value; [:] has none
     Unary,       ///< text = "-" or "!"; args[0]
     Binary,      ///< text = operator; args[0], args[1]
     Call,        ///< text = callee; args

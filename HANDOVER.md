@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 32 (constant lists, built once when the program
-starts and read where they are).
+Last edited on 2026-12-19, in pull request 33 (map literals `["a": 1]` and `[:]`, and
+constant maps).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -145,13 +145,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 30 | the C++ back end moves a value where a variable is read for the last time (item 8 below); reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms |
 | 31 | a compiled loop over `bytes(s)`, `keys(m)` or `values(m)` walks the string or the map where it is; `shortest(x)`; `std:json` writes numbers with it (item 9 below); writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms |
 | 32 | constant lists (`const K: List<U32> = [...]`), built once when the program starts and read where they are, in both back ends; `conforma fmt` wraps a long one; `std:hash`, `std:sign` and `std:deflate` keep their tables as constants (item 5 below) |
+| 33 | map literals (`["http": 80, "https": 443]`, `[:]`) in both back ends and `conforma fmt`; constant maps, built once like constant lists; `None` and `[:]` in a list or a map take the type of the other items (item 5 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-32 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+33 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 317 of 317 unit tests, 67 of 67 command-line checks.
-- `native`: 126 programs give the same standard output, standard error and exit status
+- `test`: 323 of 323 unit tests, 67 of 67 command-line checks.
+- `native`: 128 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -386,10 +387,8 @@ come before a network transport, in this order:
    gzip **in pull request 28**; JSON **in pull request 29** (below). Nothing is missing
    here for the engine's own needs.
 5. Constant lists and maps; arrays of a fixed length. Constant lists are **done in pull
-   request 32** (below). **Take the rest of 5 next**: a map has no literal yet (only
-   `map()` and `m[k] = v`), so write the literal first (`{"a": 1, "b": 2}`, checked and
-   formatted like a list, built by both back ends), then allow it in a constant the way
-   pull request 32 allows a list; then arrays of a fixed length.
+   request 32**, map literals and constant maps **in pull request 33** (below). **Take
+   the rest of 5 next**: arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
@@ -1004,6 +1003,44 @@ was built:
   `CHECK_REJECTS("const A = [1, 2];", "E0318")` became
   `CHECK_REJECTS("const A: Map<String, Int> = map();", "E0318")`, since a list is now a
   constant and a map is still not one.
+
+**Map literals and constant maps: done in pull request 33.** As it was built:
+
+- The syntax is `["a": 1, "b": 2]` and `[:]`, not `{...}`: a `{` after an expression
+  already opens a block (`if (x) {`, `match (m) {`), and `[` already opens a list, so a
+  `:` after the first item is all that tells the two apart. `map()` still works.
+- `include/conforma/ast.hpp`: `Expr::Kind::Map`, after `List`; `args` hold each key and
+  then its value.
+- `src/parser.cpp`: in `primary`, `[:]` is an empty map, `[]` an empty list; otherwise
+  the first item is parsed, and a `:` after it makes a map (trailing comma allowed;
+  E0201 "expected `:` between a key of the map and its value" and "expected `]` to close
+  the map"). The formatter prints `[k: v, ...]` and `[:]`, and wraps a long constant
+  map as it wraps a list, two parts to an item.
+- `src/typecheck.cpp`: `flow` gives a map literal the key and value types of a wanted
+  `Map<K, V>`. `expr_type` unifies the keys and the values on their own (an `Int` among
+  `Float`s is widened, `info.widen`); `waits_for_type` (a `says_type` of 0 other than
+  `[]`: `None`, `Ok`, `Err`, `map()`, `[:]`) marks a key, value or list item that is
+  then flowed the type of the others, in lists too. `check_key` (also used for
+  `Map<K, V>` in a type) refuses a key that cannot be one; E0506 for a qubit; E0312 for
+  `[:]` alone. `constant_value` takes a map literal, `constant_type` a map of constant
+  types.
+- `src/ir.cpp`: a map literal is `constant(MapV{})` into a register, then for each entry
+  the key, the value and a `Store` to `Place{root, Key}`, in writing order, so a key
+  written twice keeps its first place and its last value. A map constant is a slot of
+  `Module::constants`, as a list constant is (`list_constant` takes a map).
+- `src/codegen.cpp`: `[:]` is `Map<K, V>()`; a literal is a lambda that makes the map
+  and sets each entry with `made.slot(key) = value`, key first, with `take` moving a
+  variable read for the last time. A map constant is one `cf::Map` at namespace scope,
+  filled at the start of `program_main`.
+- Tests: `checker.a_map_is_written_with_its_entries`,
+  `checker.a_constant_map_is_built_from_constants_and_never_changes`,
+  `format.a_map_is_printed_as_it_is_written`,
+  `ir.a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built_once`,
+  `codegen.a_map_literal_sets_its_entries_and_a_constant_map_is_built_when_the_program_starts`,
+  `engine.a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built_once`,
+  `tests/native/map_literals.conforma`, and the example in the section "Maps" of
+  `docs/language.md`. No test was rewritten: `CHECK_REJECTS("const A: Map<String, Int> =
+  map();", "E0318")` still holds, since `map()` is a call.
 
 ### 5. Moving the meaning engine onto Conforma
 

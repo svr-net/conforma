@@ -80,7 +80,7 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
 | `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
-| `Map<K, V>` | `map()`: values by key, in the order the keys were first set; a key is made of integers, Strings and Bools, see [maps](#maps-and-changing-a-value-where-it-is) |
+| `Map<K, V>` | `["a": 1, "b": 2]`, `[:]`: values by key, in the order the keys were first set; a key is made of integers, Strings and Bools, see [maps](#maps-and-changing-a-value-where-it-is) |
 | a `struct`, an `enum` | declared by the program, see [structs and enums](#structs-and-enums) |
 | `Option<T>`, `Result<T, E>` | `Some(v)` or `None`; `Ok(v)` or `Err(e)`, see [errors](#missing-values-and-errors) |
 | `File` | an open file or a standard stream, see [files](#files-and-streams) |
@@ -752,6 +752,35 @@ entry, `m[k]` reads one that is there (a missing key stops the program; ask firs
 says whether it was there, `keys(m)` and `values(m)` are lists, `len(m)` the number of
 entries. Entries keep the order in which their keys were first set, in both back ends,
 so a program prints the same on every run.
+
+A map is written with its entries, `["http": 80, "https": 443]`, and an empty one as
+`[:]` (`map()` is the same). The keys have one type and the values one: an `Int` among
+`Float`s becomes a `Float`, and a key or a value that only its place can type - `None`,
+`[:]` - takes the type of the others (`["a": Some(1), "b": None]`). Where the place says
+the type (`let e: Map<Int, String> = [:];`, a parameter, a result), the entries take it;
+`[:]` alone, with nothing to say what it holds, is E0312. Keys and values are worked out
+in the order they are written, each key before its value; a key written twice keeps its
+first place and its last value, as two `m[k] = v` would.
+
+```conforma
+struct Cell {
+  row: Int,
+  col: Int
+}
+
+let ports = ["http": 80, "https": 443];
+let grid = [Cell(0, 0): "start", Cell(2, 1): "goal"];
+let found: Map<String, Option<Int>> = ["a": Some(1), "b": None];
+var tally = ["b": 1, "a": 2, "b": 3];
+tally["c"] = 0;
+print(ports["https"], grid[Cell(2, 1)], found, tally, len([[1: 2], [:]]));
+```
+
+prints
+
+```
+443 goal {a: Some(1), b: None} {b: 3, a: 2, c: 0} 2
+```
 
 Lists and maps are changed where they are: `append(list, item)`, `pop(list)` (the last
 item), `clear(list or map)`, `erase(map, key)`, and assignment to an item, a field or an
@@ -1601,15 +1630,16 @@ app/
 ```
 
 `const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
-an angle, a duration, or a list of them (a list of lists too), that never changes. Its
-value is built from literals, lists, other constants, operators and number conversions
-(E0318), and it is known in every function, handler and file. Nothing changes a constant:
-not `=`, not `append`, not an index, not `inout` (E0307); `var xs = K;` makes a copy that
-can change. A list constant is built once, when the program starts, before its first
-statement - an item that cannot be worked out, such as a division by zero, stops the
-program there - and a function reads it where it is: `K[i]` and `f(K)` copy nothing. The
-interpreter reads it the same way, from a register each call fills once. `conforma fmt`
-writes a list too long for one line with as many items to a line as fit in 100 columns.
+an angle, a duration, or a list or a map of them (lists of lists and maps of lists too),
+that never changes. Its value is built from literals, lists, maps, other constants,
+operators and number conversions (E0318), and it is known in every function, handler and
+file. Nothing changes a constant: not `=`, not `append`, not an index, not `inout` (E0307);
+`var xs = K;` makes a copy that can change. A list or a map constant is built once, when
+the program starts, before its first statement - an item that cannot be worked out, such
+as a division by zero, stops the program there - and a function reads it where it is:
+`K[i]` and `f(K)` copy nothing. The interpreter reads it the same way, from a register each
+call fills once. `conforma fmt` writes a list or a map too long for one line with as many
+items to a line as fit in 100 columns.
 
 ```conforma
 private const ROUND: List<U32> = [
@@ -1617,6 +1647,7 @@ private const ROUND: List<U32> = [
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
 ];
 const ROWS: List<List<Int>> = [[1, 2], [3], []];
+const PORTS: Map<String, Int> = ["http": 80, "https": 443];
 ```
 
 A program that declares `main` starts there. `main` takes nothing or the program's
@@ -3073,7 +3104,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case or a way of a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there, ways of a case with `|` that name different values or one value with two types, a case of more than 256 ways |
-| E0312, E0313 | a `None`, `Ok`, `Err`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
+| E0312, E0313 | a `None`, `Ok`, `Err`, `[:]`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |
 | E0316 | a `Result` dropped without a look |

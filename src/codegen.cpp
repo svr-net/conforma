@@ -449,11 +449,12 @@ class Generator {
     }
   }
 
-  /// A constant that is a list (or a Vec): built once, not written out where it is named.
+  /// A constant that is a list (or a Vec) or a map: built once, not written out where it is named.
   bool list_constant(const std::string& name) const {
     const auto found = info_.consts.find(name);
-    return found != info_.consts.end() && found->second.init != nullptr &&
-           (found->second.type.kind == K::List || found->second.type.kind == K::Vec);
+    if (found == info_.consts.end() || found->second.init == nullptr) return false;
+    const K kind = found->second.type.kind;
+    return kind == K::List || kind == K::Vec || kind == K::Map;
   }
 
   /// A name as a C++ identifier: letters, digits and `_`, every other byte `_`.
@@ -951,6 +952,20 @@ class Generator {
         const std::string list = is_vector(ctype(t)) ? ctype(t) : "std::vector<" + ctype(item) + ">";
         Code out{list + "{" + join(texts) + "}", any_effect(items)};  // braces: left to right
         return is_vector(ctype(t)) ? out : Code{"cf::box(" + out.text + ")", out.effect};
+      }
+      case Expr::Kind::Map: {
+        // A new map, then each entry set in turn, a key before its value (`m.slot(k) = v`
+        // alone would work out the value first).
+        if (e.args.empty()) return {ctype(t) + "()", false};
+        const Type key = t.elem ? *t.elem : make(K::Any);
+        const Type held = t.elem2 ? *t.elem2 : make(K::Any);
+        std::vector<Code> parts;
+        for (std::size_t i = 0; i < e.args.size(); ++i) parts.push_back(take(*e.args[i], i % 2 == 0 ? key : held));
+        std::string text = "[&]() { " + ctype(t) + " made; ";
+        for (std::size_t i = 0; i + 1 < parts.size(); i += 2) {
+          text += "{ auto&& key = " + parts[i].text + "; made.slot(key) = " + parts[i + 1].text + "; } ";
+        }
+        return {text + "return made; }()", any_effect(parts)};
       }
       case Expr::Kind::Unary: {
         const Type a = type_of(*e.args[0]);

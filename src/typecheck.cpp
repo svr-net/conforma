@@ -504,14 +504,7 @@ struct Checker::Impl {
         return make(K::Error);
       }
       Type key = resolve(*ref.elem);
-      // A name that stands for a type may be a key: a use with a type that is not one is told where
-      // the map's type is made for it. What a struct or an enum holds is known once every type is
-      // declared, so such a key is looked at then (see key_parts).
-      if (composite_key(key)) {
-        pending_keys.emplace_back(key, ref.elem->span);
-      } else if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error && standin_of(key) == nullptr) {
-        error(ref.elem->span, "E0302", "a map's key is " + std::string(kKeyKinds) + ", not " + key.str());
-      }
+      check_key(key, ref.elem->span);
       Type held = resolve(*ref.elem2);
       if (!data(held)) error(ref.elem2->span, "E0302", "a map cannot hold a " + held.str());
       return map_of(std::move(key), std::move(held));
@@ -3023,7 +3016,7 @@ struct Checker::Impl {
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
     if (!built_pattern(e).empty()) return true;
-    return e.kind == Expr::Kind::List;
+    return e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map;
   }
 
   // --- structs and enums with type parameters, where one is built ----------------------------
@@ -3212,6 +3205,20 @@ struct Checker::Impl {
       return remember(e, want);
     }
     if (e.kind == Expr::Kind::List && e.args.empty() && want.kind == K::Vec) return remember(e, want);
+    // `[k: v, ...]` where a map is wanted: its keys and values take the map's types.
+    if (e.kind == Expr::Kind::Map && want.kind == K::Map && want.elem && want.elem2 && concrete(*want.elem) && concrete(*want.elem2)) {
+      for (std::size_t i = 0; i + 1 < e.args.size(); i += 2) {
+        const Type key = flow(*e.args[i], *want.elem);
+        if (!fits(key, *want.elem)) error(e.args[i]->span, "E0302", "the map's keys are " + want.elem->str() + ", found " + key.str());
+        const Type held = flow(*e.args[i + 1], *want.elem2);
+        if (affine(held)) {
+          error(e.args[i + 1]->span, "E0506", "a qubit cannot be put in a map; use a register (qreg)");
+        } else if (!fits(held, *want.elem2)) {
+          error(e.args[i + 1]->span, "E0302", "the map holds " + want.elem2->str() + ", found " + held.str());
+        }
+      }
+      return remember(e, want);
+    }
     // `unpack(bytes)` reads the type that the place it goes to names; behind a `try`, that
     // place names the inside and the function's own result names the error.
     if (is_unpack(e) && want.kind == K::Result && want.elem && want.elem2) {
@@ -3472,10 +3479,14 @@ struct Checker::Impl {
   /// 1 when it has one unless the place it is used says another (a bare whole number, a
   /// `Some` of one); 0 when only that place can say (`None`, `Ok(...)`, `Err(...)`, `[]`,
   /// `map()`). A `match` says what the most telling of its cases says.
+  /// A value that only the place it goes to can type: `None`, `Ok(...)`, `Err(...)`, `map()`,
+  /// `[:]` (an empty list says it is a list of something, and goes as one).
+  bool waits_for_type(const Expr& e) { return says_type(e) == 0 && !(e.kind == Expr::Kind::List && e.args.empty()); }
+
   int says_type(const Expr& e) {
     if (literal_only(e)) return 1;
     if (e.kind == Expr::Kind::Ident && e.text == "None" && find("None") == nullptr) return 0;
-    if (e.kind == Expr::Kind::List) return e.args.empty() ? 0 : 2;
+    if (e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map) return e.args.empty() ? 0 : 2;
     if (e.kind == Expr::Kind::Call && info.funcs.count(e.text) == 0) {
       if (e.text == "Ok" || e.text == "Err" || (e.text == "map" && e.args.empty())) return 0;
       if (e.text == "Some" && e.args.size() == 1) return says_type(*e.args[0]);
@@ -5329,11 +5340,16 @@ struct Checker::Impl {
       }
       case Expr::Kind::List: {
         if (e.args.empty()) return list_of(make(K::Any));
+        // An item that only its place can type (`None`, `[:]`) takes the type of the others:
+        // `[Some(1), None]`. It is checked after them.
+        const bool some_say = std::any_of(e.args.begin(), e.args.end(), [&](const ExprPtr& item) { return !waits_for_type(*item); });
         bool all_numeric = true;
         std::vector<Type> types;
         for (const ExprPtr& item : e.args) {
           // After a function, a `fn` takes its types from the first item: `[double, fn(x) => x + 1]`.
-          if (!types.empty() && types[0].kind == K::Fn && (item->kind == Expr::Kind::Lambda || names_function(*item))) {
+          if (some_say && waits_for_type(*item)) {
+            types.push_back(make(K::Any));
+          } else if (!types.empty() && types[0].kind == K::Fn && (item->kind == Expr::Kind::Lambda || names_function(*item))) {
             const Type first = types[0];
             types.push_back(flow(*item, first));
           } else {
@@ -5343,12 +5359,70 @@ struct Checker::Impl {
           all_numeric = all_numeric && types.back().numeric();
         }
         if (all_numeric) return make(K::Vec);
-        Type elem = types[0];
-        for (const Type& t : types) {
+        Type elem = make(K::Any);
+        bool first = true;
+        for (std::size_t i = 0; i < types.size(); ++i) {
+          if (some_say && waits_for_type(*e.args[i])) continue;
+          const Type& t = types[i];
+          if (first) {
+            elem = t;
+            first = false;
+            continue;
+          }
           if (!fits(t, elem) && !fits(elem, t)) return list_of(make(K::Any));
           if (fits(elem, t)) elem = t;
         }
+        for (std::size_t i = 0; i < types.size(); ++i) {
+          if (!some_say || !waits_for_type(*e.args[i])) continue;
+          const Type got = concrete(elem) ? flow(*e.args[i], elem) : check_expr(*e.args[i]);
+          if (got.kind != K::Error && !fits(got, elem)) error(e.args[i]->span, "E0302", "the list holds " + elem.str() + ", found " + got.str());
+        }
         return list_of(elem);
+      }
+      case Expr::Kind::Map: {
+        if (e.args.empty()) {
+          error(e.span, "E0312", "the type of this `[:]` is not known here", "say what the map holds: `var m: Map<String, Int> = [:];`");
+          return make(K::Error);
+        }
+        // The keys have one type, and the values one: the first's, or one the others fit in (an
+        // Int among Floats becomes a Float).
+        // A key or a value that only its place can type (`None`, `[:]`) takes the type of the
+        // others on its side, and is checked after them: `["a": Some(1), "b": None]`.
+        bool says[2] = {false, false};
+        for (std::size_t i = 0; i < e.args.size(); ++i) says[i % 2] = says[i % 2] || !waits_for_type(*e.args[i]);
+        const auto waits = [&](std::size_t i) { return says[i % 2] && waits_for_type(*e.args[i]); };
+        std::vector<Type> types(e.args.size(), make(K::Any));
+        Type sides[2] = {make(K::Any), make(K::Any)};
+        bool known[2] = {false, false};
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+          if (waits(i)) continue;
+          types[i] = check_expr(*e.args[i]);
+          Type& side = sides[i % 2];
+          if (!known[i % 2]) {
+            side = types[i];
+            known[i % 2] = true;
+          } else if (fits(side, types[i]) && !fits(types[i], side)) {
+            side = types[i];
+          }
+        }
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+          if (!waits(i)) continue;
+          types[i] = concrete(sides[i % 2]) ? flow(*e.args[i], sides[i % 2]) : check_expr(*e.args[i]);
+        }
+        for (std::size_t i = 0; i < types.size(); ++i) {
+          const Type& side = sides[i % 2];
+          if (types[i].kind == K::Error) continue;
+          if (affine(types[i])) {
+            error(e.args[i]->span, "E0506", "a qubit cannot be put in a map; use a register (qreg)");
+          } else if (!fits(types[i], side)) {
+            error(e.args[i]->span, "E0302", std::string(i % 2 == 0 ? "the map's keys are " : "the map holds ") + side.str() + ", found " + types[i].str());
+          } else if (types[i].kind == K::Int && side.kind == K::Float) {
+            info.widen.insert(e.args[i].get());
+          }
+        }
+        check_key(sides[0], e.args[0]->span);
+        if (!data(sides[1]) && sides[1].kind != K::Error) error(e.args[1]->span, "E0302", "a map cannot hold a " + sides[1].str());
+        return map_of(sides[0], sides[1]);
       }
       case Expr::Kind::Unary: {
         if (e.text == "-") {  // the smallest Int: its digits alone are one above the largest
@@ -6164,7 +6238,8 @@ struct Checker::Impl {
       case Expr::Kind::Ident: return e.text == "pi" || const_decls.count(e.text) != 0;
       case Expr::Kind::Unary:
       case Expr::Kind::Binary:
-      case Expr::Kind::List: break;  // a list of constant values
+      case Expr::Kind::List:
+      case Expr::Kind::Map: break;  // a list or a map of constant values
       case Expr::Kind::Call:
         if (conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return false;
         break;
@@ -6176,6 +6251,17 @@ struct Checker::Impl {
     return true;
   }
 
+  /// A map's key: a name that stands for a type may be one, and a use with a type that is not
+  /// one is told where the map's type is made for it. What a struct or an enum holds is known
+  /// once every type is declared, so such a key is looked at then (see key_parts).
+  void check_key(const Type& key, Span span) {
+    if (composite_key(key)) {
+      pending_keys.emplace_back(key, span);
+    } else if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error && standin_of(key) == nullptr) {
+      error(span, "E0302", "a map's key is " + std::string(kKeyKinds) + ", not " + key.str());
+    }
+  }
+
   /// What a constant may be: a number, a Bool, a String, an angle, a duration, or a list of
   /// them (a list of lists too).
   static bool constant_type(const Type& type) {
@@ -6183,6 +6269,7 @@ struct Checker::Impl {
         type.kind == K::Duration || type.kind == K::Error || type.kind == K::Vec) {
       return true;
     }
+    if (type.kind == K::Map) return type.elem && type.elem2 && constant_type(*type.elem) && constant_type(*type.elem2);
     return type.kind == K::List && type.elem && constant_type(*type.elem);
   }
 
@@ -6210,7 +6297,7 @@ struct Checker::Impl {
     Type type = make(K::Error);
     if (!constant_value(*decl.init)) {
       error(decl.init->span, "E0318",
-            "the value of the constant `" + name + "` is built from literals, lists, other constants, operators and number conversions",
+            "the value of the constant `" + name + "` is built from literals, lists, maps, other constants, operators and number conversions",
             "anything else is computed when the program runs: use a function");
     } else {
       const Type want = decl.type.empty() ? make(K::Error) : resolve(decl.type);
@@ -6220,7 +6307,7 @@ struct Checker::Impl {
       }
       type = decl.type.empty() ? got : want;
       if (!constant_type(type)) {
-        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle, a duration or a list of them, not " + type.str());
+        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle, a duration, or a list or a map of them, not " + type.str());
         type = make(K::Error);
       }
     }

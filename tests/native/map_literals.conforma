@@ -1,0 +1,55 @@
+// Maps written with their entries, and constant maps built when the program starts.
+struct P {
+  x: Int,
+  y: Int,
+}
+
+const PORTS: Map<String, Int> = ["http": 80, "https": HTTPS, "ssh": 22];
+const HTTPS = 443;
+const NAMES = [1: "one", 2: "two"];
+const GROUPS: Map<String, List<Int>> = ["low": [1, 2], "high": [9], "none": []];
+const DEPTH = ["a": ["x": 1.5], "b": [:]];
+const EMPTY: Map<String, Int> = [:];
+
+def port(name: String) -> Int {
+  return PORTS[name];
+}
+
+def say(s: String) -> String {
+  print("say", s);
+  return s;
+}
+
+def total(m: Map<String, Int>) -> Int {
+  var t = 0;
+  for k in keys(m) {
+    t += m[k];
+  }
+  return t;
+}
+
+def none() -> Map<String, Int> {
+  return [:];
+}
+
+def main() -> Int {
+  var m = ["b": 2, "a": 1, "b": 3];
+  m["c"] = 4;
+  let k = "a";
+  let named = [k: 1, "z": port("ssh")];
+  let w = ["x": 1, "y": 2.5];
+  let f: Map<String, Float> = ["a": 1, "b": 2];
+  let e: Map<Int, String> = [:];
+  print(m, len(m), k, named, w["x"] / 2, f, len(e), port("https"), keys(PORTS), NAMES[2]);
+  let spots = [P(1, 2): "a", P(0, 0): "o"];
+  print(spots[P(0, 0)], len(spots), [1: [2: 3]][1][2]);
+  let order = [say("k1"): say("v1"), say("k2"): say("v2")];
+  print(order);
+  print(total(PORTS), total(["x": 5, "y": 6]), total([:]), len(none()), len(EMPTY));
+  print(GROUPS, DEPTH, ["o": Some(1), "n": None], [["a": 1], [:]], [None, Some(2)]);
+  var copy = GROUPS;
+  copy["mid"] = [5];
+  copy["low"].append(3);
+  print(len(copy), copy["low"], len(GROUPS), GROUPS["low"]);
+  return 0;
+}

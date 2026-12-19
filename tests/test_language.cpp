@@ -662,6 +662,35 @@ TEST(ir, a_constant_list_is_built_once_before_the_program_and_read_where_it_is) 
   CHECK_MSG(scan.find(" = list") == std::string::npos, scan);
 }
 
+TEST(ir, a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built_once) {
+  const auto lowered = lower_source("const PORTS: Map<String, Int> = [\"http\": 80, \"https\": 443];\n"
+                                    "def port(s: String) -> Int {\n  return PORTS[s];\n}\n"
+                                    "let m = [\"b\": port(\"http\"), \"a\": 1];\nprint(m);\n");
+  const ir::Module& module = lowered->module;
+  CHECK_EQ(module.constant_slots.size(), 1u);
+  if (module.constant_slots.size() == 1) CHECK_EQ(module.constant_slots[0].name, std::string("PORTS"));
+  const std::string listing = ir::print(module);
+  // The map starts empty and each entry is set where it is written, key before value.
+  const std::size_t made = listing.find("const {}", listing.find("main()"));
+  const std::size_t b = listing.find("= const b", made);
+  const std::size_t value = listing.find("callfn \"port\"", b);
+  const std::size_t stored = listing.find("store r", value);
+  const std::size_t a = listing.find("= const a", stored);
+  CHECK_MSG(made != std::string::npos && b != std::string::npos && value != std::string::npos && stored != std::string::npos &&
+                a != std::string::npos,
+            listing);
+  // The function reads the constant from its slot and sets no entry of its own.
+  const std::size_t at = listing.find("def port(");
+  CHECK_MSG(at != std::string::npos, listing);
+  if (at == std::string::npos) return;
+  std::size_t end = at;
+  while ((end = listing.find('\n', end + 1)) != std::string::npos && end + 1 < listing.size() && listing[end + 1] == ' ') {
+  }
+  const std::string port = listing.substr(at, end - at);
+  CHECK_MSG(port.find("const PORTS") != std::string::npos, port);
+  CHECK_MSG(port.find("store") == std::string::npos, port);
+}
+
 TEST(ir, functions_actors_and_quantum_templates) {
   const auto lowered = lower_source("def twice(n: Int) -> Int { return n * 2; }\n"
                                     "actor A { state total: Int = 1; on Add(n: Int) -> Int { total = total + n; return total; } }\n"
@@ -1173,6 +1202,44 @@ TEST(checker, a_constant_list_is_built_from_constants_and_never_changes) {
   CHECK_REJECTS("const A: List<U8> = [300];", "E0102");
   // An item that is a constant keeps its type, as a constant does wherever it is used.
   CHECK_REJECTS("const K = 4;\nconst A: List<U8> = [K];", "E0302");
+}
+
+TEST(checker, a_map_is_written_with_its_entries) {
+  CHECK_ACCEPTS("let m = [\"b\": 2, \"a\": 1];\nlet e: Map<Int, String> = [:];\nlet f: Map<String, Float> = [\"a\": 1, \"b\": 2.5];\n"
+                "let w = [\"x\": 1, \"y\": 2.5];\nvar v = [\"k\": [1, 2], \"z\": []];\nv[\"q\"] = [3];\n"
+                "print(m[\"a\"], len(e), f, w[\"x\"] / 2.0, v, [1: [2: 3]][1][2]);");
+  CHECK_ACCEPTS("def size(m: Map<String, Int>) -> Int { return len(m); }\ndef none() -> Map<String, Int> { return [:]; }\n"
+                "print(size([\"a\": 1]), size([:]), len(none()));");
+  // A key or a value that only its place can type takes the type of the others: `None`, `[:]`.
+  CHECK_ACCEPTS("struct P { x: Int }\nlet s = [P(1): \"a\", P(2): \"b\"];\nlet o = [\"a\": Some(1), \"b\": None];\n"
+                "let l = [[\"a\": 1], [:]];\nlet d = [\"a\": [\"x\": 1.5], \"b\": [:]];\nlet k = [None, Some(\"x\")];\nprint(s, o, l, d, k);");
+  CHECK_REJECTS("let m = [:];", "E0312");
+  CHECK_REJECTS("let m = [\"a\": None];", "E0312");
+  CHECK_REJECTS("let m = [\"a\": 1, 2: 3];", "E0302");
+  CHECK_REJECTS("let m = [\"a\": 1, \"b\": \"x\"];", "E0302");
+  CHECK_REJECTS("let m = [1.5: 1];", "E0302");
+  CHECK_REJECTS("let m: Map<String, Int> = [\"a\": \"x\"];", "E0302");
+  CHECK_REJECTS("let m: Map<String, Int> = [1: 2];", "E0302");
+  CHECK_REJECTS("let q = qreg(2);\nlet m = [\"a\": q[0]];", "E0506");
+  CHECK_REJECTS("let m = [\"a\": 1];\nm[\"b\"] = 2;", "E0307");
+  CHECK_REJECTS("let m = [\"a\": 1, \"b\"];", "E0201");
+  CHECK_REJECTS("let m = [\"a\": 1, \"b\": 2", "E0201");
+}
+
+TEST(checker, a_constant_map_is_built_from_constants_and_never_changes) {
+  CHECK_ACCEPTS("const PORTS: Map<String, Int> = [\"http\": 80, \"https\": HTTPS];\nconst HTTPS = 443;\n"
+                "const NAMES = [1: \"one\", 2: \"two\"];\nconst GROUPS: Map<String, List<Int>> = [\"low\": [1, 2], \"none\": []];\n"
+                "const DEPTH = [\"a\": [\"x\": 1.5], \"b\": [:]];\nconst EMPTY: Map<String, Int> = [:];\n"
+                "def port(s: String) -> Int { return PORTS[s]; }\nprint(port(\"http\"), NAMES, GROUPS, DEPTH, len(EMPTY), keys(PORTS));");
+  CHECK_ACCEPTS("const M = [\"a\": 1];\nvar m = M;\nm[\"b\"] = 2;\nfor k in keys(M) { print(k, M[k]); }");
+  const std::string decl = "const M = [\"a\": 1];\n";
+  CHECK_REJECTS(decl + "M[\"a\"] = 2;", "E0307");
+  CHECK_REJECTS(decl + "M = [\"b\": 2];", "E0307");
+  CHECK_REJECTS(decl + "def g(inout m: Map<String, Int>) { m[\"b\"] = 1; }\ng(inout M);", "E0307");
+  CHECK_REJECTS("def f() -> Int { return 1; }\nconst M = [\"a\": f()];", "E0318");
+  CHECK_REJECTS("struct P { x: Int }\nconst M = [P(1): 2];", "E0318");
+  CHECK_REJECTS("const M = [:];", "E0312");
+  CHECK_REJECTS("const M: Map<String, U8> = [\"a\": 300];", "E0102");
 }
 
 TEST(checker, a_program_with_main_starts_there) {
@@ -2234,6 +2301,20 @@ TEST(format, a_long_constant_list_is_written_as_many_items_to_a_line_as_fit) {
   CHECK_EQ(formatted("const SHORT: List<Int> = [1,2,3];\nprivate const ROUND: List<U32> = [" + items + "];\n"), text);
 }
 
+TEST(format, a_map_is_printed_as_it_is_written) {
+  const std::string text =
+      "let m = [\"b\": 2, \"a\": 1];\nlet e: Map<Int, String> = [:];\nlet n = [1: [2: 3], 4: [:]];\n\n"
+      "const PORTS: Map<String, Int> = [\n"
+      "  \"http\": 80, \"https\": 443, \"ssh\": 22, \"smtp\": 25, \"dns\": 53, \"imap\": 143, \"pop3\": 110, \"ntp\": 123,\n"
+      "  \"ldap\": 389, \"snmp\": 161\n"
+      "];\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("let m = [\"b\":2,\"a\" : 1,];\nlet e: Map<Int, String> = [ : ];\nlet n = [1:[2:3],4:[:]];\n"
+                     "const PORTS: Map<String, Int> = [\"http\": 80, \"https\": 443, \"ssh\": 22, \"smtp\": 25, \"dns\": 53, "
+                     "\"imap\": 143, \"pop3\": 110, \"ntp\": 123, \"ldap\": 389, \"snmp\": 161];\n"),
+           text);
+}
+
 TEST(format, imports_of_packages_and_names_through_modules_are_printed_as_they_are_written) {
   const std::string text =
       "import \"geometry:lib\" as geo;\nprivate import \"text:words\" as words;\n\n"
@@ -2555,4 +2636,32 @@ print(pick(1));
   CHECK(has("pick", "cf::at(k0_B, "));
   CHECK(has("pick", "cf::len(k1_A)"));
   CHECK(!has("pick", "std::vector<"));
+}
+
+TEST(codegen, a_map_literal_sets_its_entries_and_a_constant_map_is_built_when_the_program_starts) {
+  // tests/native/map_literals.conforma runs these and more, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(const PORTS: Map<String, Int> = ["http": 80, "https": 443];
+def port(s: String) -> Int {
+  return PORTS[s];
+}
+def pair(a: String) -> Map<String, Int> {
+  return [a: 1, "z": port(a)];
+}
+print(pair("http"), len(pair("https")));
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // The constant is one map, declared before the functions and built when the program starts...
+  const std::size_t declared = cpp.find("cf::Map<std::string, std::int64_t> k0_PORTS;");
+  CHECK(declared != std::string::npos);
+  CHECK(declared < cpp.find(" fn_port("));
+  const std::size_t start = cpp.find("void program_main(cf::Ctx& ctx) {");
+  CHECK(start != std::string::npos);
+  CHECK(cpp.find("k0_PORTS = ", start) < cpp.find("fn_pair(ctx", start));
+  // ...and read where it is.
+  CHECK(has("port", "cf::map_at(k0_PORTS, "));
+  CHECK(!has("port", "slot("));
+  // A literal sets each entry in place, key before value, in the order they are written.
+  CHECK(has("pair", "made.slot(key) = INT64_C(1);"));
+  CHECK(has("pair", "made.slot(key) = fn_port(ctx"));
+  CHECK(body_of(cpp, "pair").find("INT64_C(1)") < body_of(cpp, "pair").find("fn_port(ctx"));
 }

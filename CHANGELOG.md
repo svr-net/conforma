@@ -51,6 +51,54 @@ notes of a release are its section here (see `.github/release.sh`).
   Peak resident memory for 10^6 entries, less a run of the same loop without them: 121
   bytes an entry for a ParMap<Int, Int>, 221 with one index, 33 for a `Map<Int, Int>`.
 
+### The ParMap store: keys in chunks, faster and smaller
+
+- Each order of a ParMap, ParSet and ParIndex is now a lock-free skip list of chunks of up to
+  64 keys in order (`include/conforma/par.hpp`), in place of a skip list with a node for each
+  key. A cell of a chunk is the first 8 bytes of a key, compared as one word, and the item
+  that holds the key. A chunk is never changed: a put or a removal installs a copy by one
+  compare-exchange on the header's word; a full chunk is split in two by steps that each
+  are one compare-exchange, which any thread can do and none can do twice (a header for the
+  upper half is linked first and passed over by searches, then the chunk is frozen, the
+  halves agreed and installed); an emptied chunk's header is unlinked. Keys that come in
+  rising order fill each chunk. The links of the skip list carry the first key word of the
+  header they point to, so a search compares without loading the header. A new key's slot,
+  its entry and its places in the indexes are one allocation. Freed chunks are kept by each
+  thread for its next copies, and what waits for reclamation is collected every 32
+  retirements. What stays the same: no lock, readers never wait, an entry enters and leaves
+  every order by one compare-exchange, the walks, `within` with BIGMIN, epoch-based
+  reclamation, and the language surface.
+- Why: a profile of the old store gave 97% of a get to the loads of one node after another
+  in the search, and most of a put to the search for its place. Now a get loads a few
+  headers and one chunk, and a walk reads chunks as arrays (backwards too, where each step
+  back was a search).
+- Tests: the existing store tests and ParMap tests pass unchanged; three new store tests in
+  tests/test_par.cpp: four threads splitting chunks while others walk both ways, walks going
+  on while every entry is taken out and put back (popped from an index and removed from the
+  top, on two threads), and a rising run of keys filling each chunk. The store tests ran
+  clean three times each under ThreadSanitizer and under AddressSanitizer with
+  UndefinedBehaviorSanitizer.
+- Measured, compiled, inside the docker image on the shared 4-core machine (load average 8 to
+  12 from other builds), the old store and the new back to back, three runs each (the range
+  of the three), nanoseconds per operation. One thread, 10^6 Int keys: put in scattered order
+  2,036 to 2,123 before, 683 to 724 now; get in that order 2,376 to 2,792 before, 684 to 768
+  now; get in ascending order 329 to 388 before, 165 to 187 now; put in ascending order 228
+  to 294 before, 157 to 189 now (a `Map` in the same runs: put 75 to 101, get 38 to 66). By
+  `par_for` on four threads (wall time over all): put scattered 1,347 to 1,543 before, 1,253
+  to 1,549 now; get scattered 1,450 to 1,854 before, 610 to 751 now; get ascending 230 to 250
+  before, 154 to 189 now; put ascending 238 to 269 before, 608 to 661 now (slower: each put
+  copies a chunk). Walks, a counter added to for each entry: 10^5 keys of 10^6 forwards 104 to
+  194 before, 17 to 59 now; backwards 342 to 415 before, 13 to 37 now; the whole map 171 to
+  207 and 329 to 412 before, 31 to 44 and 43 to 72 now. Boxes in 10^6 points, microseconds a
+  box: 100 x 100 of 1000 x 1000 by `within` in Z order 3,450 to 4,610 before, 2,743 to 2,809
+  now; by `within` on the order of the keys 21,945 to 32,744 before, 11,648 to 11,746 now; a
+  walk over every point 210,455 to 318,420 before, 66,916 to 82,220 now. 20 x 20 x 20 of
+  100^3: 3,683 to 4,911 before, 4,202 to 4,514 now; 39,774 to 57,925 before, 27,456 to 30,446
+  now; 267,622 to 296,812 before, 65,587 to 90,921 now. Peak resident memory for 10^6
+  entries less a run of the same loop without them: 112.8 to 112.9 bytes an entry before,
+  87.5 to 87.7 now for a ParMap<Int, Int>; 213.0 to 213.1 before, 170.1 to 170.4 now with one
+  index (a `Map<Int, Int>` 33.3 to 33.5).
+
 ## 0.7.0
 
 Parallel folds and loops over ranges without a list, atomics shared by threads and actors,

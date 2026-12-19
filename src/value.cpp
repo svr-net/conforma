@@ -400,6 +400,65 @@ ValueList deserialize_list(std::string_view in) {
 }
 
 // ---------------------------------------------------------------------------
+// The stored state of a program's actor
+// ---------------------------------------------------------------------------
+namespace {
+
+/// What a snapshot of a program actor's state starts with: the form of what follows.
+constexpr std::string_view kStateForm = "conforma state 1";
+
+}  // namespace
+
+std::string save_state(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values) {
+  std::string out;
+  serialize(RuntimeValue(std::string(kStateForm)), out);
+  serialize(RuntimeValue(static_cast<std::int64_t>(fields.size())), out);
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    serialize(RuntimeValue(fields[i].name), out);
+    serialize(RuntimeValue(fields[i].type), out);
+    serialize(RuntimeValue(fields[i].shape), out);
+    serialize(i < values.size() && values[i] != nullptr ? *values[i] : RuntimeValue(), out);
+  }
+  return out;
+}
+
+std::vector<std::optional<RuntimeValue>> load_state(std::string_view bytes, const std::vector<StateField>& fields,
+                                                    const std::string& actor) {
+  const std::string unreadable = "the stored state of `" + actor + "` is not one this program can read";
+  std::vector<std::optional<RuntimeValue>> out(fields.size());
+  const RuntimeValue form = deserialize(bytes);
+  const auto* form_text = std::get_if<std::string>(&form.v);
+  if (form_text == nullptr || *form_text != kStateForm) throw std::runtime_error(unreadable);
+  const RuntimeValue count = deserialize(bytes);
+  const auto* n = std::get_if<std::int64_t>(&count.v);
+  if (n == nullptr || *n < 0) throw std::runtime_error(unreadable);
+  for (std::int64_t k = 0; k < *n; ++k) {
+    const RuntimeValue name = deserialize(bytes);
+    const RuntimeValue type = deserialize(bytes);
+    const RuntimeValue shape = deserialize(bytes);
+    RuntimeValue value = deserialize(bytes);
+    const auto* name_text = std::get_if<std::string>(&name.v);
+    const auto* type_text = std::get_if<std::string>(&type.v);
+    const auto* shape_hash = std::get_if<std::uint64_t>(&shape.v);
+    if (name_text == nullptr || type_text == nullptr || shape_hash == nullptr) throw std::runtime_error(unreadable);
+    std::size_t i = 0;
+    while (i < fields.size() && fields[i].name != *name_text) ++i;
+    if (i == fields.size()) continue;  // the program no longer declares this field
+    if (fields[i].shape != *shape_hash) {
+      const std::string was =
+          *type_text == fields[i].type
+              ? "`" + *name_text + "` as a `" + *type_text + "` of another shape: a struct or enum in it has changed since"
+              : "`" + *name_text + "` as `" + *type_text + "`, and the program declares it as `" + fields[i].type + "`";
+      throw std::runtime_error("the stored state of `" + actor + "` holds " + was +
+                               ": give the field another name, or remove the actor's file from the store");
+    }
+    out[i] = std::move(value);
+  }
+  if (!bytes.empty()) throw std::runtime_error(unreadable);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Reply
 // ---------------------------------------------------------------------------
 // The low byte of the state word is the phase of the reply; kParked says that

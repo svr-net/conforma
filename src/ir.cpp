@@ -1488,6 +1488,7 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
       ActorCode code;
       code.name = decl.name;
       code.decl = &decl;
+      code.fields = state_fields(decl, info);
       for (const StateDecl& state : decl.state) {
         Function init;
         init.name = decl.name + "." + state.name;

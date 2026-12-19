@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2519,6 +2520,38 @@ class Vm {
   std::vector<ir::QisaBlock> collectors_;
 };
 
+/// `system { store: "dir" }`: the state of the actors a program declares is kept in files
+/// in that directory, one for each actor, so that it outlasts the process. The runtime's own
+/// actors (the console, spaces and their entities, the quantum executor) keep theirs in
+/// memory, as without a store: what they hold is rebuilt by the program each run.
+class ProgramStore final : public ISnapshotStore {
+ public:
+  explicit ProgramStore(std::string directory) : files_(made(std::move(directory))) {}
+
+  void save(const ActorId& id, std::string bytes) override { pick(id).save(id, std::move(bytes)); }
+  std::optional<std::string> load(const ActorId& id) override { return pick(id).load(id); }
+  void erase(const ActorId& id) override { pick(id).erase(id); }
+
+ private:
+  /// The directory, made if it is not there.
+  static std::string made(std::string directory) {
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) throw std::runtime_error("the store `" + directory + "` cannot be made: " + ec.message());
+    return directory;
+  }
+
+  ISnapshotStore& pick(const ActorId& id) {
+    for (const char* own : {kCoordinator, kRouter, kEntity, kQuery, kQuantum, kConsole, kTrace}) {
+      if (id.type == own) return memory_;
+    }
+    return files_;
+  }
+
+  FileSnapshotStore files_;
+  InMemorySnapshotStore memory_;
+};
+
 /// One activation of an actor declared in the program.
 class ScriptActor final : public Actor {
  public:
@@ -2526,8 +2559,10 @@ class ScriptActor final : public Actor {
       : shared_(shared), module_(module), code_(code) {}
 
   void on_activate(ActorContext& ctx) override {
-    if (!restored_) {
-      for (const auto& [name, init] : code_->state) state_[name] = call(ctx, init, {});
+    // A field the stored state did not hold (none was stored, or the field is new since)
+    // starts from its initialiser.
+    for (const auto& [name, init] : code_->state) {
+      if (state_.count(name) == 0) state_[name] = call(ctx, init, {});
     }
     lifecycle(ctx, "activate");
   }
@@ -2546,18 +2581,20 @@ class ScriptActor final : public Actor {
   }
 
   std::string snapshot() const override {
-    ValueList list;
-    for (const auto& [name, value] : state_) {
-      list.emplace_back(name);
-      list.push_back(value);
+    std::vector<const RuntimeValue*> values;
+    values.reserve(code_->fields.size());
+    for (const StateField& field : code_->fields) {
+      const auto it = state_.find(field.name);
+      values.push_back(it == state_.end() ? nullptr : &it->second);
     }
-    return serialize(list);
+    return save_state(code_->fields, values);
   }
 
   void restore(std::string_view bytes) override {
-    const ValueList list = deserialize_list(bytes);
-    for (std::size_t i = 0; i + 1 < list.size(); i += 2) state_[to_text(list[i])] = list[i + 1];
-    restored_ = true;
+    std::vector<std::optional<RuntimeValue>> values = load_state(bytes, code_->fields, code_->name);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (values[i]) state_[code_->fields[i].name] = std::move(*values[i]);
+    }
   }
 
   SupervisorDirective on_child_failure(ActorContext& ctx, const ActorId& child, const std::string& error) override {
@@ -2590,7 +2627,6 @@ class ScriptActor final : public Actor {
   const ir::Module* module_;
   const ir::ActorCode* code_;
   std::map<std::string, RuntimeValue> state_;
-  bool restored_ = false;
 };
 
 // =============================================================================
@@ -2750,16 +2786,17 @@ class NativeCtx final : public native::Ctx {
 /// One activation of an actor whose handlers are compiled code.
 class NativeActorHost final : public Actor {
  public:
-  NativeActorHost(const Shared* shared, std::string type, std::unique_ptr<native::NativeActor> actor)
-      : shared_(shared), type_(std::move(type)), actor_(std::move(actor)) {}
+  NativeActorHost(const Shared* shared, std::string type, const std::vector<StateField>* fields,
+                  std::unique_ptr<native::NativeActor> actor)
+      : shared_(shared), type_(std::move(type)), fields_(fields), actor_(std::move(actor)) {}
 
   void on_activate(ActorContext& ctx) override {
-    if (!restored_) {
-      run(ctx, [this](native::Ctx& native) {
-        actor_->init(native);
-        return RuntimeValue(UnitV{});
-      });
-    }
+    // The fields the stored state did not hold start from their initialisers.
+    restored_.resize(fields_->size(), false);
+    run(ctx, [this](native::Ctx& native) {
+      actor_->init(native, restored_);
+      return RuntimeValue(UnitV{});
+    });
     lifecycle(ctx, "activate");
   }
 
@@ -2777,15 +2814,22 @@ class NativeActorHost final : public Actor {
   }
 
   std::string snapshot() const override {
-    ValueList list;
+    ValueList list;  // name, value, name, value, ... in the order of the fields
     actor_->save(list);
-    return serialize(list);
+    std::vector<const RuntimeValue*> values;
+    values.reserve(fields_->size());
+    for (std::size_t i = 0; i < fields_->size(); ++i) values.push_back(2 * i + 1 < list.size() ? &list[2 * i + 1] : nullptr);
+    return save_state(*fields_, values);
   }
 
   void restore(std::string_view bytes) override {
-    const ValueList list = deserialize_list(bytes);
-    for (std::size_t i = 0; i + 1 < list.size(); i += 2) actor_->load(to_text(list[i]), list[i + 1]);
-    restored_ = true;
+    std::vector<std::optional<RuntimeValue>> values = load_state(bytes, *fields_, type_);
+    restored_.assign(fields_->size(), false);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (!values[i]) continue;
+      actor_->load((*fields_)[i].name, *values[i]);
+      restored_[i] = true;
+    }
   }
 
   SupervisorDirective on_child_failure(ActorContext& ctx, const ActorId& child, const std::string& error) override {
@@ -2828,8 +2872,9 @@ class NativeActorHost final : public Actor {
 
   const Shared* shared_;
   std::string type_;
+  const std::vector<StateField>* fields_;
   std::unique_ptr<native::NativeActor> actor_;
-  bool restored_ = false;
+  std::vector<bool> restored_;  ///< by field: its value came from the stored state
 };
 
 // --- settings -----------------------------------------------------------------------------
@@ -2887,6 +2932,8 @@ struct Engine::Impl {
   std::chrono::nanoseconds ask_timeout = std::chrono::seconds(5);
   std::chrono::nanoseconds sweep{0};
   std::chrono::nanoseconds entity_idle = std::chrono::seconds(60);
+  std::string store;  ///< `system { store }`: the directory of the actors' state
+  Span store_span;
   QuantumConfig quantum;
   bool quantum_seed_set = false;
 
@@ -2911,6 +2958,9 @@ struct Engine::Impl {
         sweep = const_duration(*kv.value, 1e-9);
       } else if (kv.key == "entity_idle") {
         entity_idle = const_duration(*kv.value, 1e-9);
+      } else if (kv.key == "store") {
+        store = kv.value->text;
+        store_span = kv.value->span;
       }
     }
   }
@@ -2973,7 +3023,14 @@ struct Engine::Impl {
     config.threads = threads == 0 ? 1 : threads;
     config.ask_timeout = ask_timeout;
     config.sweep_interval = threads == 0 ? std::chrono::nanoseconds(0) : sweep;
-    if (!options.snapshot_dir.empty()) config.snapshots = std::make_shared<FileSnapshotStore>(options.snapshot_dir);
+    const std::string& directory = options.store.empty() ? store : options.store;
+    if (!directory.empty()) {
+      try {
+        config.snapshots = std::make_shared<ProgramStore>(directory);
+      } catch (const std::exception& e) {
+        throw RuntimeError(e.what(), options.store.empty() ? store_span : Span{});
+      }
+    }
     if (!options.wal_path.empty()) config.wal = std::make_shared<FileWal>(options.wal_path);
     system = std::make_unique<ActorSystem>(config);
     shared.trace = options.trace;
@@ -3214,6 +3271,19 @@ std::optional<std::string> Engine::exit_error() const {
 }
 Engine::~Engine() = default;
 
+bool Engine::close(std::vector<Diagnostic>& diagnostics) {
+  if (!impl_->system) return true;
+  bool ok = true;
+  for (const RootFailure& unsaved : impl_->system->shutdown()) {
+    Diagnostic d;
+    d.code = "E0900";
+    d.message = "the state of " + unsaved.actor.str() + " was not saved: " + unsaved.error;
+    diagnostics.push_back(std::move(d));
+    ok = false;
+  }
+  return ok;
+}
+
 bool Engine::check(std::string_view source, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   const std::unique_ptr<ast::Program> program = parse(source, found);
@@ -3296,8 +3366,12 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
     if (entry == nullptr) throw RuntimeError("the compiled program has no code for the actor `" + name + "`", item.actor->span);
     const Shared* code_base = &shared;
     const std::function<std::unique_ptr<native::NativeActor>()> make = entry->make;
+    const std::vector<StateField>* fields = &entry->fields;
     system->register_virtual_actor(
-        name, [code_base, name, make](const ActorId&) { return std::make_unique<NativeActorHost>(code_base, name, make()); },
+        name,
+        [code_base, name, fields, make](const ActorId&) {
+          return std::make_unique<NativeActorHost>(code_base, name, fields, make());
+        },
         actor_options(*item.actor));
   }
   if (program.main == nullptr) return;
@@ -3408,6 +3482,8 @@ int run(const Program& program, int argc, char** argv) {
       options.seed = std::strtoull(argv[++i], nullptr, 10);
     } else if (arg == "--threads" && has_value) {
       options.threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+    } else if (arg == "--store" && has_value) {
+      options.store = argv[++i];
     } else {
       if (arg == "--") ++i;
       break;
@@ -3423,7 +3499,8 @@ int run(const Program& program, int argc, char** argv) {
 #endif
   Engine engine(options);
   std::vector<Diagnostic> diagnostics;
-  const bool ok = engine.run_native(program, diagnostics);
+  bool ok = engine.run_native(program, diagnostics);
+  ok = engine.close(diagnostics) && ok;  // the actors' state is written before the run is reported
   std::fflush(stdout);
   for (const Diagnostic& d : diagnostics) std::fprintf(stderr, "%s", render(d, program.sources).c_str());
   for (const RootFailure& failure : engine.root_failures()) {

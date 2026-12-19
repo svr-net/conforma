@@ -633,6 +633,86 @@ std::string pack_layout(const Type& type, const ProgramInfo& info) {
   return out;
 }
 
+namespace {
+
+/// `open` holds the structs and enums being written, outermost first: a type that holds
+/// itself is written as `@` and the depth where it was opened.
+void write_shape(const Type& t, const ProgramInfo& info, std::vector<std::string>& open, std::string& out) {
+  using K = Type::Kind;
+  const auto part = [&](const Type* inner) {
+    if (inner == nullptr) {
+      out += '_';
+    } else {
+      write_shape(*inner, info, open, out);
+    }
+  };
+  switch (t.kind) {
+    case K::List: out += "List<"; part(t.elem.get()); out += '>'; return;
+    case K::Option: out += "Option<"; part(t.elem.get()); out += '>'; return;
+    case K::Map: out += "Map<"; part(t.elem.get()); out += ','; part(t.elem2.get()); out += '>'; return;
+    case K::Result: out += "Result<"; part(t.elem.get()); out += ','; part(t.elem2.get()); out += '>'; return;
+    case K::Struct:
+    case K::Enum: {
+      for (std::size_t i = 0; i < open.size(); ++i) {
+        if (open[i] == t.name) {
+          out += '@' + std::to_string(i);
+          return;
+        }
+      }
+      out += plain_name(t.name);
+      open.push_back(t.name);
+      if (const auto st = info.structs.find(t.name); t.kind == K::Struct && st != info.structs.end()) {
+        out += '{';
+        for (const auto& [field, field_type] : st->second.fields) {
+          out += field + ':';
+          write_shape(field_type, info, open, out);
+          out += ',';
+        }
+        out += '}';
+      } else if (const auto en = info.enums.find(t.name); t.kind == K::Enum && en != info.enums.end()) {
+        out += '[';
+        for (const VariantInfo& variant : en->second.variants) {
+          out += plain_name(variant.name) + '(';
+          for (const Type& inner : variant.fields) {
+            write_shape(inner, info, open, out);
+            out += ',';
+          }
+          out += ')';
+        }
+        out += ']';
+      }
+      open.pop_back();
+      return;
+    }
+    default: out += plain_name(t.str()); return;
+  }
+}
+
+}  // namespace
+
+std::string state_shape(const Type& type, const ProgramInfo& info) {
+  std::vector<std::string> open;
+  std::string out;
+  write_shape(type, info, open, out);
+  return out;
+}
+
+std::vector<StateField> state_fields(const ast::ActorDecl& decl, const ProgramInfo& info) {
+  std::vector<StateField> fields;
+  const auto actor = info.actors.find(decl.name);
+  if (actor == info.actors.end()) return fields;
+  for (const ast::StateDecl& state : decl.state) {
+    const auto type = actor->second.state.find(state.name);
+    if (type == actor->second.state.end()) continue;
+    StateField field;
+    field.name = state.name;
+    field.type = plain_name(type->second.str());
+    field.shape = Rng::hash(state_shape(type->second, info));
+    fields.push_back(std::move(field));
+  }
+  return fields;
+}
+
 RuntimeValue parse_pack_layout(std::string_view text) {
   auto layout = std::make_shared<Layout>();
   LayoutReader reader{text, *layout, 0, {}};

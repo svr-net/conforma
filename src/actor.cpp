@@ -1492,8 +1492,9 @@ void ActorSystem::replay(const std::vector<WalRecord>& records) {
   }
 }
 
-void ActorSystem::shutdown() {
-  if (impl_->shut.exchange(true, std::memory_order_acq_rel)) return;
+std::vector<RootFailure> ActorSystem::shutdown() {
+  std::vector<RootFailure> unsaved;
+  if (impl_->shut.exchange(true, std::memory_order_acq_rel)) return unsaved;
   impl_->stopping.store(true, std::memory_order_release);
   impl_->wake.raise_all();
   for (std::thread& worker : impl_->workers) {
@@ -1520,8 +1521,11 @@ void ActorSystem::shutdown() {
         impl_->snapshots->save(cell->id, cell->actor->snapshot());
         cell->passivations.fetch_add(1, std::memory_order_relaxed);
         impl_->emit(SystemEvent::Kind::Passivated, cell->id, "shutdown");
+      } catch (const std::exception& e) {
+        // Nothing can supervise during shutdown: the state is dropped, and the caller told.
+        unsaved.push_back(RootFailure{cell->id, e.what()});
       } catch (...) {
-        // Nothing can supervise during shutdown; the state is dropped.
+        unsaved.push_back(RootFailure{cell->id, "unknown exception"});
       }
       cell->actor.reset();
       cell->state.store(ActorState::Passive, std::memory_order_release);
@@ -1530,6 +1534,7 @@ void ActorSystem::shutdown() {
   impl_->runnable.clear();
   impl_->pending.store(0, std::memory_order_release);
   impl_->idle.raise_all();
+  return unsaved;
 }
 
 void ActorContext::checkpoint() {

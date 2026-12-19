@@ -136,8 +136,9 @@ inline void enter(const Ctx& ctx, Span where) {
 class NativeActor {
  public:
   virtual ~NativeActor() = default;
-  /// Runs the state initialisers in the order they were declared.
-  virtual void init(Ctx& ctx) = 0;
+  /// Runs the state initialisers in the order they were declared, of the fields that
+  /// `restored` (by field, in that order) does not mark as read from a stored state.
+  virtual void init(Ctx& ctx, const std::vector<bool>& restored) = 0;
   /// Number of parameters of the handler of `message`, or -1 when there is none.
   virtual int arity(std::string_view message) const = 0;
   virtual RuntimeValue receive(Ctx& ctx, std::string_view message, const ValueList& args) = 0;
@@ -149,6 +150,7 @@ class NativeActor {
 struct ActorEntry {
   std::string name;
   std::function<std::unique_ptr<NativeActor>()> make;
+  std::vector<StateField> fields;  ///< the state, as its snapshot names it: name, type, shape
 };
 
 struct Program {
@@ -157,9 +159,9 @@ struct Program {
   void (*main)(Ctx&) = nullptr;
 };
 
-/// Runs a compiled program. `--seed N` and `--threads N` come first, as for `conforma
-/// run`; the first argument that is neither, and all after it or after `--`, are the
-/// program's own (`args()`). Returns the exit status: what `main` returned, 0 for a
+/// Runs a compiled program. `--seed N`, `--threads N` and `--store DIR` come first, as for
+/// `conforma run`; the first argument that is none of them, and all after it or after `--`,
+/// are the program's own (`args()`). Returns the exit status: what `main` returned, 0 for a
 /// program without one, 1 after a run-time error or a `main` that returned an Err.
 int run(const Program& program, int argc, char** argv);
 

@@ -133,6 +133,43 @@ printf 'print("a\\qb");\n' > "$tmp/escape.conforma"
 if "$bin" check "$tmp/escape.conforma" > "$tmp/out.txt" 2>&1; then fail "check accepted an unknown escape"; fi
 has "error\[E0105\]" "$tmp/out.txt" "check: an unknown escape in a string"
 
+# The store of the reference ("State that outlasts the program" in docs/language.md): the
+# program there, run twice, prints what the reference says each run prints. The three
+# blocks after the marker are the program and the output of the first and the second run.
+reference="$examples/../docs/language.md"
+mkdir -p "$tmp/store"
+awk -v dir="$tmp/store" '
+  BEGIN { n = 0 }
+  /^<!-- the store example/ { on = 1; next }
+  on && /^```$/ { if (inside) { inside = 0; n += 1; if (n == 3) exit } else { inside = 1 }; next }
+  on && inside { print > (dir "/block" n ".txt") }
+' "$reference"
+cp "$tmp/store/block0.txt" "$tmp/store/tally.conforma"
+(cd "$tmp/store" && "$bin" run tally.conforma > "$tmp/store/run1.txt" 2>&1 && "$bin" run tally.conforma > "$tmp/store/run2.txt" 2>&1)
+if cmp -s "$tmp/store/run1.txt" "$tmp/store/block1.txt" && cmp -s "$tmp/store/run2.txt" "$tmp/store/block2.txt"; then
+  echo "ok    run: the store of the reference keeps the state from one run to the next"
+else
+  fail "run: the store of the reference: $(head -n 2 "$tmp/store/run1.txt") / $(head -n 2 "$tmp/store/run2.txt")"
+fi
+[ -f "$tmp/store/tally.state/Tally@main.snap" ] && echo "ok    run: one file for the actor in the store" || fail "run: no file for Tally(\"main\") in the store"
+# --store names another directory for one run: it starts from nothing, the store of the
+# program is left as it was.
+(cd "$tmp/store" && "$bin" run --store elsewhere tally.conforma > "$tmp/store/run3.txt" 2>&1)
+if cmp -s "$tmp/store/run3.txt" "$tmp/store/block1.txt" && [ -f "$tmp/store/elsewhere/Tally@main.snap" ]; then
+  echo "ok    run --store names another store"
+else
+  fail "run --store: $(head -n 2 "$tmp/store/run3.txt")"
+fi
+# A field whose type changed is refused, and the run fails with the field named.
+sed 's/state count: Int = 0;/state count: Float = 0.0;/; s/on Note(word: String) -> Int {/on Note(word: String) -> Float {/; s/count += 1;/count += 1.0;/' \
+  "$tmp/store/tally.conforma" > "$tmp/store/changed.conforma"
+(cd "$tmp/store" && "$bin" run changed.conforma > "$tmp/store/run4.txt" 2>&1)
+status=$?
+has "holds \`count\` as \`Int\`, and the program declares it as \`Float\`" "$tmp/store/run4.txt" "run: a stored field of another type is refused"
+[ "$status" -eq 1 ] && echo "ok    run: and the run exits with 1" || fail "run: a refused stored state exited with $status"
+(cd "$tmp/store" && "$bin" run tally.conforma > "$tmp/store/run5.txt" 2>&1)
+has "^5 6$" "$tmp/store/run5.txt" "run: the refused run left the stored state as it was"
+
 # `build --target wasm` refuses what a WebAssembly program does not have before it looks for
 # Emscripten or the runtime (neither is here); a target that does not exist is a wrong command line.
 printf 'system {\n  threads: 3,\n}\n\nprint("one");\n' > "$tmp/pool.conforma"

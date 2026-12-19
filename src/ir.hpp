@@ -161,6 +161,7 @@ struct ActorCode {
   std::string name;
   const ast::ActorDecl* decl = nullptr;
   std::vector<std::pair<std::string, Function>> state;  ///< name, initialiser
+  std::vector<StateField> fields;  ///< the same fields as `state`: name, type, shape
   std::map<std::string, Function> handlers;
 };
 

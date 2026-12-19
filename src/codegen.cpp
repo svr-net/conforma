@@ -337,11 +337,11 @@ class Generator {
       function(*item.func, info_.funcs.at(item.func->name), fn_name(item.func->name), Body::Def);
       out_ += "\n";
     }
-    std::vector<std::string> actors;
+    std::vector<const ActorDecl*> actors;
     for (const Item& item : program_.items) {
       if (item.kind != Item::Kind::Actor) continue;
       actor(*item.actor);
-      actors.push_back(item.actor->name);
+      actors.push_back(item.actor.get());
       out_ += "\n";
     }
     main_function();
@@ -364,9 +364,16 @@ class Generator {
       if (!any) out_ += "      \"\"\n";
       out_ += "      });\n";
     }
-    for (const std::string& name : actors) {
+    for (const ActorDecl* decl : actors) {
+      const std::string& name = decl->name;
+      // The fields as the actor's stored state names them, with the hash of each shape.
+      std::string fields;
+      for (const StateField& field : state_fields(*decl, info_)) {
+        fields += std::string(fields.empty() ? "" : ", ") + "conforma::StateField{" + quote(field.name) + ", " +
+                  quote(field.type) + ", " + std::to_string(field.shape) + "ull}";
+      }
       out_ += "  program.actors.push_back(cf::ActorEntry{" + quote(name) +
-              ", [] { return std::unique_ptr<cf::NativeActor>(new Actor_" + name + "()); }});\n";
+              ", [] { return std::unique_ptr<cf::NativeActor>(new Actor_" + name + "()); }, {" + fields + "}});\n";
     }
     out_ += "  program.main = &program_main;\n";
     out_ += "  return cf::run(program, argc, argv);\n}\n";
@@ -2057,16 +2064,20 @@ class Generator {
     ++indent_;
     for (const StateDecl& state : decl.state) line(ctype(actor.state.at(state.name)) + " s_" + state.name + "{};");
 
-    line("void init(cf::Ctx& ctx) override {");
+    line("void init(cf::Ctx& ctx, const std::vector<bool>& restored) override {");
     ++indent_;
     line("(void)ctx;");
+    line("(void)restored;");
     body_ = Body::Init;
     quiet_ = true;
     actor_ = nullptr;  // an initialiser sees no state
     used_.clear();
     scopes_.assign(1, {});
-    for (const StateDecl& state : decl.state) {
-      line("s_" + state.name + " = " + as(*state.init, actor.state.at(state.name)).text + ";");
+    for (std::size_t i = 0; i < decl.state.size(); ++i) {
+      const StateDecl& state = decl.state[i];
+      const std::string at = std::to_string(i);
+      line("if (restored.size() <= " + at + " || !restored[" + at + "]) s_" + state.name + " = " +
+           as(*state.init, actor.state.at(state.name)).text + ";");
     }
     --indent_;
     line("}");

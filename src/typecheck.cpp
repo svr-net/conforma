@@ -877,9 +877,14 @@ struct Checker::Impl {
           check_number_setting(kv, 0, 256, true);
         } else if (kv.key == "ask_timeout" || kv.key == "sweep" || kv.key == "entity_idle") {
           check_duration_setting(kv);
+        } else if (kv.key == "store") {
+          if (kv.value->kind != Expr::Kind::String || kv.value->text.empty()) {
+            error(kv.value->span, "E0306", "the setting `store` needs the name of a directory, as a string",
+                  "store: \"state\" keeps each actor's state in a file in the directory `state`");
+          }
         } else {
           error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `system`",
-                "the settings are seed, threads, ask_timeout, sweep and entity_idle");
+                "the settings are seed, threads, ask_timeout, sweep, entity_idle and store");
         }
       }
     }

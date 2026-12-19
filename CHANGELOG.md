@@ -40,6 +40,18 @@ notes of a release are its section here (see `.github/release.sh`).
   with `f` a parameter or a variable of a function type) takes a copy of it. Before, the
   checker said "there is no function named `f`" (since 0.2.0).
 
+**Actors**
+
+- The state of the actors outlasts the program: with `system { store: "state" }`, or
+  `conforma run --store DIR` and `--store DIR` on a compiled program, each actor's
+  fields are kept in a file of the directory (`Ledger@main.snap`), written when the
+  actor is passivated and when the program ends, and read back when the actor is next
+  activated, in this run or a later one. A field the program no longer declares is
+  dropped; a field it adds starts from its initializer; a field whose type changed is
+  refused with an error that names it. When the last write fails, the program says
+  which actor's state was not saved (E0900) and exits with status 1. The same in the
+  interpreter, in compiled programs and in WebAssembly.
+
 **Library**
 
 - The functions that compare or compute say so: `sort`, `sorted`, `is_sorted`,

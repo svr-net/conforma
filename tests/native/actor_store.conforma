@@ -1,0 +1,51 @@
+// The state of the program's actors is kept in files in the store: an actor that is
+// passivated writes its state there, and the next message reads it back, in this run or
+// in the next one. Each run starts by removing what the run before it left.
+system {
+  store: "actor_store.state",
+}
+
+struct Entry {
+  who: String,
+  amount: Int,
+}
+
+actor Ledger {
+  state total: Int = 0;
+  state entries: List<Entry> = [];
+  state by_name: Map<String, Int> = map();
+
+  on activate {
+    print("  activated", self.key, "with", total, "in", len(entries), "entries");
+  }
+
+  on Add(who: String, amount: Int) -> Int {
+    total += amount;
+    append(entries, Entry(who, amount));
+    if (has(by_name, who)) {
+      by_name[who] += amount;
+    } else {
+      by_name[who] = amount;
+    }
+    return total;
+  }
+
+  on Show() -> String {
+    return str(total) + " " + str(by_name) + " last " + str(entries[len(entries) - 1]);
+  }
+}
+
+def main() -> Result<Unit, String> with actor_io, io {
+  let file = "actor_store.state/Ledger@main.snap";
+  if (file_exists(file)) {
+    try remove_file(file);
+  }
+  let book = Ledger("main");
+  print(await book ? Add("ann", 5), await book ? Add("bob", 7));
+  passivate(book);
+  print("passivated:", passivations(book), "stored:", file_exists(file));
+  print(await book ? Add("ann", 1));
+  print(await book ? Show());
+  print("activations:", activations(book));
+  return Ok();
+}

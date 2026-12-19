@@ -143,6 +143,9 @@ double float_mantissa(double value) noexcept;
 std::int64_t float_exponent(double value) noexcept;
 /// `ldexp(x, e)`: x * 2^e, exactly where it fits a double.
 double float_scaled(double value, std::int64_t power) noexcept;
+/// `float_bits(x)` and `float_from_bits(b)`: the 64 bits of a double as they are, and back.
+std::uint64_t float_bits(double value) noexcept;
+double float_from_bits(std::uint64_t bits) noexcept;
 
 /// Escapes a string for inclusion inside a JSON string literal (no quotes added).
 std::string json_escape(std::string_view text);

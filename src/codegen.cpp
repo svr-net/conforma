@@ -1561,11 +1561,11 @@ class Generator {
     }
     if (fn == "float_bits" && n == 1 && arg_type(0).kind == K::Float) {
       const Code x = gen(arg(0));
-      return {"std::bit_cast<std::uint64_t>(static_cast<double>(" + x.text + "))", x.effect};
+      return {"conforma::float_bits(static_cast<double>(" + x.text + "))", x.effect};
     }
     if (fn == "float_from_bits" && n == 1 && arg_type(0).kind == K::U64) {
       const Code x = gen(arg(0));
-      return {"std::bit_cast<double>(static_cast<std::uint64_t>(" + x.text + "))", x.effect};
+      return {"conforma::float_from_bits(static_cast<std::uint64_t>(" + x.text + "))", x.effect};
     }
     if ((fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros") && n == 1 && arg_type(0).integral()) {
       const Code x = gen(arg(0));

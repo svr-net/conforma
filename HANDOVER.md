@@ -206,8 +206,10 @@ read that one first**, and continue from its commits.
   The whole library is compiled with it, and two things that g++ and newer clang take
   fail there (found in pull request 19): a lambda that uses a name from a structured
   binding (`for (const auto& [name, type] : ...)` then `[&] { ... name ... }`), and
-  `std::size_t{1} << 40`, since `size_t` is 32 bits in WebAssembly. Local `test` and
-  `native` do not see either; `docker build --target wasm-build` does, in a few minutes.
+  `std::size_t{1} << 40`, since `size_t` is 32 bits in WebAssembly. Nor has it
+  `std::bit_cast` (found in pull request 22: `float_bits` copies the bytes with `memcpy`,
+  `conforma::float_bits` in `src/common.cpp`). Local `test` and `native` do not see
+  these; `docker build --target wasm-build` does, in a few minutes.
 - Not verified: other versions of Emscripten and Node.js, a browser (there is no loader
   for one), a pool of threads, speed against native beyond `bench/`.
 

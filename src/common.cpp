@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <thread>
 
@@ -248,6 +249,19 @@ std::int64_t float_exponent(double value) noexcept {
 double float_scaled(double value, std::int64_t power) noexcept {
   // Past 2^2200 either way every double has become an infinity or zero already.
   return std::ldexp(value, static_cast<int>(std::clamp<std::int64_t>(power, -2200, 2200)));
+}
+
+// memcpy rather than std::bit_cast: the library of the browser build has no bit_cast.
+std::uint64_t float_bits(double value) noexcept {
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+double float_from_bits(std::uint64_t bits) noexcept {
+  double value = 0;
+  std::memcpy(&value, &bits, sizeof value);
+  return value;
 }
 
 std::string json_escape(std::string_view text) {

@@ -1723,8 +1723,8 @@ class Vm {
     if (fn == "mantissa") return float_mantissa(num(0));
     if (fn == "exponent") return float_exponent(num(0));
     if (fn == "ldexp") return float_scaled(num(0), to_int(a.at(1)));
-    if (fn == "float_bits") return std::bit_cast<std::uint64_t>(num(0));
-    if (fn == "float_from_bits") return std::bit_cast<double>(static_cast<std::uint64_t>(to_int(a.at(0))));
+    if (fn == "float_bits") return float_bits(num(0));
+    if (fn == "float_from_bits") return float_from_bits(static_cast<std::uint64_t>(to_int(a.at(0))));
     if (fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros" || fn == "rotate_left" || fn == "rotate_right") {
       // The last argument is the width and sign of the integer, as `Wrap` takes it (Int: -64).
       const int code = static_cast<int>(to_int(a.at(a.size() - 1)));

@@ -3,10 +3,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "conforma/engine.hpp"
+#include "conforma/space_file.hpp"
 #include "test_framework.hpp"
 
 using namespace conforma;
@@ -174,6 +176,55 @@ TEST(cov_b_engine, saving_and_loading_a_space_with_a_removal) {
              "true\ntrue\n1 1\nErr(`load` needs an empty space: `T` holds 1 entries)\n");
   expect_out("space S { dim: 2 }\ndef main() with io, actor_io { insert(S, \"a\", [1.0, 0.0]);\n print(save(S, \"/no/such/dir/x.space\")); }\n",
              "Err(cannot create /no/such/dir/x.space.part: No such file or directory)\n");
+}
+
+namespace {
+
+/// Copies the space file `from` to `to` record by record, the checksums made anew: with
+/// the field's omega0 made negative, or with the first record of names written twice.
+void copy_space_file(const std::string& from, const std::string& to, bool bad_field, bool names_twice) {
+  spacefile::Reader in;
+  std::string why;
+  if (!in.open(from, why)) throw std::runtime_error(why);
+  spacefile::Writer out;
+  if (!out.open(to, true)) throw std::runtime_error(out.why());
+  std::uint8_t type = 0;
+  std::vector<std::uint8_t> payload;
+  bool doubled = false;
+  while (in.next(type, payload) == spacefile::Reader::Next::Record) {
+    spacefile::Out record;
+    std::size_t at = 0;
+    if (bad_field && type == spacefile::kField) {
+      record.f64(-1.0);
+      at = 8;
+    }
+    for (; at < payload.size(); ++at) record.u8(payload[at]);
+    (void)out.record(type, record);
+    if (names_twice && type == spacefile::kNames && !doubled) {
+      (void)out.record(type, record);
+      doubled = true;
+    }
+  }
+  if (!out.close(false)) throw std::runtime_error(out.why());
+}
+
+}  // namespace
+
+TEST(cov_b_engine, a_saved_space_that_does_not_fit) {
+  const std::string saved = (std::filesystem::temp_directory_path() / "cov_b_fit.space").string();
+  const std::string tampered = saved + ".bad";
+  expect_out("space S { dim: 2 }\ndef main() with io, actor_io {\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n  print(is_ok(save(S, \"" + saved + "\")));\n}\n",
+             "true\n");
+  const std::string load = "space T { dim: 2 }\ndef main() with io, actor_io, approx_route {\n  print(load(T, \"" + tampered + "\"));\n}\n";
+  copy_space_file(saved, tampered, true, false);
+  const Outcome field = run(load);
+  CHECK_MSG(field.text().find("the saved field does not fit: omega0 and zoom must be positive") != std::string::npos, field.text() << field.errors());
+  copy_space_file(saved, tampered, false, true);
+  const Outcome names = run(load);
+  CHECK_MSG(names.text().find("does not fit: a name or a label used twice") != std::string::npos, names.text() << names.errors());
+  std::filesystem::remove(saved);
+  std::filesystem::remove(tampered);
 }
 
 TEST(cov_b_engine, files_the_operating_system_refuses) {

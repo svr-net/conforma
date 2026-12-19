@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "conforma/actor.hpp"
@@ -438,5 +439,208 @@ TEST(cov_d_actor, a_full_run_queue_makes_the_scheduler_wait) {
   for (int i = 0; i < 8; ++i) CHECK(system.tell(ActorId{"W", std::to_string(i)}, message("count")) == SendStatus::Accepted);
   system.run_until_idle();
   for (int i = 0; i < 8; ++i) CHECK_EQ(system.stats(ActorId{"W", std::to_string(i)}).handled, std::uint64_t{1});
+  CHECK(system.shutdown().empty());
+}
+
+// --- actors whose state a StateLog keeps ------------------------------------------------
+namespace {
+
+std::filesystem::path log_dir(const std::string& name) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("conforma-cov-d-actor-" + name + "-" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  return dir;
+}
+
+const std::vector<StateField>& count_field() {
+  static const std::vector<StateField> f{{"count", "Int", 11}};
+  return f;
+}
+
+/// An actor of the language's kind (its state is one field), told what to do by the message.
+class Logged final : public Actor {
+ public:
+  explicit Logged(std::atomic<int>* started = nullptr) : started_(started) {}
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+    ++count_;
+    if (m.type == "tell") (void)ctx.tell(m.args.at(0).as<ActorId>(), message("count"));
+    if (m.type == "checkpoint") ctx.checkpoint();
+    if (m.type == "hold until stopped") {
+      // What it tells waits for the end of the handler; meanwhile the target is stopped.
+      const ActorId to = m.args.at(0).as<ActorId>();
+      (void)ctx.tell(to, message("count"));
+      started_->fetch_add(1);
+      spin_until([&] { return ctx.system().stats(to).state == ActorState::Stopped; });
+    }
+    return count_;
+  }
+  void restore(std::string_view bytes) override {
+    const auto values = load_state(bytes, count_field(), "L");
+    if (values[0]) count_ = values[0]->as<std::int64_t>();
+  }
+  bool state_entries(std::vector<std::string>& out) const override {
+    const RuntimeValue c(count_);
+    out = conforma::state_entries(count_field(), {&c});
+    return true;
+  }
+
+ private:
+  std::atomic<int>* started_;
+  std::int64_t count_ = 0;
+};
+
+/// A store that holds bytes for every actor: an activation restores them.
+class AlwaysHolds final : public ISnapshotStore {
+ public:
+  void save(const ActorId&, std::string) override {}
+  std::optional<std::string> load(const ActorId&) override { return std::string("held"); }
+  void erase(const ActorId&) override {}
+};
+
+}  // namespace
+
+TEST(cov_d_actor, a_logged_actor_passivates_checkpoints_and_tells_a_bounded_mailbox) {
+  const std::filesystem::path dir = log_dir("passivate");
+  auto store = std::make_shared<StateLog>(dir.string());
+  SystemConfig config = deterministic();
+  config.snapshots = store;
+  {
+    ActorSystem system(config);
+    system.register_virtual_actor("L", [](const ActorId&) { return std::make_unique<Logged>(); });
+    ActorOptions bounded;
+    bounded.mailbox_capacity = 4;
+    system.register_virtual_actor("B", worker(), bounded);
+    system.register_virtual_actor("W", worker());  // no state_entries: nothing to log
+    const ActorId a{"L", "a"};
+    CHECK_EQ(system.ask_sync(a, message("checkpoint")).as<std::int64_t>(), std::int64_t{1});
+    CHECK(std::filesystem::exists(store->snapshot_path(a)));
+    CHECK_EQ(system.ask_sync(a, message("tell", {RuntimeValue(ActorId{"B", "b"})})).as<std::int64_t>(), std::int64_t{2});
+    system.run_until_idle();
+    CHECK_EQ(system.stats(ActorId{"B", "b"}).handled, std::uint64_t{1});
+    Reply passivated = system.passivate(a);
+    system.run_until_idle();
+    CHECK(system.await(passivated).as<bool>());
+    CHECK_EQ(system.ask_sync(a, message("count")).as<std::int64_t>(), std::int64_t{3});  // restored from the log
+    (void)system.ask_sync(ActorId{"W", "w"}, message("count"));
+    CHECK(system.shutdown().empty());
+  }
+  store->close();
+  std::filesystem::remove_all(dir);
+  // An actor that does not override restore is given the stored bytes all the same.
+  SystemConfig held = deterministic();
+  held.snapshots = std::make_shared<AlwaysHolds>();
+  ActorSystem system(held);
+  system.register_virtual_actor("W", worker());
+  CHECK_EQ(system.ask_sync(ActorId{"W", "w"}, message("count")).as<std::int64_t>(), std::int64_t{1});
+  CHECK(system.shutdown().empty());
+}
+
+TEST(cov_d_actor, a_commit_that_fails_drops_what_the_handler_told) {
+  const std::filesystem::path dir = log_dir("drop");
+  StateLogOptions options;
+  options.log_bytes = 64;  // the first commit starts a new log, which cannot be created
+  auto store = std::make_shared<StateLog>(dir.string(), options);
+  std::filesystem::create_directories(store->log_path(2));
+  SystemConfig config = deterministic();
+  config.snapshots = store;
+  {
+    ActorSystem system(config);
+    system.register_virtual_actor("L", [](const ActorId&) { return std::make_unique<Logged>(); });
+    system.register_virtual_actor("W", worker());
+    Reply reply = system.ask(ActorId{"L", "a"}, message("tell", {RuntimeValue(ActorId{"W", "w"})}));
+    system.run_until_idle();
+    CHECK(thrown([&] { (void)system.await(reply); }).find("cannot create the log") != std::string::npos);
+    CHECK_EQ(system.stats(ActorId{"W", "w"}).handled, std::uint64_t{0});  // what it told was dropped
+    (void)system.shutdown();
+  }
+  store.reset();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(cov_d_actor, a_held_message_to_an_actor_stopped_meanwhile_is_a_dead_letter) {
+  const std::filesystem::path dir = log_dir("held");
+  auto store = std::make_shared<StateLog>(dir.string());
+  std::atomic<int> started{0};
+  Seen seen;
+  {
+    SystemConfig config;
+    config.threads = 2;
+    config.snapshots = store;
+    ActorSystem system(config);
+    seen.attach(system);
+    system.register_virtual_actor("L", [&started](const ActorId&) { return std::make_unique<Logged>(&started); });
+    ActorOptions stop;
+    stop.on_failure = SupervisorDirective::Stop;
+    system.register_virtual_actor("X", worker(), stop);
+    const ActorId x{"X", "x"};
+    CHECK(system.tell(ActorId{"L", "a"}, message("hold until stopped", {RuntimeValue(x)})) == SendStatus::Accepted);
+    CHECK(spin_until([&] { return started.load() == 1; }));
+    CHECK(system.tell(x, message("boom")) == SendStatus::Accepted);
+    system.run_until_idle();
+    system.set_event_hook(nullptr);
+    CHECK(seen.has("stopped: count"));
+    CHECK(system.shutdown().empty());
+  }
+  store->close();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(cov_d_actor, a_handler_that_tells_a_full_mailbox_waits_on_its_pool_thread) {
+  std::atomic<int> started{0};
+  std::atomic<bool> go{false};
+  SystemConfig config;
+  config.threads = 2;
+  config.send_timeout = 20ms;
+  ActorSystem system(config);
+  ActorOptions bounded;
+  bounded.mailbox_capacity = 1;
+  system.register_virtual_actor("B", worker(&started, &go), bounded);
+  system.register_virtual_actor("S", [](const ActorId&) {
+    struct Sender final : Actor {
+      RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+        const ActorId to = m.args.at(0).as<ActorId>();
+        return std::string(to_string(ctx.tell(to, message("count"))));
+      }
+    };
+    return std::make_unique<Sender>();
+  });
+  const ActorId b{"B", "b"};
+  CHECK(system.tell(b, message("block")) == SendStatus::Accepted);
+  CHECK(spin_until([&] { return started.load() == 1; }));
+  CHECK(system.tell(b, message("count")) == SendStatus::Accepted);  // the one place
+  // A handler on the other pool thread finds no room: it waits there, helping, then gives up.
+  CHECK_EQ(system.ask_sync(ActorId{"S", "s"}, message("send", {RuntimeValue(b)})).as<std::string>(), std::string("mailbox-full"));
+  go.store(true);
+  system.run_until_idle();
+  CHECK(system.shutdown().empty());
+}
+
+TEST(cov_d_actor, many_threads_tell_one_bounded_mailbox_at_once) {
+  SystemConfig config;
+  config.threads = 2;
+  ActorSystem system(config);
+  ActorOptions bounded;
+  bounded.mailbox_capacity = 100000;  // never full: the senders only race for the count
+  system.register_virtual_actor("B", worker(), bounded);
+  const ActorId b{"B", "b"};
+  constexpr int kThreads = 6;
+  constexpr int kEach = 2000;
+  std::atomic<int> ready{0};
+  std::atomic<int> done{0};
+  std::atomic<int> refused{0};
+  for (int t = 0; t < kThreads; ++t) {
+    std::thread([&] {
+      ready.fetch_add(1);
+      spin_until([&] { return ready.load() == kThreads; });
+      for (int i = 0; i < kEach; ++i) {
+        if (system.tell(b, message("count")) != SendStatus::Accepted) refused.fetch_add(1);
+      }
+      done.fetch_add(1, std::memory_order_release);
+    }).detach();
+  }
+  CHECK(spin_until([&] { return done.load(std::memory_order_acquire) == kThreads; }));
+  CHECK_EQ(refused.load(), 0);
+  system.run_until_idle();
+  CHECK_EQ(system.stats(b).handled, std::uint64_t{kThreads * kEach});
   CHECK(system.shutdown().empty());
 }

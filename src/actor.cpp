@@ -724,10 +724,9 @@ struct StateLog::Impl {
         fail_log(e.what());
       }
       compacting.store(false, std::memory_order_release);
-      if (oldest.load(std::memory_order_acquire) >= segment.load(std::memory_order_acquire) ||
-          closed.load(std::memory_order_acquire)) {
-        return;
-      }
+      // Done, unless a new log started while it worked (then it looks again).
+      const bool caught_up = oldest.load(std::memory_order_acquire) >= segment.load(std::memory_order_acquire);
+      if (caught_up || closed.load(std::memory_order_acquire)) return;
     }
   }
 

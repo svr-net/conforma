@@ -168,6 +168,17 @@ TEST(cov_d_actor_log, snapshots_of_the_first_form_and_of_another_version) {
     CHECK(read_back(probe, empty) == std::make_pair(std::int64_t{-1}, std::string()));
     CHECK(has(thrown([&] { (void)probe.load(newer); }), "version"));
     fs::remove(probe.snapshot_path(newer));
+    // A snapshot whose head record is missing, and one whose field is.
+    const ActorId headless{"New", "h"};
+    write_file(probe.snapshot_path(headless), header("CFSTATE", 1));
+    CHECK(has(thrown([&] { (void)probe.load(headless); }), "is damaged: no head record"));
+    std::string head(12, '\0');
+    head[8] = 1;  // the record number 0, then one field
+    const ActorId fieldless{"New", "f"};
+    write_file(probe.snapshot_path(fieldless), header("CFSTATE", 1) + record(1, head));
+    CHECK(has(thrown([&] { (void)probe.load(fieldless); }), "is damaged: a field is missing"));
+    fs::remove(probe.snapshot_path(headless));
+    fs::remove(probe.snapshot_path(fieldless));
     probe.close();
   }
   fs::remove_all(dir);
@@ -308,13 +319,18 @@ TEST(cov_d_actor_log, many_threads_append_snapshot_and_flush_at_once) {
     StateLogOptions options;
     options.buffer_bytes = 4096;  // small: buffers fill and are sealed while others copy in
     options.log_bytes = 1 << 16;
+    options.durability = Durability::Sync;  // slow writes: records gather behind each one
     StateLog log(dir.string(), options);
     constexpr int kThreads = 6;
-    constexpr int kEach = 300;
+    constexpr int kEach = 150;
+    std::atomic<int> ready{0};
     std::atomic<int> done{0};
     std::atomic<int> failed{0};
     for (int t = 0; t < kThreads; ++t) {
-      std::thread([&log, &done, &failed, t] {
+      std::thread([&log, &ready, &done, &failed, t] {
+        ready.fetch_add(1);
+        Backoff wait;
+        while (ready.load() != kThreads) wait.pause();
         try {
           const ActorId own{"T", std::to_string(t)};
           const ActorId shared{"T", "shared"};

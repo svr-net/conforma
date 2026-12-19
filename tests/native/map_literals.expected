@@ -1,0 +1,11 @@
+{b: 3, a: 1, c: 4} 3 a {a: 1, z: 22} 0.5 {a: 1, b: 2} 0 443 [http, https, ssh] two
+o 2 3
+say k1
+say v1
+say k2
+say v2
+{k1: v1, k2: v2}
+545 11 0 0 0
+{low: [1, 2], high: [9], none: []} {a: {x: 1.5}, b: {}} {o: Some(1), n: None} [{a: 1}, {}] [None, Some(2)]
+4 [1, 2, 3] 3 [1, 2]
+exit 0

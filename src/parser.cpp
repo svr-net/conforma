@@ -46,6 +46,7 @@
 //   postfix  := primary {"(" callargs ")" | "[" expr "]" | "." NAME | "?" NAME "(" args ")"}
 //   callargs := [NAME ":"] expr {"," [NAME ":"] expr}
 //   primary  := literal | NAME | "(" expr ")" | "[" args "]" | "durationof" "(" block ")"
+//             | "[" ":" "]" | "[" expr ":" expr {"," expr ":" expr} [","] "]"     (a map)
 //             | "match" "(" expr ")" "{" (case "=>" expr ",")* "}"
 //
 // A statement is a gate application when it starts with a modifier, with
@@ -1391,7 +1392,35 @@ class Parser {
         if (t.text == "[") {
           auto e = make(Expr::Kind::List, t.span);
           take();
-          e->args = parse_args("]");
+          // `[:]`, or `[k: v, ...]`: a map, its entries in the order they are written.
+          if (is_punct(":") && is_punct("]", 1)) {
+            take();
+            take();
+            e->kind = Expr::Kind::Map;
+            return e;
+          }
+          if (accept("]")) return e;
+          ExprPtr first = parse_expr();
+          if (!is_punct(":")) {
+            e->args.push_back(std::move(first));
+            if (accept(",")) {
+              for (ExprPtr& rest : parse_args("]")) e->args.push_back(std::move(rest));
+            } else {
+              expect("]", "to close the list");
+            }
+            return e;
+          }
+          e->kind = Expr::Kind::Map;
+          e->args.push_back(std::move(first));
+          take();
+          e->args.push_back(parse_expr());
+          while (accept(",")) {
+            if (is_punct("]")) break;
+            e->args.push_back(parse_expr());
+            expect(":", "between a key of the map and its value");
+            e->args.push_back(parse_expr());
+          }
+          expect("]", "to close the map");
           return e;
         }
         break;
@@ -1563,17 +1592,21 @@ class Formatter {
           const std::string head = std::string(c.is_private ? "private " : "") + "const " + plain_name(c.name) +
                                    (c.type.empty() ? std::string() : ": " + plain_name(c.type.str())) + " = ";
           const std::string whole = head + expr(*c.init) + ";";
-          // A list too long for one line: its items, as many to a line as fit in 100 columns.
-          if (whole.size() <= 100 || c.init->kind != Expr::Kind::List || c.init->args.empty()) {
+          // A list or a map too long for one line: its items, or its entries, as many to a line
+          // as fit in 100 columns.
+          const bool is_map = c.init->kind == Expr::Kind::Map;
+          if (whole.size() <= 100 || (c.init->kind != Expr::Kind::List && !is_map) || c.init->args.empty()) {
             line(whole);
             break;
           }
           line(head + "[");
           ++indent_;
           const std::size_t room = 100 - static_cast<std::size_t>(indent_) * 2;
+          const std::size_t step = is_map ? 2 : 1;
           std::string row;
-          for (std::size_t i = 0; i < c.init->args.size(); ++i) {
-            const std::string piece = expr(*c.init->args[i]) + (i + 1 < c.init->args.size() ? "," : "");
+          for (std::size_t i = 0; i + step <= c.init->args.size(); i += step) {
+            const std::string item = is_map ? expr(*c.init->args[i]) + ": " + expr(*c.init->args[i + 1]) : expr(*c.init->args[i]);
+            const std::string piece = item + (i + step < c.init->args.size() ? "," : "");
             if (!row.empty() && row.size() + 1 + piece.size() > room) {
               line(row);
               row.clear();
@@ -1638,6 +1671,14 @@ class Formatter {
       case Expr::Kind::Bool: return e.boolean ? "true" : "false";
       case Expr::Kind::Ident: return plain_name(e.text);
       case Expr::Kind::List: return "[" + list(e.args, 0) + "]";
+      case Expr::Kind::Map: {
+        if (e.args.empty()) return "[:]";
+        std::string out = "[";
+        for (std::size_t i = 0; i + 1 < e.args.size(); i += 2) {
+          out += (i == 0 ? "" : ", ") + expr(*e.args[i]) + ": " + expr(*e.args[i + 1]);
+        }
+        return out + "]";
+      }
       case Expr::Kind::Unary: return e.text + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Measure: return "measure " + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Await: return "await " + child(*e.args[0], kUnaryLevel, false);

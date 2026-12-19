@@ -1691,6 +1691,33 @@ TEST(engine, a_constant_list_is_built_once_when_the_program_starts) {
   CHECK(stopped.lines.empty());
 }
 
+TEST(engine, a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built_once) {
+  const Outcome out = run_ok("const PORTS: Map<String, Int> = [\"http\": 80, \"https\": HTTPS];\nconst HTTPS = 443;\n"
+                             "const DEPTH = [\"a\": [\"x\": 1.5], \"b\": [:]];\n"
+                             "def port(s: String) -> Int { return PORTS[s]; }\n"
+                             "def say(s: String) -> String { print(s); return s; }\n"
+                             "actor Desk { state n: Int = 0; on Add(s: String) -> Int { n += PORTS[s]; return n; } }\n"
+                             "var m = [\"b\": 2, \"a\": 1, \"b\": 3];\nm[\"c\"] = 4;\n"
+                             "let order = [say(\"k1\"): say(\"v1\"), say(\"k2\"): say(\"v2\")];\n"
+                             "var copy = PORTS;\ncopy[\"ssh\"] = 22;\n"
+                             "print(m, order, port(\"https\"), len(copy), len(PORTS), DEPTH, [\"o\": Some(1), \"n\": None]);\n"
+                             "print(await (Desk(\"d\") ? Add(\"http\")), [[\"a\": 1], [:]]);\n");
+  CHECK_EQ(out.lines.size(), 6u);
+  if (out.lines.size() != 6) return;
+  // Keys and values are worked out in the order they are written; a key written twice keeps
+  // its first place and its last value.
+  CHECK_EQ(out.lines[0], std::string("k1"));
+  CHECK_EQ(out.lines[1], std::string("v1"));
+  CHECK_EQ(out.lines[2], std::string("k2"));
+  CHECK_EQ(out.lines[3], std::string("v2"));
+  CHECK_EQ(out.lines[4], std::string("{b: 3, a: 1, c: 4} {k1: v1, k2: v2} 443 3 2 {a: {x: 1.5}, b: {}} {o: Some(1), n: None}"));
+  CHECK_EQ(out.lines[5], std::string("80 [{a: 1}, {}]"));
+  // An entry that cannot be worked out stops the program before its first statement.
+  expect_runtime_error("print(1);\nconst M = [\"a\": 2 / ZERO];\nconst ZERO = 0;\nprint(M);\n", 2, "division by zero");
+  const Outcome stopped = run("print(1);\nconst M = [\"a\": 2 / ZERO];\nconst ZERO = 0;\nprint(M);\n");
+  CHECK(stopped.lines.empty());
+}
+
 TEST(engine, main_is_the_start_and_gives_the_exit_status) {
   Sink sink;
   EngineOptions options;

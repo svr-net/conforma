@@ -203,11 +203,12 @@ class Lowerer {
     }
   }
 
-  /// A constant that is a list (or a Vec): built once, not written out where it is named.
+  /// A constant that is a list (or a Vec) or a map: built once, not written out where it is named.
   bool list_constant(const std::string& name) const {
     const auto found = info_.consts.find(name);
-    return found != info_.consts.end() && found->second.init != nullptr &&
-           (found->second.type.kind == Type::Kind::List || found->second.type.kind == Type::Kind::Vec);
+    if (found == info_.consts.end() || found->second.init == nullptr) return false;
+    const Type::Kind kind = found->second.type.kind;
+    return kind == Type::Kind::List || kind == Type::Kind::Vec || kind == Type::Kind::Map;
   }
 
   void params(const FuncDecl& decl, const FuncSig& sig) {
@@ -1045,6 +1046,21 @@ class Lowerer {
         const Type list = type_of(e);
         op.index = is_numbers(list) ? 1 : 0;  // a Vec and a List<Float> are one thing
         if (list.kind == Type::Kind::List && list.elem && list.elem->kind == Type::Kind::U8) op.index = 2;  // Bytes
+        return dst;
+      }
+      case Expr::Kind::Map: {
+        // A new map, then each entry set in turn: a key, then its value.
+        const Reg dst = constant(MapV{}, e.span);
+        for (std::size_t i = 0; i + 1 < e.args.size(); i += 2) {
+          Place p;
+          p.root = dst;
+          p.steps.push_back(Place::Step{Place::Step::Kind::Key, expr(*e.args[i]), 0});
+          const Reg value = expr(*e.args[i + 1]);
+          module_.places.push_back(std::move(p));
+          Op& store = emit(OpCode::Store, e.args[i]->span);
+          store.a = value;
+          store.index = static_cast<int>(module_.places.size() - 1);
+        }
         return dst;
       }
       case Expr::Kind::Unary: {

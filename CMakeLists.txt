@@ -86,11 +86,12 @@ set(CONFORMA_TEST_SOURCES
   tests/test_ecga.cpp
   tests/test_par.cpp
   tests/test_cov_d_quantum.cpp
-  tests/test_cov_d_math.cpp
-  tests/test_cov_d_fuse.cpp
   tests/test_cov_d_geometry.cpp
   tests/test_cov_d_pack.cpp
+  tests/test_cov_d_fuse.cpp
+  tests/test_cov_d_math.cpp
   tests/test_cov_d_ecga.cpp
+  tests/test_cov_d_space.cpp
 )
 
 function(conforma_configure target)

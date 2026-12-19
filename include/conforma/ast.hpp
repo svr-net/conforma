@@ -610,7 +610,11 @@ struct Type {
     File,  ///< an open file or a standard stream: a handle, shared by its copies
     Fn,    ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
     F32,   ///< a 32-bit float: its arithmetic rounds to 32 bits and never mixes with another type
-    Atomic ///< Atomic<Int>, Atomic<U64> (`elem`): one integer changed by atomic instructions, shared by its copies
+    Atomic, ///< Atomic<Int>, Atomic<U64> (`elem`): one integer changed by atomic instructions, shared by its copies
+    /// ParMap<K, V> (`elem`, `elem2`), ParSet<T> (`elem`) and ParIndex (`elem` the key of its
+    /// order, `elem2` a map's key or a set's value, `params` {V} of a map's index): `name` says
+    /// which. The lock-free ordered map and set, shared by their copies.
+    Par
   };
   Kind kind = Kind::Error;
   std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum

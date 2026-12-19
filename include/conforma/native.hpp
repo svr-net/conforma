@@ -45,6 +45,7 @@
 
 #include "conforma/ast.hpp"
 #include "conforma/math.hpp"
+#include "conforma/par.hpp"
 #include "conforma/quantum.hpp"
 #include "conforma/value.hpp"
 
@@ -650,6 +651,314 @@ std::size_t key_hash(const K& key) {
     return cf_key_hash(key);  // a struct or an enum of the program, found where its type is
   }
 }
+
+// --- ParMap, ParSet and ParIndex: the lock-free ordered store of par.hpp --------------------
+
+/// The key of a value as bytes in its order, as the interpreter writes it (par::order_key):
+/// U64 as itself, the other integers through int_word, Floats through float_word, texts
+/// escaped, a list item by item, an Option or a Result as its variant's number and what it
+/// holds; the structs and enums of a program have a `cf_order_key` that `conforma build` writes.
+template <class T>
+void order_key(std::string& out, const T& x) {
+  if constexpr (std::is_same_v<T, bool>) {
+    out.push_back(x ? 1 : 0);
+  } else if constexpr (std::is_same_v<T, std::string>) {
+    par::put_text(out, x);
+  } else if constexpr (std::is_same_v<T, int128>) {
+    const auto bits = static_cast<uint128>(x) ^ (static_cast<uint128>(1) << 127);
+    par::put_word(out, static_cast<std::uint64_t>(bits >> 64));
+    par::put_word(out, static_cast<std::uint64_t>(bits));
+  } else if constexpr (std::is_same_v<T, uint128>) {
+    par::put_word(out, static_cast<std::uint64_t>(x >> 64));
+    par::put_word(out, static_cast<std::uint64_t>(x));
+  } else if constexpr (std::is_same_v<T, std::uint64_t>) {
+    par::put_word(out, x);
+  } else if constexpr (std::is_integral_v<T>) {
+    par::put_word(out, par::int_word(static_cast<std::int64_t>(x)));
+  } else if constexpr (std::is_floating_point_v<T>) {
+    par::put_word(out, par::float_word(static_cast<double>(x)));
+  } else if constexpr (IsList<T>::value) {
+    for (const auto& item : x) {
+      out.push_back(1);
+      order_key(out, item);
+    }
+    out.push_back(0);
+  } else if constexpr (IsOptional<T>::value) {
+    out.push_back(x.has_value() ? 1 : 0);
+    if (x.has_value()) order_key(out, *x);
+  } else if constexpr (IsResult<T>::value) {
+    out.push_back(static_cast<char>(x.v.index()));
+    if (x.v.index() == 0) {
+      if constexpr (!std::is_same_v<std::remove_cvref_t<decltype(x.value())>, Unit>) order_key(out, x.value());
+    } else {
+      order_key(out, x.error());
+    }
+  } else if constexpr (IsBox<T>::value) {
+    order_key(out, *x);
+  } else if constexpr (std::is_same_v<T, Unit>) {
+  } else {
+    cf_order_key(out, x);  // a struct or an enum of the program, found where its type is
+  }
+}
+
+/// The coordinates of a point as words in the order of each coordinate: a number, or a
+/// struct of numbers of the program (`cf_z_words`, written by `conforma build`).
+template <class T>
+void z_words(std::vector<std::uint64_t>& out, const T& x) {
+  if constexpr (std::is_same_v<T, std::uint64_t>) {
+    out.push_back(x);
+  } else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+    out.push_back(par::int_word(static_cast<std::int64_t>(x)));
+  } else if constexpr (std::is_floating_point_v<T>) {
+    out.push_back(par::float_word(static_cast<double>(x)));
+  } else {
+    cf_z_words(out, x);
+  }
+}
+/// Is a T a point: a number (not a Bool, not 128 bits), or a struct with `cf_z_words`?
+template <class T>
+concept ZPoint = (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) ||
+                 requires(std::vector<std::uint64_t>& out, const T& x) { cf_z_words(out, x); };
+
+/// What a ParMap, a ParSet or one of their ParIndexes is to the program.
+enum class ParShape { Map, Set, MapIndex, SetIndex };
+
+/// ParMap<K, V> (Ord = Id = K, Val = V), ParSet<T> (Ord = Id = T, Val = Unit) and their
+/// indexes (Ord = I): a handle on one store of par.hpp and one of its orders, shared by every
+/// copy. Each operation is lock-free; a walk calls the function it is handed with each live
+/// entry in its turn, on the thread that walks.
+template <class Ord, class Id, class Val, ParShape Shape>
+class ParOf {
+ public:
+  static constexpr bool kMapish = Shape == ParShape::Map || Shape == ParShape::MapIndex;
+  static constexpr bool kIndex = Shape == ParShape::MapIndex || Shape == ParShape::SetIndex;
+  using S = par::Store<Id, Val, Ctx>;
+  using Entry = typename S::Entry;
+  /// What one entry gives: a map's value, a set's value.
+  using Item = std::conditional_t<kMapish, Val, Id>;
+  template <class I>
+  using IndexOf = ParOf<I, Id, Val, kMapish ? ParShape::MapIndex : ParShape::SetIndex>;
+
+  ParOf()
+      : store_(std::make_shared<const S>(
+            kMapish ? par::Kind::Map : par::Kind::Set, [](Ctx&, const Id& id, const Val&, std::string& out) { order_key(out, id); }, &show)) {}
+  ParOf(std::shared_ptr<const S> store, unsigned index) noexcept : store_(std::move(store)), index_(index) {}
+
+  const std::shared_ptr<const S>& store() const noexcept { return store_; }
+  unsigned index() const noexcept { return index_; }
+  friend bool operator==(const ParOf& a, const ParOf& b) noexcept { return a.store_ == b.store_ && a.index_ == b.index_; }
+
+  // --- what changes the entries: a map and a set ---
+  Option<Val> put(Ctx& ctx, const Id& k, const Val& v) const {
+    bool done = false;
+    return store_->put(ctx, k, v, true, done);
+  }
+  bool put_new(Ctx& ctx, const Id& k, const Val& v) const {
+    bool done = false;
+    (void)store_->put(ctx, k, v, false, done);
+    return done;
+  }
+  bool add(Ctx& ctx, const Id& x) const {
+    bool done = false;
+    (void)store_->put(ctx, x, Val{}, false, done);
+    return done;
+  }
+  auto remove(const Id& k) const {
+    std::string key;
+    order_key(key, k);
+    const auto got = store_->remove(key);
+    if constexpr (kMapish) {
+      return got.has_value() ? Option<Val>(got->second) : Option<Val>();
+    } else {
+      return got.has_value();
+    }
+  }
+  template <class I>
+  IndexOf<I> index(const Fn<I(Item)>& f) const {
+    const unsigned n = store_->add_order(par::Order::Lex, 0, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
+      order_key(out, f(ctx, item_of(id, v)));
+    });
+    return IndexOf<I>(store_, n);
+  }
+  template <class I>
+  IndexOf<I> index_z(const Fn<I(Item)>& f) const {
+    const unsigned n = store_->add_order(par::Order::Z, 0, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
+      std::vector<std::uint64_t> w;
+      if constexpr (ZPoint<I>) z_words(w, f(ctx, item_of(id, v)));
+      par::put_z_key(out, w);
+    });
+    return IndexOf<I>(store_, n);
+  }
+
+  // --- what reads them, in the order of this map, set or index ---
+  std::int64_t size() const noexcept { return store_->size(); }
+  Option<Item> get(const Ord& k) const {
+    Option<Item> out;
+    const std::string key = probe(k);
+    store_->walk(index_, &key, &key, false, [&](const Entry& e) {
+      out = item_of(e.id, e.val);
+      return false;
+    });
+    return out;
+  }
+  bool has(const Ord& k) const { return get(k).has_value(); }
+  Option<Item> first() const { return one(false, [](const Entry& e) { return item_of(e.id, e.val); }); }
+  Option<Item> last() const { return one(true, [](const Entry& e) { return item_of(e.id, e.val); }); }
+  Option<Id> first_key() const { return one(false, [](const Entry& e) { return e.id; }); }
+  Option<Id> last_key() const { return one(true, [](const Entry& e) { return e.id; }); }
+  Option<Item> pop_first() const { return popped(store_->pop(index_, false)); }
+  Option<Item> pop_last() const { return popped(store_->pop(index_, true)); }
+  template <class F>
+  Unit walk(Ctx& ctx, const F& f) const {
+    return run(ctx, nullptr, nullptr, false, f);
+  }
+  template <class F>
+  Unit walk_back(Ctx& ctx, const F& f) const {
+    return run(ctx, nullptr, nullptr, true, f);
+  }
+  template <class F>
+  Unit walk_from(Ctx& ctx, const Ord& from, const F& f) const {
+    const std::string lo = probe(from);
+    return run(ctx, &lo, nullptr, false, f);
+  }
+  template <class F>
+  Unit walk_back_from(Ctx& ctx, const Ord& from, const F& f) const {
+    const std::string hi = probe(from);
+    return run(ctx, nullptr, &hi, true, f);
+  }
+  template <class F>
+  Unit walk_between(Ctx& ctx, const Ord& low, const Ord& high, const F& f) const {
+    const std::string lo = probe(low);
+    const std::string hi = probe(high);
+    return run(ctx, &lo, &hi, false, f);
+  }
+  template <class F>
+  Unit walk_back_between(Ctx& ctx, const Ord& low, const Ord& high, const F& f) const {
+    const std::string lo = probe(low);
+    const std::string hi = probe(high);
+    return run(ctx, &lo, &hi, true, f);
+  }
+  template <class F>
+  Unit within(Ctx& ctx, const Ord& low, const Ord& high, const F& f) const {
+    if constexpr (ZPoint<Ord>) {
+      std::vector<std::uint64_t> lo;
+      std::vector<std::uint64_t> hi;
+      z_words(lo, low);
+      z_words(hi, high);
+      store_->within(index_, lo, hi, [&](const Entry& e) { return call(ctx, f, e); });
+    }
+    return Unit{};
+  }
+  std::vector<Id> keys_from(const Ord& from, std::int64_t limit) const {
+    return listed<Id>(from, limit, [](const Entry& e) { return e.id; });
+  }
+  std::vector<Item> values_from(const Ord& from, std::int64_t limit) const {
+    return listed<Item>(from, limit, [](const Entry& e) { return item_of(e.id, e.val); });
+  }
+
+ private:
+  static Item item_of(const Id& id, const Val& v) {
+    if constexpr (kMapish) {
+      (void)id;
+      return v;
+    } else {
+      (void)v;
+      return id;
+    }
+  }
+  /// A key of this order as the store compares it.
+  std::string probe(const Ord& k) const {
+    std::string out;
+    if (store_->order(index_) == par::Order::Z) {
+      std::vector<std::uint64_t> w;
+      if constexpr (ZPoint<Ord>) z_words(w, k);
+      par::put_z_key(out, w);
+    } else {
+      order_key(out, k);
+    }
+    return out;
+  }
+  template <class F>
+  static bool call(Ctx& ctx, const F& f, const Entry& e) {
+    if constexpr (kMapish) {
+      return f(ctx, e.id, e.val);
+    } else {
+      return f(ctx, e.id);
+    }
+  }
+  template <class F>
+  Unit run(Ctx& ctx, const std::string* lo, const std::string* hi, bool back, const F& f) const {
+    store_->walk(index_, lo, hi, back, [&](const Entry& e) { return call(ctx, f, e); });
+    return Unit{};
+  }
+  template <class G>
+  auto one(bool back, const G& give) const -> Option<std::remove_cvref_t<decltype(give(std::declval<const Entry&>()))>> {
+    Option<std::remove_cvref_t<decltype(give(std::declval<const Entry&>()))>> out;
+    store_->walk(index_, nullptr, nullptr, back, [&](const Entry& e) {
+      out = give(e);
+      return false;
+    });
+    return out;
+  }
+  static Option<Item> popped(const std::optional<std::pair<Id, Val>>& got) {
+    return got.has_value() ? Option<Item>(item_of(got->first, got->second)) : Option<Item>();
+  }
+  template <class T, class G>
+  std::vector<T> listed(const Ord& from, std::int64_t limit, const G& give) const {
+    std::vector<T> out;
+    if (limit <= 0) return out;
+    const std::string lo = probe(from);
+    store_->walk(index_, &lo, nullptr, false, [&](const Entry& e) {
+      out.push_back(give(e));
+      return static_cast<std::int64_t>(out.size()) < limit;
+    });
+    return out;
+  }
+  static std::string show(const Id& id, const Val& v) {
+    if constexpr (kMapish) {
+      return Boxer<Id>::box(id).to_string() + ": " + Boxer<Val>::box(v).to_string();
+    } else {
+      (void)v;
+      return Boxer<Id>::box(id).to_string();
+    }
+  }
+
+  std::shared_ptr<const S> store_;
+  unsigned index_ = 0;
+};
+template <class K, class V>
+using ParMap = ParOf<K, K, V, ParShape::Map>;
+template <class T>
+using ParSet = ParOf<T, T, Unit, ParShape::Set>;
+template <class I, class K, class V>
+using ParIndex = ParOf<I, K, V, ParShape::MapIndex>;
+template <class I, class T>
+using ParSetIndex = ParOf<I, T, Unit, ParShape::SetIndex>;
+
+/// A ParMap or a ParSet boxes to its store, an index to its store and its number: the actor
+/// that gets one in a message shares the store.
+template <class Ord, class Id, class Val, ParShape Shape>
+struct Boxer<ParOf<Ord, Id, Val, Shape>> {
+  using P = ParOf<Ord, Id, Val, Shape>;
+  using S = typename P::S;
+  static RuntimeValue box(const P& p) {
+    if constexpr (P::kIndex) {
+      return OpaqueV{std::make_shared<const par::OrderOf<S>>(p.store(), p.index())};
+    } else {
+      return OpaqueV{p.store()};
+    }
+  }
+  static P unbox(const RuntimeValue& v) {
+    if (const OpaqueV* opaque = std::get_if<OpaqueV>(&v.v)) {
+      if constexpr (P::kIndex) {
+        if (auto order = std::dynamic_pointer_cast<const par::OrderOf<S>>(opaque->payload)) return P(order->store, order->index);
+      } else {
+        if (auto store = std::dynamic_pointer_cast<const S>(opaque->payload)) return P(store, 0);
+      }
+    }
+    throw std::runtime_error(std::string("a parallel map or set is needed here, found ") + v.type_name());
+  }
+};
 
 /// `par_collect` of std:list in a compiled program: f(ctx, xs[i]) for each item, the calls
 /// shared out among the program's threads (Ctx::parallel), each result written to the place

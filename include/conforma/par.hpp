@@ -664,14 +664,17 @@ class Store final : public MessagePayload {
   /// The order of a node's key against a probe.
   static int compare(const List& l, Node* n, const Probe& p) noexcept {
     if (l.order == Order::Z) {
-      const unsigned d = l.dims;
       std::uint64_t a[kMaxDims + 1];
       std::uint64_t b[kMaxDims + 1];
       const unsigned na = std::min<unsigned>(n->klen / 8, kMaxDims + 1);
       const unsigned nb = std::min<unsigned>(p.len / 8, kMaxDims + 1);
       std::memcpy(a, n->key(), 8 * na);
       std::memcpy(b, p.bytes, 8 * nb);
-      if (const int c = z_compare(a, b, std::min({d, na, nb})); c != 0) return c;
+      // The coordinates, then (in an index) the serial number: as many as the keys say when
+      // the order was not told.
+      const unsigned common = std::min(na, nb);
+      const unsigned d = l.dims != 0 ? std::min(l.dims, common) : common - (l.secondary && common > 0 ? 1 : 0);
+      if (const int c = z_compare(a, b, d); c != 0) return c;
       for (unsigned i = d; i < std::min(na, nb); ++i) {
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
       }

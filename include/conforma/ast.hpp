@@ -409,6 +409,9 @@ struct FuncDecl {
   /// it by (`std::cbrt`; its own name when none is written). It has no body.
   std::shared_ptr<const ExternDecl> external;
   std::string cpp_name;
+  /// `export def name(...)`: a function C and JavaScript call, by this name (the one written,
+  /// kept as it is when a module's names are given their file). Empty for any other function.
+  std::string export_name;
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;

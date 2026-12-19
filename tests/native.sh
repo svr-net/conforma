@@ -4,7 +4,8 @@
 # same exit status. Covered: every example, every program of the language
 # reference, and the programs in tests/native/ (run-time errors, programs of several
 # files, files and standard streams, arguments and exit statuses among them).
-# tests/native/compiled/ holds what only a compiled program does.
+# tests/native/compiled/ holds what only a compiled program does; tests/native/exported/
+# libraries (`conforma build --lib`) and the programs that call them, in C and JavaScript.
 #
 #   tests/native.sh <absolute path of conforma> <examples/> <docs/language.md> <tests/native/>
 #
@@ -20,7 +21,7 @@ target=${CONFORMA_TARGET:-native}
 
 # --- one program: tests/native.sh --one <conforma> <job directory> ---------------------
 # A job of the run below. <job directory>/spec holds, a line each: what the program is
-# (example, doc, case or compiled), its name in the report, and its file. What it reports
+# (example, doc, case, compiled or exported), its name in the report, and its file. What it reports
 # goes to report.txt; a line in `failed` for each failure; `compared` once the native
 # program ran.
 if [ "${1:-}" = "--one" ]; then
@@ -65,6 +66,43 @@ if [ "${1:-}" = "--one" ]; then
     else
       fail "$name: not the expected output"
       head -n 12 "$job/all.txt"
+    fi
+    exit 0
+  fi
+
+  # A library (tests/native/exported/): its functions are called by the program beside it,
+  # <name>.c natively and <name>.js in WebAssembly, which prints what <name>.expected says.
+  # Natively the library is <out>.a and <out>.h, and the C program compiles without a
+  # warning; in WebAssembly it is <out>.wasm and <out>.js, the loader the program requires.
+  # The build leaves nothing else.
+  if [ "$kind" = exported ]; then
+    stem=$(basename "$file" .conforma)
+    mkdir -p "$job/lib"
+    if [ "$target" = wasm ]; then
+      made="$stem.js $stem.wasm"
+      (cd "$dir" && "$bin" build --target wasm --lib "$base" -o "$job/lib/$stem" > "$job/build.txt" 2>&1 && ! grep -q "warning:" "$job/build.txt")
+    else
+      made="$stem.a $stem.h"
+      (cd "$dir" && "$bin" build --lib "$base" -o "$job/lib/$stem" > "$job/build.txt" 2>&1 &&
+        ${CC:-cc} -std=c11 -Wall -Wextra -Werror -I"$job/lib" -c "$stem.c" -o "$job/host.o" >> "$job/build.txt" 2>&1 &&
+        ${CXX:-c++} "$job/host.o" "$job/lib/$stem.a" -pthread -o "$job/host" >> "$job/build.txt" 2>&1)
+    fi
+    if [ $? -ne 0 ]; then
+      fail "build $name"
+      head -n 30 "$job/build.txt"
+      exit 0
+    fi
+    if [ "$(ls "$job/lib" | tr '\n' ' ')" != "$made " ]; then fail "$name: the build left $(ls "$job/lib" | tr '\n' ' ')"; fi
+    if [ "$target" = wasm ]; then
+      (cd "$dir" && timeout 120 node "$stem.js" "$job/lib/$stem.js" > "$job/all.txt" 2>&1)
+    else
+      (cd "$dir" && timeout 120 "$job/host" > "$job/all.txt" 2>&1)
+    fi
+    if cmp -s "$job/all.txt" "$expected"; then
+      echo "ok    $target $name"
+    else
+      fail "$name: not the expected output"
+      diff "$job/all.txt" "$expected" | head -n 20
     fi
     exit 0
   fi
@@ -179,6 +217,10 @@ done
 
 for f in "$cases"/compiled/*.conforma; do
   add compiled "tests/native/compiled/$(basename "$f")" "$f"
+done
+
+for f in "$cases"/exported/*.conforma; do
+  add exported "tests/native/exported/$(basename "$f")" "$f"
 done
 
 workers=${CONFORMA_JOBS:-$(nproc 2> /dev/null || echo 2)}

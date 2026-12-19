@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 35 (calling C++: `extern` blocks).
+Last edited on 2026-12-19, in pull request 36 (`export def`: functions C and JavaScript call).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 35 once it is merged. Merged so far:
+`main` is at the merge of pull request 36 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -147,16 +147,18 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 33 | map literals (`["http": 80, "https": 443]`, `[:]`) in both back ends and `conforma fmt`; constant maps, built once like constant lists; `None` and `[:]` in a list or a map take the type of the other items (item 5 below) |
 | 34 | arrays of a fixed length: `Array<T, N>` and `[x; N]` in both back ends, a `std::array` in a compiled program, packed with no count; E0328 for an index known to be outside (item 5 below) |
 | 35 | calling C++: `extern "h.hpp", "f.cpp" { def f(...) -> T = "ns::f"; }`, compiled and linked by `conforma build` (native and WebAssembly), `--link`; `conforma run` builds such a program and runs it compiled; E0216, E0329, E0802 (item 6 below) |
+| 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-35 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+36 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 332 of 332 unit tests, 77 of 77 command-line checks.
+- `test`: 335 of 335 unit tests, 84 of 84 command-line checks.
 - `native`: 130 programs give the same standard output, standard error and exit status
   compiled as in the interpreter; the 2 programs of `tests/native/compiled/` (a recursion
   without an end, and calls to C++) give the output their `.expected` holds, natively and
-  in WebAssembly.
+  in WebAssembly; the library of `tests/native/exported/`, called from C natively and
+  from JavaScript in Node.js, gives the output its `.expected` holds.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
   is left out (it sets `threads: 4`, and a WebAssembly program has no pool of threads).
@@ -394,8 +396,15 @@ come before a network transport, in this order:
    length **in pull request 34** (below). Nothing is missing here.
 6. Calling C++ (`extern`): **done in pull request 35** (below).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
-   engine has about 45 C exports, `meaning.js` and `qpu.js`). **Take this next.** The
-   other direction of item 6: C++ and JavaScript calling Conforma's functions.
+   engine has about 45 C exports, `meaning.js` and `qpu.js`). Part one, functions that
+   C and JavaScript call (`export def`, `conforma build --lib`), is **done in pull
+   request 36** (below). **Take the rest next**, in this order: (a) run a library in a
+   browser (a page that loads `name.js` and calls it; no docker stage has a browser
+   yet, so this needs one, for example a headless Chromium stage, or it stays "not
+   verified"); (b) files a library keeps in the browser's storage (OPFS), not in memory;
+   (c) a pool of threads in WebAssembly (`-pthread`, a `SharedArrayBuffer`, which a page
+   gets only with cross-origin isolation); (d) a call that does not block the page (the
+   library in a worker, the functions giving promises).
 8. Moves at the last use in the C++ back end: **done in pull request 30** (below).
    Reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms.
 9. Copies left in the compiled program: **done in pull request 31** for loops over
@@ -1152,6 +1161,68 @@ was built:
   need a C++ type the header agrees on); C++ cannot call back into Conforma; nothing
   checks that the header's declaration matches the `def` beyond what the C++ compiler
   reports when it compiles the call.
+
+**Functions C and JavaScript call: done in pull request 36.** As it was built:
+
+- `include/conforma/ast.hpp`: `FuncDecl::export_name`, the name written after `export
+  def` (kept when a module's names are given their file); empty for other functions.
+- `src/parser.cpp`: `export` in front of `def` (and only there, so `let export = 1;`
+  works) sets it; the formatter prints `export ` in front of the `def`.
+- `src/typecheck.cpp`: `check_export` (E0330): `main`, a function of a type, a name
+  that is a word of C or C++, `malloc`, `free`, `exit`, `abort`, `Span`, `Value`, `cf`
+  (names of the generated unit) or starts with `conforma_`, two exports of one name, an
+  `inout` parameter, and a parameter or result that does not `crosses_to_c` (numbers up
+  to 64 bits, Bool, String, Vec, and lists of numbers, so Bytes). A generic function or
+  one that takes a function is refused where generic items are declared.
+- `include/conforma/native.hpp`, `src/engine.cpp`: `native::ExportCall`, made at the start
+  of each exported function. It takes the flag `export_busy` with compare-exchange and
+  `spin_pause` (no lock), or fails at once when the thread is already in a call
+  (`export_inside`); the first call builds the `Program` with the generated
+  `conforma_program` and opens an `Engine` on it (`Engine::open_native`: the declarations
+  applied, the actors registered, the statements outside functions run in a `NativeCtx`
+  that is kept); `ctx()` is that context, with `stack_limit` set for the calling thread.
+  `done()` lets the actors work until idle (`Engine::settle_native`); `failed()` abandons
+  the call and renders the error with the program's sources. `conforma_error()` and
+  `conforma_result()` read thread-local strings; `conforma_close()` closes the engine
+  (actors passivated, state written) and drops it. `give()` copies a String's or a list's
+  bytes to the result. In WebAssembly the destructor flushes `stdout`.
+- `src/codegen.cpp`: the program's setup is the function `conforma_program`, which
+  `main` calls; with `library` there is no `main` and no call of `fn_main`, and
+  `exports()` writes an `extern "C"` function for each export that turns its C
+  arguments into the program's types (a `std::string` from pointer and size, a
+  `std::vector` from pointer and count), calls `fn_<name>`, and gives its result
+  (through `cf::give` for a String or a list, then the length). `exports_header` writes
+  the C header, `exports_js` the end of the WebAssembly loader (`conformaLoad`, with
+  `TextEncoder`, typed arrays, `_malloc`/`_free` for the arguments and a `BigInt` for
+  64-bit integers), `export_names` the names `em++` exports. Under Node.js the loader
+  reads `name.wasm` from beside itself and hands Emscripten the bytes (`wasmBinary`):
+  Emscripten 3.1.6 `fetch()`es the module wherever there is a `fetch`, and the one of
+  Node.js 18 takes no file (the first run failed so: "Failed to parse URL").
+- `src/wasm.cpp`: `library_link_options`: `--no-entry`, `-sENVIRONMENT=web,worker,node`
+  (no `NODERAWFS`, so files are in memory), `-sWASM_BIGINT=1`,
+  `-sEXPORTED_FUNCTIONS` with `_malloc`, `_free`, the three `conforma_` functions and
+  each export, `-sEXPORTED_RUNTIME_METHODS=HEAPU8`.
+- `src/main.cpp`: `build --lib` (refused with `--link`, exit 2; a program with no
+  export, exit 1): natively the translation unit and each `extern` C++ file are compiled
+  to objects and added with `ar rs` to a copy of `libconforma.a` named `name.a`, beside
+  `name.h`, so a C program links one archive with `-pthread`; with `--target wasm`,
+  `name.wasm` and `name.js` with the exports' loader. `emit-cpp --lib` writes the unit
+  of a library.
+- Tests: `checker.an_exported_function_takes_and_gives_what_crosses_to_c_and_javascript`,
+  `format.an_exported_function_is_printed_as_it_is_written`,
+  `codegen.an_exported_function_is_called_from_c_by_its_name`, seven checks in
+  `tests/cli.sh` (`emit-cpp --lib`, a program that exports nothing, `--lib` with
+  `--link`), and `tests/native/exported/exported.conforma`, a new kind in
+  `tests/native.sh`: built with `--lib`, then called by `exported.c` (natively, compiled
+  with `-Wall -Wextra -Werror`) and by `exported.js` (WebAssembly, in Node.js), both
+  printing `exported.expected`: every type that crosses, an actor whose state stays
+  between calls, a run-time error and the call after it, `close()` and a call after it.
+  The build may leave nothing in the library's directory but its two files. No test was
+  rewritten.
+- Not verified: a library in a browser (no browser in the docker stages); calls from
+  several threads at once (the flag is there, no test makes two threads call); a call
+  that nests deeper than the stack in WebAssembly (the program's loader catches the
+  JavaScript engine's own stack end, the library's does not).
 
 ### 5. Moving the meaning engine onto Conforma
 

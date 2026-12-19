@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -183,6 +184,55 @@ struct Program {
 /// are the program's own (`args()`). Returns the exit status: what `main` returned, 0 for a
 /// program without one, 1 after a run-time error or a `main` that returned an Err.
 int run(const Program& program, int argc, char** argv);
+
+// --- a program whose functions C and JavaScript call (`export def`) ----------------------
+
+/// One call of an exported function, from C or JavaScript. The first call of the process
+/// builds the program (`build`) and starts its engine: the declarations applied, the
+/// statements outside functions run, once. The engine stays for the calls that follow,
+/// until conforma_close(). One call runs at a time: a call made while another runs waits
+/// for it, spinning on an atomic flag (no lock); one made from inside a call on the same
+/// thread (by C++ the program calls) fails instead. What went wrong in the call, or in the
+/// start, is what conforma_error() gives until the next call on the thread.
+class ExportCall {
+ public:
+  explicit ExportCall(void (*build)(Program&));
+  ~ExportCall();
+  ExportCall(const ExportCall&) = delete;
+  ExportCall& operator=(const ExportCall&) = delete;
+
+  /// The context to run the call in; null when the engine did not start, or the call was
+  /// made from inside another.
+  Ctx* ctx() const noexcept { return ctx_; }
+  /// The call returned: the actors work until none has anything to do.
+  void done();
+  /// The call ended in an error: its message, with the place for a run-time error.
+  void failed(const std::exception& error);
+
+ private:
+  Ctx* ctx_ = nullptr;
+  bool holds_ = false;  ///< this call holds the flag, and lets it go when it ends
+};
+
+/// The bytes an exported function that gives a String, Bytes or a list hands back
+/// (conforma_result()); they stay until the next call on the thread.
+std::vector<std::uint8_t>& export_result();
+
+/// Keeps a String, Bytes or a list where conforma_result() finds it; gives its length in
+/// bytes (a String, Bytes) or items (a list).
+inline std::size_t give(const std::string& text) {
+  std::vector<std::uint8_t>& out = export_result();
+  out.assign(text.begin(), text.end());
+  return text.size();
+}
+template <class T>
+std::size_t give(const std::vector<T>& items) {
+  static_assert(std::is_arithmetic_v<T> && !std::is_same_v<T, bool>, "a list C and JavaScript take holds numbers");
+  std::vector<std::uint8_t>& out = export_result();
+  out.resize(items.size() * sizeof(T));
+  if (!items.empty()) std::memcpy(out.data(), items.data(), out.size());
+  return items.size();
+}
 
 // --- conversions between typed values and RuntimeValue ---------------------------------
 

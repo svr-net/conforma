@@ -74,6 +74,20 @@ std::string_view link_options() {
          "-sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=8388608";
 }
 
+std::string library_link_options(const std::vector<std::string>& exports) {
+  // ENVIRONMENT: a page, a worker or Node.js; no NODERAWFS, which only Node.js has: the
+  //   library's files are Emscripten's, in memory.
+  // --no-entry: nothing starts the module; the first call of an exported function starts
+  //   the program (native::ExportCall).
+  // WASM_BIGINT: an Int crosses as a BigInt, all 64 bits of it.
+  // EXPORTED_RUNTIME_METHODS=HEAPU8: the loader reads and writes the module's memory.
+  std::string names = "_malloc,_free,_conforma_error,_conforma_result,_conforma_close";
+  for (const std::string& name : exports) names += ",_" + name;
+  return "-O1 -fwasm-exceptions -sENVIRONMENT=web,worker,node -sMODULARIZE=1 -sEXPORT_NAME=conformaProgram "
+         "-sEXPORTED_FUNCTIONS=" + names + " -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sWASM_BIGINT=1 --no-entry "
+         "-sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=8388608";
+}
+
 std::string_view loader() {
   return R"js(
 // The loader of a Conforma program compiled to WebAssembly: `node program.js [arguments]`.

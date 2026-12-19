@@ -26,7 +26,9 @@ namespace conforma::codegen {
 /// the successful check of exactly this program; `sources` are its files (the
 /// executable carries them: their declarations are applied when it starts, and
 /// a run-time error shows its line).
-std::string emit_cpp(const ast::Program& program, const ProgramInfo& info, const SourceSet& sources);
+/// With `library`, the program has no `main`: C and JavaScript call its exported functions
+/// (`export def`), and the first call starts it (see native::ExportCall).
+std::string emit_cpp(const ast::Program& program, const ProgramInfo& info, const SourceSet& sources, bool library = false);
 
 /// The C++ files the `extern` blocks of `program` name, to compile and link with it: absolute
 /// paths, each once, in the order they are written.
@@ -34,5 +36,15 @@ std::vector<std::string> cpp_sources(const ast::Program& program, const SourceSe
 
 /// The program declares functions written in C++ (`extern`): it runs only compiled.
 bool calls_cpp(const ast::Program& program);
+
+/// The names C and JavaScript call a library by: its exported functions (`export def`).
+std::vector<std::string> export_names(const ast::Program& program);
+
+/// The C header of a library's exported functions; `from` names the program in its comment.
+std::string exports_header(const ast::Program& program, const ProgramInfo& info, const std::string& from);
+
+/// The end of the JavaScript of a library compiled to WebAssembly: `conformaLoad()`, which
+/// gives the exported functions as JavaScript functions.
+std::string exports_js(const ast::Program& program, const ProgramInfo& info, const std::string& wasm_file);
 
 }  // namespace conforma::codegen

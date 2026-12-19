@@ -3,7 +3,7 @@
 // Grammar (informal; the formatter prints exactly this shape):
 //
 //   program  := item*
-//   item     := import | ["private"] (const | def | struct | enum | trait) | space | actor | gate | defcal | config | stmt
+//   item     := import | ["private"] (const | def | struct | enum | trait) | "export" def | extern | space | actor | gate | defcal | config | stmt
 //   trait    := "trait" NAME "{" ("def" NAME "(" params ")" ["->" type] ["with" effects] ";")* "}"
 //   names    := "<" NAME [":" NAME {"+" NAME}] {"," ...} ">"     after the name of a def, a struct or an enum
 //   import   := "import" STRING ["as" NAME] ";"
@@ -244,9 +244,14 @@ class Parser {
 
   // --- items -------------------------------------------------------------------
   void parse_item(Item& item) {
-    // `private` in front of a declaration: it is known in its own file only.
+    // `private` in front of a declaration: it is known in its own file only. `export` in
+    // front of a `def`: C and JavaScript call it.
     bool is_private = false;
-    if (is_word("private") &&
+    bool is_export = false;
+    if (is_word("export") && is_word("def", 1)) {
+      (void)take();
+      is_export = true;
+    } else if (is_word("private") &&
         (is_word("def", 1) || is_word("const", 1) || is_word("struct", 1) || is_word("enum", 1) || (is_word("trait", 1) && is_name(2)))) {
       (void)take();
       is_private = true;
@@ -292,7 +297,8 @@ class Parser {
     } else if (is_word("def")) {
       item.func = std::make_unique<FuncDecl>(parse_func(true));
       item.func->is_private = is_private;
-      if (is_private) item.func->comments = item.comments;  // they stand in front of `private`
+      if (is_private || is_export) item.func->comments = item.comments;  // they stand in front of `private` or `export`
+      if (is_export) item.func->export_name = item.func->name;
       const bool takes_fn = std::any_of(item.func->params.begin(), item.func->params.end(), [](const Param& p) { return p.type.is_fn; });
       item.kind = item.func->type_params.empty() && !takes_fn ? Item::Kind::Func : Item::Kind::Generic;
       item.comments.clear();  // the function carries them
@@ -2023,7 +2029,8 @@ class Formatter {
 
   void func(const std::string& keyword, const FuncDecl& fn) {
     comments(fn.comments);
-    std::string head = std::string(fn.is_private ? "private " : "") + keyword + " " + plain_name(fn.name);
+    std::string head = std::string(fn.is_private ? "private " : "") + (fn.export_name.empty() ? "" : "export ") + keyword + " " +
+                       plain_name(fn.name);
     head += type_params(fn.type_params, fn.type_bounds);
     const bool hook = keyword == "on" && (fn.name == "activate" || fn.name == "passivate") && fn.params.empty();
     if (keyword == "on" && fn.name == "failure") {

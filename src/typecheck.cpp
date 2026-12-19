@@ -264,6 +264,7 @@ struct Checker::Impl {
   std::map<std::string, const ConstDecl*> early_consts;
   /// Functions with type parameters, by name: patterns that calls make ordinary functions from.
   std::map<std::string, const FuncDecl*> generics;
+  std::map<std::string, Span> exported_;  ///< the names C and JavaScript call, each where it is exported
   /// Structs and enums with type parameters: patterns. One ordinary struct or enum is made
   /// from a pattern for each set of types it is used with, named as that use is written
   /// (`Pair<Int, String>`); the back ends see only those.
@@ -1137,6 +1138,74 @@ struct Checker::Impl {
     }
     if (sig.ret.kind != K::Unit && sig.ret.kind != K::Error && !crosses_to_cpp(sig.ret)) {
       error(fn.span, "E0329", "the C++ function `" + fn.name + "` gives " + sig.ret.str() + ", a type that does not cross from C++", kHint);
+    }
+  }
+
+  /// What C and JavaScript hand an exported function and get back from it: numbers up to
+  /// 64 bits, Bool, String, and lists of numbers (Bytes, Vec).
+  static bool crosses_to_c(const Type& t, bool in_list) {
+    switch (t.kind) {
+      case K::Bool: return !in_list;
+      case K::String: return !in_list;
+      case K::Int:
+      case K::Float:
+      case K::F32:
+      case K::U8:
+      case K::U16:
+      case K::U32:
+      case K::U64:
+      case K::I8:
+      case K::I16:
+      case K::I32: return true;
+      case K::Vec: return !in_list;
+      case K::List: return !in_list && t.n < 0 && t.elem && crosses_to_c(*t.elem, true);
+      default: return false;
+    }
+  }
+
+  /// A function of the program that C and JavaScript call (`export def`).
+  void check_export(const FuncDecl& fn, const FuncSig& sig) {
+    static const char* const kHint =
+        "C and JavaScript hand an exported function numbers of up to 64 bits, Bool, String, Bytes, Vec and lists of numbers, and get "
+        "the same back";
+    if (fn.name == "main") error(fn.span, "E0330", "`main` is where the program starts: C and JavaScript call other functions");
+    if (fn.export_name.find('.') != std::string::npos) {
+      error(fn.span, "E0330", "a function of a type is not exported: C and JavaScript call plain functions",
+            "export a plain function that calls it");
+    }
+    static const std::set<std::string> kCWords = {
+        "alignas",   "alignof",  "and",      "asm",       "auto",     "bool",       "break",    "case",     "catch",
+        "char",      "class",    "compl",    "const",     "constexpr", "continue",  "decltype", "default",  "delete",
+        "do",        "double",   "else",     "enum",      "explicit", "export",     "extern",   "false",    "float",
+        "for",       "friend",   "goto",     "if",        "inline",   "int",        "long",     "mutable",  "namespace",
+        "new",       "noexcept", "not",      "nullptr",   "operator", "or",         "private",  "protected", "public",
+        "register",  "restrict", "return",   "short",     "signed",   "sizeof",     "static",   "struct",   "switch",
+        "template",  "this",     "throw",    "true",      "try",      "typedef",    "typeid",   "typename", "union",
+        "unsigned",  "using",    "virtual",  "void",      "volatile", "while",      "xor",      "malloc",   "free",
+        "exit",      "abort",    "Span",     "Value",     "cf"};
+    if (kCWords.count(fn.export_name) != 0) {
+      error(fn.span, "E0330", "`" + fn.export_name + "` is a word of C and C++ or a function of the C library: C cannot call a function of that name",
+            "export a function of another name that calls it");
+    }
+    if (fn.export_name.rfind("conforma_", 0) == 0) {
+      error(fn.span, "E0330", "`" + fn.export_name + "`: the names that start with `conforma_` are the runtime's", "export it by another name");
+    }
+    if (const auto [at, fresh] = exported_.emplace(fn.export_name, fn.span); !fresh) {
+      error(fn.span, "E0330", "two functions are exported as `" + fn.export_name + "`", "C and JavaScript call each by its name");
+    }
+    for (std::size_t i = 0; i < fn.params.size() && i < sig.params.size(); ++i) {
+      const Type& t = sig.params[i].second;
+      if (fn.params[i].inout) {
+        error(fn.params[i].span, "E0330", "an exported function takes no `inout` parameter: C and JavaScript hand it copies");
+      } else if (t.kind != K::Error && !crosses_to_c(t, false)) {
+        error(fn.params[i].span, "E0330",
+              "the exported function `" + fn.export_name + "` takes `" + fn.params[i].name + ": " + t.str() + "`, a type C and JavaScript do not hand over",
+              kHint);
+      }
+    }
+    if (sig.ret.kind != K::Unit && sig.ret.kind != K::Error && !crosses_to_c(sig.ret, false)) {
+      error(fn.span, "E0330", "the exported function `" + fn.export_name + "` gives " + sig.ret.str() + ", a type C and JavaScript do not take",
+            kHint);
     }
   }
 
@@ -6841,6 +6910,10 @@ struct Checker::Impl {
             if (names_a_type(name)) error(fn.span, "E0305", "`" + name + "` is already the name of a type, so it cannot stand for one");
           }
           if (fn.name == "main") error(fn.span, "E0319", "`main` stands for itself: it takes no type parameters");
+          if (!fn.export_name.empty()) {
+            error(fn.span, "E0330", "an exported function takes no type parameters and no functions: C and JavaScript call one function",
+                  "export a function for each type it is called with");
+          }
           check_bounds(fn.type_bounds, fn.span);
           generics[fn.name] = &fn;
           continue;
@@ -6848,6 +6921,7 @@ struct Checker::Impl {
         info.funcs[fn.name] = signature(fn, kPure);
         info.func_decls[fn.name] = &fn;
         if (fn.external) check_external(fn, info.funcs[fn.name]);
+        if (!fn.export_name.empty()) check_export(fn, info.funcs[fn.name]);
       }
     }
     for (const Item& item : program.items) {

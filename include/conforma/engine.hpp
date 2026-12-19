@@ -46,6 +46,7 @@ namespace conforma {
 
 namespace native {
 struct Program;
+class Ctx;
 }
 
 struct EngineOptions {
@@ -88,6 +89,14 @@ class Engine {
   /// Runs a natively compiled program (see conforma/native.hpp): its source gives
   /// the declarations, its code is the compiled one. Diagnostics as for `run`.
   bool run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics);
+
+  /// A compiled program whose exported functions C and JavaScript call (`export def`): its
+  /// declarations are applied and its statements outside functions run, as by run_native,
+  /// in a context that is kept for the calls. Null, with the diagnostics, after an error.
+  native::Ctx* open_native(const native::Program& program, std::vector<Diagnostic>& diagnostics);
+  /// After a call made in that context: the actors work until none has anything left to
+  /// do. False, with a diagnostic, when one of them failed the run.
+  bool settle_native(std::vector<Diagnostic>& diagnostics);
 
   /// The same for a program already parsed: one read with load_program, which may be
   /// several files (each diagnostic's span names its file).

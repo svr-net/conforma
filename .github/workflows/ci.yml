@@ -25,14 +25,11 @@ jobs:
     # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     # browser: the WebAssembly libraries of tests/native/exported called from a page in Chromium's headless shell.
     # gpu: built with the Vulkan level of the math backend `gpu` and run on Mesa's lavapipe (Vulkan in software).
-    # coverage: the unit tests, tests/cli.sh, tests/native.sh and tests/site.sh on a build for coverage; the lines,
-    # functions and branches of src/ and include/ they ran (gcovr), held to the floor of tests/coverage-floor.txt.
     # native and wasm are each run as two jobs, part 1 and part 2 of the programs (CONFORMA_SHARD, tests/native.sh);
     # the unit tests run as one process for each processor (tests/run_tests.sh).
     name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}
     runs-on: ubuntu-latest
-    # coverage runs everything unoptimised (38 minutes on 4 busy processors where it was measured).
-    timeout-minutes: ${{ matrix.target == 'coverage' && 90 || 60 }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write  # the layer cache, ghcr.io/svr-net/conforma-cache
@@ -56,7 +53,6 @@ jobs:
             part: 2
           - target: browser
           - target: gpu
-          - target: coverage
     env:
       # The name of this job's artifact, output directory and cache: the target, and its part when it has parts.
       JOB_KEY: ${{ matrix.target }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
@@ -90,13 +86,52 @@ jobs:
           # same files. A cache that cannot be read or written makes the build slower, never different or failed.
           cache-from: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }}
           cache-to: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }},mode=max,ignore-error=true
-      - name: Coverage is not below the floor of tests/coverage-floor.txt
-        if: ${{ matrix.target == 'coverage' }}
-        run: sh tests/coverage_floor.sh _out/coverage tests/coverage-floor.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: ${{ env.JOB_KEY }}
+          path: _out
+          if-no-files-found: ignore
+  coverage:
+    # The unit tests, tests/cli.sh, tests/native.sh and tests/site.sh on a build for coverage (docker target
+    # coverage); the lines, functions and branches of src/ and include/ they ran (gcovr), held to the floor of
+    # tests/coverage-floor.txt. It runs everything unoptimised (38 minutes on 4 busy processors where it was
+    # measured), so it runs after a push to the default branch and on request, not on pull requests, and a release
+    # does not wait for it: the job test runs every test on every pull request.
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write  # the layer cache, ghcr.io/svr-net/conforma-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # the build runs repository code; it needs no token left in .git/config
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Log in to the layer cache
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: docker build --target coverage
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: coverage
+          outputs: type=local,dest=_out/coverage
+          provenance: false
+          sbom: false
+          cache-from: type=registry,ref=ghcr.io/svr-net/conforma-cache:coverage
+          cache-to: type=registry,ref=ghcr.io/svr-net/conforma-cache:coverage,mode=max,ignore-error=true
+      - name: Coverage is not below the floor of tests/coverage-floor.txt
+        run: sh tests/coverage_floor.sh _out/coverage tests/coverage-floor.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: coverage
           path: _out
           if-no-files-found: ignore
   release:

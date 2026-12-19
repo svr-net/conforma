@@ -78,6 +78,40 @@ notes of a release are its section here (see `.github/release.sh`).
   turned every other time gave medians within it for every row but the forward walk of the
   whole map (35 before, 42.5 now; 32 and 33 in the runs above), which is not settled.
 
+### Test coverage, measured and held to a floor; four mistakes of the command fixed
+
+- `docker build --target coverage -o out .`: the library, the command and the unit tests
+  built with the new CMake build type `Coverage` (`-O0 --coverage -fprofile-update=atomic`),
+  then the unit tests (one process for each processor), `tests/cli.sh`, `tests/native.sh`
+  and `tests/site.sh` run on that build; the programs `native.sh` compiles are compiled with
+  `--coverage` too (`tests/coverage_cxx.sh`), so that what they run of `native.hpp` and of the
+  library counts. gcovr counts the lines (that hold code), the functions and the branches
+  (not an exception's) of `src/` and `include/`: `summary.txt`, `files.txt` (each file, with
+  counts and percent), `missing.txt` (the lines and functions no run reached) and
+  `exclusions.txt` (what is left out, with the reason), written by `tests/coverage_report.py`.
+  Measured on main 726b47a with this change: 96.4% of the lines (27,116 of 28,115), 90.9% of the
+  functions (5,440 of 5,983) and 82.5% of the branches (42,308 of 51,221), in 37 minutes on 4
+  processors that other builds shared.
+- The CI job `coverage` runs the target after a push to `main` (not on pull requests, whose
+  job `test` runs every test; a release does not wait for it) and fails when the lines or the
+  functions covered fall below `tests/coverage-floor.txt` (`tests/coverage_floor.sh`), set to what was measured,
+  rounded down to a tenth: lines 96.4, functions 90.9. The floor is raised as tests are
+  added, up to 100.
+- `tests/native.sh` takes the seconds a program may run from `CONFORMA_TIMEOUT` (120 by
+  default; the coverage target gives 3600).
+- `conforma fmt --write` writes the canonical form beside the file and renames it into
+  place, with the file's permissions: a write that failed (no room, a file too large) left
+  the file emptied and exited 0. It now says `cannot write`, exits 2 and leaves the file as it
+  was.
+- `conforma export-qasm -o` checks its write after flushing it: one that failed on the last
+  buffer exited 0.
+- A directory given as the program, or imported, cannot be read: `cannot read` and exit 2 (as
+  for a file that is not there), E0213 for an import. It ended with exit 1 and libstdc++'s
+  `basic_filebuf::underflow error reading the file`.
+- `conforma build` that stops before the compiler runs (an archive, a header or a loader it
+  cannot write) removes the C++ it wrote (unless `--keep-cpp`) and the header; it left them
+  behind.
+
 ## 0.8.0
 
 Ordered maps, sets and indexes shared by threads and actors without a lock (ParMap, ParSet,
@@ -228,39 +262,6 @@ killed at any point loses nothing it acknowledged.
   entries less a run of the same loop without them: 112.8 to 112.9 bytes an entry before,
   87.5 to 87.7 now for a ParMap<Int, Int>; 213.0 to 213.1 before, 170.1 to 170.4 now with one
   index (a `Map<Int, Int>` 33.3 to 33.5).
-
-### Test coverage, measured and held to a floor; four mistakes of the command fixed
-
-- `docker build --target coverage -o out .`: the library, the command and the unit tests
-  built with the new CMake build type `Coverage` (`-O0 --coverage -fprofile-update=atomic`),
-  then the unit tests (one process for each processor), `tests/cli.sh`, `tests/native.sh`
-  and `tests/site.sh` run on that build; the programs `native.sh` compiles are compiled with
-  `--coverage` too (`tests/coverage_cxx.sh`), so that what they run of `native.hpp` and of the
-  library counts. gcovr counts the lines (that hold code), the functions and the branches
-  (not an exception's) of `src/` and `include/`: `summary.txt`, `files.txt` (each file, with
-  counts and percent), `missing.txt` (the lines and functions no run reached) and
-  `exclusions.txt` (what is left out, with the reason), written by `tests/coverage_report.py`.
-  Measured on main 726b47a with this change: 96.4% of the lines (27,116 of 28,115), 90.9% of the
-  functions (5,440 of 5,983) and 82.5% of the branches (42,308 of 51,221), in 37 minutes on 4
-  processors that other builds shared.
-- The CI job `coverage` runs the target and fails when the lines or the functions covered
-  fall below `tests/coverage-floor.txt` (`tests/coverage_floor.sh`), set to what was measured,
-  rounded down to a tenth: lines 96.4, functions 90.9. The floor is raised as tests are
-  added, up to 100.
-- `tests/native.sh` takes the seconds a program may run from `CONFORMA_TIMEOUT` (120 by
-  default; the coverage target gives 3600).
-- `conforma fmt --write` writes the canonical form beside the file and renames it into
-  place, with the file's permissions: a write that failed (no room, a file too large) left
-  the file emptied and exited 0. It now says `cannot write`, exits 2 and leaves the file as it
-  was.
-- `conforma export-qasm -o` checks its write after flushing it: one that failed on the last
-  buffer exited 0.
-- A directory given as the program, or imported, cannot be read: `cannot read` and exit 2 (as
-  for a file that is not there), E0213 for an import. It ended with exit 1 and libstdc++'s
-  `basic_filebuf::underflow error reading the file`.
-- `conforma build` that stops before the compiler runs (an archive, a header or a loader it
-  cannot write) removes the C++ it wrote (unless `--keep-cpp`) and the header; it left them
-  behind.
 
 ## 0.7.0
 

@@ -220,8 +220,9 @@ docker build --target coverage -o out .   # the lines, functions and branches of
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
 `native.txt`, `native_bench.txt`, `dist.txt`). A stage copies only the files it reads, so
 docker makes a layer again only when they change: `native`, `wasm` and `browser` compile
-the command and the library alone, without the unit tests. CI runs the eleven targets as
-thirteen jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
+the command and the library alone, without the unit tests. CI runs ten of the targets as
+twelve jobs on every pull request (`native` and `wasm` in two parts each), and `coverage` after
+a push to `main`, and keeps every job's layers in a
 registry cache, `ghcr.io/svr-net/conforma-cache`, which pull requests and `main` share. Without CMake the compiler alone is enough:
 
 ```
@@ -243,7 +244,7 @@ that holds no code is not counted (`--exclude-noncode-lines`); a line that canno
 docker (a real GPU or QPU device) is marked in the source with `GCOVR_EXCL_LINE`, or
 `GCOVR_EXCL_START` ... `GCOVR_EXCL_STOP`, and the reason in the same comment. Branches are
 counted without the edges an exception takes, and are measured, not held to a floor. The CI
-job `coverage` fails when the lines or the functions covered, in percent, fall below
+job `coverage` (after a push to `main`, not on pull requests) fails when the lines or the functions covered, in percent, fall below
 `tests/coverage-floor.txt` (`tests/coverage_floor.sh`): the floor is what was last measured,
 rounded down to a tenth, and is raised as tests are added, up to 100. The target took 37
 minutes on 4 processors that other builds shared (the unit tests, the longest run, 31; the

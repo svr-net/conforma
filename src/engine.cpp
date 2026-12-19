@@ -2325,6 +2325,9 @@ class Vm {
     }
 
     // the environment the program was started with
+    // the level the backend of `math { backend: ... }` resolved to (math.h): "cpu", "shared",
+    // a registered name, or a level of the chains `gpu` and `qpu`
+    if (fn == "math_backend") return std::string(math::level_of(shared_.math));
     if (fn == "env") {
       const std::string name = to_text(a.at(0));
       RecordV option;
@@ -3704,6 +3707,18 @@ Engine::Engine(EngineOptions options) : impl_(std::make_unique<Impl>()) {
 }
 
 int Engine::exit_status() const noexcept { return impl_->shared.exit_status; }
+
+std::string Engine::math_report() const {
+  const math::Backend* backend = impl_->shared.math;
+  std::string text = "math backend: " + math::level_of(backend);
+  if (backend != nullptr && backend->counts != nullptr) {
+    const std::uint64_t ran = backend->counts->ran.load(std::memory_order_relaxed);
+    const std::uint64_t back = backend->counts->handed_back.load(std::memory_order_relaxed);
+    text += " (" + std::to_string(ran) + (ran == 1 ? " kernel" : " kernels") + " ran there, " + std::to_string(back) +
+            " handed back to the CPU)";
+  }
+  return text;
+}
 
 std::optional<std::string> Engine::exit_error() const {
   if (!impl_->shared.exit_failed) return std::nullopt;

@@ -21,8 +21,8 @@ what comes next. These are the rules that do not change.
 - While writing a change: build the `cli` target and try programs with it.
 - Before pushing: the `test` and `native` targets pass on the exact tree that is
   committed.
-- The pull request runs all nine targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
-  `direct`, `dist`, `wasm`, `browser`) as eleven jobs: `native` and `wasm` in two parts
+- The pull request runs all ten targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
+  `direct`, `dist`, `wasm`, `browser`, `gpu`) as twelve jobs: `native` and `wasm` in two parts
   each (`--build-arg CONFORMA_SHARD=i/2`). Nothing merges unless all are green there.
 - CI keeps each job's layers in the registry cache `ghcr.io/svr-net/conforma-cache:<job>`
   (every stage, `mode=max`): a layer whose files have not changed is not made again. A

@@ -5,6 +5,34 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.4.0
+
+The math backends `gpu` and `qpu`, with their fallback levels: a program asks for a GPU or
+a QPU and runs on the first level that is there, down to the CPU.
+
+### Math backends `gpu` and `qpu`
+
+- `math { backend: gpu }` and `math { backend: qpu }` are the engine's own, as chains of
+  levels resolved when the program starts: `gpu` runs on the host's GPU device, else the
+  engine's Vulkan GPU, else the GPU's shader work simulated on the CPU; `qpu` runs on the
+  host's QPU device, else the QPU's circuit (amplitude encoding and a Hadamard test, as a
+  state vector) simulated on the level `gpu` takes. Every level of `gpu` gives the digits
+  of `cpu`; every simulated level of `qpu` gives the same digits as the others (those of
+  `cpu` for `norm` and `distances`, the circuit's, a few units of 2^-52 of |x| |y| away,
+  for `dot`, `matvec` and `dots`). See "The chains `gpu` and `qpu`" in docs/language.md.
+- `math_backend()` gives the level a program runs on; `conforma run --verbose` prints it
+  on stderr with how many kernels it ran and handed back.
+- C ABI (`include/conforma/math.h`): `conforma_register_math_device("gpu" | "qpu", ...)`
+  puts a device of the host at the head of a chain; `conforma_math_use_vulkan(0 | 1)`.
+  `gpu` and `qpu` can no longer be registered with `conforma_register_math`.
+- The Vulkan level is built with `-DCONFORMA_GPU=ON` (Vulkan headers, `glslangValidator`;
+  Vulkan is opened at run time). The docker target `gpu` builds it and runs it on Mesa's
+  lavapipe, a Vulkan device in software.
+- `QuantumMachine::hadamard_kernel(u, v)`: the signed overlap of two amplitude-encoded
+  vectors, from a Hadamard test.
+- CI runs the docker target `gpu` (Vulkan on Mesa's lavapipe, no GPU needed) as a job of
+  its own.
+
 ## 0.3.1
 
 Faster checks; no change to the language, the library or the runtime.

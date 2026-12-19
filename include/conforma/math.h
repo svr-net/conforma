@@ -88,6 +88,30 @@ typedef struct conforma_math_vtable {
  * digits, `_`), is `cpu` or `shared`, or is taken. */
 int conforma_register_math(const char* name, const conforma_math_vtable* vtable, void* user);
 
+/* The engine's own backends `gpu` and `qpu` are chains, resolved when a program names one
+ * (`math { backend: qpu }`), each level giving way to the next when it is not available:
+ *   gpu: the host's GPU device (below) -> the engine's Vulkan GPU (a build with CONFORMA_GPU,
+ *        on a device that does 64-bit floats) -> the GPU's shader work simulated on the CPU;
+ *   qpu: the host's QPU device -> the QPU's circuit simulated on the level `gpu` resolves to.
+ * Every level runs the same kernels in the order of math.h, so `gpu` gives the CPU's digits
+ * at every level, and `qpu` the same digits at every simulated level (those of its circuit).
+ * The program asks which level it got with `math_backend()`. */
+typedef struct conforma_math_device {
+  /* 1 when the device can take kernels now: asked each time a program names its kind. */
+  int (*available)(void* user);
+  /* As conforma_math_vtable.run: 1 when it ran the kernel, 0 to hand it back to the CPU. */
+  int (*run)(void* user, const conforma_math_kernel* kernel, double* out);
+} conforma_math_device;
+
+/* Puts a device of the host at the head of a chain: `kind` is "qpu" or "gpu". One device of
+ * each kind: 1 on success, 0 if the kind is neither, a function is missing, or it is taken. */
+int conforma_register_math_device(const char* kind, const conforma_math_device* device, void* user);
+
+/* 0 keeps the chain `gpu` off the engine's own Vulkan GPU from then on (a program that names
+ * `gpu` or `qpu` gets the next level); 1 lets it use it again, the default. Returns 1 when
+ * this build and this machine have a Vulkan GPU the chain can use, else 0. */
+int conforma_math_use_vulkan(int use);
+
 /* Runs a kernel on the CPU, from its description: what a backend calls for a kernel it
  * hands back, or to compare. Returns 1, or 0 if the description is not well formed (an
  * input or a scalar that is not there, an operation the stack cannot do, a shape that

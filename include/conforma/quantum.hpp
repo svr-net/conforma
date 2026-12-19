@@ -440,6 +440,14 @@ class QuantumMachine {
   /// Amplitude-encodes two real vectors with multiplexed RY rotations and
   /// swap-tests them: returns |<u|v>|^2 for the normalised vectors.
   double swap_kernel(const std::vector<double>& u, const std::vector<double>& v, std::uint32_t shots = 0);
+  /// Hadamard test between two real vectors of the same non-zero size: an ancilla in
+  /// (|0> + |1>)/sqrt(2), u amplitude-encoded on its |0> branch and v on its |1> branch
+  /// (the RY trees of swap_kernel, each controlled by the ancilla), then H on the ancilla:
+  /// P(0) = (1 + <u|v>) / 2. Returns <u|v> for the normalised vectors, with its sign (the
+  /// swap test gives only its square), read off the state, or a seeded sample mean of
+  /// `shots`. Everything is uncomputed and released; a vector of zeros is e_0, as in
+  /// swap_kernel.
+  double hadamard_kernel(const std::vector<double>& u, const std::vector<double>& v, std::uint32_t shots = 0);
   InstrResult execute(const Instr& instr);
 
   // --- inspection ---------------------------------------------------------------
@@ -466,7 +474,10 @@ class QuantumMachine {
   void check_operands(std::span<const std::uint32_t> qubits, bool reject_measured) const;
   double advance(std::span<const std::uint32_t> qubits, double duration);
   void apply_channel_checked(std::string_view name, double p, std::uint32_t q);
-  void prepare_real_amplitudes(const std::vector<double>& amps, std::span<const std::uint32_t> reg, bool inverse);
+  /// `control`, when given, is a qubit every rotation is controlled by (on |1> when
+  /// `control_one`, else on |0>).
+  void prepare_real_amplitudes(const std::vector<double>& amps, std::span<const std::uint32_t> reg, bool inverse,
+                               const std::uint32_t* control = nullptr, bool control_one = true);
   void notify(ExecRecord record) const;
 
   MachineConfig config_;

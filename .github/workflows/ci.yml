@@ -24,6 +24,7 @@ jobs:
     # are let out; a release carries the two files this job uploads as the artifact "dist".
     # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     # browser: the WebAssembly libraries of tests/native/exported called from a page in Chromium's headless shell.
+    # gpu: built with the Vulkan level of the math backend `gpu` and run on Mesa's lavapipe (Vulkan in software).
     # native and wasm are each run as two jobs, part 1 and part 2 of the programs (CONFORMA_SHARD, tests/native.sh);
     # the unit tests run as one process for each processor (tests/run_tests.sh).
     name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}
@@ -51,6 +52,7 @@ jobs:
           - target: wasm
             part: 2
           - target: browser
+          - target: gpu
     env:
       # The name of this job's artifact, output directory and cache: the target, and its part when it has parts.
       JOB_KEY: ${{ matrix.target }}${{ matrix.part && format('-{0}', matrix.part) || '' }}

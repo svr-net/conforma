@@ -1,0 +1,147 @@
+// Conforma - the GPU simulated on the CPU: the last level of the chain `gpu` (conforma/math.h).
+//
+// What the compute shader of the Vulkan level (src/math_gpu.comp) does, done on the CPU,
+// invocation by invocation, in the same order: an invocation of a map works out one item; an
+// invocation of a sum adds one lane of one block of one result, in order from +0.0; then
+// join_lanes joins the eight lanes of each block, and the blocks, in the order of math.h, as
+// the Vulkan level does. Each operation on an item is one double operation, rounded on its own
+// (the engine is built with -ffp-contract=off). So it gives the GPU level's digits, which are
+// the CPU's.
+//
+// The invocations are shared out among threads of the CPU when there is enough work: helper
+// threads are started for the call and detached; each takes the next run of invocations by
+// fetch_add, and the calling thread works too, then spins until every helper has counted
+// itself out. No lock, no join.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <thread>
+#include <vector>
+
+#include "conforma/common.hpp"
+#include "math_levels.hpp"
+
+namespace conforma::math {
+
+namespace {
+
+constexpr std::size_t kMaxStack = 64;
+/// Invocations a thread takes at a time.
+constexpr std::size_t kRun = 64;
+/// Below this many items worked out (over every result), one thread does it all.
+constexpr std::size_t kThreadedItems = 1u << 16;
+
+/// Item i at (r, c): the description run on a stack, one operation at a time, as the shader
+/// runs it.
+double item(const conforma_math_kernel& k, std::size_t r, std::size_t c, std::size_t i) {
+  double stack[kMaxStack];
+  std::size_t sp = 0;
+  for (std::size_t p = 0; p < k.code_size; ++p) {
+    const std::uint8_t op = k.code[p];
+    if (op == CONFORMA_MATH_INPUT) {
+      const conforma_math_input& in = k.inputs[k.code[++p]];
+      const double* base = in.axis == CONFORMA_MATH_VECTOR ? in.data : in.axis == CONFORMA_MATH_BY_ROW ? in.rows[r] : in.rows[c];
+      stack[sp++] = base[i];
+    } else if (op == CONFORMA_MATH_SCALAR) {
+      stack[sp++] = k.scalars[k.code[++p]];
+    } else if (op == CONFORMA_MATH_NEG) {
+      stack[sp - 1] = -stack[sp - 1];
+    } else {
+      --sp;
+      const double a = stack[sp - 1];
+      const double b = stack[sp];
+      stack[sp - 1] = op == CONFORMA_MATH_ADD ? a + b : op == CONFORMA_MATH_SUB ? a - b : op == CONFORMA_MATH_MUL ? a * b : a / b;
+    }
+  }
+  return stack[0];
+}
+
+/// The invocations [0, count) shared out among threads; body(w) runs each once.
+template <class Body>
+void invocations(std::size_t count, bool threaded, const Body& body) {
+  std::atomic<std::size_t> next{0};
+  const auto work = [&] {
+    for (;;) {
+      const std::size_t first = next.fetch_add(kRun, std::memory_order_relaxed);
+      if (first >= count) return;
+      const std::size_t last = std::min(count, first + kRun);
+      for (std::size_t w = first; w < last; ++w) body(w);
+    }
+  };
+  std::size_t helpers = 0;
+  if (threaded) {
+    const unsigned cores = std::thread::hardware_concurrency();
+    helpers = std::min<std::size_t>(cores > 1 ? cores - 1 : 0, (count + kRun - 1) / kRun);
+    helpers = std::min<std::size_t>(helpers, 7);
+  }
+  std::atomic<std::size_t> out{0};  // helpers that have stopped
+  std::size_t started = 0;
+  for (; started < helpers; ++started) {
+    try {
+      std::thread([&work, &out] {
+        work();
+        out.fetch_add(1, std::memory_order_release);
+      }).detach();
+    } catch (const std::exception&) {
+      break;  // no more threads: the ones there are, and this one, do the rest
+    }
+  }
+  work();
+  Backoff backoff;
+  while (out.load(std::memory_order_acquire) != started) backoff.pause();
+}
+
+}  // namespace
+
+std::size_t gpu_work(const conforma_math_kernel& k) {
+  if (k.shape == CONFORMA_MATH_MAP) return k.n;
+  return k.rows * k.cols * std::max<std::size_t>(blocks_of(k.n), 1) * kLanes;
+}
+
+void gpu_invocation(const conforma_math_kernel& k, std::size_t w, double* result) {
+  if (k.shape == CONFORMA_MATH_MAP) {
+    result[w] = item(k, 0, 0, w);
+    return;
+  }
+  const std::size_t blocks = std::max<std::size_t>(blocks_of(k.n), 1);
+  const std::size_t lane = w % kLanes;
+  const std::size_t rest = w / kLanes;
+  const std::size_t b = rest % blocks;
+  const std::size_t rc = rest / blocks;
+  const std::size_t r = rc / k.cols;
+  const std::size_t c = rc % k.cols;
+  const std::size_t end = std::min(k.n, (b + 1) * kBlock);
+  double sum = 0.0;
+  for (std::size_t i = b * kBlock + lane; i < end; i += kLanes) sum += item(k, r, c, i);
+  result[w] = sum;
+}
+
+void join_lanes(const double* lanes, std::size_t results, std::size_t blocks, bool root, double* out) {
+  for (std::size_t rc = 0; rc < results; ++rc) {
+    double total = 0.0;
+    for (std::size_t b = 0; b < blocks; ++b) {
+      const double* l = lanes + (rc * blocks + b) * kLanes;
+      total += ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]));
+    }
+    out[rc] = root ? std::sqrt(total) : total;
+  }
+}
+
+bool simulated_gpu_run(const conforma_math_kernel& k, double* out) {
+  const std::size_t work = gpu_work(k);
+  const std::size_t results = k.shape == CONFORMA_MATH_MAP ? k.n : k.rows * k.cols;
+  if (results == 0) return true;
+  const bool threaded = std::max<std::size_t>(k.n, 1) * (k.shape == CONFORMA_MATH_MAP ? 1 : results) >= kThreadedItems;
+  if (k.shape == CONFORMA_MATH_MAP) {
+    invocations(work, threaded, [&](std::size_t w) { gpu_invocation(k, w, out); });
+    return true;
+  }
+  std::vector<double> lanes(work, 0.0);
+  invocations(work, threaded, [&](std::size_t w) { gpu_invocation(k, w, lanes.data()); });
+  join_lanes(lanes.data(), results, std::max<std::size_t>(blocks_of(k.n), 1), k.shape == CONFORMA_MATH_SUM_SQRT, out);
+  return true;
+}
+
+}  // namespace conforma::math

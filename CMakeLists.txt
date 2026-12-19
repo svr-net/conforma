@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 0.3.1 LANGUAGES CXX)
+project(conforma VERSION 0.4.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -13,6 +13,7 @@ option(CONFORMA_SIMD "Let the compiler use AVX2 for the lanes of the math kernel
 option(CONFORMA_WASM "Apply Emscripten/WebAssembly flags (extension seam, not verified)" OFF)
 option(CONFORMA_WERROR "Treat warnings as errors" OFF)
 option(CONFORMA_TESTS "Build the unit tests (test_conforma); OFF builds only the library and the command" ON)
+option(CONFORMA_GPU "Build the Vulkan level of the math backend `gpu` (needs the Vulkan headers and glslangValidator; Vulkan itself is opened at run time)" OFF)
 
 # ---------------------------------------------------------------------------
 # Build types: Debug, Release (default), ASan, UBSan, ASanUBSan, TSan.
@@ -46,6 +47,9 @@ set(CONFORMA_SOURCES
   src/common.cpp
   src/geometry.cpp
   src/math.cpp
+  src/math_gpu.cpp
+  src/math_qpu.cpp
+  src/math_vulkan.cpp
   src/quantum.cpp
   src/value.cpp
   src/actor.cpp
@@ -104,6 +108,23 @@ set_target_properties(conforma_lib PROPERTIES OUTPUT_NAME conforma)
 target_include_directories(conforma_lib PUBLIC include PRIVATE src)
 target_link_libraries(conforma_lib PUBLIC Threads::Threads)
 conforma_configure(conforma_lib)
+if(CONFORMA_GPU)
+  # The compute shader of the `gpu` level, compiled to SPIR-V here and kept in the engine as an
+  # array (math_gpu_spirv.h): at run time it is only loaded. Vulkan is opened with dlopen.
+  find_package(Vulkan REQUIRED COMPONENTS glslangValidator)
+  set(_conforma_spirv ${CMAKE_CURRENT_BINARY_DIR}/generated/math_gpu_spirv.h)
+  add_custom_command(
+    OUTPUT ${_conforma_spirv}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated
+    COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V --target-env vulkan1.0 --vn conforma_gpu_spirv
+            -o ${_conforma_spirv} ${CMAKE_CURRENT_SOURCE_DIR}/src/math_gpu.comp
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/math_gpu.comp
+    COMMENT "Compiling the compute shader of the gpu level to SPIR-V")
+  target_sources(conforma_lib PRIVATE ${_conforma_spirv})
+  target_include_directories(conforma_lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${Vulkan_INCLUDE_DIRS})
+  target_compile_definitions(conforma_lib PRIVATE CONFORMA_GPU=1)
+  target_link_libraries(conforma_lib PUBLIC ${CMAKE_DL_LIBS})
+endif()
 
 add_executable(conforma_cli src/main.cpp)
 set_target_properties(conforma_cli PROPERTIES OUTPUT_NAME conforma)

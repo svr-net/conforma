@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -38,20 +39,34 @@ inline constexpr std::size_t kParallelItems = 16 * kBlock;
 static_assert(kLanes == CONFORMA_MATH_LANES, "math.h and math.hpp name one number of lanes");
 static_assert(kBlock % kTile == 0 && kTile % kLanes == 0, "a tile starts on a lane 0 and ends with a block");
 
+struct Counts;
+
 /// A backend a program names in `math { backend: name }`.
 struct Backend {
   std::string name;
   conforma_math_vtable vtable{};
   void* user = nullptr;
   bool described = false;  ///< the built-in `shared`: the description, run on the CPU
+  std::string level;       ///< a level of a chain (math.h): what `math_backend()` says
+  Counts* counts = nullptr;  ///< the engine's own levels count what they ran and handed back
+};
+
+/// How many kernels a backend ran, and how many it handed back to the CPU.
+struct Counts {
+  std::atomic<std::uint64_t> ran{0};
+  std::atomic<std::uint64_t> handed_back{0};
 };
 
 /// The backend of that name: null for `cpu` (the compiled loops) with *known true, the
-/// built-in `shared`, or a registered one; null with *known false for any other name.
+/// built-in `shared`, the level the chain `gpu` or `qpu` resolves to now (math.h), or a
+/// registered one; null with *known false for any other name.
 const Backend* find_backend(const std::string& name, bool* known);
-/// False if the name is not a name, is built in or is taken.
+/// False if the name is not a name, is built in (`cpu`, `shared`, `gpu`, `qpu`) or is taken.
 bool register_backend(const std::string& name, const conforma_math_vtable& vtable, void* user);
-
+/// What a program's backend is, as `math_backend()` gives it: "cpu" for null, "shared", a
+/// registered backend's name, or the level of a chain, e.g. "gpu (Vulkan: <device>)",
+/// "gpu simulated on the CPU", "qpu simulated on the gpu simulated on the CPU".
+std::string level_of(const Backend* backend);
 /// Empty when the kernel is well formed, else what is wrong with it.
 std::string check(const conforma_math_kernel& kernel);
 /// Runs a well-formed kernel from its description, on this thread.

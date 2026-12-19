@@ -2890,8 +2890,8 @@ int conforma_math_cpu(const conforma_math_kernel* kernel, double* out);
 
 A backend is registered by name by C or C++ code in the program's process: the host of a
 library (`conforma build --lib`), a C++ function the program calls (`extern`), or a host that
-embeds the engine. A program picks a backend by name in its settings: `backend: gpu` for
-one registered as `gpu`, or here the engine's own `shared`:
+embeds the engine. A program picks a backend by name in its settings: `backend: fpga` for
+one registered as `fpga`, or here the engine's own `shared`:
 
 ```conforma
 math {
@@ -2909,12 +2909,81 @@ prints
 
 Then every kernel is offered to that backend first; one it hands back runs on the CPU. A
 backend that is not registered when the program starts is an error (E0900 "no math backend
-named `gpu` is registered"). Two names are the engine's own: `cpu` (the compiled loops,
-the default) and `shared` (the CPU running the description itself, as another backend
-would, with the same digits as `cpu`). `conforma_math_cpu` runs a description on the CPU,
+named `fpga` is registered"). Four names are the engine's own: `cpu` (the compiled loops,
+the default), `shared` (the CPU running the description itself, as another backend
+would, with the same digits as `cpu`), and the chains `gpu` and `qpu` (below). `conforma_math_cpu` runs a description on the CPU,
 for a backend that hands a kernel back by doing it itself, or that compares its results. A
 backend is called from several threads at once when several actors compute, so it must be
 re-entrant. The registry takes no lock: a backend is added with a compare-exchange.
+
+### The chains `gpu` and `qpu`
+
+`gpu` and `qpu` are chains of levels. When a program that names one starts, the engine
+takes the first level that is available, and the program runs on it:
+
+| `math { backend: ... }` | its levels, in order |
+|---|---|
+| `gpu` | 1. the host's GPU device; 2. the engine's Vulkan GPU; 3. the GPU simulated on the CPU |
+| `qpu` | 1. the host's QPU device; 2. the QPU simulated on the level `gpu` takes (1, 2 or 3) |
+
+- **A device of the host** is one that C or C++ code in the process puts at the head of a
+  chain, one of each kind, with `conforma_register_math_device("gpu" or "qpu", &device,
+  user)`. Its `available(user)` is asked each time a program names the chain; its
+  `run(user, kernel, out)` is a backend's `run`.
+- **The engine's Vulkan GPU** is in a build made with `-DCONFORMA_GPU=ON` (CMake; it
+  needs the Vulkan headers and `glslangValidator`, which compiles the compute shader
+  `src/math_gpu.comp` to SPIR-V into the engine). Vulkan is opened at run time, so the
+  binary runs where there is none; the chain takes the first device that does 64-bit
+  floats, a discrete GPU before an integrated one before a software one.
+  `conforma_math_use_vulkan(0)` keeps the chain off it from then on (1 lets it back) and
+  says whether there is one. The Dockerfile's target `gpu` builds it and runs it on Mesa's
+  lavapipe, a Vulkan device in software on the CPU.
+- **The GPU simulated on the CPU** runs what the compute shader runs, invocation by
+  invocation, on the CPU's threads; it is always there.
+- **The QPU simulated on the gpu** takes a sum whose item is a product `X * Y` (`dot`,
+  `norm`, `matvec`, `dots`, `distances`) of at most 65,536 items and 256 results. For each
+  result it amplitude-encodes the items of X and of Y (an RY tree each, on a register of up
+  to 16 qubits), runs a Hadamard test between them (an ancilla, H, the two encodings each
+  controlled by one value of the ancilla, H) and reads the overlap off the probability of
+  the ancilla; the result is that times the two lengths. The state vector is held on the CPU,
+  and every gate on it and every sum of it is a kernel run by the level `gpu` takes. A map,
+  any other sum, or one too large is handed back to the CPU.
+
+**Digits.** Every level of `gpu` gives the digits of `cpu`: the shader takes the items in
+the lanes and blocks of the order above, each operation rounded on its own (the tests
+compare every level bit for bit, on the device they run on). Every simulated level of
+`qpu` gives the same digits as the others. Where X and Y are one description (`norm`,
+`distances`) those are the digits of `cpu` too, since the overlap of a state with itself
+comes out as exactly 1. Otherwise (`dot`, `matvec`, `dots`) they are the circuit's: the
+vectors go through angles and back through their sines and cosines, so they differ from
+`cpu`'s by a few units of 2^-52 of the product of the two lengths. A device of the host
+gives its own digits.
+
+**Which level ran** is never hidden: `math_backend()` gives it as a `String`, and
+`conforma run --verbose` prints it on stderr after the run, with how many kernels it ran
+and how many it handed back to the CPU, e.g. `math backend: qpu simulated on the gpu
+simulated on the CPU (3 kernels ran there, 1 handed back to the CPU)`. The levels are
+named `gpu (the host's device)`, `gpu (Vulkan: <device>)`, `gpu simulated on the CPU`,
+`qpu (the host's device)`, and `qpu simulated on the gpu ...` with the level of `gpu`.
+`math_backend()` gives `cpu`, `shared` or a registered backend's name for the others.
+
+```conforma
+import "std:text";
+
+math {
+  backend: qpu,
+}
+
+print(norm([3.0, 4.0]), distances([[0.0, 0.0], [3.0, 4.0]], [0.0, 0.0]), [1.0, 2.0] * 2.0);
+print(starts_with(math_backend(), "qpu simulated on the gpu"));
+```
+
+prints
+
+```
+5 [0, 5] [2, 4]
+true
+```
 
 ## Spaces
 

@@ -2,6 +2,9 @@
 // and the C ABI of math.h. See conforma/math.hpp.
 #include "conforma/math.hpp"
 
+#include "conforma/common.hpp"
+#include "math_levels.hpp"
+
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -30,7 +33,7 @@ struct Entry {
 std::atomic<Entry*> newest{nullptr};
 
 const Backend& described_backend() {
-  static const Backend shared{"shared", conforma_math_vtable{nullptr}, nullptr, true};
+  static const Backend shared{"shared", conforma_math_vtable{nullptr}, nullptr, true, {}, nullptr};
   return shared;
 }
 
@@ -165,10 +168,103 @@ std::size_t depth_of(const conforma_math_kernel& k) {
 
 }  // namespace
 
+namespace {
+
+// --- the chains `gpu` and `qpu` (math.h) ------------------------------------------------------
+
+/// A device a host put at the head of a chain; one per kind, set once by compare-exchange.
+struct HostDevice {
+  conforma_math_device device{};
+  void* user = nullptr;
+};
+std::atomic<HostDevice*> host_gpu{nullptr};
+std::atomic<HostDevice*> host_qpu{nullptr};
+
+bool host_available(const std::atomic<HostDevice*>& slot) {
+  const HostDevice* d = slot.load(std::memory_order_acquire);
+  return d != nullptr && d->device.available(d->user) == 1;
+}
+
+/// The engine's Vulkan GPU: started at the first program that names `gpu` or `qpu` (an
+/// instance and a device take time to make), by one thread; the others spin until it is
+/// done. 0 not tried, 1 being started, 2 ready, 3 not available.
+std::atomic<std::uint32_t> vulkan_state{0};
+std::atomic<bool> vulkan_allowed{true};
+
+bool vulkan_ready() {
+  std::uint32_t expected = 0;
+  if (vulkan_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+    std::string why;
+    vulkan_state.store(vulkan_start(&why) ? 2 : 3, std::memory_order_release);
+  }
+  while (vulkan_state.load(std::memory_order_acquire) == 1) (void)spin_while(vulkan_state, 1);
+  return vulkan_state.load(std::memory_order_acquire) == 2;
+}
+
+bool host_gpu_run(const conforma_math_kernel& k, double* out) {
+  const HostDevice* d = host_gpu.load(std::memory_order_acquire);
+  return d != nullptr && d->device.run(d->user, &k, out) == 1;
+}
+
+/// The levels the QPU's simulation runs its kernels on: a kernel a level hands back (one too
+/// big for the device) is run by the next one down, with the same digits.
+bool gpu_on_host(const conforma_math_kernel& k, double* out) { return host_gpu_run(k, out) || simulated_gpu_run(k, out); }
+bool gpu_on_vulkan(const conforma_math_kernel& k, double* out) { return vulkan_run(k, out) || simulated_gpu_run(k, out); }
+
+int run_gpu_host(void*, const conforma_math_kernel* k, double* out) { return host_gpu_run(*k, out) ? 1 : 0; }
+int run_gpu_vulkan(void*, const conforma_math_kernel* k, double* out) { return vulkan_run(*k, out) ? 1 : 0; }
+int run_gpu_simulated(void*, const conforma_math_kernel* k, double* out) { return simulated_gpu_run(*k, out) ? 1 : 0; }
+int run_qpu_host(void*, const conforma_math_kernel* k, double* out) {
+  const HostDevice* d = host_qpu.load(std::memory_order_acquire);
+  return d != nullptr && d->device.run(d->user, k, out) == 1 ? 1 : 0;
+}
+int run_qpu_on_host_gpu(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_host) ? 1 : 0; }
+int run_qpu_on_vulkan(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_vulkan) ? 1 : 0; }
+int run_qpu_on_simulated(void*, const conforma_math_kernel* k, double* out) {
+  return qpu_simulated_run(*k, out, &simulated_gpu_run) ? 1 : 0;
+}
+
+/// Each level of the chains: a backend of its own, with what it counted.
+struct Level {
+  Counts counts;
+  Backend backend;
+  Level(const char* name, const char* level, int (*run)(void*, const conforma_math_kernel*, double*))
+      : backend{name, conforma_math_vtable{run}, nullptr, false, level, nullptr} {
+    backend.counts = &counts;
+  }
+};
+Level gpu_host_level("gpu", "gpu (the host's device)", &run_gpu_host);
+Level gpu_vulkan_level("gpu", "gpu (Vulkan)", &run_gpu_vulkan);
+Level gpu_simulated_level("gpu", "gpu simulated on the CPU", &run_gpu_simulated);
+Level qpu_host_level("qpu", "qpu (the host's device)", &run_qpu_host);
+Level qpu_on_host_gpu_level("qpu", "qpu simulated on the gpu (the host's device)", &run_qpu_on_host_gpu);
+Level qpu_on_vulkan_level("qpu", "qpu simulated on the gpu (Vulkan)", &run_qpu_on_vulkan);
+Level qpu_on_simulated_level("qpu", "qpu simulated on the gpu simulated on the CPU", &run_qpu_on_simulated);
+
+const Backend* resolve_gpu() {
+  if (host_available(host_gpu)) return &gpu_host_level.backend;
+  if (vulkan_allowed.load(std::memory_order_acquire) && vulkan_ready()) return &gpu_vulkan_level.backend;
+  return &gpu_simulated_level.backend;
+}
+
+const Backend* resolve_qpu() {
+  if (host_available(host_qpu)) return &qpu_host_level.backend;
+  const Backend* gpu = resolve_gpu();
+  if (gpu == &gpu_host_level.backend) return &qpu_on_host_gpu_level.backend;
+  if (gpu == &gpu_vulkan_level.backend) return &qpu_on_vulkan_level.backend;
+  return &qpu_on_simulated_level.backend;
+}
+
+bool built_in(const std::string& name) { return name == "cpu" || name == "shared" || name == "gpu" || name == "qpu"; }
+
+}  // namespace
+
 const Backend* find_backend(const std::string& name, bool* known) {
   if (known != nullptr) *known = true;
   if (name == "cpu") return nullptr;
   if (name == "shared") return &described_backend();
+  if (name == "gpu") return resolve_gpu();
+  if (name == "qpu") return resolve_qpu();
   const Backend* found = nullptr;
   for (const Entry* e = newest.load(std::memory_order_acquire); e != nullptr; e = e->older) {
     if (e->backend.name == name) found = &e->backend;  // the oldest entry of the name
@@ -177,9 +273,19 @@ const Backend* find_backend(const std::string& name, bool* known) {
   return found;
 }
 
+std::string level_of(const Backend* backend) {
+  if (backend == nullptr) return "cpu";
+  if (backend->level.empty()) return backend->name;
+  if (backend == &gpu_vulkan_level.backend || backend == &qpu_on_vulkan_level.backend) {
+    const std::string text = backend->level;
+    return text.substr(0, text.size() - 1) + ": " + vulkan_device() + ")";
+  }
+  return backend->level;
+}
+
 bool register_backend(const std::string& name, const conforma_math_vtable& vtable, void* user) {
-  if (!valid_name(name) || name == "cpu" || name == "shared" || vtable.run == nullptr) return false;
-  auto* entry = new Entry{Backend{name, vtable, user, false}, nullptr};
+  if (!valid_name(name) || built_in(name) || vtable.run == nullptr) return false;
+  auto* entry = new Entry{Backend{name, vtable, user, false, {}, nullptr}, nullptr};
   entry->older = newest.load(std::memory_order_acquire);
   while (!newest.compare_exchange_weak(entry->older, entry, std::memory_order_release, std::memory_order_relaxed)) {
   }
@@ -300,8 +406,25 @@ bool offer(const Backend* backend, const conforma_math_kernel& k, double* out) {
     run_described(k, out);
     return true;
   }
-  return backend->vtable.run(backend->user, &k, out) != 0;
+  const bool ran = backend->vtable.run(backend->user, &k, out) != 0;
+  if (backend->counts != nullptr) (ran ? backend->counts->ran : backend->counts->handed_back).fetch_add(1, std::memory_order_relaxed);
+  return ran;
 }
+
+bool register_device(const std::string& kind, const conforma_math_device& device, void* user) {
+  if ((kind != "gpu" && kind != "qpu") || device.available == nullptr || device.run == nullptr) return false;
+  auto* d = new HostDevice{device, user};
+  HostDevice* expected = nullptr;
+  if ((kind == "gpu" ? host_gpu : host_qpu).compare_exchange_strong(expected, d, std::memory_order_acq_rel)) return true;
+  delete d;
+  return false;
+}
+
+bool use_vulkan(bool use) {
+  vulkan_allowed.store(use, std::memory_order_release);
+  return vulkan_ready();
+}
+
 
 }  // namespace conforma::math
 
@@ -309,6 +432,13 @@ extern "C" int conforma_register_math(const char* name, const conforma_math_vtab
   if (name == nullptr || vtable == nullptr) return 0;
   return conforma::math::register_backend(name, *vtable, user) ? 1 : 0;
 }
+
+extern "C" int conforma_register_math_device(const char* kind, const conforma_math_device* device, void* user) {
+  if (kind == nullptr || device == nullptr) return 0;
+  return conforma::math::register_device(kind, *device, user) ? 1 : 0;
+}
+
+extern "C" int conforma_math_use_vulkan(int use) { return conforma::math::use_vulkan(use != 0) ? 1 : 0; }
 
 extern "C" int conforma_math_cpu(const conforma_math_kernel* kernel, double* out) {
   if (kernel == nullptr || !conforma::math::check(*kernel).empty()) return 0;

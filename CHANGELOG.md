@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.6.0
+
+The elliptic conformal geometric algebra in full and spaces as the basis of a meaning engine:
+sparse and accurate kernels in up to ten dimensions with batches, every grade, involution,
+product, inverse and conformal map with the objects and relations a meaning engine reads,
+and the EC-HNSW index with tags and filtered search, concepts as caps, the graph, batches on
+threads, and spaces saved to and loaded from a file.
+
 ### Faster and more accurate kernels for geometric algebra
 
 - `math.h` has the accurate sums `CONFORMA_MATH_SUM_ACCURATE` and

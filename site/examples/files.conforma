@@ -1,0 +1,35 @@
+def save(path: String, lines: Int) -> Result<Unit, String> with io {
+  let part = path + ".part";
+  let out = try create(part);
+  for i in 0 .. lines {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try sync(out);
+  try close(out);
+  return rename_file(part, path);
+}
+
+def count(path: String) -> Result<Int, String> with io {
+  let f = try open(path);
+  var newlines = 0;
+  while (true) {
+    let chunk = try read(f, 4096);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      if (b == 10) {
+        newlines += 1;
+      }
+    }
+  }
+  try close(f);
+  return Ok(newlines);
+}
+
+def main() -> Result<Unit, String> with io {
+  let path = "language_example.txt";
+  try save(path, 1000);
+  print(try count(path), try file_size(path), is_err(open("no/such/file")));
+  return remove_file(path);
+}

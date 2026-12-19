@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Concurrency without locks — Conforma</title>
+<meta name="description" content="Actors, messages, parallel loops and folds, atomics, ParMap, ParSet and ParIndex, actor state in a store with a write-ahead log, and how the runtime works without a lock.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html" aria-current="page">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Concurrency without locks</h1>
+<p class="lead">No mutable state is shared between actors, and the runtime holds no lock: threads coordinate by compare-exchange and spin-wait only. Actors, parallel loops, atomics and ordered maps shared by threads are built on that.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#the-rule">The rule</a>
+</li>
+<li><a href="#actors">Actors</a>
+<ul>
+<li><a href="#supervision">Failure and supervision</a></li>
+<li><a href="#two-ways">Two ways to run</a></li>
+<li><a href="#ordering">Ordering and lifecycle</a></li>
+</ul></li>
+<li><a href="#store">State that outlasts the program</a>
+<ul>
+<li><a href="#log">The write-ahead log</a></li>
+</ul></li>
+<li><a href="#parallel">Parallel loops and folds</a>
+<ul>
+<li><a href="#atomics">Atomics</a></li>
+</ul></li>
+<li><a href="#parmap">ParMap, ParSet and ParIndex</a>
+</li>
+<li><a href="#no-locks">How the runtime works without locks</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="the-rule">The rule</h2>
+<p>Every piece of state has exactly one owner, is read and written only inside that owner's handlers, and is reached from anywhere else by a message (<code>tell</code> or <code>ask</code>). An actor handles one message at a time. At run time a space is two actors (<code>SpaceCoordinator</code> for the field and the names, <code>LayerRouter</code> for the index), each entity is an <code>Entity</code> actor, searches are run by a <code>Query</code> actor, and all quantum instructions go to one <code>QuantumExecutor</code>. A declared actor owns its <code>state</code> variables. The values a program shares between threads on purpose - an <code>Atomic</code>, a <code>ParMap</code>, a <code>ParSet</code> - are made for it, and are lock-free.</p>
+
+<h2 id="actors">Actors</h2>
+<figure class="code">
+<figcaption><a href="examples/actors.conforma">actors.conforma</a><span>conforma run actors.conforma</span></figcaption>
+<pre data-example="actors"><code>actor Account [idle: 5s] {
+  state balance: Int = 0;
+
+  on activate {
+    print("  activated", self.key);
+  }
+
+  on Deposit(amount: Int) -&gt; Int {
+    balance = balance + amount;
+    return balance;
+  }
+
+  on Withdraw(amount: Int) -&gt; Int {
+    assert(amount &lt;= balance, "not enough money");
+    balance = balance - amount;
+    return balance;
+  }
+}
+
+actor Teller {
+  on Move(source: Actor&lt;Account&gt;, target: Actor&lt;Account&gt;, amount: Int) -&gt; Int {
+    let left = await source ? Withdraw(amount);
+    target ! Deposit(amount);
+    return left;
+  }
+}
+
+let alice = Account("alice");                // a reference; no actor exists yet
+alice ! Deposit(100);                        // tell: send and go on
+let left = await Teller("desk") ? Move(alice, Account("bob"), 30);   // ask: wait for the reply
+settle();                                    // let every sent message be handled
+print(left, await Account("bob") ? Deposit(0));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="actors.out"><code>  activated alice
+  activated bob
+70 30
+</code></pre>
+</figure>
+<ul>
+<li><code>Name("key")</code> is a reference to the actor of type <code>Name</code> with that key. An actor always exists; its object is created by the first message it handles (<code>on activate</code> runs then) and removed when it is passivated (<code>on passivate</code>). Its <code>state</code> survives passivation as a snapshot.</li>
+<li><code>actor ! Message(args)</code> sends without waiting. <code>actor ? Message(args)</code> gives a <code>Future</code>, and <code>await</code> waits for it. An actor handles one message at a time, in the order they arrive, and nothing but its own handlers reads or writes its state.</li>
+<li>Messages are checked against the handlers of the actor type: an unknown message is E0701, wrong arguments E0702; qubits cannot be sent (E0703). <code>self</code> is the running actor (<code>self.key</code>, <code>self.type</code>).</li>
+<li>Options, in brackets after the name: <code>idle</code> (passivate after this long without a message), <code>on_failure</code> (<code>restart</code>, <code>stop</code> or <code>escalate</code>), <code>max_restarts</code>, <code>mailbox</code> (the most messages that may wait), <code>pinned</code> (never passivated), <code>restore</code> (whether a restart starts from the last snapshot), <code>supervisor</code>.</li>
+</ul>
+
+<h3 id="supervision">Failure and supervision</h3>
+<p>A handler fails when it reaches a run-time error. The asker, if there is one, gets the error; the actor then follows its policy: <code>restart</code> (the default; from its last snapshot, the last <code>checkpoint()</code> or passivation, at most <code>max_restarts</code> times), <code>stop</code>, or <code>escalate</code>, where the supervisor's <code>on failure(child, error)</code> handler decides.</p>
+<figure class="code">
+<figcaption><a href="examples/supervision.conforma">supervision.conforma</a><span>conforma run supervision.conforma</span></figcaption>
+<pre data-example="supervision"><code>actor Office {
+  state seen: Int = 0;
+
+  on failure(child, error) {
+    seen = seen + 1;
+    if (seen &gt; 2) {
+      return "stop";
+    }
+    return "restart";
+  }
+
+  on Seen() -&gt; Int {
+    return seen;
+  }
+}
+
+actor Clerk [supervisor: Office("main"), max_restarts: 10] {
+  state done: Int = 0;
+
+  on Work(n: Int) -&gt; Int {
+    assert(n &gt;= 0, "negative work");
+    done = done + n;
+    checkpoint();                 // the state a restart returns to
+    return done;
+  }
+}
+
+let clerk = Clerk("c");
+print(await clerk ? Work(5));
+clerk ! Work(-1);
+settle();
+print(restarts(clerk), await clerk ? Work(1));
+clerk ! Work(-1);
+clerk ! Work(-1);
+settle();
+print(state_of(clerk), await Office("main") ? Seen());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="supervision.out"><code>5
+1 6
+stopped 3
+</code></pre>
+</figure>
+<p>Built-ins about actors: <code>is_active(a)</code>, <code>state_of(a)</code> (<code>idle</code>, <code>active</code>, <code>passive</code>, <code>stopped</code>), <code>activations(a)</code>, <code>passivations(a)</code>, <code>restarts(a)</code>, <code>passivate(a)</code>, <code>checkpoint()</code>, <code>settle()</code> (run until no message is left), <code>sweep()</code> (passivate what has been idle long enough), <code>advance(d)</code> (move the clock of a deterministic run). A longer program, with idle passivation and reactivation from a snapshot:</p>
+<figure class="code">
+<figcaption><a href="examples/actors_lifecycle.conforma">actors_lifecycle.conforma</a><span>conforma run actors_lifecycle.conforma</span></figcaption>
+<pre data-example="actors_lifecycle"><code>// Virtual actors: location-transparent references, lazy activation, passivation with a
+// snapshot, supervision, and ask (?) / tell (!).
+//
+// Nothing here shares memory: every actor owns its state and sees one message at a time.
+// The system runs in replay mode (threads: 0), so the output is the same on every run
+// with this seed.
+system {
+  seed: 7,
+  threads: 0,
+}
+
+// An account exists as soon as someone names it; it is activated by its first message
+// and passivated after 5 s without one. Its state is kept in a snapshot in between.
+actor Account [idle: 5s] {
+  state balance: Int = 0;
+  state moves: Int = 0;
+
+  on activate {
+    print("  [" + self.key + " activated, balance " + str(balance) + "]");
+  }
+
+  on passivate {
+    print("  [" + self.key + " passivated, balance " + str(balance) + "]");
+  }
+
+  on Deposit(amount: Int) -&gt; Int {
+    balance = balance + amount;
+    moves = moves + 1;
+    return balance;
+  }
+
+  on Withdraw(amount: Int) -&gt; Int {
+    assert(amount &lt;= balance, "the account " + self.key + " cannot pay " + str(amount));
+    balance = balance - amount;
+    moves = moves + 1;
+    return balance;
+  }
+
+  on Balance() -&gt; Int {
+    return balance;
+  }
+}
+
+// A transfer is orchestrated by its own actor: it asks one account, then the other.
+actor Teller {
+  on Transfer(source: Actor&lt;Account&gt;, target: Actor&lt;Account&gt;, amount: Int) -&gt; Int {
+    let left = await source ? Withdraw(amount);
+    target ! Deposit(amount);
+    return left;
+  }
+}
+
+// A worker that fails on bad input, and the supervisor that decides what happens then.
+actor Clerk [supervisor: Office("main"), max_restarts: 2] {
+  state done: Int = 0;
+
+  on Work(n: Int) -&gt; Int {
+    assert(n &gt;= 0, "negative work");
+    done = done + n;
+    checkpoint();
+    return done;
+  }
+}
+
+actor Office {
+  state failures: Int = 0;
+
+  on failure(child, error) {
+    failures = failures + 1;
+    print("  [office: " + child + " failed: " + error + "]");
+    if (failures &gt; 2) {
+      return "stop";
+    }
+    return "restart";
+  }
+
+  on Failures() -&gt; Int {
+    return failures;
+  }
+}
+
+let alice = Account("alice");
+let bob = Account("bob");
+print("alice exists before any message:", is_active(alice));
+print("tell, then ask:");
+alice ! Deposit(100);
+print("alice has", await alice ? Balance());
+print("a transfer through the teller:");
+let left = await Teller("desk") ? Transfer(alice, bob, 30);
+settle();
+print("alice has", left, "and bob has", await bob ? Balance());
+print("idle passivation (the clock is advanced by hand in replay mode):");
+advance(6s);
+print("swept:", sweep(), "- alice active:", is_active(alice), "- state:", state_of(alice));
+print("alice still has", await alice ? Balance(), "after", activations(alice), "activations");
+print("supervision:");
+let clerk = Clerk("c1");
+print("work done:", await clerk ? Work(5));
+clerk ! Work(-1);
+settle();
+print("after the failure the clerk was restarted", restarts(clerk), "time(s) and remembers", await clerk ? Work(1));
+clerk ! Work(-1);
+clerk ! Work(-1);
+settle();
+print("after three failures the office stopped it:", state_of(clerk), "- failures seen:", await Office("main") ? Failures());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="actors_lifecycle.out"><code>alice exists before any message: false
+tell, then ask:
+  [alice activated, balance 0]
+alice has 100
+a transfer through the teller:
+  [bob activated, balance 0]
+alice has 70 and bob has 30
+idle passivation (the clock is advanced by hand in replay mode):
+  [bob passivated, balance 30]
+  [alice passivated, balance 70]
+swept: 2 - alice active: false - state: passive
+  [alice activated, balance 70]
+alice still has 70 after 2 activations
+supervision:
+work done: 5
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+after the failure the clerk was restarted 1 time(s) and remembers 6
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+after three failures the office stopped it: stopped - failures seen: 3
+</code></pre>
+</figure>
+
+<h3 id="two-ways">Two ways to run</h3>
+<figure class="code">
+<figcaption><a href="examples/system.conforma">system.conforma</a><span>conforma run system.conforma</span></figcaption>
+<pre data-example="system"><code>system {
+  seed: 42,          // seed of the schedule, the index seeds and the measurements
+  threads: 0,        // 0: one thread, replayed exactly by seed; N: a pool of N threads
+  ask_timeout: 5s,   // how long an await waits
+  entity_idle: 30s,  // idle time after which an entity is passivated
+}
+
+print("configured");
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="system.out"><code>configured
+</code></pre>
+</figure>
+<p><strong>Replay (<code>threads: 0</code>, the default).</strong> There are no threads. Messages are handled by whoever waits - <code>await</code>, <code>settle()</code>, the end of the program - one message per step, and the actor that runs next is chosen by a generator seeded from <code>system { seed }</code>. The same seed gives the same interleaving, the same index and the same measurement results. <strong>Pool (<code>threads: N</code>).</strong> N worker threads run actors; an actor with waiting messages is scheduled at most once (an atomic flag), so it runs on one thread at a time. Which of two independent senders is served first is not reproducible; messages from one sender to one receiver are handled in the order they were sent.</p>
+
+<h3 id="ordering">Ordering and lifecycle</h3>
+<ul>
+<li>Messages from one sender to one receiver are handled in the order they were sent. Nothing is promised about messages from different senders.</li>
+<li>A <code>tell</code> (<code>!</code>) returns as soon as the message is queued; <code>settle()</code> at the top level runs until no message is left.</li>
+<li>A change to a space's field (<code>anchor</code>, <code>set_anchor</code>, <code>zoom</code>, <code>adapt</code>) is seen by the client that made it in its next search; another actor searching at the same moment sees the field from before or after the change, never a mixture.</li>
+<li><strong>Activation</strong> happens when the first message is handled: the object is built, restored from its snapshot if one exists, and <code>on activate</code> runs. <strong>Passivation</strong> stores a snapshot and destroys the object; it is requested by <code>passivate(a)</code>, by <code>sweep()</code> for actors idle longer than their <code>idle</code> time, or by the background sweeper of a pool (<code>system { sweep: 1s }</code>). The request is a message like any other: an actor that has received something newer in the meantime stays active.</li>
+<li>Errors a program causes inside an engine actor - a duplicate name, a qubit used after measurement, a box that is too short - are sent back as replies: the engine actor keeps its state, and the caller gets an E0900 with the line.</li>
+</ul>
+
+<h2 id="store">State that outlasts the program</h2>
+<p>With <code>system { store: "dir" }</code> (or <code>--store DIR</code>), the state of each declared actor is kept in a file of its own in the directory, <code>Tally@main.snap</code> for <code>Tally("main")</code>, and the next run starts where the last ended:</p>
+<figure class="code">
+<figcaption><a href="examples/store_tally.conforma">store_tally.conforma</a><span>conforma run store_tally.conforma</span></figcaption>
+<pre data-example="store_tally"><code>system {
+  store: "tally.state",
+}
+
+actor Tally {
+  state count: Int = 0;
+  state words: Map&lt;String, Int&gt; = map();
+
+  on Note(word: String) -&gt; Int {
+    count += 1;
+    if (has(words, word)) {
+      words[word] += 1;
+    } else {
+      words[word] = 1;
+    }
+    return count;
+  }
+
+  on Words() -&gt; Map&lt;String, Int&gt; {
+    return words;
+  }
+}
+
+let t = Tally("main");
+print(await t ? Note("pear"), await t ? Note("fig"));
+print(await t ? Words());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="store_tally.out"><code>1 2
+{pear: 1, fig: 1}
+</code></pre>
+<div class="code-label">run again in the same directory, it starts where the first run ended</div>
+<pre data-output="store_tally.out2"><code>3 4
+{pear: 2, fig: 2}
+</code></pre>
+</figure>
+
+<h3 id="log">The write-ahead log</h3>
+<p>Every change a handled message makes to an actor's state is written to the store's log before anything acknowledges the message: its answer, and every message its handler sends, wait until the log holds the fields it changed. A process that is killed - even with SIGKILL - loses nothing it acknowledged. A message that changes nothing writes nothing; a handler that fails writes nothing.</p>
+<ul>
+<li>When the program starts, each actor's state is its file with the log after it replayed. A record of the log that a killed process wrote only in part is told by its checksum and dropped; a wrong checksum before the last record is damage, and the program stops with the name of the file.</li>
+<li>When the log grows past <code>log_bytes</code> (64 MiB if not set) it is checkpointed: the file of every actor it changed is written and the log is removed. So the disk the log takes and the time a start takes are bounded by <code>log_bytes</code>.</li>
+<li><code>durability</code> says how far a change goes before the message is acknowledged: <code>"flush"</code> (the default) - written to the operating system, so a killed process loses nothing it acknowledged, and a machine that loses power may lose the last changes; <code>"sync"</code> - written and on the device (fdatasync); <code>"none"</code> - no log, the files written only when an actor is passivated, at <code>checkpoint()</code> and at the end.</li>
+<li>No lock: a record takes room in one of two buffers by fetch-add; the thread that needs it written becomes the flusher by compare-exchange or spins while another writes, so the records of many actors share one write and, with <code>"sync"</code>, one fdatasync.</li>
+<li>Each field is stored with its type: a later version of the program reads back the fields it still declares with the same type, a field it adds starts from its initialiser, and a field whose type changed is refused with the field named.</li>
+<li>One process at a time uses a store. A WebAssembly program keeps no log (its state is written when an actor is passivated and at the end).</li>
+</ul>
+<figure class="code">
+<figcaption><a href="examples/store_sync.conforma">store_sync.conforma</a><span>conforma run store_sync.conforma</span></figcaption>
+<pre data-example="store_sync"><code>system {
+  store: "accounts.state",
+  durability: "sync",
+  log_bytes: 16777216,
+}
+
+actor Account {
+  state balance: Int = 0;
+
+  on Deposit(amount: Int) -&gt; Int {
+    balance += amount;
+    return balance;
+  }
+}
+
+// The answer comes back once the change is on the device.
+print(await Account("ada") ? Deposit(25));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="store_sync.out"><code>25
+</code></pre>
+</figure>
+<p>The files of a store are described in <a href="binary.html#store-files">binary data and file formats</a>; what the log costs is <a href="performance.html#log">measured</a>.</p>
+
+<h2 id="parallel">Parallel loops and folds</h2>
+<p><code>par_collect(xs, f)</code> (<code>import "std:list";</code>) gives what <code>collect(xs, f)</code> gives, and a compiled program with a pool of threads (<code>system { threads: 4 }</code> or <code>--threads 4</code>) shares the calls out among them: each result goes to the place of its own item, so the list is the same, in the same order, whichever thread ran which call. The interpreter, a program with <code>threads: 0</code> and a WebAssembly program make the calls one after another.</p>
+<figure class="code">
+<figcaption><a href="examples/par_collect.conforma">par_collect.conforma</a><span>conforma run par_collect.conforma</span></figcaption>
+<pre data-example="par_collect"><code>import "std:list";
+
+def steps(n: Int) -&gt; Int {
+  var x = n;
+  var count = 0;
+  while (x != 1) {
+    if (x % 2 == 0) {
+      x = x / 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+let counts = par_collect(range(1, 10001), steps);
+let limit = 100;
+print(largest(counts), count(counts, fn(c) =&gt; c &gt; limit));
+print(par_collect(range(1, 6), fn(n) =&gt; steps(n) * limit), par_collect(["a", "bb"], fn(s) =&gt; len(s) + limit));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="par_collect.out"><code>Some(261) 3748
+[0, 100, 700, 200, 500] [101, 102]
+</code></pre>
+</figure>
+<p>So <code>f</code> gives a value and does nothing else, and the checker sees to it (E0327): <code>f</code> is pure; neither it nor a function it calls prints, uses qubits or calls a function kept as a value; a <code>fn</code> reads the variables around it but changes none. What the calls may change together is an <code>Atomic</code>.</p>
+<p><code>par_fold(xs, init, step, combine)</code> folds the items in parts decided by the number of items alone (up to 1024 items one part; more, at most 1024 parts), so the value is the same on one thread and on many, Floats included, digit for digit. <code>range(a, b)</code> handed to <code>par_collect</code>, <code>par_fold</code> or <code>par_for</code> makes no list.</p>
+<figure class="code">
+<figcaption><a href="examples/par_fold.conforma">par_fold.conforma</a><span>conforma run par_fold.conforma</span></figcaption>
+<pre data-example="par_fold"><code>import "std:list";
+
+def square(acc: Int, i: Int) -&gt; Int {
+  return acc + i * i;
+}
+
+def add(a: Int, b: Int) -&gt; Int {
+  return a + b;
+}
+
+let n = 1000000;
+print(par_fold(range(0, n), 0, square, add));
+let harmonic = par_fold(range(1, n + 1), 0.0, fn(acc: Float, i: Int) -&gt; Float =&gt; acc + 1.0 / float(i), fn(a: Float, b: Float) -&gt; Float =&gt; a + b);
+print(str(harmonic, 17));
+let marks = par_fold(range(0, 3000), "", fn(s, i) =&gt; s + ".", fn(a, b) =&gt; a + "|" + b);
+print(len(marks), slice(marks, 1020, 1030));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="par_fold.out"><code>333332833333500000
+14.392726722865737
+3002 ....|.....
+</code></pre>
+</figure>
+
+<h3 id="atomics">Atomics</h3>
+<p><code>Atomic&lt;Int&gt;</code> and <code>Atomic&lt;U64&gt;</code> hold one integer that every copy of the value shares, changed by atomic instructions (a lock-free <code>std::atomic</code> in a compiled program). <code>atomic(x)</code> makes one; <code>load</code>, <code>store</code>, <code>exchange</code>, <code>fetch_add</code>, <code>fetch_sub</code> and <code>compare_exchange</code> (which gives the value it found) are each sequentially consistent. <code>par_for(xs, f)</code> calls <code>f</code> with each item in no fixed order; what it does, it does to an Atomic. An Atomic travels in a message, and is not kept in an actor's state (E0704).</p>
+<figure class="code">
+<figcaption><a href="examples/atomics.conforma">atomics.conforma</a><span>conforma run atomics.conforma</span></figcaption>
+<pre data-example="atomics"><code>import "std:list";
+
+let hits = atomic(0);
+par_for(range(0, 3000), fn(i: Int) {
+  if (i % 3 == 0) {
+    hits.fetch_add(1);
+  }
+});
+let best = atomic(-1);
+par_for(range(0, 1000), fn(i: Int) {
+  let v = (i * 37) % 1001;
+  var seen = best.load();
+  while (v &gt; seen) {
+    let got = best.compare_exchange(seen, v);
+    if (got == seen) {
+      break;
+    }
+    seen = got;
+  }
+});
+let copy = hits;
+copy.fetch_add(1);
+let down = atomic(u64(0));
+down.fetch_sub(1);
+print(hits.load(), best.load(), hits, down.load(), down.exchange(7), down.compare_exchange(7, 8), down);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="atomics.out"><code>1001 1000 Atomic(1001) 18446744073709551615 18446744073709551615 7 Atomic(8)
+</code></pre>
+</figure>
+
+<h2 id="parmap">ParMap, ParSet and ParIndex</h2>
+<p><code>ParMap&lt;K, V&gt;</code> and <code>ParSet&lt;T&gt;</code> keep their entries in the order of their keys, and can keep them in other orders too - by a part of each value, or by a point in a Z order - each walked forwards and backwards, from a key, between two keys, stopping where the program says. <code>par_map()</code> and <code>par_set()</code> make an empty one. Like an Atomic, every copy is the same map, and every operation but the making of an index is lock-free: the calls of <code>par_for</code> on several threads, and actors, put, take out and walk one map at once.</p>
+<figure class="code">
+<figcaption><a href="examples/par_map.conforma">par_map.conforma</a><span>conforma run par_map.conforma</span></figcaption>
+<pre data-example="par_map"><code>let stock: ParMap&lt;String, Int&gt; = par_map();
+let by_count = stock.index(fn(n) =&gt; n);
+print(stock.put("pear", 12), stock.put("fig", 3), stock.put("apple", 7), stock.put("fig", 30), stock.put_new("pear", 1));
+print(stock, by_count, stock.get("fig"), by_count.first_key(), by_count.keys_from(10, 5));
+by_count.walk_back(fn(name, n) {
+  print(name, n);
+  return n &gt; 10;
+});
+stock.walk_between("b", "g", fn(name, n) {
+  print("between", name, n);
+  return true;
+});
+print(by_count.pop_first(), stock.has("apple"), stock.remove("fig"), stock);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="par_map.out"><code>None None None Some(3) false
+ParMap{apple: 7, fig: 30, pear: 12} ParIndex{apple: 7, pear: 12, fig: 30} Some(30) Some(apple) [pear, fig]
+fig 30
+pear 12
+apple 7
+between fig 30
+Some(7) false Some(30) ParMap{pear: 12}
+</code></pre>
+</figure>
+<div class="table-wrap"><table>
+<thead><tr><th>Operation</th><th>Gives</th></tr></thead>
+<tbody>
+<tr><td><code>m.put(k, v)</code>, <code>m.put_new(k, v)</code>, <code>s.add(x)</code></td><td>the value <code>k</code> had, as an <code>Option</code>; whether <code>k</code> was new; whether <code>x</code> was new</td></tr>
+<tr><td><code>m.remove(k)</code>, <code>m.get(k)</code>, <code>m.has(k)</code>, <code>m.size()</code></td><td>the value taken out; the value; whether there is one; the number of entries</td></tr>
+<tr><td><code>m.first()</code>, <code>m.last()</code>, <code>m.first_key()</code>, <code>m.last_key()</code></td><td>the value or key with the lowest, the highest key</td></tr>
+<tr><td><code>m.pop_first()</code>, <code>m.pop_last()</code></td><td>the value with the lowest, the highest key, taken out</td></tr>
+<tr><td><code>m.walk(f)</code>, <code>m.walk_back(f)</code>, <code>m.walk_from(k, f)</code>, <code>m.walk_back_from(k, f)</code>, <code>m.walk_between(lo, hi, f)</code>, <code>m.walk_back_between(lo, hi, f)</code></td><td><code>f</code> called with each entry in order until it gives <code>false</code></td></tr>
+<tr><td><code>m.keys_from(k, n)</code>, <code>m.values_from(k, n)</code></td><td>at most <code>n</code> keys, values, from <code>k</code> up</td></tr>
+<tr><td><code>m.index(f)</code>, <code>m.index_z(f)</code></td><td>a new order of the same entries: a <code>ParIndex</code></td></tr>
+<tr><td><code>m.within(lo, hi, f)</code></td><td><code>f</code> called with each entry whose key (or Z-order point) lies in the box</td></tr>
+</tbody></table></div>
+<p>A key is ordered by its value: numbers as numbers, a String byte by byte, a list item by item, a struct field by field, an enum by its variant and then what it holds. An index orders the same entries by a key its function works out from each value; an entry goes into every order and leaves every order at one moment. <code>index_z(f)</code> orders entries by a point of 1 to 16 numbers in Z order, where <code>within</code> jumps over the stretches of the order outside the box (BIGMIN). An index is made before the first value goes in, at most 7 a map.</p>
+<figure class="code">
+<figcaption><a href="examples/par_set_threads.conforma">par_set_threads.conforma</a><span>conforma run par_set_threads.conforma</span></figcaption>
+<pre data-example="par_set_threads"><code>import "std:list";
+
+struct At {
+  x: Float,
+  y: Float,
+}
+
+struct Place {
+  name: String,
+  at: At,
+}
+
+let places: ParSet&lt;Place&gt; = par_set();
+let grid = places.index_z(fn(p) =&gt; p.at);
+let by_name = places.index(fn(p) =&gt; p.name);
+par_for(range(0, 100), fn(i) =&gt; places.add(Place("p" + str(i), At(float(i % 10), float(i / 10)))));
+grid.within(At(2.0, 3.0), At(3.0, 4.0), fn(p) {
+  print(p.name, p.at.x, p.at.y);
+  return true;
+});
+let one: ParMap&lt;Int, Int&gt; = par_map();
+let found_none = atomic(0);
+par_for(range(0, 1000), fn(i) {
+  if (is_none(one.put(0, i))) {
+    found_none.fetch_add(1);
+  }
+});
+print(places.size(), by_name.first_key(), by_name.last_key(), grid.pop_last(), places.size(), found_none.load(), one.size());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="par_set_threads.out"><code>p32 2 3
+p33 3 3
+p42 2 4
+p43 3 4
+100 Some(Place(name: p0, at: At(x: 0, y: 0))) Some(Place(name: p99, at: At(x: 9, y: 9))) Some(Place(name: p99, at: At(x: 9, y: 9))) 99 1 1
+</code></pre>
+</figure>
+<p>Underneath, each order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a change to a chunk installs a copy of it by one compare-exchange, a full chunk is split in two by steps any thread can finish, and a walk reads a chunk as an array. An entry taken out is freed once no thread can still be reading it (epoch-based reclamation). A map is not kept in an actor's state (E0704), is not compared and has no packed form.</p>
+
+<h2 id="no-locks">How the runtime works without locks</h2>
+<p>The library holds no mutex, no condition variable and no <code>std::promise</code> / <code>std::future</code>, and no thread blocks: none sleeps in the kernel (no futex, no timed sleep) and none joins another. A thing is claimed by compare-exchange, and a thread that waits spins on a 32-bit word until another thread changes it.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Shared thing</th><th>How it is shared</th></tr></thead>
+<tbody>
+<tr><td>an actor's mailbox</td><td>many producers push by compare-exchange; the one consumer takes the whole list</td></tr>
+<tr><td>the pool's run queue</td><td>a bounded ring for many producers and many consumers, a sequence number per slot</td></tr>
+<tr><td>the actor directory</td><td>a hash trie that only grows: a lookup reads atomics, a new actor is one compare-exchange on an empty slot</td></tr>
+<tr><td>the reply of an ask</td><td>one state word; the first answer wins by compare-exchange</td></tr>
+<tr><td>the file write-ahead log</td><td>a file opened once with <code>O_APPEND</code>; a record is one <code>write</code></td></tr>
+<tr><td>idle workers, a thread waiting for a reply</td><td>spin on a word, or on the clock</td></tr>
+<tr><td>the threads of the pools at shutdown</td><td>each counts itself out as its last step; shutdown spins until the count is 0 (no join)</td></tr>
+</tbody></table></div>
+<p>Waiting is a spin: 64 processor pauses, then the thread gives the rest of its time slice away and looks at the word again. A waiter reads the word before it looks for work and a waker changes it after the work is there, so a wake-up cannot be lost. The price of never blocking: a thread with nothing to do keeps asking for its processor, handing it back at once when another thread of the machine wants it.</p>
+<p>A handler that awaits a reply does not block its thread: while it waits, its thread runs only the actor it waits for (and, in a pool, actors whose type promises never to wait), so a valid schedule cannot deadlock. A real cycle - A waits for B while B waits for A - ends in a timeout after <code>ask_timeout</code>, not in a hang. <code>actor Name [mailbox: N]</code> bounds the messages that may wait; a sender to a full mailbox waits for room (in a pool up to the send timeout, in replay mode by running other actors) and otherwise gets <code>MailboxFull</code>, a run-time error at the <code>!</code> or <code>?</code>.</p>
+<p><code>docker build --target tsan</code> runs the whole suite under ThreadSanitizer, with pools of 1, 2 and 4 threads, eight threads creating the same 3,001 actors at once, and the snapshot store and both logs written by six threads. Not measured: fairness between actors under load, and more runnable actors than the run queue holds (65,536 by default). The full account is in <a href="https://github.com/svr-net/conforma/blob/main/docs/concurrency.md">docs/concurrency.md</a>.</p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="programs.html"><span class="pager-label">Previous</span><span class="pager-title">Modules, effects and I/O</span></a>
+<a class="next" href="math.html"><span class="pager-label">Next</span><span class="pager-title">Math and geometric algebra</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

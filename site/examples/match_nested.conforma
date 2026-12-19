@@ -1,0 +1,34 @@
+enum Expr {
+  Num(Int),
+  Neg(Expr),
+  Add(Expr, Expr),
+}
+
+def simplify(e: Expr) -> Expr {
+  return match (e) {
+    Add(Num(0), x) => x,
+    Add(x, Num(0)) => x,
+    Neg(Neg(x)) => x,
+    _ => e,
+  };
+}
+
+def show(e: Expr) -> String {
+  return match (e) {
+    Num(n) => str(n),
+    Neg(x) => "-" + show(x),
+    Add(a, b) => "(" + show(a) + " + " + show(b) + ")",
+  };
+}
+
+def amount(r: Result<Int, String>) -> String {
+  return match (r) {
+    Ok(0) => "none",
+    Ok(1 .. 10) => "a few",
+    Ok(_) => "many",
+    Err(message) => message,
+  };
+}
+
+print(show(simplify(Add(Num(0), Neg(Neg(Num(7)))))), show(simplify(Add(Num(2), Num(3)))));
+print(amount(Ok(0)), amount(Ok(4)), amount(Ok(40)), amount(Err("no file")));

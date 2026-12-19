@@ -1,0 +1,11 @@
+let a = ga_sphere([0.0, 0.0, 0.0], 2.0);
+let b = ga_sphere([3.0, 0.0, 0.0], 2.0);
+let small = ga_sphere([0.5, 0.0, 0.0], 1.0);
+print(ga_relation(small, a), ga_relation(a, small), ga_relation(a, b), ga_relation(a, ga_sphere([4.0, 0.0, 0.0], 2.0)));
+let rim = ga_lens(a, b);
+print(ga_kind(rim), ga_center(rim), ga_radius2(rim), ga_gap(a, b));
+print(ga_relation(ga_point([1.0, 0.0, 0.0]), a), ga_signed_distance([1.0, 0.0, 0.0], a), ga_relation(a * -1.0, ga_sphere([9.0, 0.0, 0.0], 1.0)));
+let pair = ga_round([[1.0, 2.0, 3.0], [0.0, 1.0, 0.0]]);
+print(ga_kind(pair), ga_ends(pair), ga_other_end(pair, [0.0, 1.0, 0.0]));
+let line = ga_flat([[1.0, 1.0, 0.0], [1.0, 1.0, 2.0]]);
+print(ga_kind(line), ga_euclid(ga_direction(line)), ga_location(line));

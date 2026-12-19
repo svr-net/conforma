@@ -1,0 +1,7 @@
+let flags: U8 = 0x16;
+print(count_ones(flags), leading_zeros(flags), trailing_zeros(flags), rotate_left(flags, 3));
+let x = 1234.5678;
+print(float_bits(1.0), mantissa(x), exponent(x), ldexp(mantissa(x), exponent(x)) == x);
+print(atan2(1.0, -1.0), hypot(5, 12), fmod(-7.5, 2.0), log2(4096), is_nan(fmod(1.0, 0.0)));
+print(str(x, 3), str(0.1, 17), fixed(x, 2), fixed(-0.004, 2));
+print(parse_float("-2.5e3"), parse_float("1,5"), parse_float(str(x, 17)) == Some(x));

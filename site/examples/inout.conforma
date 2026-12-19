@@ -1,0 +1,20 @@
+struct Tally {
+  count: Int,
+  names: List<String>
+}
+
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+var seen: Map<String, Tally> = map();
+for word in ["b", "a", "b"] {
+  if (!has(seen, word)) {
+    seen[word] = Tally(0, []);
+  }
+  note(inout seen[word], word);
+}
+print(seen["b"], len(seen), keys(seen), get(seen, "z"));
+let gone = erase(seen, "a");
+print(gone, has(seen, "a"));

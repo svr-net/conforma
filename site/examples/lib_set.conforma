@@ -1,0 +1,16 @@
+import "std:set";
+
+struct Cell {
+  row: Int,
+  col: Int,
+}
+
+var visited: Set<Cell> = empty_set();
+for step in [Cell(0, 0), Cell(0, 1), Cell(0, 0), Cell(1, 1)] {
+  let fresh = visited.add(step);
+  if (!fresh) {
+    print("back at", step);
+  }
+}
+let walls = set_of([Cell(1, 1), Cell(2, 2)]);
+print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(walls));

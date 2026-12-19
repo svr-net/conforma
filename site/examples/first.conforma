@@ -1,0 +1,15 @@
+// A first program: its arguments come in as a list, and what main returns is the exit status.
+def greeting(name: String) -> String {
+  return "hello, " + name + "!";
+}
+
+def main(args: List<String>) -> Int {
+  if (len(args) == 0) {
+    print(greeting("world"));
+    return 0;
+  }
+  for name in args {
+    print(greeting(name));
+  }
+  return 0;
+}

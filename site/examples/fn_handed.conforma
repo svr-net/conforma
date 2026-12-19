@@ -1,0 +1,79 @@
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
+  var out: List<T> = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def fold<T, A>(xs: List<T>, start: A, step: Fn(A, T) -> A) -> A {
+  var acc = start;
+  for x in xs {
+    acc = step(acc, x);
+  }
+  return acc;
+}
+
+def each<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+def sort_by<T>(inout xs: List<T>, less: Fn(T, T) -> Bool) {
+  var i = 1;
+  while (i < xs.len()) {
+    var j = i;
+    while (j > 0 && less(xs[j], xs[j - 1])) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def Reading.place_of(r: Reading) -> String {
+  return r.place;
+}
+
+def is_high(r: Reading) -> Bool {
+  return r.level > 40;
+}
+
+var readings = [Reading("dam", 71), Reading("weir", 18), Reading("lock", 44)];
+let floor = 20;
+print(readings.keep(is_high).collect(Reading.place_of), readings.keep(fn(r) => r.level < floor).len());
+readings.sort_by(fn(a, b) => a.level < b.level);
+print(readings.collect(fn(r) => r.place + ":" + r.level.str()));
+print(fold(readings, 0, fn(sum, r) => sum + r.level), fold(readings, "", fn(text: String, r: Reading) -> String {
+  if (text == "") {
+    return r.place;
+  }
+  return text + "," + r.place;
+}));
+var above = 0;
+var places: List<String> = [];
+readings.each(fn(r) {
+  if (r.level > 40) {
+    above += 1;
+    places.append(r.place);
+  }
+});
+print(above, places);

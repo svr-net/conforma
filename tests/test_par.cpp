@@ -449,6 +449,88 @@ TEST(par, a_rising_run_of_keys_fills_each_chunk) {
   CHECK(down.front() == 6399 && down.back() == 0);
 }
 
+TEST(par, four_threads_put_rising_runs_in_blocks_while_they_walk) {
+  // Blocks of 1000 rising keys handed out in turn to four threads (as par_for shares out a
+  // range), in a map with an index by value: each thread's keys go in after its last one, by
+  // appends to the end of a chunk, next to another thread's block. Walks along the way see
+  // each order rise, once; at the end each order holds every key and the first is in chunks
+  // that runs filled.
+  auto s = int_map(true);
+  auto bad = std::make_shared<std::atomic<int>>(0);
+  auto next = std::make_shared<std::atomic<std::int64_t>>(0);
+  constexpr std::int64_t n = 40000;
+  constexpr std::int64_t block = 1000;
+  on_threads(4, [s, bad, next](unsigned) {
+    NoEnv env;
+    bool done = false;
+    for (;;) {
+      const std::int64_t b = next->fetch_add(block);
+      if (b >= n) break;
+      for (std::int64_t k = b; k < b + block; ++k) (void)s->put(env, k, k * 3, true, done);
+      for (unsigned index = 0; index < 2; ++index) {
+        std::int64_t last = std::numeric_limits<std::int64_t>::min();
+        s->walk(index, nullptr, nullptr, index == 1, [&](const IntStore::Entry& e) {
+          const std::int64_t at = index == 0 ? e.id : -e.val;
+          if (at <= last || e.val != e.id * 3) bad->fetch_add(1);
+          last = at;
+          return true;
+        });
+      }
+    }
+  });
+  CHECK_EQ(bad->load(), 0);
+  CHECK_EQ(s->size(), n);
+  const std::vector<std::int64_t> up = keys_in_order(*s, 0, false);
+  bool all = static_cast<std::int64_t>(up.size()) == n;
+  for (std::int64_t k = 0; all && k < n; ++k) all = up[k] == k;
+  CHECK(all);
+  CHECK(keys_in_order(*s, 1, false) == up);
+  const auto [headers, cells] = s->chunks(0);
+  CHECK_EQ(cells, static_cast<std::size_t>(n));
+  CHECK(headers <= static_cast<std::size_t>(n / 64 + 3 * (n / block) + 4));
+  CHECK_EQ(s->chunks(1).second, static_cast<std::size_t>(n));
+}
+
+TEST(par, four_threads_append_at_one_end_at_once) {
+  // Every key goes after the last one, from four threads at once (thread t puts the keys t,
+  // t + 4, ...): they claim the same next cell of the same chunk, and the ones that lose copy
+  // the chunk or look again. Then the same threads take out every third key while they walk.
+  auto s = int_map(false);
+  auto bad = std::make_shared<std::atomic<int>>(0);
+  auto put = std::make_shared<std::atomic<int>>(4);
+  constexpr std::int64_t n = 40000;
+  on_threads(4, [s, bad, put](unsigned t) {
+    NoEnv env;
+    bool done = false;
+    for (std::int64_t k = t; k < n; k += 4) {
+      (void)s->put(env, k, -k, true, done);
+      if (!done) bad->fetch_add(1);
+    }
+    put->fetch_sub(1);
+    while (put->load() > 0) spin_pause();
+    for (std::int64_t k = t; k < n; k += 4) {
+      if (k % 3 == 0 && !s->remove(key_of(k)).has_value()) bad->fetch_add(1);
+      if (k % 1000 < 4) {
+        std::int64_t last = std::numeric_limits<std::int64_t>::max();
+        s->walk(0, nullptr, nullptr, true, [&](const IntStore::Entry& e) {
+          if (e.id >= last || e.val != -e.id) bad->fetch_add(1);
+          last = e.id;
+          return true;
+        });
+      }
+    }
+  });
+  CHECK_EQ(bad->load(), 0);
+  const std::vector<std::int64_t> up = keys_in_order(*s, 0, false);
+  std::vector<std::int64_t> want;
+  for (std::int64_t k = 0; k < n; ++k) {
+    if (k % 3 != 0) want.push_back(k);
+  }
+  CHECK(up == want);
+  CHECK_EQ(s->size(), static_cast<std::int64_t>(want.size()));
+  CHECK_EQ(s->chunks(0).second, want.size());
+}
+
 TEST(par, z_order_heads_keep_the_order_of_the_points) {
   // Points of 2, 3 and 16 coordinates over the whole 64-bit range: an index in Z order walks
   // them in the order z_compare gives (the head of each key, the first 64 bits of its

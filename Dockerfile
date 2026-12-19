@@ -15,7 +15,7 @@
 #                                             on `gpu` and `qpu` against the CPU (tests/gpu.sh)
 #   docker build --target cli      -o out .   the conforma binary alone
 #   docker build --target coverage -o out .   lines, functions and branches of src/ and include/ that the unit tests,
-#                                             tests/cli.sh and tests/native.sh run (gcovr): summary.txt, files.txt,
+#                                             tests/cli.sh, tests/native.sh and tests/site.sh run (gcovr): summary.txt, files.txt,
 #                                             missing.txt, exclusions.txt; CI holds it to tests/coverage-floor.txt
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
@@ -202,9 +202,9 @@ COPY --from=native-bench-run /out/ /
 # -O0 --coverage), then what the other targets run, on that build: the unit tests (one
 # process for each processor), the command-line checks (tests/cli.sh), and every example,
 # every program of docs/language.md and every program of tests/native/, run by the interpreter
-# and compiled (tests/native.sh). Programs are compiled by tests/coverage_cxx.sh, g++ with
-# --coverage, against the library of this build, so that what they run of native.hpp and of
-# the library is counted too. gcovr counts the lines of src/ and include/ that hold code
+# and compiled (tests/native.sh), and the programs of the website (tests/site.sh). Programs
+# are compiled by tests/coverage_cxx.sh, g++ with --coverage, against the library of this
+# build, so that what they run of native.hpp and of the library is counted too. gcovr counts the lines of src/ and include/ that hold code
 # (--exclude-noncode-lines: not a line that is only a brace, where g++ puts clean-up that only
 # an exception runs), the functions, and the branches that are not an exception's
 # (--exclude-throw-branches); tests/coverage_report.py writes the reports. A line that cannot
@@ -248,6 +248,14 @@ RUN mkdir -p /cov/programs; t0=$(date +%s); \
     echo "$(($(date +%s) - t0))" >> /steps; echo "the three runs, side by side: $(tail -n 1 /steps) s" >> /out/runs.txt; \
     grep -E '^  failed: |^[0-9]+ passed, ' /out/test.txt | tail -n 40; grep -v '^ok ' /out/cli.txt | tail -n 40; grep -v '^ok ' /out/native.txt | tail -n 40; \
     cat /out/runs.txt
+
+# The programs of the website (tests/site.sh), last, as in the test target: a change to site/
+# runs only this again.
+COPY tests/site.sh tests/
+COPY site/ site/
+RUN t=$(date +%s); { sh tests/site.sh /app/build/conforma /app/site > /out/site.txt 2>&1; s=$?; }; \
+    echo "$(($(date +%s) - t))" >> /steps; echo "tests/site.sh: exit $s, $(tail -n 1 /steps) s" >> /out/runs.txt; \
+    grep -v '^ok ' /out/site.txt | tail -n 40
 
 FROM coverage-run AS coverage-report
 COPY tests/coverage_report.py tests/coverage_floor.sh tests/coverage-floor.txt tests/

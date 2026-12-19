@@ -178,8 +178,8 @@ killed at any point loses nothing it acknowledged.
 
 - `docker build --target coverage -o out .`: the library, the command and the unit tests
   built with the new CMake build type `Coverage` (`-O0 --coverage -fprofile-update=atomic`),
-  then the unit tests (one process for each processor), `tests/cli.sh` and
-  `tests/native.sh` run on that build; the programs `native.sh` compiles are compiled with
+  then the unit tests (one process for each processor), `tests/cli.sh`, `tests/native.sh`
+  and `tests/site.sh` run on that build; the programs `native.sh` compiles are compiled with
   `--coverage` too (`tests/coverage_cxx.sh`), so that what they run of `native.hpp` and of the
   library counts. gcovr counts the lines (that hold code), the functions and the branches
   (not an exception's) of `src/` and `include/`: `summary.txt`, `files.txt` (each file, with

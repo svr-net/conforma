@@ -214,7 +214,7 @@ docker build --target wasm     -o out .   # the programs of `native`, compiled t
 docker build --target browser  -o out .   # the WebAssembly libraries of tests/native/exported/, called from a page
                                           #   in Chromium's headless shell
 docker build --target coverage -o out .   # the lines, functions and branches of src/ and include/ that the unit
-                                          #   tests, tests/cli.sh and tests/native.sh run (gcovr; see below)
+                                          #   tests, tests/cli.sh, tests/site.sh and tests/native.sh run (gcovr)
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
@@ -233,8 +233,8 @@ CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`, `Co
 
 Test coverage: `docker build --target coverage -o out .` builds the library, the command
 and the unit tests with the build type `Coverage` (`-O0 --coverage`) and runs on them what
-`test` and `native` run: the unit tests, `tests/cli.sh`, and `tests/native.sh`, whose
-programs are compiled with `--coverage` too (`tests/coverage_cxx.sh`), so that what they run
+`test` and `native` run: the unit tests, `tests/cli.sh`, `tests/site.sh` and
+`tests/native.sh`, whose programs are compiled with `--coverage` too (`tests/coverage_cxx.sh`), so that what they run
 of `native.hpp` and of the library counts. gcovr then counts the lines, the functions and
 the branches of `src/` and `include/` that ran: `out/summary.txt` has the totals,
 `out/files.txt` each file, `out/missing.txt` the lines and functions no run reached,

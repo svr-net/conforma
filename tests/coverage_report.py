@@ -140,7 +140,7 @@ def main():
     marked = exclusions(repository)
 
     with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
-        f.write("Coverage of src/ and include/, measured by %s over the unit tests, tests/cli.sh and tests/native.sh\n" % version)
+        f.write("Coverage of src/ and include/, measured by %s over the unit tests, tests/cli.sh, tests/native.sh and tests/site.sh\n" % version)
         f.write("(lines that hold code: --exclude-noncode-lines; branches other than an exception's:\n")
         f.write("--exclude-throw-branches --exclude-unreachable-branches; branches are measured, not a target)\n\n")
         for metric in ("lines", "functions", "branches"):

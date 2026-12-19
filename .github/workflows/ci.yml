@@ -25,8 +25,8 @@ jobs:
     # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     # browser: the WebAssembly libraries of tests/native/exported called from a page in Chromium's headless shell.
     # gpu: built with the Vulkan level of the math backend `gpu` and run on Mesa's lavapipe (Vulkan in software).
-    # coverage: the unit tests, tests/cli.sh and tests/native.sh on a build for coverage; the lines, functions and
-    # branches of src/ and include/ they ran (gcovr), held to the floor of tests/coverage-floor.txt.
+    # coverage: the unit tests, tests/cli.sh, tests/native.sh and tests/site.sh on a build for coverage; the lines,
+    # functions and branches of src/ and include/ they ran (gcovr), held to the floor of tests/coverage-floor.txt.
     # native and wasm are each run as two jobs, part 1 and part 2 of the programs (CONFORMA_SHARD, tests/native.sh);
     # the unit tests run as one process for each processor (tests/run_tests.sh).
     name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}

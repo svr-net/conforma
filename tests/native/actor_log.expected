@@ -6,3 +6,4 @@ passivated 1 stored true
 20000 in 201 changes, activated 3 times
 7 5
 audit 203 {deposit: 201, withdraw: 2}
+exit 0

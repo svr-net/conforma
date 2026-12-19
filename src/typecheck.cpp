@@ -5074,6 +5074,93 @@ struct Checker::Impl {
         return make(sig.result);
       }
     }
+    // The rest of the algebra (src/ecga_ops.cpp): the objects and relations a meaning engine
+    // reads, the conformal maps, every grade and involution, inverses, exp and log. V is a
+    // multivector or a point (a Vec), Vs a list of points, F a Float, I an Int, S a String.
+    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) {
+      enum class P { V, Vs, F, Is, S };
+      struct Op {
+        const char* name;
+        std::vector<P> params;
+        P result;
+      };
+      static const std::vector<Op> ops = {
+          // objects and relations
+          {"ga_cap", {P::V, P::F}, P::V},
+          {"ga_cap_center", {P::V}, P::V},
+          {"ga_cap_radius", {P::V}, P::F},
+          {"ga_cap_distance", {P::V, P::V}, P::F},
+          {"ga_round", {P::Vs}, P::V},
+          {"ga_flat", {P::Vs}, P::V},
+          {"ga_center", {P::V}, P::V},
+          {"ga_radius2", {P::V}, P::F},
+          {"ga_direction", {P::V}, P::V},
+          {"ga_location", {P::V}, P::V},
+          {"ga_euclid", {P::V}, P::V},
+          {"ga_ends", {P::V}, P::Vs},
+          {"ga_other_end", {P::V, P::V}, P::V},
+          {"ga_kind", {P::V}, P::S},
+          {"ga_inversive", {P::V, P::V}, P::F},
+          {"ga_angle", {P::V, P::V}, P::F},
+          {"ga_relation", {P::V, P::V}, P::S},
+          {"ga_lens", {P::V, P::V}, P::V},
+          {"ga_radical", {P::V, P::V}, P::V},
+          {"ga_signed_distance", {P::V, P::V}, P::F},
+          {"ga_gap", {P::V, P::V}, P::F},
+          // conformal maps
+          {"ga_sandwich", {P::V, P::V}, P::V},
+          {"ga_dilator_at", {P::V, P::F}, P::V},
+          {"ga_inversion", {P::V, P::F}, P::V},
+          {"ga_reflection", {P::V, P::F}, P::V},
+          {"ga_transversor", {P::V}, P::V},
+          {"ga_motor", {P::V, P::V, P::F}, P::V},
+          {"ga_sphere_rotor", {P::V, P::V}, P::V},
+          {"ga_boost", {P::V, P::F}, P::V},
+          // grades, involutions, products, inverses
+          {"ga_involute", {P::V}, P::V},
+          {"ga_conjugate", {P::V}, P::V},
+          {"ga_scalar", {P::V}, P::F},
+          {"ga_grades", {P::V}, P::Is},
+          {"ga_even", {P::V}, P::V},
+          {"ga_odd", {P::V}, P::V},
+          {"ga_rcontract", {P::V, P::V}, P::V},
+          {"ga_scalar_product", {P::V, P::V}, P::F},
+          {"ga_commutator", {P::V, P::V}, P::V},
+          {"ga_vee", {P::V, P::V}, P::V},
+          {"ga_versor_inverse", {P::V}, P::V},
+          {"ga_inverse", {P::V}, P::V},
+          {"ga_normalize", {P::V}, P::V},
+          {"ga_project", {P::V, P::V}, P::V},
+          {"ga_reject", {P::V, P::V}, P::V},
+          // exponential and logarithm
+          {"ga_exp", {P::V}, P::V},
+          {"ga_log", {P::V}, P::V},
+          {"ga_sqrt", {P::V}, P::V},
+          {"ga_interp", {P::V, P::V, P::F}, P::V},
+      };
+      const auto type_of = [](P p) {
+        switch (p) {
+          case P::V:
+            return make(K::Vec);
+          case P::Vs:
+            return list_of(make(K::Vec));
+          case P::F:
+            return make(K::Float);
+          case P::Is:
+            return list_of(make(K::Int));
+          case P::S:
+            break;
+        }
+        return make(K::String);
+      };
+      for (const Op& op : ops) {
+        if (fn != op.name) continue;
+        if (arity(e, op.params.size(), op.params.size())) {
+          for (std::size_t i = 0; i < op.params.size(); ++i) expect_type(arg(i), type_of(op.params[i]), "`" + fn + "`");
+        }
+        return type_of(op.result);
+      }
+    }
     if (fn == "dot" || fn == "dot_accurate") {
       if (arity(e, 2, 2)) {
         expect_type(arg(0), make(K::Vec), "`" + fn + "`");

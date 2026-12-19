@@ -1,0 +1,83 @@
+// The rest of elliptic conformal geometric algebra on the fused kernels: the scopes and the
+// relations a meaning engine reads, point pairs and flats, the conformal maps, every grade and
+// involution, inverses, exp and log, run by the engine's `shared` backend. The interpreter and
+// the compiled program must agree on each line.
+math {
+  backend: shared,
+}
+
+def r(x: Float) -> Float {
+  return round(x, 9);
+}
+
+def rv(v: Vec) -> List<Float> {
+  var out: List<Float> = [];
+  for x in v {
+    out = push(out, round(x, 9));
+  }
+  return out;
+}
+
+// Scopes in every dimension: balls (spheres), half spaces (planes) and members (points).
+// is-a is "inside" / "contains", some is "overlap", none is "disjoint"; boundaries may touch.
+for n in 1 .. 7 {
+  let o = ga_euclid(ga_blade(n, 0));
+  let x = ga_euclid(ga_blade(n, 1));
+  let a = ga_sphere(o, 1.0);
+  let half = ga_plane(x, 0.0);
+  print(n, ga_relation(a, ga_sphere(x * 0.2, 3.0)), ga_relation(a, ga_sphere(x * 1.5, 1.0)), ga_relation(a, ga_sphere(x * 5.0, 1.0)));
+  print(n, ga_relation(a, ga_sphere(x * 2.0, 1.0)), ga_relation(ga_point(x * 0.5), a), ga_relation(ga_sphere(x * 3.0, 1.0), half));
+  print(n, ga_relation(ga_sphere(x * 5.0, 1.0), a * -1.0), ga_relation(half, ga_plane(x * -1.0, -1.0)), ga_kind(a), ga_kind(half));
+  print(n, r(ga_signed_distance(x * 0.5, a)), r(ga_signed_distance(x * 3.0, a)), r(ga_gap(a, ga_sphere(x * 5.0, 1.0))), rv(ga_location(ga_radical(ga_sphere(o, 2.0), ga_sphere(x * 3.0, 2.0)))));
+}
+
+// Some A are B: the lens of two overlapping balls, its rim a circle in three dimensions.
+let a = ga_sphere([0.0, 0.0, 0.0], 2.0);
+let b = ga_sphere([3.0, 0.0, 0.0], 2.0);
+let rim = ga_lens(a, b);
+print(ga_kind(rim), rv(ga_center(rim)), r(ga_radius2(rim)), ga_kind(ga_lens(a, ga_sphere([9.0, 0.0, 0.0], 1.0))));
+print(r(ga_angle(ga_sphere([0.0, 0.0, 0.0], 1.0), ga_sphere([1.4142135623730951, 0.0, 0.0], 1.0))), r(ga_inversive(a, b)));
+
+// Caps of the unit sphere: a scope about a direction, of an angular radius.
+let north = ga_cap([0.0, 0.0, 2.0], 0.6);
+let near = ga_cap([0.0, 0.3, 1.0], 0.2);
+print(rv(ga_cap_center(north)), r(ga_cap_radius(north)), r(ga_cap_distance([0.0, 0.0, 1.0], north)), ga_relation(near, north), ga_relation(north, ga_cap([0.0, 0.0, -1.0], 0.5)));
+
+// A relation as a point pair, its two ends; a round through points; flats through points.
+let pair = ga_round([[1.0, 2.0, 3.0], [0.0, 1.0, -1.0]]);
+let two = ga_ends(pair);
+print(ga_kind(pair), rv(two[0]), rv(two[1]), rv(ga_other_end(pair, [0.0, 1.0, -1.0])), len(two));
+let ring = ga_round([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]);
+print(ga_kind(ring), rv(ga_center(ring)), r(ga_radius2(ring)), ga_kind(ga_round([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])));
+let line = ga_flat([[1.0, 1.0, 0.0], [1.0, 1.0, 2.0]]);
+print(ga_kind(line), rv(ga_euclid(ga_direction(line))), rv(ga_location(line)), ga_kind(ga_flat([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]])));
+
+// Conformal maps, each a versor applied by the sandwich v^ x v^-1.
+let p = ga_point([1.0, 2.0, 0.5]);
+print(rv(ga_unpoint(ga_sandwich(ga_reflection([0.0, 0.0, 2.0], 2.0), p))), rv(ga_unpoint(ga_sandwich(ga_inversion([0.0, 0.0, 0.0], 3.0), p))));
+print(rv(ga_unpoint(ga_sandwich(ga_dilator_at([1.0, 1.0, 1.0], 2.0), p))), rv(ga_unpoint(ga_sandwich(ga_transversor([0.1, 0.0, 0.0]), p))));
+let turn = ga_motor([1.0, 1.0, 0.0], ga_outer(ga_blade(3, 1), ga_blade(3, 2)), pi / 2.0);
+print(rv(ga_unpoint(ga_sandwich(turn, p))), r(ga_inner(ga_sandwich(turn, p), ga_sandwich(turn, p))[0]));
+let both = ga_gp(ga_translator([0.0, 0.0, 1.0]), ga_reflection([0.0, 0.0, 1.0], 0.0));
+print(rv(ga_unpoint(ga_sandwich(both, p))));
+let spin = ga_sphere_rotor([1.0, 0.0, 0.0], [0.0, 0.6, 0.8]);
+let push_up = ga_boost([0.0, 0.0, 1.0], 1.0);
+print(rv(ga_unpoint(ga_sandwich(spin, ga_point([1.0, 0.0, 0.0])))), rv(ga_unpoint(ga_sandwich(push_up, ga_point([1.0, 0.0, 0.0])))), r((exp(2.0) - 1.0) / (exp(2.0) + 1.0)));
+
+// Grades, involutions, products and inverses.
+let e1 = ga_blade(3, 1);
+let e12 = ga_outer(e1, ga_blade(3, 2));
+let m = ga_gp(ga_gp(e1, e12), ga_point([1.0, 1.0, 1.0]));
+print(ga_grades(m), ga_grades(ga_even(m)), ga_grades(ga_odd(m)), ga_scalar(ga_gp(e1, e1)), ga_involute(e1)[1], ga_conjugate(e12)[3]);
+print(ga_rcontract(e12, ga_blade(3, 2))[1], r(ga_scalar_product(e12, e12)), ga_commutator(e1, ga_blade(3, 2))[3], len(ga_vee(e12, e12)));
+let v = ga_gp(ga_plane([1.0, 0.0, 0.0], 0.5), ga_sphere([0.0, 1.0, 0.0], 2.0));
+let g = ga_blade(3, 0) * 2.0 + e1 + e12 * 0.5;
+print(rv(ga_gp(v, ga_versor_inverse(v))) == rv(ga_blade(3, 0)), rv(ga_gp(g, ga_inverse(g))) == rv(ga_blade(3, 0)), r(ga_norm(ga_normalize(v))));
+print(rv(ga_euclid(ga_project(ga_point([3.0, 4.0, 5.0]), e12))), rv(ga_euclid(ga_reject(ga_point([3.0, 4.0, 5.0]), e12))));
+
+// The exponential and the logarithm of versors; square roots; interpolation.
+let quarter = ga_exp(e12 * (pi / 4.0));
+print(r(quarter[0]), r(quarter[3]), rv(ga_log(quarter)) == rv(e12 * (pi / 4.0)), rv(ga_gp(ga_sqrt(quarter), ga_sqrt(quarter))) == rv(quarter));
+let mv = ga_translator([1.0, 2.0, 3.0]);
+print(rv(ga_exp(ga_log(mv))) == rv(mv), rv(ga_unpoint(ga_sandwich(ga_interp(ga_translator([0.0, 0.0, 0.0]), mv, 0.5), ga_point([0.0, 0.0, 0.0])))));
+print(rv(ga_unpoint(ga_sandwich(ga_interp(ga_rotor(e12, 0.0), ga_rotor(e12, pi / 2.0), 0.5), ga_point([1.0, 0.0, 0.0])))));

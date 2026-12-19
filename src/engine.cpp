@@ -34,6 +34,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -43,6 +44,7 @@
 
 #include "conforma/common.hpp"
 #include "conforma/ecga.hpp"
+#include "conforma/ecga_ops.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
 #include "conforma/kernel.hpp"
@@ -1947,10 +1949,85 @@ class Vm {
         for (Vec& x : got) out.emplace_back(std::move(x));
         return out;
       }
+      if (std::optional<RuntimeValue> got = geometric_algebra_ops(fn, a)) return *std::move(got);
     } catch (const std::invalid_argument& e) {
       throw RuntimeError("`" + fn + "`: " + e.what(), span);
     }
     throw RuntimeError("there is no built-in `" + fn + "`", span);
+  }
+
+  /// The rest of the algebra (src/ecga_ops.cpp): objects and relations, conformal maps, every
+  /// grade and involution, inverses, exp and log. Nothing for a name that is not one of them.
+  std::optional<RuntimeValue> geometric_algebra_ops(const std::string& fn, const Args& a) {
+    const math::Backend* backend = shared_.math;
+    const auto v = [&a](std::size_t i) { return to_vec(a.at(i)); };
+    const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
+    const auto points = [&a](std::size_t i) {
+      std::vector<Vec> out;
+      for (const RuntimeValue& item : a.at(i).as<ValueList>()) out.push_back(to_vec(item));
+      return out;
+    };
+    // objects and relations
+    if (fn == "ga_cap") return ecga::cap(v(0), num(1), backend);
+    if (fn == "ga_cap_center") return ecga::cap_center(v(0), backend);
+    if (fn == "ga_cap_radius") return ecga::cap_radius(v(0), backend);
+    if (fn == "ga_cap_distance") return ecga::cap_distance(v(0), v(1), backend);
+    if (fn == "ga_round") return ecga::round_through(points(0), backend);
+    if (fn == "ga_flat") return ecga::flat_through(points(0), backend);
+    if (fn == "ga_center") return ecga::center(v(0), backend);
+    if (fn == "ga_radius2") return ecga::radius2(v(0), backend);
+    if (fn == "ga_direction") return ecga::direction(v(0), backend);
+    if (fn == "ga_location") return ecga::location(v(0), backend);
+    if (fn == "ga_euclid") return ecga::euclid(v(0), backend);
+    if (fn == "ga_ends") {
+      ValueList out;
+      for (Vec& p : ecga::ends(v(0), backend)) out.push_back(RuntimeValue(std::move(p)));
+      return RuntimeValue(std::move(out));
+    }
+    if (fn == "ga_other_end") return ecga::other_end(v(0), v(1), backend);
+    if (fn == "ga_kind") return ecga::kind(v(0), backend);
+    if (fn == "ga_inversive") return ecga::inversive(v(0), v(1), backend);
+    if (fn == "ga_angle") return ecga::angle(v(0), v(1), backend);
+    if (fn == "ga_relation") return ecga::relation(v(0), v(1), backend);
+    if (fn == "ga_lens") return ecga::lens(v(0), v(1), backend);
+    if (fn == "ga_radical") return ecga::radical(v(0), v(1), backend);
+    if (fn == "ga_signed_distance") return ecga::signed_distance(v(0), v(1), backend);
+    if (fn == "ga_gap") return ecga::gap(v(0), v(1), backend);
+    // conformal maps
+    if (fn == "ga_sandwich") return ecga::sandwich(v(0), v(1), backend);
+    if (fn == "ga_dilator_at") return ecga::dilator_at(v(0), num(1), backend);
+    if (fn == "ga_inversion") return ecga::inversion(v(0), num(1), backend);
+    if (fn == "ga_reflection") return ecga::reflection(v(0), num(1), backend);
+    if (fn == "ga_transversor") return ecga::transversor(v(0), backend);
+    if (fn == "ga_motor") return ecga::motor(v(0), v(1), num(2), backend);
+    if (fn == "ga_sphere_rotor") return ecga::sphere_rotor(v(0), v(1), backend);
+    if (fn == "ga_boost") return ecga::boost(v(0), num(1), backend);
+    // grades, involutions, products, inverses
+    if (fn == "ga_involute") return ecga::involute(v(0), backend);
+    if (fn == "ga_conjugate") return ecga::conjugate(v(0), backend);
+    if (fn == "ga_scalar") return ecga::scalar(v(0));
+    if (fn == "ga_grades") {
+      ValueList out;
+      for (const int g : ecga::grades(v(0))) out.push_back(RuntimeValue(static_cast<std::int64_t>(g)));
+      return RuntimeValue(std::move(out));
+    }
+    if (fn == "ga_even") return ecga::even(v(0), backend);
+    if (fn == "ga_odd") return ecga::odd(v(0), backend);
+    if (fn == "ga_rcontract") return ecga::right_contract(v(0), v(1), backend);
+    if (fn == "ga_scalar_product") return ecga::scalar_product(v(0), v(1), backend);
+    if (fn == "ga_commutator") return ecga::commutator(v(0), v(1), backend);
+    if (fn == "ga_vee") return ecga::vee(v(0), v(1), backend);
+    if (fn == "ga_versor_inverse") return ecga::versor_inverse(v(0), backend);
+    if (fn == "ga_inverse") return ecga::inverse(v(0), backend);
+    if (fn == "ga_normalize") return ecga::normalize(v(0), backend);
+    if (fn == "ga_project") return ecga::project(v(0), v(1), backend);
+    if (fn == "ga_reject") return ecga::reject(v(0), v(1), backend);
+    // exponential and logarithm
+    if (fn == "ga_exp") return ecga::exp_bivector(v(0), backend);
+    if (fn == "ga_log") return ecga::log_versor(v(0), backend);
+    if (fn == "ga_sqrt") return ecga::sqrt_versor(v(0), backend);
+    if (fn == "ga_interp") return ecga::interpolate(v(0), v(1), num(2), backend);
+    return std::nullopt;
   }
 
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {

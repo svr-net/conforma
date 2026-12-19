@@ -66,6 +66,7 @@ set(CONFORMA_SOURCES
   src/interop.cpp
   src/bench.cpp
   src/ecga.cpp
+  src/ecga_ops.cpp
 )
 
 set(CONFORMA_TEST_SOURCES

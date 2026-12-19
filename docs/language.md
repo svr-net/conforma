@@ -3206,27 +3206,36 @@ is the scalar, 1, 2 and 4 are `e1`, `e2`, `e3`, 8 is `e+`, 16 is `e-`, 3 is `e1 
 vector `x + |x|^2 / 2 einf + e0`: the inner product of two points is `-|x - y|^2 / 2`, and
 for two points of the unit sphere it is `cos(angle) - 1`.
 
-| Built-in | Gives |
-|---|---|
-| `ga_point(x)` | the point `x` (a `Vec` of n) as a null vector |
-| `ga_unpoint(X)` | the `Vec` of n of a point, its `e(k)` coordinates over `-X . einf` |
-| `ga_e0(n)`, `ga_einf(n)`, `ga_blade(n, i)` | the origin, infinity, the blade of coordinate `i` |
-| `ga_gp(a, b)` | the geometric product `a b` |
-| `ga_outer(a, b)` | the outer product `a ^ b` |
-| `ga_inner(a, b)` | the inner product, as the left contraction: `e_A . e_B` is `e_A e_B` when the vectors of `A` are among those of `B`, else 0 |
-| `ga_rev(a)`, `ga_grade(a, k)`, `ga_norm(a)` | the reverse (grade `g` times `(-1)^(g (g - 1) / 2)`), the part of grade `k`, `sqrt(abs(<a ~a>_0))` |
-| `ga_dual(a)`, `ga_undual(a)` | `a I^-1` and `a I` |
-| `ga_sphere(c, r)` | the sphere of centre `c` and radius `r` as a vector `S`: a point `P` is on it when `P . S` is 0, inside when it is above 0 |
-| `ga_plane(n, d)` | the plane of unit normal `n` at distance `d` from the origin, the vector `n + d einf` |
-| `ga_meet(a, b)` | the meet `undual(dual(a) ^ dual(b))`: the intersection of two subspaces spanned by points |
-| `ga_join(a, b)` | the join `a ^ b`: the span of two subspaces that share no direction (0 when they share one) |
-| `ga_rotor(B, angle)` | `cos(angle / 2) - sin(angle / 2) B / norm(B)`: the rotation by `angle` in the plane of the bivector `B` |
-| `ga_translator(t)` | `1 - t einf / 2`: the move by `t` |
-| `ga_dilator(n, s)` | `cosh(l / 2) - sinh(l / 2) e+ e-`, `l = ln(s)`: the scaling by `s` about the origin |
-| `ga_apply(V, X)` | `V X ~V`: the versor `V` applied to `X` |
-| `ga_apply_all(V, xs)` | a `List<Vec>`: `V X ~V` for each `X` of the `List<Vec>` `xs`, as one kernel |
-| `ga_gp_all(a, xs)` | a `List<Vec>`: the geometric product `a X` for each `X` of `xs`, as one kernel |
-| `ga_dist(X, Y)` | the elliptic geodesic distance between the points of the unit sphere that `X` and `Y` give (each normalised): the same as `dist` in an elliptic space of dim n |
+Every `ga_` built-in is listed below with its signature. `Vec` is a multivector (2^(n+2)
+coordinates) or a point (n coordinates), as the column says; `List<Vec>` is a list of points.
+
+### Points, products and versors
+
+| Built-in | Signature | Gives |
+|---|---|---|
+| `ga_point` | `(x: Vec) -> Vec` | the point `x` (a `Vec` of n) as a null vector |
+| `ga_unpoint` | `(X: Vec) -> Vec` | the `Vec` of n of a point, its `e(k)` coordinates over `-X . einf` |
+| `ga_euclid` | `(X: Vec) -> Vec` | the `e1 .. en` coordinates of any multivector (n of them) |
+| `ga_e0`, `ga_einf` | `(n: Int) -> Vec` | the origin, infinity |
+| `ga_blade` | `(n: Int, i: Int) -> Vec` | the blade of coordinate `i` |
+| `ga_gp` | `(a: Vec, b: Vec) -> Vec` | the geometric product `a b` |
+| `ga_outer` | `(a: Vec, b: Vec) -> Vec` | the outer product `a ^ b` |
+| `ga_inner` | `(a: Vec, b: Vec) -> Vec` | the inner product, as the left contraction: `e_A . e_B` is `e_A e_B` when the vectors of `A` are among those of `B`, else 0 |
+| `ga_rev` | `(a: Vec) -> Vec` | the reverse (grade `g` times `(-1)^(g (g - 1) / 2)`) |
+| `ga_grade` | `(a: Vec, k: Int) -> Vec` | the part of grade `k` |
+| `ga_norm` | `(a: Vec) -> Float` | `sqrt(abs(<a ~a>_0))` |
+| `ga_dual`, `ga_undual` | `(a: Vec) -> Vec` | `a I^-1` and `a I` |
+| `ga_sphere` | `(c: Vec, r: Float) -> Vec` | the sphere of centre `c` and radius `r` as a vector `S`: a point `P` is on it when `P . S` is 0, inside when it is above 0 |
+| `ga_plane` | `(n: Vec, d: Float) -> Vec` | the plane `n . x = d` (n of unit length: `d` is its distance from the origin), the vector `n + d einf`; the side `n . x > d` is its inside |
+| `ga_meet` | `(a: Vec, b: Vec) -> Vec` | the meet `undual(dual(a) ^ dual(b))`: the intersection of two subspaces spanned by points |
+| `ga_join` | `(a: Vec, b: Vec) -> Vec` | the join `a ^ b`: the span of two subspaces that share no direction (0 when they share one) |
+| `ga_rotor` | `(B: Vec, angle: Float) -> Vec` | `cos(angle / 2) - sin(angle / 2) B / norm(B)`: the rotation by `angle` in the plane of the bivector `B` |
+| `ga_translator` | `(t: Vec) -> Vec` | `1 - t einf / 2`: the move by `t` |
+| `ga_dilator` | `(n: Int, s: Float) -> Vec` | `cosh(l / 2) - sinh(l / 2) e+ e-`, `l = ln(s)`: the scaling by `s` about the origin |
+| `ga_apply` | `(V: Vec, X: Vec) -> Vec` | `V X ~V`: an even versor of norm 1 applied to `X` (`ga_sandwich` applies any versor) |
+| `ga_apply_all` | `(V: Vec, xs: List<Vec>) -> List<Vec>` | `V X ~V` for each `X` of `xs`, as one kernel |
+| `ga_gp_all` | `(a: Vec, xs: List<Vec>) -> List<Vec>` | the geometric product `a X` for each `X` of `xs`, as one kernel |
+| `ga_dist` | `(X: Vec, Y: Vec) -> Float` | the elliptic geodesic distance between the points of the unit sphere that `X` and `Y` give (each normalised): the same as `dist` in an elliptic space of dim n |
 
 ```conforma
 let x = ga_point([1.0, 2.0, 3.0]);
@@ -3301,6 +3310,135 @@ All of them are offered to the program's math backend like any other kernel, and
 interpreter and a compiled program run the same code, so they print the same. No coordinate
 of a result is `-0`. A multivector of another size, or two of different sizes, is an error
 (E0900 "a multivector has 2^(n+2) of them").
+
+### Objects and relations
+
+The objects a meaning engine reads are spheres, planes, caps and points: a scope with a
+centre and a radius, and its members. Each is a vector `X` in its dual form, and each is
+also a region, the points `P` with `P . X >= 0`: the inside of a sphere, the side of a plane
+its normal points to, a cap of the unit sphere. `-X` is the other region of the same
+boundary (the outside of a ball). The relation of two regions is read off their inner
+product: `X . Y / sqrt(X^2 Y^2)` is above 1 when one ball holds the other, below -1 when
+they are apart, and between when their boundaries cross. The direct form of an object is
+the outer product of points: `ga_round` (a point pair, a circle, a sphere...) and `ga_flat`
+(a flat point, a line, a plane...). These work in every dimension n.
+
+| Built-in | Signature | Gives |
+|---|---|---|
+| `ga_relation` | `(a: Vec, b: Vec) -> String` | how the regions of two dual objects lie: `"equal"`, `"inside"` (`a`'s region in `b`'s: is-a), `"contains"`, `"overlap"` (some `a` are `b`), `"cover"` (they overlap and every point is in one), `"disjoint"` (no `a` is `b`); with `" touching"` added when the boundaries touch |
+| `ga_lens` | `(a: Vec, b: Vec) -> Vec` | where the boundaries of two dual objects meet, as a direct round: the rim of the lens of two overlapping balls (imaginary when they do not meet) |
+| `ga_radical` | `(a: Vec, b: Vec) -> Vec` | the radical plane of two spheres (unit normal): the points of equal power to both, `a`'s side inside |
+| `ga_signed_distance` | `(p: Vec, X: Vec) -> Float` | the distance from the point `p` (n coordinates) to the boundary of `X`'s region: above 0 inside, below 0 outside |
+| `ga_gap` | `(a: Vec, b: Vec) -> Float` | `abs(c_a - c_b) - r_a - r_b` of two spheres: the room between them, below 0 how far they reach into each other |
+| `ga_inversive` | `(a: Vec, b: Vec) -> Float` | `<a ~b>_0 / sqrt(abs(<a ~a>_0 <b ~b>_0))`: the cosine of the angle between two objects of one grade (kept by every conformal map) |
+| `ga_angle` | `(a: Vec, b: Vec) -> Float` | the angle between two objects: `acos` of `ga_inversive`, clipped to `[-1, 1]` |
+| `ga_cap` | `(u: Vec, alpha: Float) -> Vec` | the cap of the unit sphere about the direction `u` of angular radius `alpha` (0 to pi): `u / abs(u) + cos(alpha) e-` |
+| `ga_cap_center`, `ga_cap_radius` | `(a: Vec) -> Vec`, `(a: Vec) -> Float` | a cap's centre (a unit vector) and angular radius |
+| `ga_cap_distance` | `(x: Vec, a: Vec) -> Float` | `alpha - angle(x, centre)`: above 0 inside the cap |
+| `ga_round` | `(points: List<Vec>) -> Vec` | `P1 ^ ... ^ Pk` of 1 to n + 1 points: a point, a point pair, a circle, a sphere... |
+| `ga_flat` | `(points: List<Vec>) -> Vec` | `P1 ^ ... ^ Pk ^ einf` of 1 to n points: a flat point, a line, a plane... |
+| `ga_center` | `(X: Vec) -> Vec` | the centre of a round: a dual sphere (a vector) or a direct round of any grade (`X einf X`) |
+| `ga_radius2` | `(X: Vec) -> Float` | the signed squared radius of a round, below 0 for an imaginary one: `S^2 / (S . einf)^2` of a dual sphere, `<X X^>_0 / (einf _| X)^2` of a direct round |
+| `ga_direction` | `(X: Vec) -> Vec` | the direction of a flat: `(q - p) ^ (r - p) ^ ...` of the flat through `p, q, r, ...`; the normal of a dual plane |
+| `ga_location` | `(X: Vec) -> Vec` | the point of a flat nearest the origin; the centre of a round |
+| `ga_ends` | `(T: Vec) -> List<Vec>` | the two points of the point pair `P ^ Q`, in that order |
+| `ga_other_end` | `(T: Vec, p: Vec) -> Vec` | the end of the point pair that is not `p` |
+| `ga_kind` | `(X: Vec) -> String` | what `X` is: `"point"`, `"sphere"`, `"imaginary sphere"`, `"plane"`, `"infinity"`, `"point pair"`, `"circle"`, `"sphere of dimension 3"`, `"flat point"`, `"line"`, `"flat of dimension 3"`, `"tangent"`, `"direction"`, `"scalar"`, `"pseudoscalar"`, `"zero"`, `"mixed grades"` (grade 1 is read as a dual object, higher grades as direct ones) |
+
+```conforma
+let a = ga_sphere([0.0, 0.0, 0.0], 2.0);
+let b = ga_sphere([3.0, 0.0, 0.0], 2.0);
+let small = ga_sphere([0.5, 0.0, 0.0], 1.0);
+print(ga_relation(small, a), ga_relation(a, small), ga_relation(a, b), ga_relation(a, ga_sphere([4.0, 0.0, 0.0], 2.0)));
+let rim = ga_lens(a, b);
+print(ga_kind(rim), ga_center(rim), ga_radius2(rim), ga_gap(a, b));
+print(ga_relation(ga_point([1.0, 0.0, 0.0]), a), ga_signed_distance([1.0, 0.0, 0.0], a), ga_relation(a * -1.0, ga_sphere([9.0, 0.0, 0.0], 1.0)));
+let pair = ga_round([[1.0, 2.0, 3.0], [0.0, 1.0, 0.0]]);
+print(ga_kind(pair), ga_ends(pair), ga_other_end(pair, [0.0, 1.0, 0.0]));
+let line = ga_flat([[1.0, 1.0, 0.0], [1.0, 1.0, 2.0]]);
+print(ga_kind(line), ga_euclid(ga_direction(line)), ga_location(line));
+```
+
+prints
+
+```
+inside contains overlap disjoint touching
+circle [1.5, 0, 0] 1.75 -1
+inside 1 contains
+point pair [[1, 2, 3], [0, 1, 0]] [1, 2, 3]
+line [0, 0, 2] [1, 1, 0]
+```
+
+### Conformal maps
+
+A conformal map keeps angles; each is a versor `V`, applied to any object `X` (a point, a
+sphere, a plane, a circle...) by the sandwich `V^ X V^-1`, where `V^` is the grade
+involution: for an even versor (a rotation, a move, a scaling) that is `V X V^-1`, for an odd
+one (a reflection, an inversion) `-V X V^-1`. Composition is the geometric product:
+`ga_sandwich(ga_gp(W, V), X)` is `ga_sandwich(W, ga_sandwich(V, X))`, V first.
+
+| Built-in | Signature | Gives |
+|---|---|---|
+| `ga_sandwich` | `(V: Vec, X: Vec) -> Vec` | `V^ X V^-1`: the versor `V` (even or odd, of any norm) applied to `X` |
+| `ga_dilator_at` | `(c: Vec, s: Float) -> Vec` | the scaling by `s` about the point `c` |
+| `ga_inversion` | `(c: Vec, r: Float) -> Vec` | the inversion in the sphere of centre `c` and radius `r`: `x -> c + r^2 (x - c) / abs(x - c)^2` |
+| `ga_reflection` | `(n: Vec, d: Float) -> Vec` | the reflection in the plane `n . x = d` |
+| `ga_transversor` | `(b: Vec) -> Vec` | `1 - b e0`, the special conformal map `x -> (x + b abs(x)^2) / (1 + 2 b . x + abs(b)^2 abs(x)^2)` |
+| `ga_motor` | `(c: Vec, B: Vec, angle: Float) -> Vec` | the rotation by `angle` in the plane of the bivector `B` about the point `c` |
+| `ga_sphere_rotor` | `(u: Vec, v: Vec) -> Vec` | the rotation of the unit sphere that takes the direction `u` to `v` along the great circle through them |
+| `ga_boost` | `(d: Vec, t: Float) -> Vec` | `cosh(t / 2) - sinh(t / 2) d e-`: a conformal (Moebius) map of the unit sphere onto itself, toward `d`; a point at right angles to `d` goes to the one at `tanh(t)` along it |
+
+The maps of the unit sphere (the space of an elliptic manifold, the dual sphere `-e+`) are
+the versors that keep `e+`: its rotations (`ga_rotor`, `ga_sphere_rotor`), which keep the
+geodesic distance, and its boosts, which keep angles.
+
+### Grades, products and inverses
+
+| Built-in | Signature | Gives |
+|---|---|---|
+| `ga_involute` | `(a: Vec) -> Vec` | the grade involution: grade `g` times `(-1)^g` |
+| `ga_conjugate` | `(a: Vec) -> Vec` | the Clifford conjugate: grade `g` times `(-1)^(g (g + 1) / 2)` |
+| `ga_scalar` | `(a: Vec) -> Float` | the scalar part |
+| `ga_grades` | `(a: Vec) -> List<Int>` | the grades with a coordinate that is not 0, in increasing order |
+| `ga_even`, `ga_odd` | `(a: Vec) -> Vec` | the parts of even and of odd grade |
+| `ga_rcontract` | `(a: Vec, b: Vec) -> Vec` | the right contraction `a |_ b`: `e_A e_B` when the vectors of `B` are among those of `A`, else 0 |
+| `ga_scalar_product` | `(a: Vec, b: Vec) -> Float` | `<a b>_0` |
+| `ga_commutator` | `(a: Vec, b: Vec) -> Vec` | `(a b - b a) / 2` |
+| `ga_vee` | `(a: Vec, b: Vec) -> Vec` | the regressive product `undual(dual(a) ^ dual(b))` |
+| `ga_versor_inverse` | `(v: Vec) -> Vec` | `~v / <v ~v>_0` of a versor or a blade; an error when `v ~v` is not a number or is 0 |
+| `ga_inverse` | `(a: Vec) -> Vec` | the inverse of any multivector that has one, from the matrix of its left product by LU with partial pivoting and one step of refinement; an error when it is singular |
+| `ga_normalize` | `(a: Vec) -> Vec` | `a / sqrt(abs(<a ~a>_0))` |
+| `ga_project`, `ga_reject` | `(a: Vec, B: Vec) -> Vec` | the projection `(a _| B) _| B^-1` onto the blade `B`, and the rejection `a` minus it |
+
+### Exponential and logarithm
+
+| Built-in | Signature | Gives |
+|---|---|---|
+| `ga_exp` | `(B: Vec) -> Vec` | `exp(B)` of a bivector: closed forms when `B` is at most two commuting planes (rotations, boosts, moves, scalings, transversions, screws, a rotation with a scaling), else the series scaled and squared, to the last digits |
+| `ga_log` | `(V: Vec) -> Vec` | a bivector `B` with `exp(B) = V`, of the smallest angle, for a rotor, a translator, a dilator, a boost, a motor (one rotation, boost or scaling plane and a move that commutes with it) or two commuting planes (a turn with a scaling or a boost, two turns at right angles, isoclinic turns too); an error at a half turn in a plane, where there are many, and for any other versor |
+| `ga_sqrt` | `(V: Vec) -> Vec` | `exp(log(V) / 2)` |
+| `ga_interp` | `(V1: Vec, V2: Vec, t: Float) -> Vec` | `exp(t log(V2 V1^-1)) V1`: `V1` at `t = 0`, `V2` at `t = 1`, the motion between at constant speed |
+
+```conforma
+let p = ga_point([1.0, 2.0, 0.5]);
+let mirror = ga_reflection([0.0, 0.0, 1.0], 1.0);
+let ball = ga_inversion([0.0, 0.0, 0.0], 3.0);
+print(ga_unpoint(ga_sandwich(mirror, p)), ga_unpoint(ga_sandwich(ball, p)));
+let turn = ga_motor([1.0, 1.0, 0.0], ga_outer(ga_blade(3, 1), ga_blade(3, 2)), pi / 2.0);
+let q = ga_unpoint(ga_sandwich(turn, p));
+let both = ga_unpoint(ga_sandwich(ga_gp(turn, mirror), p));
+print(round(q[0], 9), round(q[1], 9), round(q[2], 9), round(both[0], 9), round(both[1], 9), round(both[2], 9));
+let half = ga_interp(ga_translator([0.0, 0.0, 0.0]), ga_translator([2.0, 4.0, 6.0]), 0.5);
+print(ga_unpoint(ga_sandwich(half, ga_point([0.0, 0.0, 0.0]))), ga_log(ga_translator([2.0, 0.0, 0.0]))[9]);
+```
+
+prints
+
+```
+[1, 2, 1.5] [1.71429, 3.42857, 0.857143]
+0 1 0.5 0 1 1.5
+[1, 2, 3] -1
+```
 
 ## Actors
 

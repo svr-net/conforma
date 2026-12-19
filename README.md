@@ -278,7 +278,7 @@ interpreter and no program text.
 | the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:set`, `std:num`, `std:time`, `std:hash`, `std:sign`, `std:deflate`, `std:json` | `src/stdlib.cpp` |
 | fused math kernels: the description every backend reads (C), the CPU loops, the registry of backends and the chains `gpu` and `qpu` | `include/conforma/math.h`, `include/conforma/math.hpp`, `src/math.cpp` |
 | the levels of the chains: the GPU simulated on the CPU, the engine's Vulkan GPU and its compute shader (`-DCONFORMA_GPU=ON`), the QPU's circuit simulated on a level of `gpu` | `src/math_levels.hpp`, `src/math_gpu.cpp`, `src/math_vulkan.cpp`, `src/math_gpu.comp`, `src/math_qpu.cpp` |
-| elliptic conformal geometric algebra on the kernels (`ga_` built-ins) | `include/conforma/ecga.hpp`, `src/ecga.cpp` |
+| elliptic conformal geometric algebra on the kernels (`ga_` built-ins) | `include/conforma/ecga.hpp`, `src/ecga.cpp`; objects, relations, maps, grades, inverses, exp and log in `include/conforma/ecga_ops.hpp`, `src/ecga_ops.cpp` |
 | the planner that makes one kernel of an expression on vectors (interpreter and C++ back end) | `src/fuse.hpp` |
 | spin-wait, the signal threads spin on | `include/conforma/common.hpp`, `src/common.cpp` |
 | the pool of threads that runs a loop shared out (`par_collect`) | `include/conforma/kernel.hpp`, `src/kernel.cpp` |

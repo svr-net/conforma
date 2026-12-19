@@ -4442,11 +4442,9 @@ struct Engine::Impl {
     if (spec->params.M_max0 < spec->params.M) spec->params.M_max0 = 2 * spec->params.M;
     spec->manifold.backend = shared.math;  // the geometry's kernels go to the program's math backend first
     const Manifold manifold = spec->manifold;
-    try {
-      (void)request(*system, coordinator_of(decl.name), "Create", {}, std::move(spec));
-    } catch (const std::exception& e) {
-      throw RuntimeError(e.what(), decl.span);
-    }
+    // The coordinator refuses a space that exists or an embedding nobody registered; the
+    // checker and validate() have refused both already.
+    (void)request(*system, coordinator_of(decl.name), "Create", {}, std::move(spec));
     shared.manifolds[decl.name] = manifold;
   }
 
@@ -4518,26 +4516,21 @@ struct Engine::Impl {
     shared.dt = quantum.config.timing.dt;
 
     for (const ast::Item& item : program.items) {
-      try {
-        if (item.kind == ast::Item::Kind::Space) {
-          create_space(*item.space);
-        } else if (item.kind == ast::Item::Kind::Gate) {
-          auto payload = std::make_shared<GatePayload>();
-          payload->def = ir::lower_gate(*item.gate);
+      if (item.kind == ast::Item::Kind::Space) {
+        create_space(*item.space);
+      } else if (item.kind == ast::Item::Kind::Gate) {
+        auto payload = std::make_shared<GatePayload>();
+        payload->def = ir::lower_gate(*item.gate);
+        try {
           (void)request(*system, executor_id(), "DefineGate", {}, std::move(payload));
-        } else if (item.kind == ast::Item::Kind::Defcal) {
-          auto payload = std::make_shared<CalibrationPayload>();
-          payload->name = quantum::canonical_gate_name(item.defcal->name);
-          payload->calibration = ir::lower_calibration(*item.defcal, quantum.config.timing.dt);
-          (void)request(*system, executor_id(), "Calibrate", {}, std::move(payload));
+        } catch (const std::exception& e) {  // a gate defined again by a later chunk
+          throw RuntimeError(e.what(), item.gate->span);
         }
-      } catch (const RuntimeError&) {
-        throw;
-      } catch (const std::exception& e) {
-        const Span span = item.kind == ast::Item::Kind::Gate ? item.gate->span
-                          : item.kind == ast::Item::Kind::Defcal ? item.defcal->span
-                                                                 : Span{};
-        throw RuntimeError(e.what(), span);
+      } else if (item.kind == ast::Item::Kind::Defcal) {
+        auto payload = std::make_shared<CalibrationPayload>();
+        payload->name = quantum::canonical_gate_name(item.defcal->name);
+        payload->calibration = ir::lower_calibration(*item.defcal, quantum.config.timing.dt);
+        (void)request(*system, executor_id(), "Calibrate", {}, std::move(payload));  // replaces any calibration before it
       }
     }
   }

@@ -296,25 +296,29 @@ TEST(cov_b_native, exported_calls_in_the_wrong_order) {
     call.failed(native::Failure("placed", Span{2, 1, 0}));
     CHECK(std::string(conforma_error()).find("placed") != std::string::npos);
   }
-  // Another thread's conforma_close waits, spinning, while a call runs; then a call of it starts the program again.
+  // Another thread's call waits, spinning, while a call runs; so does its conforma_close.
   {
     std::atomic<int> stage{0};
     std::thread other([&] {
-      while (stage.load() == 0) spin_pause();
-      conforma_close();  // waits for the call that runs, then ends the program
+      while (stage.load() != 1) spin_pause();
       { native::ExportCall waiting(&build_actors); }
-      stage.store(3);
+      stage.store(2);
+      while (stage.load() != 3) spin_pause();
+      conforma_close();
+      stage.store(4);
     });
-    {
+    const auto hold = [&stage](int now) {
       native::ExportCall holding(&build_actors);
-      stage.store(1);
+      stage.store(now);
       const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
       while (std::chrono::steady_clock::now() < until) spin_pause();  // the other thread spins meanwhile
-    }
-    while (stage.load() != 3) spin_pause();
+    };
+    hold(1);
+    while (stage.load() != 2) spin_pause();
+    hold(3);
+    while (stage.load() != 4) spin_pause();
     other.detach();  // it has stored its last word and returns
   }
-  conforma_close();  // the other thread's call started the program again
   // A program that does not start: every call says why.
   {
     native::ExportCall call(&build_broken);

@@ -869,8 +869,15 @@ TEST(ecga, conformal_maps_move_points_by_their_formulas_in_every_dimension) {
     const Vec A = sphere(gaussian(n, rng, 0.5), 1.2, nullptr);
     const Vec B = sphere(gaussian(n, rng, 0.5), 0.9, nullptr);
     const Vec P = plane(unit_of(gaussian(n, rng, 1.0)), 0.2, nullptr);
+    // The image of a sphere that passes near the centre of an inversion is a sphere far out,
+    // whose square <X X>_0 cancels: the inversive product can be had to the rounding of its
+    // coordinates times that cancellation (measured: 0.1 to 0.2 of it, up to 2e5 at n = 8).
+    const auto cancellation = [](const Vec& x) { return dot_of(x, x) / std::fabs(ecga::scalar_product(x, x, nullptr)); };
     for (const Vec& V : maps) {
-      CHECK_MSG(std::fabs(inversive(sandwich(V, A, nullptr), sandwich(V, B, nullptr), nullptr) - inversive(A, B, nullptr)) <= 1e-12, "n = " << n);
+      const Vec VA = sandwich(V, A, nullptr);
+      const Vec VB = sandwich(V, B, nullptr);
+      const double cond = std::max(cancellation(VA), cancellation(VB));
+      CHECK_MSG(std::fabs(inversive(VA, VB, nullptr) - inversive(A, B, nullptr)) <= 1e-12 + 2.2e-16 * cond, "n = " << n << ", cancellation " << cond);
       CHECK_MSG(std::fabs(angle(sandwich(V, A, nullptr), sandwich(V, P, nullptr), nullptr) - angle(A, P, nullptr)) <= 1e-7, "n = " << n);
     }
     // Composition is the geometric product: the map of a product is one map after the other.
@@ -936,7 +943,7 @@ TEST(ecga, grades_involutions_products_and_inverses_in_every_dimension) {
     CHECK((plus(even(a, nullptr), odd(a, nullptr))) == (a));
     CHECK_EQ(scalar(a), a[0]);
     CHECK((grades(blade(n, 3))) == (std::vector<int>{2}));
-    CHECK((grades(Vec(size, 0.0))) == (std::vector<int>{}));
+    CHECK(grades(Vec(size, 0.0)).empty());
     std::vector<int> all;
     for (int g = 0; g <= static_cast<int>(n + 2); ++g) all.push_back(g);
     CHECK((grades(a)) == (all));

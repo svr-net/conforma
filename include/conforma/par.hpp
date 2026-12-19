@@ -312,13 +312,25 @@ inline bool bigmin(const std::uint64_t* z, const std::uint64_t* lo, const std::u
 // - A chunk left empty by a removal takes its header out (frozen with the removal plan, then
 //   marked and unlinked as a skip list node is).
 
-inline constexpr unsigned kMaxHeight = 24;
+inline constexpr unsigned kMaxHeight = 32;
 /// At most this many cells in a chunk: a search reads at most 8 lines of heads in one.
 inline constexpr std::uint32_t kChunkMax = 64;
 
-/// A header: its chunk (`entry`, low bit: frozen), its counts, its key, then `height` next
-/// pointers and the key's bytes in the same block. The lowest bit of a next pointer marks the
-/// header removed at that level.
+/// One level of a header's tower: the next header, and a hint, the head of the key of the
+/// header `next` pointed at when it was last set (kNoHead past the last). A search at a level
+/// above the lowest goes down without reading the next header when the hint is past its key.
+/// A hint may be out of date after two threads changed the link at once: then the search goes
+/// down too early (or reads the header after all), never past a key, and the lowest level is
+/// always read itself.
+struct Link {
+  std::atomic<std::uintptr_t> next{0};
+  std::atomic<std::uint64_t> head{~std::uint64_t{0}};
+};
+inline constexpr std::uint64_t kNoHead = ~std::uint64_t{0};
+
+/// A header: its chunk (`entry`, low bit: frozen), its counts, its key, then `height` links
+/// and the key's bytes in the same block. The lowest bit of a next pointer marks the header
+/// removed at that level.
 struct alignas(8) Node {
   std::atomic<void*> entry{nullptr};
   std::uint64_t head = 0;  ///< the head of the key, as the cells of its order have it
@@ -326,9 +338,14 @@ struct alignas(8) Node {
   std::uint32_t klen = 0;
   std::uint8_t height = 0;
 
-  std::atomic<std::uintptr_t>* next() noexcept { return reinterpret_cast<std::atomic<std::uintptr_t>*>(this + 1); }
-  const unsigned char* key() noexcept { return reinterpret_cast<const unsigned char*>(next() + height); }
+  Link& link(unsigned level) noexcept { return reinterpret_cast<Link*>(this + 1)[level]; }
+  const unsigned char* key() noexcept { return reinterpret_cast<const unsigned char*>(reinterpret_cast<Link*>(this + 1) + height); }
 };
+/// The head of the header a link points at, for its hint.
+inline std::uint64_t head_at(std::uintptr_t w) noexcept {
+  Node* n = reinterpret_cast<Node*>(w & ~std::uintptr_t{1});
+  return n != nullptr ? n->head : kNoHead;
+}
 
 inline void* tomb() noexcept { return reinterpret_cast<void*>(std::uintptr_t{1}); }
 inline bool marked(std::uintptr_t w) noexcept { return (w & 1) != 0; }
@@ -342,13 +359,13 @@ inline std::uint64_t head_of(const unsigned char* bytes, std::size_t len) noexce
 }
 
 inline Node* make_node(unsigned height, std::string_view key, std::uint64_t head, void* entry) {
-  const std::size_t bytes = sizeof(Node) + height * sizeof(std::atomic<std::uintptr_t>) + key.size();
+  const std::size_t bytes = sizeof(Node) + height * sizeof(Link) + key.size();
   void* raw = ::operator new(bytes);
   Node* n = new (raw) Node;
   n->entry.store(entry, std::memory_order_relaxed);
   n->height = static_cast<std::uint8_t>(height);
   n->klen = static_cast<std::uint32_t>(key.size());
-  for (unsigned i = 0; i < height; ++i) new (&n->next()[i]) std::atomic<std::uintptr_t>(0);
+  for (unsigned i = 0; i < height; ++i) new (&n->link(i)) Link;
   if (!key.empty()) std::memcpy(const_cast<unsigned char*>(n->key()), key.data(), key.size());
   n->head = head;
   return n;
@@ -358,13 +375,18 @@ inline void free_node(void* p) noexcept {
   ::operator delete(p);
 }
 
-/// A key's place in one order (see above), with the key's bytes after it.
+/// A key's place in one order (see above), with the key's bytes after it. A slot made by a
+/// put is the second part of a block whose first part is that put's entry (see Store::Entry).
 struct Item {
   std::atomic<void*> entry{nullptr};
   std::atomic<std::uint32_t> refs{0};
-  std::uint32_t bits = 0;  ///< the key's length; the top bit: an item of an index
-  std::uint32_t klen() const noexcept { return bits & 0x7fffffffu; }
+  /// The key's length (bits 0 to 26), the number of indexes of the entry before it in its block
+  /// (27 to 29), in a block (30), an item of an index (31).
+  std::uint32_t bits = 0;
+  std::uint32_t klen() const noexcept { return bits & 0x07ffffffu; }
   bool secondary() const noexcept { return (bits >> 31) != 0; }
+  bool in_block() const noexcept { return ((bits >> 30) & 1) != 0; }
+  unsigned block_indexes() const noexcept { return (bits >> 27) & 7; }
   const unsigned char* key() const noexcept { return reinterpret_cast<const unsigned char*>(this + 1); }
 };
 
@@ -489,7 +511,8 @@ struct Probe {
 };
 inline Probe header_probe(Node* n) noexcept { return Probe{n->key(), n->klen, n->head}; }
 
-/// A height of 1 + k with chance 3/4^k: about 1.33 pointers a header.
+/// A height of 1 + k with chance 1/2^k: about 2 links a header (headers are few: one for
+/// 32 to 64 keys; with the hints, a search reads about one header a level).
 inline unsigned random_height() noexcept {
   thread_local std::uint64_t state = 0;
   if (state == 0) state = (reinterpret_cast<std::uintptr_t>(&state) | 1) * 0x9E3779B97F4A7C15ull;
@@ -498,9 +521,9 @@ inline unsigned random_height() noexcept {
   state ^= state << 17;
   std::uint64_t r = state;
   unsigned h = 1;
-  while (h < kMaxHeight && (r & 3) == 0) {
+  while (h < kMaxHeight && (r & 1) == 0) {
     ++h;
-    r >>= 2;
+    r >>= 1;
   }
   return h;
 }
@@ -515,13 +538,17 @@ enum class Kind : std::uint8_t { Map, Set };
 template <class Id, class Val, class Env>
 class Store final : public MessagePayload {
  public:
+  /// An entry: then its item in each index; when it was made with its slot, the slot after
+  /// those, in one block (one allocation, one line read less for a get). Such a block is
+  /// freed once both its parts are done with: an entry that ends gives back what its key and
+  /// value hold at once, and the block when the slot has gone too.
   struct Entry {
     std::atomic<Item*> primary{nullptr};  ///< its slot in the first order
     std::atomic<std::uint32_t> refs{1};   ///< its claim (while it may be or become live) and one per item of an index
-    std::uint32_t nsec = 0;
-    std::unique_ptr<Item*[]> sec;          ///< its item in each index
+    std::atomic<std::uint32_t> parts{0};  ///< in a block: the parts of the block still in use; 0 for an entry alone
     Id id;
     Val val;
+    Item** sec() noexcept { return reinterpret_cast<Item**>(this + 1); }
   };
   /// The key of an entry in one order, written as bytes (Lex) or coordinates (Z).
   using KeyFn = std::function<void(Env&, const Id&, const Val&, std::string&)>;
@@ -542,16 +569,16 @@ class Store final : public MessagePayload {
     for (unsigned i = 0; i < n; ++i) {
       Node* h = lists_[i].head;
       while (h != nullptr) {
-        Node* next = ptr(h->next()[0].load(std::memory_order_acquire));
+        Node* next = ptr(h->link(0).next.load(std::memory_order_acquire));
         if (h->entry.load(std::memory_order_acquire) != redirect()) {
           Chunk* c = content(h);
           for (std::uint32_t j = 0; j < c->count; ++j) {
             Item* it = c->items()[j];
             if (i == 0) {
               void* e = it->entry.load(std::memory_order_acquire);
-              if (e != nullptr && e != tomb()) delete static_cast<Entry*>(e);
+              if (e != nullptr && e != tomb()) free_entry(e);
             }
-            free_item(it);
+            free_any_item(it);
           }
           free_chunk(c);
         }
@@ -578,7 +605,7 @@ class Store final : public MessagePayload {
     epoch::Guard guard;
     std::size_t headers = 0;
     std::size_t cells = 0;
-    for (Node* h = lists_[index].head; h != nullptr; h = ptr(h->next()[0].load(std::memory_order_acquire))) {
+    for (Node* h = lists_[index].head; h != nullptr; h = ptr(h->link(0).next.load(std::memory_order_acquire))) {
       void* w = h->entry.load(std::memory_order_acquire);
       if (w == redirect() || removed(h)) continue;
       ++headers;
@@ -622,23 +649,23 @@ class Store final : public MessagePayload {
     done = false;
     const Probe p0 = probe_of(lists_[0], keys[0]);
     if (!replace && live_slot_entry(p0) != nullptr) return std::nullopt;
-    auto* e = new Entry();
+    bool made = false;
+    Item* slot = slot_for(p0, keys[0], n - 1, made);  // held for the entry
+    Entry* e = made ? block_entry(slot) : new_entry(n - 1);
+    if (made) e->parts.store(2, std::memory_order_relaxed);
     e->id = id;
     e->val = val;
-    e->nsec = n - 1;
     e->refs.store(n, std::memory_order_relaxed);
-    if (n > 1) e->sec.reset(new Item*[n - 1]);
+    e->primary.store(slot, std::memory_order_relaxed);
     const std::uint64_t serial = n > 1 ? serial_.fetch_add(1, std::memory_order_relaxed) : 0;
     for (unsigned i = 1; i < n; ++i) {
       put_word(keys[i], serial);
       Item* item = make_item(true, keys[i], e);
       item->refs.store(1, std::memory_order_relaxed);  // its place in the index
-      e->sec[i - 1] = item;
+      e->sec()[i - 1] = item;
       insert_item(lists_[i], item, probe_of(lists_[i], keys[i]));
     }
     for (;;) {
-      Item* slot = slot_for(p0, keys[0]);  // held for e
-      if (Item* old = e->primary.exchange(slot, std::memory_order_acq_rel); old != nullptr) drop_item(old);
       void* cur = slot->entry.load(std::memory_order_acquire);
       while (cur != tomb()) {
         if (cur != nullptr && !replace) {
@@ -657,7 +684,12 @@ class Store final : public MessagePayload {
           return was;
         }
       }
-      remove_item(lists_[0], slot);  // the slot is on its way out: help, then find or make another
+      // The slot is on its way out: help, then find or make another (a block made now keeps
+      // its entry part unused).
+      remove_item(lists_[0], slot);
+      bool again = false;
+      slot = slot_for(p0, keys[0], n - 1, again);
+      if (Item* old = e->primary.exchange(slot, std::memory_order_acq_rel); old != nullptr) drop_item(old);
     }
   }
 
@@ -902,7 +934,52 @@ class Store final : public MessagePayload {
 
   // --- counts -------------------------------------------------------------------------------
 
-  static void free_entry(void* p) noexcept { delete static_cast<Entry*>(p); }
+  /// A new entry alone, with room for its items in `nsec` indexes.
+  static Entry* new_entry(unsigned nsec) {
+    void* raw = ::operator new(sizeof(Entry) + nsec * sizeof(Item*));
+    return new (raw) Entry();
+  }
+  /// A block: an entry (unused yet), room for its items in `nsec` indexes, and a slot of `key`.
+  static Item* make_block(unsigned nsec, std::string_view key) {
+    const std::size_t at = sizeof(Entry) + nsec * sizeof(Item*);
+    void* raw = ::operator new(at + sizeof(Item) + key.size());
+    auto* e = new (raw) Entry();
+    e->parts.store(1, std::memory_order_relaxed);
+    Item* it = new (static_cast<unsigned char*>(raw) + at) Item;
+    it->bits = static_cast<std::uint32_t>(key.size()) | (1u << 30) | (nsec << 27);
+    if (!key.empty()) std::memcpy(reinterpret_cast<unsigned char*>(it + 1), key.data(), key.size());
+    return it;
+  }
+  static Entry* block_entry(Item* it) noexcept {
+    return reinterpret_cast<Entry*>(reinterpret_cast<unsigned char*>(it) - sizeof(Entry) - it->block_indexes() * sizeof(Item*));
+  }
+  /// One part of a block done with; the last frees it.
+  static void release_part(Entry* e) noexcept {
+    if (e->parts.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    e->~Entry();
+    ::operator delete(e);
+  }
+  static void free_entry(void* p) noexcept {
+    auto* e = static_cast<Entry*>(p);
+    if (e->parts.load(std::memory_order_acquire) == 0) {
+      e->~Entry();
+      ::operator delete(e);
+      return;
+    }
+    e->id = Id{};  // what the key and the value hold is given back now; the block when its slot goes
+    e->val = Val{};
+    release_part(e);
+  }
+  /// A slot, or an item of an index.
+  static void free_any_item(void* p) noexcept {
+    auto* it = static_cast<Item*>(p);
+    if (it->in_block()) {
+      it->~Item();
+      release_part(block_entry(it));
+    } else {
+      free_item(p);
+    }
+  }
   /// A header and the chunk it held last.
   static void free_header(void* p) noexcept {
     auto* n = static_cast<Node*>(p);
@@ -919,7 +996,7 @@ class Store final : public MessagePayload {
   static void drop_item(Item* it) {
     if (it->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     auto* e = it->secondary() ? static_cast<Entry*>(it->entry.load(std::memory_order_acquire)) : nullptr;
-    epoch::retire(it, &free_item);
+    epoch::retire(it, &free_any_item);
     if (e != nullptr) drop_entry(e);
   }
   static void drop_entry(Entry* e) {
@@ -952,18 +1029,19 @@ class Store final : public MessagePayload {
     const unsigned start = std::max<unsigned>(l.top.load(std::memory_order_acquire), height - 1);
     Node* pred = l.head;
     for (int level = static_cast<int>(start); level >= 0; --level) {
-      Node* curr = ptr(pred->next()[level].load(std::memory_order_acquire));
+      Node* curr = ptr(pred->link(level).next.load(std::memory_order_acquire));
       while (curr != nullptr) {
-        std::uintptr_t succ = curr->next()[level].load(std::memory_order_acquire);
+        std::uintptr_t succ = curr->link(level).next.load(std::memory_order_acquire);
         while (marked(succ)) {
           std::uintptr_t expect = word(curr);
-          if (!pred->next()[level].compare_exchange_strong(expect, succ & ~std::uintptr_t{1}, std::memory_order_acq_rel,
+          if (!pred->link(level).next.compare_exchange_strong(expect, succ & ~std::uintptr_t{1}, std::memory_order_acq_rel,
                                                            std::memory_order_acquire)) {
             goto retry;
           }
+          pred->link(level).head.store(head_at(succ), std::memory_order_relaxed);
           curr = ptr(succ);
           if (curr == nullptr) break;
-          succ = curr->next()[level].load(std::memory_order_acquire);
+          succ = curr->link(level).next.load(std::memory_order_acquire);
         }
         if (curr == nullptr) break;
         if (compare(l, curr, p) < 0) {
@@ -985,9 +1063,10 @@ class Store final : public MessagePayload {
   Node* below(const List& l, const Probe* p, bool inclusive) const noexcept {
     Node* pred = l.head;
     for (int level = static_cast<int>(l.top.load(std::memory_order_acquire)); level >= 0; --level) {
-      Node* curr = ptr(pred->next()[level].load(std::memory_order_acquire));
+      if (level > 0 && p != nullptr && pred->link(level).head.load(std::memory_order_relaxed) > p->head) continue;
+      Node* curr = ptr(pred->link(level).next.load(std::memory_order_acquire));
       while (curr != nullptr) {
-        const std::uintptr_t succ = curr->next()[level].load(std::memory_order_acquire);
+        const std::uintptr_t succ = curr->link(level).next.load(std::memory_order_acquire);
         if (marked(succ) || curr->entry.load(std::memory_order_acquire) == redirect()) {
           curr = ptr(succ);
           continue;
@@ -995,6 +1074,7 @@ class Store final : public MessagePayload {
         const int c = p != nullptr ? compare(l, curr, *p) : -1;
         if (c < 0 || (inclusive && c == 0)) {
           pred = curr;
+          if (level > 0 && p != nullptr && curr->link(level).head.load(std::memory_order_relaxed) > p->head) break;
           curr = ptr(succ);
         } else {
           break;
@@ -1003,12 +1083,12 @@ class Store final : public MessagePayload {
     }
     return pred;
   }
-  static bool removed(Node* n) noexcept { return marked(n->next()[0].load(std::memory_order_acquire)); }
+  static bool removed(Node* n) noexcept { return marked(n->link(0).next.load(std::memory_order_acquire)); }
   /// The first header after `n` that is neither removed nor a redirect.
   static Node* after(Node* n) noexcept {
-    Node* at = ptr(n->next()[0].load(std::memory_order_acquire));
+    Node* at = ptr(n->link(0).next.load(std::memory_order_acquire));
     while (at != nullptr && (removed(at) || at->entry.load(std::memory_order_acquire) == redirect())) {
-      at = ptr(at->next()[0].load(std::memory_order_acquire));
+      at = ptr(at->link(0).next.load(std::memory_order_acquire));
     }
     return at;
   }
@@ -1021,14 +1101,18 @@ class Store final : public MessagePayload {
     const Probe p = header_probe(node);
     for (unsigned level = 1; level < node->height; ++level) {
       for (;;) {
-        std::uintptr_t mine = node->next()[level].load(std::memory_order_acquire);
+        std::uintptr_t mine = node->link(level).next.load(std::memory_order_acquire);
         if (marked(mine)) goto done;
         if (mine != word(succs[level]) &&
-            !node->next()[level].compare_exchange_strong(mine, word(succs[level]), std::memory_order_acq_rel, std::memory_order_acquire)) {
+            !node->link(level).next.compare_exchange_strong(mine, word(succs[level]), std::memory_order_acq_rel, std::memory_order_acquire)) {
           continue;
         }
+        node->link(level).head.store(head_at(word(succs[level])), std::memory_order_relaxed);
         std::uintptr_t expect = word(succs[level]);
-        if (preds[level]->next()[level].compare_exchange_strong(expect, word(node), std::memory_order_acq_rel, std::memory_order_acquire)) break;
+        if (preds[level]->link(level).next.compare_exchange_strong(expect, word(node), std::memory_order_acq_rel, std::memory_order_acquire)) {
+          preds[level]->link(level).head.store(node->head, std::memory_order_relaxed);
+          break;
+        }
         if (!find(l, p, preds, succs, node->height) || succs[0] != node) goto done;
       }
     }
@@ -1044,8 +1128,8 @@ class Store final : public MessagePayload {
   /// Marks a header removed at every level, the highest first. The thread whose mark of the
   /// lowest level takes unlinks it and gives up the removal's count.
   void mark_node(const List& l, Node* node) const {
-    for (int level = node->height - 1; level >= 1; --level) node->next()[level].fetch_or(1, std::memory_order_acq_rel);
-    if (marked(node->next()[0].fetch_or(1, std::memory_order_acq_rel))) return;
+    for (int level = node->height - 1; level >= 1; --level) node->link(level).next.fetch_or(1, std::memory_order_acq_rel);
+    if (marked(node->link(0).next.fetch_or(1, std::memory_order_acq_rel))) return;
     Node* preds[kMaxHeight];
     Node* succs[kMaxHeight];
     (void)find(l, header_probe(node), preds, succs, 1);
@@ -1158,9 +1242,11 @@ class Store final : public MessagePayload {
         fresh = make_node(height, std::string_view(reinterpret_cast<const char*>(at.bytes), at.len), at.head, redirect());
         fresh->refs.store(2, std::memory_order_relaxed);  // the tower, and the removal
       }
-      fresh->next()[0].store(word(succs[0]), std::memory_order_relaxed);
+      fresh->link(0).next.store(word(succs[0]), std::memory_order_relaxed);
+      fresh->link(0).head.store(head_at(word(succs[0])), std::memory_order_relaxed);
       std::uintptr_t expect = word(succs[0]);
-      if (preds[0]->next()[0].compare_exchange_strong(expect, word(fresh), std::memory_order_acq_rel, std::memory_order_acquire)) {
+      if (preds[0]->link(0).next.compare_exchange_strong(expect, word(fresh), std::memory_order_acq_rel, std::memory_order_acquire)) {
+        preds[0]->link(0).head.store(fresh->head, std::memory_order_relaxed);
         build_tower(l, fresh, preds, succs);
         return true;
       }
@@ -1192,8 +1278,8 @@ class Store final : public MessagePayload {
       return c;
     };
     const auto k = static_cast<std::uint32_t>(kept.size());
-    Node* r = ptr(h->next()[0].load(std::memory_order_acquire));
-    while (r != nullptr && removed(r)) r = ptr(r->next()[0].load(std::memory_order_acquire));
+    Node* r = ptr(h->link(0).next.load(std::memory_order_acquire));
+    while (r != nullptr && removed(r)) r = ptr(r->link(0).next.load(std::memory_order_acquire));
     if (r == nullptr || r->entry.load(std::memory_order_acquire) != redirect()) {
       p->lower = build(0, k);
       return p;
@@ -1287,8 +1373,10 @@ class Store final : public MessagePayload {
 
   /// The slot of a key in the first order, found or put in new (naming no entry), with one
   /// count held for the entry about to be put in it. A slot that is going is replaced in its
-  /// cell by the new one.
-  Item* slot_for(const Probe& p, std::string_view key) const {
+  /// cell by the new one. A new slot is made in a block with room for an entry with `nsec`
+  /// indexes (`made`).
+  Item* slot_for(const Probe& p, std::string_view key, unsigned nsec, bool& made) const {
+    made = false;
     const List& l = lists_[0];
     Item* fresh = nullptr;
     for (;;) {
@@ -1298,7 +1386,7 @@ class Store final : public MessagePayload {
       const bool hit = i < a->count && cmp_cell(l, a->heads()[i], a->items()[i], p) == 0;
       Item* was = hit ? a->items()[i] : nullptr;
       if (was != nullptr && was->entry.load(std::memory_order_acquire) != tomb() && hold(was)) {
-        if (fresh != nullptr) free_item(fresh);  // never published
+        if (fresh != nullptr) release_part(block_entry(fresh));  // never published
         return was;
       }
       if (!hit && a->count >= kChunkMax) {
@@ -1306,7 +1394,7 @@ class Store final : public MessagePayload {
         continue;
       }
       if (fresh == nullptr) {
-        fresh = make_item(false, key, nullptr);
+        fresh = make_block(nsec, key);
         fresh->refs.store(2, std::memory_order_relaxed);  // its place, and the entry
       }
       Chunk* b = hit ? replaced(a, i, fresh) : inserted(a, i, p.head, fresh);
@@ -1314,6 +1402,7 @@ class Store final : public MessagePayload {
       if (h->entry.compare_exchange_strong(expect, b, std::memory_order_acq_rel, std::memory_order_acquire)) {
         epoch::retire(a, &free_chunk);
         if (was != nullptr) drop_item(was);
+        made = true;
         return fresh;
       }
       free_chunk(b);
@@ -1442,7 +1531,8 @@ class Store final : public MessagePayload {
 
   /// An entry that is not live and never will be again: its index items go, and its claim.
   void end_entry(Entry* e) const {
-    for (std::uint32_t i = 0; i < e->nsec; ++i) remove_item(lists_[i + 1], e->sec[i]);
+    const unsigned n = orders();
+    for (unsigned i = 1; i < n; ++i) remove_item(lists_[i], e->sec()[i - 1]);
     drop_entry(e);
   }
 

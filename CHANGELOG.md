@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.5.0
+
+Elliptic conformal geometry on the fused kernels: the operations on one value in `math.h`
+on every level, the geometry of the spaces and the index in batches of kernels, and the
+`ga_` built-ins of elliptic conformal geometric algebra.
+
 ### Elliptic conformal geometry on the fused kernels
 
 - `math.h` has the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS` and `ASIN` (the last

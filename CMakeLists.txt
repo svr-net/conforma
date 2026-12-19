@@ -88,6 +88,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_cov_d_quantum.cpp
   tests/test_cov_d_math.cpp
   tests/test_cov_d_fuse.cpp
+  tests/test_cov_d_geometry.cpp
 )
 
 function(conforma_configure target)

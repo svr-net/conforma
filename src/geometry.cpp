@@ -1660,10 +1660,10 @@ const Vec* EcHnsw::vector_of(Label label) const {
   Vec* seen = node.view.load(std::memory_order_acquire);
   if (seen != nullptr) return seen;
   auto made = std::make_unique<Vec>(row(it->second), row(it->second) + dim_);
-  if (node.view.compare_exchange_strong(seen, made.get(), std::memory_order_acq_rel, std::memory_order_acquire)) {
-    return made.release();
-  }
-  return seen;  // another thread made it first
+  // Ours, or the one another thread made first (then ours is freed).
+  return node.view.compare_exchange_strong(seen, made.get(), std::memory_order_acq_rel, std::memory_order_acquire)
+             ? made.release()
+             : seen;
 }
 
 bool EcHnsw::point_of(Label label, Vec& out) const {
@@ -2244,8 +2244,8 @@ void EcHnsw::parallel_for(std::size_t n, unsigned threads, const std::function<v
         work(slot);
         out.fetch_add(1, std::memory_order_release);
       }).detach();
-    } catch (const std::exception&) {
-      break;  // no more threads: the ones there are, and this one, do the rest
+    } catch (const std::exception&) {  // GCOVR_EXCL_LINE: reached only when the system refuses a thread
+      break;  // GCOVR_EXCL_LINE: no more threads: the ones there are, and this one, do the rest
     }
   }
   work(0);

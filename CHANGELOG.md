@@ -114,6 +114,11 @@ notes of a release are its section here (see `.github/release.sh`).
 - Coverage of the parser, the IR, the C++ back end and the WebAssembly output to every line
   and function; `conforma explain --ir` printed the fused kernels `abs`, `sqrt`, `exp`, `acos`
   and `asin` as `neg`, and now prints their names.
+- Two mistakes of the actor runtime fixed, found by the coverage of `src/actor.cpp`: a
+  write-ahead log that refused an append ended the process (the exception left a pool
+  worker); now the asker gets an error, a `DeadLetter` "not logged: ..." is sent and the
+  message is not handled. A step that threw (an event hook) left the actor marked as
+  scheduled but out of the run queue, so it never ran again; it is now put back.
 
 ## 0.8.0
 

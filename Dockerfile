@@ -1,7 +1,8 @@
 # Conforma is built and tested through this file only.
 #
-#   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma, then the binary on
-#                                             every example and command (tests/cli.sh)
+#   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma as one process for
+#                                             each processor (tests/run_tests.sh), then the binary on every example
+#                                             and command (tests/cli.sh)
 #   docker build --target clang    -o out .   the same with clang++
 #   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
@@ -10,7 +11,8 @@
 #   docker build --target cli      -o out .   the conforma binary alone
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
-#                                             tests/native/ compiled ahead of time, compared with the interpreter
+#                                             tests/native/ compiled ahead of time, compared with the interpreter;
+#                                             --build-arg CONFORMA_SHARD=i/n takes part i of n (so does wasm)
 #   docker build --target dist     -o out .   the release build: conforma-<version>-linux-x86_64.tar.gz and its
 #                                             .sha256, made here, then unpacked and used on another system
 #   docker build --target wasm     -o out .   `conforma build --target wasm`: the same programs compiled to WebAssembly
@@ -31,24 +33,42 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-FROM toolchain AS sources
+# Each stage copies only what it reads, so that a layer is used again (here and from the cache of
+# CI) until what it was made from changes: the command and the library are compiled from
+# CMakeLists.txt, include/ and src/ alone; the unit tests add the sources of tests/; the
+# examples, the documents and the scripts come in after the compiling, where they are run.
+FROM toolchain AS cli-sources
 COPY CMakeLists.txt ./
 COPY include/ include/
 COPY src/ src/
-COPY tests/ tests/
-COPY examples/ examples/
-COPY docs/ docs/
-COPY bench/ bench/
+
+FROM cli-sources AS sources
+COPY tests/*.cpp tests/*.hpp tests/
 
 # --- g++ Release -------------------------------------------------------------
-FROM sources AS gcc-build
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
+# The command and the library alone (CONFORMA_TESTS=OFF): what native, wasm and browser use.
+FROM cli-sources AS cli-build
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_TESTS=OFF > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 
-FROM gcc-build AS gcc-run
+# The same build with the unit tests added: the objects of the library are kept.
+FROM cli-build AS gcc-build
+COPY tests/*.cpp tests/*.hpp tests/
+RUN cmake -S . -B build -DCONFORMA_TESTS=ON > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /tests-build.txt 2>&1; s=$?; cat /tests-build.txt; cat /tests-build.txt >> /build.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /build.txt
+
+# What the tests and the release build read when they run.
+FROM gcc-build AS gcc-tree
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
+
+# The unit tests as one process for each processor (tests/run_tests.sh), each test once.
+FROM gcc-tree AS gcc-run
 RUN mkdir -p /out && cp /build.txt /out/build.txt \
- && { build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
+ && { sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 # The binary itself: every example, every rejected program, one pass over each command.
 RUN { sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; s=$?; cat /out/cli.txt; exit $s; }
 
@@ -56,7 +76,7 @@ FROM scratch AS test
 COPY --from=gcc-run /out/ /
 
 FROM scratch AS cli
-COPY --from=gcc-build /app/build/conforma /conforma
+COPY --from=cli-build /app/build/conforma /conforma
 
 # --- clang++ Release ---------------------------------------------------------
 # clang (377 MB) in a stage of its own, under the sources rather than over them, so that a
@@ -71,8 +91,11 @@ COPY --from=sources /app /app
 RUN cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
 RUN mkdir -p /out && cp /build.txt /out/build.txt \
- && { build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
+ && { sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS clang
 COPY --from=clang-build /out/ /
@@ -80,22 +103,29 @@ COPY --from=clang-build /out/ /
 # --- sanitizers ----------------------------------------------------------------
 FROM sources AS sanitize-build
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=ASanUBSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
 RUN mkdir -p /out \
- && { ASAN_OPTIONS=detect_leaks=1 build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
+ && { ASAN_OPTIONS=detect_leaks=1 sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS sanitize
 COPY --from=sanitize-build /out/ /
 
 FROM sources AS tsan-build
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=TSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
 RUN mkdir -p /out \
- && { TSAN_OPTIONS=halt_on_error=1 build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
+ && { TSAN_OPTIONS=halt_on_error=1 sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 
 FROM scratch AS tsan
 COPY --from=tsan-build /out/ /
 
 # --- the plain g++ command of the README, without CMake -----------------------------
-FROM sources AS direct-build
+FROM cli-sources AS direct-build
+COPY examples/ examples/
 RUN g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc src/*.cpp -o conforma -pthread \
  && mkdir -p /out && ./conforma run examples/tour.conforma > /out/direct.txt \
  && cmp /out/direct.txt examples/tour.expected && cat /out/direct.txt
@@ -104,17 +134,25 @@ FROM scratch AS direct
 COPY --from=direct-build /out/ /
 
 # --- ahead-of-time compiled programs against the interpreter ---------------------------
-FROM gcc-build AS installed
+# The command and the library installed, as `conforma build` finds them: no unit tests compiled.
+FROM cli-build AS installed
 RUN cmake --install build --prefix /opt/conforma > /dev/null
 
+# CONFORMA_SHARD=i/n takes part i of n of the programs (tests/native.sh), so that CI runs the
+# parts as jobs side by side; 1/1, the default, is all of them.
 FROM installed AS native-run
+ARG CONFORMA_SHARD=1/1
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
 RUN mkdir -p /out \
- && { sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native > /out/native.txt 2>&1; s=$?; cat /out/native.txt; exit $s; }
+ && { CONFORMA_SHARD=$CONFORMA_SHARD sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native > /out/native.txt 2>&1; s=$?; cat /out/native.txt; exit $s; }
 
 FROM scratch AS native
 COPY --from=native-run /out/ /
 
 FROM native-run AS native-bench-run
+COPY bench/ bench/
 RUN { sh tests/native_bench.sh /opt/conforma/bin/conforma /app/bench > /out/native_bench.txt 2>&1; s=$?; cat /out/native_bench.txt; exit $s; }
 
 FROM scratch AS native-bench
@@ -124,7 +162,7 @@ COPY --from=native-bench-run /out/ /
 # The objects of the g++ Release build, linked again with -static: the binary asks nothing of the system it runs
 # on, the C++ library least of all. The unit tests are linked the same way and run again, because the worker
 # threads of the actor runtime must work in a static binary too.
-FROM gcc-build AS dist-build
+FROM gcc-tree AS dist-build
 RUN cmake -S . -B build -DCMAKE_EXE_LINKER_FLAGS=-static > /dev/null \
  && { cmake --build build -j"$(nproc)" > /link.txt 2>&1; s=$?; cat /link.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /link.txt
@@ -201,6 +239,7 @@ RUN mkdir -p /wasm \
  && emar rcs /wasm/libconforma.a /wasm/*.o
 
 FROM wasm-toolchain AS wasm-run
+ARG CONFORMA_SHARD=1/1
 COPY --from=installed /opt/conforma /opt/conforma
 COPY --from=wasm-build /wasm/libconforma.a /opt/conforma/lib/wasm/libconforma.a
 COPY tests/ tests/
@@ -208,7 +247,7 @@ COPY examples/ examples/
 COPY docs/ docs/
 RUN mkdir -p /out \
  && { { em++ --version | head -n 1; echo "node $(node --version)"; \
-        CONFORMA_TARGET=wasm sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native; } \
+        CONFORMA_TARGET=wasm CONFORMA_SHARD=$CONFORMA_SHARD sh tests/native.sh /opt/conforma/bin/conforma /app/examples /app/docs/language.md /app/tests/native; } \
         > /out/wasm.txt 2>&1; s=$?; cat /out/wasm.txt; exit $s; }
 
 FROM scratch AS wasm
@@ -239,7 +278,7 @@ FROM scratch AS browser
 COPY --from=browser-run /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
-FROM gcc-build AS bench-run
+FROM gcc-tree AS bench-run
 RUN mkdir -p /out && { build/test_conforma --bench --filter=bench > /out/bench.txt 2>&1; s=$?; tail -n 80 /out/bench.txt; exit $s; }
 
 FROM scratch AS bench

@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(CONFORMA_SIMD "Let the compiler use AVX2 for the lanes of the math kernels (x86-64 only; the same digits)" OFF)
 option(CONFORMA_WASM "Apply Emscripten/WebAssembly flags (extension seam, not verified)" OFF)
 option(CONFORMA_WERROR "Treat warnings as errors" OFF)
+option(CONFORMA_TESTS "Build the unit tests (test_conforma); OFF builds only the library and the command" ON)
 
 # ---------------------------------------------------------------------------
 # Build types: Debug, Release (default), ASan, UBSan, ASanUBSan, TSan.
@@ -110,13 +111,15 @@ target_include_directories(conforma_cli PRIVATE src)
 target_link_libraries(conforma_cli PRIVATE conforma_lib)
 conforma_configure(conforma_cli)
 
-add_executable(test_conforma ${CONFORMA_TEST_SOURCES})
-target_include_directories(test_conforma PRIVATE src tests)
-target_link_libraries(test_conforma PRIVATE conforma_lib)
-target_compile_definitions(test_conforma PRIVATE
-  CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
-  CONFORMA_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
-conforma_configure(test_conforma)
+if(CONFORMA_TESTS)
+  add_executable(test_conforma ${CONFORMA_TEST_SOURCES})
+  target_include_directories(test_conforma PRIVATE src tests)
+  target_link_libraries(test_conforma PRIVATE conforma_lib)
+  target_compile_definitions(test_conforma PRIVATE
+    CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+    CONFORMA_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
+  conforma_configure(test_conforma)
+endif()
 
 # `conforma build` looks for the headers and the library beside the binary:
 #   <prefix>/bin/conforma   <prefix>/include/conforma/*.hpp   <prefix>/lib/libconforma.a
@@ -124,5 +127,7 @@ install(TARGETS conforma_cli RUNTIME DESTINATION bin)
 install(TARGETS conforma_lib ARCHIVE DESTINATION lib)
 install(DIRECTORY include/conforma DESTINATION include)
 
-enable_testing()
-add_test(NAME test_conforma COMMAND test_conforma)
+if(CONFORMA_TESTS)
+  enable_testing()
+  add_test(NAME test_conforma COMMAND test_conforma)
+endif()

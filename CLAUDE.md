@@ -22,7 +22,11 @@ what comes next. These are the rules that do not change.
 - Before pushing: the `test` and `native` targets pass on the exact tree that is
   committed.
 - The pull request runs all nine targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
-  `direct`, `dist`, `wasm`, `browser`). Nothing merges unless all are green there.
+  `direct`, `dist`, `wasm`, `browser`) as eleven jobs: `native` and `wasm` in two parts
+  each (`--build-arg CONFORMA_SHARD=i/2`). Nothing merges unless all are green there.
+- CI keeps each job's layers in the registry cache `ghcr.io/svr-net/conforma-cache:<job>`
+  (every stage, `mode=max`): a layer whose files have not changed is not made again. A
+  stage copies only the files it reads; keep it that way when adding one.
 - Each stage of the `Dockerfile` installs only what it uses (clang only for `clang`,
   Emscripten only for WebAssembly, Chromium's headless shell only for `browser`), and a
   tool is installed in a stage below the sources, so that a change to the sources does

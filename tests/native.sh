@@ -16,6 +16,9 @@
 # The programs are compiled and compared side by side, one job for each processor
 # (CONFORMA_JOBS sets another number). Each job has a directory of its own, and what the
 # jobs report is printed in the order of the programs.
+#
+# CONFORMA_SHARD=i/n takes part i of n: every n-th program from the i-th, so that n runs
+# (on n machines) cover each program once. The checks after the programs run in part 1.
 set -u
 target=${CONFORMA_TARGET:-native}
 
@@ -164,8 +167,19 @@ failures=0
 compared=0
 jobs=0
 left=0
+seen=0
 flags=""
 if [ "$target" = wasm ]; then flags="--target wasm"; fi
+shard=${CONFORMA_SHARD:-1/1}
+part=${shard%/*}
+parts=${shard#*/}
+case "$part/$parts" in
+  *[!0-9/]* | /* | */) echo "CONFORMA_SHARD=$shard: give i/n"; exit 2 ;;
+esac
+if [ "$parts" -lt 1 ] || [ "$part" -lt 1 ] || [ "$part" -gt "$parts" ]; then
+  echo "CONFORMA_SHARD=$shard: give i/n with 1 <= i <= n"
+  exit 2
+fi
 
 # What the WebAssembly comparison leaves out: a line for each program, its name as the
 # report shows it, a colon and the reason.
@@ -177,8 +191,10 @@ fail() {
   failures=$((failures + 1))
 }
 
-# add <kind> <name> <file>: one more program to compile and compare.
+# add <kind> <name> <file>: one more program to compile and compare (in this part).
 add() {
+  seen=$((seen + 1))
+  if [ $(((seen - 1) % parts)) -ne $((part - 1)) ]; then return; fi
   if [ "$target" = wasm ]; then
     reason=$(printf '%s\n' "$left_out" | sed -n "s|^$2: ||p")
     if [ -n "$reason" ]; then
@@ -225,12 +241,16 @@ for f in "$cases"/exported/*.conforma; do
 done
 
 workers=${CONFORMA_JOBS:-$(nproc 2> /dev/null || echo 2)}
-ls -d "$tmp"/job/* | xargs -P "$workers" -n 1 sh "$0" --one "$bin"
-for job in "$tmp"/job/*; do
-  if [ -f "$job/report.txt" ]; then cat "$job/report.txt"; else fail "$(sed -n 2p "$job/spec"): the job did not run"; fi
-  if [ -f "$job/failed" ]; then failures=$((failures + $(wc -l < "$job/failed"))); fi
-  if [ -f "$job/compared" ]; then compared=$((compared + 1)); fi
-done
+if [ "$jobs" -gt 0 ]; then
+  ls -d "$tmp"/job/* | xargs -P "$workers" -n 1 sh "$0" --one "$bin"
+  for job in "$tmp"/job/*; do
+    if [ -f "$job/report.txt" ]; then cat "$job/report.txt"; else fail "$(sed -n 2p "$job/spec"): the job did not run"; fi
+    if [ -f "$job/failed" ]; then failures=$((failures + $(wc -l < "$job/failed"))); fi
+    if [ -f "$job/compared" ]; then compared=$((compared + 1)); fi
+  done
+fi
+
+if [ "$part" -eq 1 ]; then
 
 # A program the checker rejects is not compiled.
 if (cd "$examples/errors" && "$bin" build $flags space_mix.conforma -o "$tmp/rejected" > "$tmp/build.txt" 2>&1); then
@@ -282,13 +302,17 @@ if [ "$target" = wasm ]; then
   fi
 fi
 
+fi  # the checks of part 1
+
 rm -rf "$tmp"
+of=""
+if [ "$parts" -gt 1 ]; then of="; part $part of $parts"; fi
 if [ "$failures" -ne 0 ]; then
   echo "$failures $target check(s) failed"
   exit 1
 fi
 if [ "$target" = wasm ]; then
-  echo "all wasm checks passed ($compared programs compared with the interpreter, $left left out)"
+  echo "all wasm checks passed ($compared programs compared with the interpreter, $left left out$of)"
 else
-  echo "all native checks passed ($compared programs compared with the interpreter)"
+  echo "all native checks passed ($compared programs compared with the interpreter$of)"
 fi

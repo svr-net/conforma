@@ -70,7 +70,11 @@ results, and do not stop to ask what the order of work is: it is the order below
   permissions refuse the merge, do not get it done another way: the owner decides.
 - **Checks.** `.github/workflows/ci.yml` runs the docker targets `test`, `native`,
   `clang`, `sanitize`, `tsan`, `direct`, `dist`, `wasm`, `browser` on every pull request,
-  and `release-plan`.
+  as eleven jobs (`native` and `wasm` in two parts each, `CONFORMA_SHARD=i/2`), and
+  `release-plan`. The unit tests run as one process for each processor
+  (`tests/run_tests.sh`, `test_conforma --shard=i/n`); a test that writes a file puts the
+  process id in its name. Each job keeps its layers in the registry cache
+  `ghcr.io/svr-net/conforma-cache:<job>`, shared by pull requests and `main`.
 - **Docker images and cache.** Keep the layer cache between local builds: do not run
   `docker builder prune` without a filter (when the disk runs short, `docker builder prune
   -f --filter until=24h` drops only what no recent build used). Each stage installs only

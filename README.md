@@ -187,7 +187,8 @@ systems.
 Everything is built and tested through the Dockerfile:
 
 ```
-docker build --target test     -o out .   # g++, warnings are errors: the test suite, then the binary on every example
+docker build --target test     -o out .   # g++, warnings are errors: the test suite (one process for each
+                                          #   processor, tests/run_tests.sh), then the binary on every example
 docker build --target clang    -o out .   # the same suite with clang++
 docker build --target sanitize -o out .   # AddressSanitizer + UndefinedBehaviorSanitizer
 docker build --target tsan     -o out .   # ThreadSanitizer
@@ -196,6 +197,7 @@ docker build --target cli      -o out .   # out/conforma
 docker build --target direct   -o out .   # the plain g++ command below
 docker build --target native   -o out .   # every example, every program of the reference and of tests/native/:
                                           #   compiled ahead of time and compared with the interpreter
+                                          #   (--build-arg CONFORMA_SHARD=1/2 takes part 1 of 2; so does wasm)
 docker build --target native-bench -o out .  # bench/: interpreter, compiled, hand-written C++ - time and peak memory
 docker build --target dist     -o out .   # the release build: the tarball for Linux x86_64 and its .sha256, made,
                                           #   then unpacked and used on another system (see Install)
@@ -206,7 +208,11 @@ docker build --target browser  -o out .   # the WebAssembly libraries of tests/n
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
-`native.txt`, `native_bench.txt`, `dist.txt`). Without CMake the compiler alone is enough:
+`native.txt`, `native_bench.txt`, `dist.txt`). A stage copies only the files it reads, so
+docker makes a layer again only when they change: `native`, `wasm` and `browser` compile
+the command and the library alone, without the unit tests. CI runs the nine targets as
+eleven jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
+registry cache, `ghcr.io/svr-net/conforma-cache`, which pull requests and `main` share. Without CMake the compiler alone is enough:
 
 ```
 g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conforma -pthread

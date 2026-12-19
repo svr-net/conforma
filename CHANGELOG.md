@@ -5,6 +5,15 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Build and CI
+
+- The unit tests run as one process for each processor (`tests/run_tests.sh`,
+  `test_conforma --shard=i/n`). `tests/native.sh` takes `CONFORMA_SHARD=i/n`, and CI runs
+  `native` and `wasm` in two parts each. The targets `native`, `wasm` and `browser`
+  compile the command and the library without the unit tests (CMake option
+  `CONFORMA_TESTS`). Each stage copies only the files it reads, and CI keeps every job's
+  layers in a registry cache.
+
 ## 0.3.0
 
 The changes of pull requests 13 to 38. In the language: traits checked where a generic

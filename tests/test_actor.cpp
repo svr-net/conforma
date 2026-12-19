@@ -6,9 +6,12 @@
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include "conforma/actor.hpp"
 #include "test_framework.hpp"
@@ -615,7 +618,7 @@ TEST(actor, write_ahead_log_and_replay) {
 }
 
 TEST(actor, file_snapshot_store_and_file_wal) {
-  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "conforma-test-actor";
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("conforma-test-actor-" + std::to_string(::getpid()));
   std::filesystem::remove_all(dir);
   const ActorId odd{"counter", "a/b c%d"};  // characters that cannot be file names as they are
   {
@@ -1079,7 +1082,7 @@ TEST(actor, the_snapshot_store_serves_many_threads) {
 TEST(actor, the_logs_keep_every_record_of_many_threads) {
   const int threads = 6;
   const int each = 2000;
-  const auto path = (std::filesystem::temp_directory_path() / "conforma_wal_threads.log").string();
+  const auto path = (std::filesystem::temp_directory_path() / ("conforma_wal_threads-" + std::to_string(::getpid()) + ".log")).string();
   std::filesystem::remove(path);
   InMemoryWal memory;
   {

@@ -88,7 +88,6 @@ ActorId executor_id() { return ActorId{kQuantum, "main"}; }
 struct ErrorReply final : MessagePayload {
   std::string message;
   int index = -1;  ///< instruction of a QISA block that failed, if any
-  std::string describe() const override { return "error: " + message; }
 };
 struct SpaceSpec final : MessagePayload {
   Manifold manifold;
@@ -210,8 +209,8 @@ double to_double(const RuntimeValue& v) {
   if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<double>(p->to_uint());
   if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<double>(*p);
   if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<double>(p->v);
-  if (const auto* p = std::get_if<U128V>(&v.v)) return static_cast<double>(p->v);
-  throw std::runtime_error(std::string("a number is needed here, found ") + v.type_name());
+  if (!v.is<U128V>()) throw std::runtime_error(std::string("a number is needed here, found ") + v.type_name());
+  return static_cast<double>(v.as<U128V>().v);
 }
 
 std::int64_t to_int(const RuntimeValue& v) {
@@ -224,8 +223,8 @@ std::int64_t to_int(const RuntimeValue& v) {
   }
   if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return static_cast<std::int64_t>(*p);  // the same 64 bits
   if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<std::int64_t>(static_cast<std::uint64_t>(p->v));  // the low 64 bits
-  if (const auto* p = std::get_if<U128V>(&v.v)) return static_cast<std::int64_t>(static_cast<std::uint64_t>(p->v));
-  throw std::runtime_error(std::string("an integer is needed here, found ") + v.type_name());
+  if (!v.is<U128V>()) throw std::runtime_error(std::string("an integer is needed here, found ") + v.type_name());
+  return static_cast<std::int64_t>(static_cast<std::uint64_t>(v.as<U128V>().v));
 }
 
 bool is_wide(const RuntimeValue& v) noexcept { return v.is<I128V>() || v.is<U128V>(); }
@@ -235,11 +234,6 @@ uint128 to_wide(const RuntimeValue& v) {
   if (const auto* p = std::get_if<I128V>(&v.v)) return static_cast<uint128>(p->v);
   if (const auto* p = std::get_if<U128V>(&v.v)) return p->v;
   if (const auto* p = std::get_if<std::uint64_t>(&v.v)) return *p;
-  if (const auto* p = std::get_if<double>(&v.v)) {
-    int128 out = 0;
-    if (!i128_of_double(*p, out)) throw std::runtime_error("the number " + format_double(*p) + " has no integer value");
-    return static_cast<uint128>(out);
-  }
   return static_cast<uint128>(static_cast<int128>(to_int(v)));
 }
 
@@ -264,21 +258,16 @@ RuntimeValue wrap_int(const RuntimeValue& v, int code) {
 /// A list of bytes from its compact form, or from a list of integers.
 std::vector<std::uint8_t> to_bytes(const RuntimeValue& v) {
   if (const auto* p = std::get_if<BytesV>(&v.v)) return p->data;
-  if (const auto* p = std::get_if<ValueList>(&v.v)) {
-    std::vector<std::uint8_t> out;
-    out.reserve(p->size());
-    for (const RuntimeValue& item : *p) out.push_back(static_cast<std::uint8_t>(to_int(item)));
-    return out;
-  }
-  if (const auto* p = std::get_if<std::vector<double>>(&v.v)) {
-    if (p->empty()) return {};
-  }
-  throw std::runtime_error(std::string("a list of bytes is needed here, found ") + v.type_name());
+  if (!v.is<ValueList>()) throw std::runtime_error(std::string("a list of bytes is needed here, found ") + v.type_name());
+  std::vector<std::uint8_t> out;
+  out.reserve(v.as<ValueList>().size());
+  for (const RuntimeValue& item : v.as<ValueList>()) out.push_back(static_cast<std::uint8_t>(to_int(item)));
+  return out;
 }
 
 const RecordV& to_record(const RuntimeValue& v, const char* what) {
-  if (const auto* p = std::get_if<RecordV>(&v.v)) return *p;
-  throw std::runtime_error(std::string(what) + " is needed here, found " + v.type_name());
+  if (!v.is<RecordV>()) throw std::runtime_error(std::string(what) + " is needed here, found " + v.type_name());
+  return v.as<RecordV>();
 }
 
 std::string no_entry(const RuntimeValue& key) { return "the map has no entry for the key " + key.to_string(); }
@@ -317,25 +306,18 @@ std::size_t slice_bounds(const Args& a, std::size_t size, std::size_t& from) {
 }
 
 Vec to_vec(const RuntimeValue& v) {
-  if (const auto* p = std::get_if<std::vector<double>>(&v.v)) return *p;
-  if (const auto* p = std::get_if<PointV>(&v.v)) return p->v;
-  if (const auto* p = std::get_if<ValueList>(&v.v)) {
-    Vec out;
-    for (const RuntimeValue& item : *p) out.push_back(to_double(item));
-    return out;
-  }
-  throw std::runtime_error(std::string("a vector is needed here, found ") + v.type_name());
+  // A point is handed over as its Vec (`position`), and a list of numbers is a Vec already.
+  if (!v.is<Vec>()) throw std::runtime_error(std::string("a vector is needed here, found ") + v.type_name());
+  return v.as<Vec>();
 }
 
 /// Runs a fused kernel (src/fuse.hpp) over its leaves, worked out already and in order: on
 /// the backend the program names (`math { backend: ... }`), or from its description on the
 /// CPU. The sizes are checked first, in the order the program does its operations.
 RuntimeValue run_kernel(const fuse::Kernel& k, const std::vector<const RuntimeValue*>& leaves, const math::Backend* backend) {
-  std::vector<std::unique_ptr<Vec>> made;  // a leaf that is not a Vec of doubles already, made one
-  const auto numbers = [&](const RuntimeValue& v) -> const Vec& {
-    if (const auto* p = std::get_if<Vec>(&v.v)) return *p;
-    made.push_back(std::make_unique<Vec>(to_vec(v)));
-    return *made.back();
+  const auto numbers = [](const RuntimeValue& v) -> const Vec& {
+    if (!v.is<Vec>()) throw std::runtime_error(std::string("a vector is needed here, found ") + v.type_name());
+    return v.as<Vec>();
   };
   struct Matrix {
     std::vector<const double*> rows;
@@ -364,14 +346,11 @@ RuntimeValue run_kernel(const fuse::Kernel& k, const std::vector<const RuntimeVa
       size = x.size();
     } else {
       in.axis = k.leaves[j] == fuse::Leaf::Rows ? CONFORMA_MATH_BY_ROW : CONFORMA_MATH_BY_COL;
-      if (const auto* list = std::get_if<ValueList>(&v.v)) {
-        for (const RuntimeValue& row : *list) {
-          const Vec& x = numbers(row);
-          m.rows.push_back(x.data());
-          m.sizes.push_back(x.size());
-        }
-      } else if (!(v.is<Vec>() && v.as<Vec>().empty())) {
-        throw std::runtime_error(std::string("a list of vectors is needed here, found ") + v.type_name());
+      if (!v.is<ValueList>()) throw std::runtime_error(std::string("a list of vectors is needed here, found ") + v.type_name());
+      for (const RuntimeValue& row : v.as<ValueList>()) {
+        const Vec& x = numbers(row);
+        m.rows.push_back(x.data());
+        m.sizes.push_back(x.size());
       }
     }
     inputs.push_back(in);
@@ -435,25 +414,22 @@ RuntimeValue run_kernel(const fuse::Kernel& k, const std::vector<const RuntimeVa
 }
 
 const std::string& to_text(const RuntimeValue& v) {
-  if (const auto* p = std::get_if<std::string>(&v.v)) return *p;
-  throw std::runtime_error(std::string("a string is needed here, found ") + v.type_name());
+  if (!v.is<std::string>()) throw std::runtime_error(std::string("a string is needed here, found ") + v.type_name());
+  return v.as<std::string>();
 }
 
 ActorId to_actor(const RuntimeValue& v) {
-  if (const auto* p = std::get_if<ActorId>(&v.v)) return *p;
-  throw std::runtime_error(std::string("an actor reference is needed here, found ") + v.type_name());
+  if (!v.is<ActorId>()) throw std::runtime_error(std::string("an actor reference is needed here, found ") + v.type_name());
+  return v.as<ActorId>();
 }
 
 void expand_qubits(const RuntimeValue& v, std::vector<std::uint32_t>& out) {
-  if (const auto* q = std::get_if<QubitV>(&v.v)) {
-    out.push_back(q->index);
-  } else if (const auto* r = std::get_if<QRegV>(&v.v)) {
+  if (const auto* r = std::get_if<QRegV>(&v.v)) {
     out.insert(out.end(), r->indices.begin(), r->indices.end());
-  } else if (v.is<UnitV>()) {
-    throw std::runtime_error("this variable no longer holds a qubit (it was moved away or released)");
-  } else {
-    throw std::runtime_error(std::string("a qubit is needed here, found ") + v.type_name());
+    return;
   }
+  if (!v.is<QubitV>()) throw std::runtime_error(std::string("a qubit is needed here, found ") + v.type_name());
+  out.push_back(v.as<QubitV>().index);
 }
 
 std::string hit_name(const HitV& hit) {
@@ -593,12 +569,10 @@ class TraceActor final : public Actor {
       events_.push_back(ValueList(message.args.begin(), message.args.end()));
       return UnitV{};
     }
-    if (message.type == "Take") {
-      ValueList out;
-      out.swap(events_);
-      return out;
-    }
-    return UnitV{};
+    if (message.type != "Take") return UnitV{};  // the engine sends nothing else
+    ValueList out;
+    out.swap(events_);
+    return out;
   }
 
  private:
@@ -656,10 +630,7 @@ class SpaceCoordinatorActor final : public Actor {
  private:
   Vec checked(const RuntimeValue& value) const {
     Vec v = to_vec(value);
-    if (v.size() != space_.manifold.dim) {
-      throw std::runtime_error("the vector has " + std::to_string(v.size()) + " coordinates, but the space `" + name_ +
-                               "` has dim " + std::to_string(space_.manifold.dim));
-    }
+    if (v.size() != space_.manifold.dim) throw std::runtime_error("the vector has " + std::to_string(v.size()) + " coordinates, but the space `" + name_ + "` has dim " + std::to_string(space_.manifold.dim));
     return normalize(v);
   }
 
@@ -812,15 +783,13 @@ class SpaceCoordinatorActor final : public Actor {
       return PathIntegralConformalMetric(&space_, static_cast<std::size_t>(steps))
           .distance(checked(m.args.at(0)), checked(m.args.at(1)));
     }
-    if (t == "Embed") {
-      if (!embedding_) {
-        throw std::runtime_error("the space `" + name_ + "` has no embedding (add `embedding: hash` or a plugin's name)");
-      }
-      Vec v = (*embedding_)(to_text(m.args.at(0)), space_.manifold.dim);
-      if (v.size() != space_.manifold.dim) throw std::runtime_error("the embedding returned a vector of the wrong size");
-      return normalize(v);
+    if (t != "Embed") throw std::runtime_error("the space coordinator does not handle " + t);
+    if (!embedding_) {
+      throw std::runtime_error("the space `" + name_ + "` has no embedding (add `embedding: hash` or a plugin's name)");
     }
-    throw std::runtime_error("the space coordinator does not handle " + t);
+    Vec v = (*embedding_)(to_text(m.args.at(0)), space_.manifold.dim);
+    if (v.size() != space_.manifold.dim) throw std::runtime_error("the embedding returned a vector of the wrong size");
+    return normalize(v);
   }
 
   /// A change to the directory since the last save (kept only once the space was saved or
@@ -888,9 +857,8 @@ class SpaceCoordinatorActor final : public Actor {
   // loaded (EcHnsw::label_digest): the names must give exactly its labels.
   RuntimeValue load_names(ActorContext& ctx, const std::string& path, std::uint64_t limit, std::uint64_t entries,
                           std::uint64_t digest) {
-    if (!by_name_.empty()) {
-      throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(by_name_.size()) + " entities");
-    }
+    // The router refused a space that is not empty before it read anything.
+    if (!by_name_.empty()) throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(by_name_.size()) + " entities");
     spacefile::Reader in;
     std::string why;
     if (!in.open(path, why)) throw std::runtime_error(why);
@@ -1098,11 +1066,10 @@ class LayerRouterActor final : public Actor {
       const std::int64_t k = to_int(m.args.at(3));
       if (steps < 1 || steps > 10000 || k < 1) throw std::runtime_error("an arc search needs 1 to 10000 steps and at least 1 hit per step");
       out->hits = index.search_arc(q, to_vec(m.args.at(1)), static_cast<std::size_t>(steps), static_cast<std::size_t>(k), &out->stats);
-    } else if (t == "Exact") {
+    } else {
+      if (t != "Exact") throw std::runtime_error("the layer router does not handle " + t);
       const std::int64_t k = to_int(m.args.at(1));
       out->hits = index.brute_force(q, static_cast<std::size_t>(std::max<std::int64_t>(k, 0)));
-    } else {
-      throw std::runtime_error("the layer router does not handle " + t);
     }
     return reply(std::move(out));
   }
@@ -1465,12 +1432,10 @@ class EntityActor final : public Actor {
       attrs_[to_text(m.args.at(0))] = m.args.at(1);
       return UnitV{};
     }
-    if (t == "Get") {
-      const auto it = attrs_.find(to_text(m.args.at(0)));
-      if (it == attrs_.end()) throw std::runtime_error("the entity \"" + name_ + "\" has no attribute \"" + to_text(m.args.at(0)) + "\"");
-      return it->second;
-    }
-    throw std::runtime_error("an entity does not handle " + t);
+    if (t != "Get") throw std::runtime_error("an entity does not handle " + t);
+    const auto it = attrs_.find(to_text(m.args.at(0)));
+    if (it == attrs_.end()) throw std::runtime_error("the entity \"" + name_ + "\" has no attribute \"" + to_text(m.args.at(0)) + "\"");
+    return it->second;
   }
 
   std::string space_;
@@ -1610,11 +1575,9 @@ class QuantumExecutorActor final : public Actor {
       const ir::Schedule plan = ir::schedule(payload_of<BlockPayload>(m).block, table_.get(), config_.timing);
       return DurationV{plan.length};
     }
-    if (t == "Qasm") {
-      const std::size_t n = machine_ ? machine_->num_qubits() : 0;
-      return quantum::OpenQasm3Exporter().export_instrs(recorded_, n, table_.get());
-    }
-    throw std::runtime_error("the quantum executor does not handle " + t);
+    if (t != "Qasm") throw std::runtime_error("the quantum executor does not handle " + t);
+    const std::size_t n = machine_ ? machine_->num_qubits() : 0;
+    return quantum::OpenQasm3Exporter().export_instrs(recorded_, n, table_.get());
   }
 
   /// Runs a block; the reply holds one entry per measuring or value-producing instruction.
@@ -1776,9 +1739,7 @@ class Vm {
   /// A Vec or a point as a unit vector of the space.
   Vec position(const std::string& space, const RuntimeValue& value) const {
     if (const auto* p = std::get_if<PointV>(&value.v)) {
-      if (p->space != space) {
-        throw std::runtime_error("a point of the space `" + p->space + "` cannot be used in the space `" + space + "`");
-      }
+      if (p->space != space) throw std::runtime_error("a point of the space `" + p->space + "` cannot be used in the space `" + space + "`");
       return p->v;
     }
     const Manifold& m = manifold(space);
@@ -1794,16 +1755,14 @@ class Vm {
   }
 
   static const PointV& point(const RuntimeValue& value) {
-    if (const auto* p = std::get_if<PointV>(&value.v)) return *p;
-    throw std::runtime_error(std::string("a point of a space is needed here, found ") + value.type_name());
+    if (!value.is<PointV>()) throw std::runtime_error(std::string("a point of a space is needed here, found ") + value.type_name());
+    return value.as<PointV>();
   }
 
   const PointV& same_space(const RuntimeValue& a, const RuntimeValue& b) const {
     const PointV& pa = point(a);
     const PointV& pb = point(b);
-    if (pa.space != pb.space) {
-      throw std::runtime_error("the points belong to two spaces, `" + pa.space + "` and `" + pb.space + "`");
-    }
+    if (pa.space != pb.space) throw std::runtime_error("the points belong to two spaces, `" + pa.space + "` and `" + pb.space + "`");
     return pa;
   }
 
@@ -1997,7 +1956,6 @@ class Vm {
         case '&': return x & y;
         case '|': return x | y;
         case '^': return x ^ y;
-        default: break;
       }
     }
     if (a.is<std::uint64_t>() && b.is<std::uint64_t>()) {
@@ -2014,7 +1972,6 @@ class Vm {
         case '&': return x & y;
         case '|': return x | y;
         case '^': return x ^ y;
-        default: break;
       }
     }
     if (a.is_number() && b.is_number()) {
@@ -2025,7 +1982,6 @@ class Vm {
         case '-': return x - y;
         case '*': return x * y;
         case '/': return x / y;
-        default: break;
       }
     }
     if (c == '+' && a.is<std::string>() && b.is<std::string>()) return to_text(a) + to_text(b);
@@ -2055,8 +2011,8 @@ class Vm {
       }
       return scale(a, 1.0 / by);
     }
-    if (c == '/' && a.v.index() == b.v.index() && (a.is<AngleV>() || a.is<DurationV>())) return to_double(a) / to_double(b);
-    throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
+    if (c != '/' || a.v.index() != b.v.index() || !(a.is<AngleV>() || a.is<DurationV>())) throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
+    return to_double(a) / to_double(b);
   }
 
   /// An operator on two 128-bit integers (one may be an Int literal's value): + - * wrap
@@ -2100,10 +2056,9 @@ class Vm {
                                                  : static_cast<int128>(x) % static_cast<int128>(y)));
       case '&': return out(x & y);
       case '|': return out(x | y);
-      case '^': return out(x ^ y);
-      default: break;
     }
-    throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
+    if (c != '^') throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
+    return out(x ^ y);
   }
 
   static RuntimeValue unary(const std::string& op, const RuntimeValue& a) {
@@ -2140,13 +2095,11 @@ class Vm {
     if (const auto* l = std::get_if<ValueList>(&base.v)) return (*l)[check(l->size())];
     if (const auto* bytes = std::get_if<BytesV>(&base.v)) return static_cast<std::int64_t>(bytes->data[check(bytes->data.size())]);
     if (const auto* r = std::get_if<QRegV>(&base.v)) return QubitV{r->indices[check(r->indices.size())]};
-    if (const auto* b = std::get_if<BitsV>(&base.v)) {
-      BitsV bit;
-      bit.bits = {b->bits[check(b->bits.size())]};
-      return bit;
-    }
-    if (base.is<UnitV>()) throw std::runtime_error("this variable no longer holds a register (it was moved away or released)");
-    throw std::runtime_error(std::string(base.type_name()) + " cannot be indexed");
+    if (!base.is<BitsV>()) throw std::runtime_error(std::string(base.type_name()) + " cannot be indexed");
+    const BitsV& b = base.as<BitsV>();
+    BitsV bit;
+    bit.bits = {b.bits[check(b.bits.size())]};
+    return bit;
   }
 
   static RuntimeValue field(const RuntimeValue& base, const std::string& name) {
@@ -2162,17 +2115,10 @@ class Vm {
     } else if (const auto* p = std::get_if<PointV>(&base.v)) {
       if (name == "vec") return p->v;
       if (name == "space") return p->space;
-    } else if (const auto* a = std::get_if<ActorId>(&base.v)) {
-      if (name == "type") return a->type;
-      if (name == "key") return a->key;
-    } else if (const auto* record = std::get_if<RecordV>(&base.v)) {
-      if (record->type && !record->type->is_enum) {
-        for (std::size_t i = 0; i < record->type->fields.size() && i < record->fields.size(); ++i) {
-          if (record->type->fields[i] == name) return record->fields[i];
-        }
-      }
     }
-    throw std::runtime_error(std::string(base.type_name()) + " has no field `" + name + "`");
+    // A struct's fields are read by their place (GetField), so what is left is an actor reference.
+    if (!base.is<ActorId>() || (name != "type" && name != "key")) throw std::runtime_error(std::string(base.type_name()) + " has no field `" + name + "`");
+    return name == "type" ? base.as<ActorId>().type : base.as<ActorId>().key;
   }
 
   static RuntimeValue length(const RuntimeValue& v) {
@@ -2182,8 +2128,8 @@ class Vm {
     if (const auto* p = std::get_if<QRegV>(&v.v)) return static_cast<std::int64_t>(p->indices.size());
     if (const auto* p = std::get_if<BitsV>(&v.v)) return static_cast<std::int64_t>(p->bits.size());
     if (const auto* p = std::get_if<BytesV>(&v.v)) return static_cast<std::int64_t>(p->data.size());
-    if (const auto* p = std::get_if<MapV>(&v.v)) return static_cast<std::int64_t>(p->entries.size());
-    throw std::runtime_error(std::string("`len` is not defined for ") + v.type_name());
+    if (!v.is<MapV>()) throw std::runtime_error(std::string("`len` is not defined for ") + v.type_name());
+    return static_cast<std::int64_t>(v.as<MapV>().entries.size());
   }
 
   /// `push` on the list itself.
@@ -2369,28 +2315,24 @@ class Vm {
       if (fn == "ga_apply_all" || fn == "ga_gp_all") {
         // A list of multivectors in, one batch kernel, a list of multivectors out.
         std::vector<Vec> xs;
-        if (const auto* list = std::get_if<ValueList>(&a.at(1).v)) {
-          xs.reserve(list->size());
-          for (const RuntimeValue& x : *list) xs.push_back(to_vec(x));
-        } else if (!to_vec(a.at(1)).empty()) {
-          throw RuntimeError("`" + fn + "` takes a list of multivectors", span);
-        }
+        if (!a.at(1).is<ValueList>()) throw RuntimeError("`" + fn + "` takes a list of multivectors", span);
+        xs.reserve(a.at(1).as<ValueList>().size());
+        for (const RuntimeValue& x : a.at(1).as<ValueList>()) xs.push_back(to_vec(x));
         std::vector<Vec> got = fn == "ga_apply_all" ? ecga::apply_all(v(0), xs, backend) : ecga::product_all(v(0), xs, backend);
         ValueList out;
         out.reserve(got.size());
         for (Vec& x : got) out.emplace_back(std::move(x));
         return out;
       }
-      if (std::optional<RuntimeValue> got = geometric_algebra_ops(fn, a)) return *std::move(got);
+      return geometric_algebra_ops(fn, a, span);
     } catch (const std::invalid_argument& e) {
       throw RuntimeError("`" + fn + "`: " + e.what(), span);
     }
-    throw RuntimeError("there is no built-in `" + fn + "`", span);
   }
 
   /// The rest of the algebra (src/ecga_ops.cpp): objects and relations, conformal maps, every
-  /// grade and involution, inverses, exp and log. Nothing for a name that is not one of them.
-  std::optional<RuntimeValue> geometric_algebra_ops(const std::string& fn, const Args& a) {
+  /// grade and involution, inverses, exp and log.
+  RuntimeValue geometric_algebra_ops(const std::string& fn, const Args& a, Span span) {
     const math::Backend* backend = shared_.math;
     const auto v = [&a](std::size_t i) { return to_vec(a.at(i)); };
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
@@ -2458,8 +2400,8 @@ class Vm {
     if (fn == "ga_exp") return ecga::exp_bivector(v(0), backend);
     if (fn == "ga_log") return ecga::log_versor(v(0), backend);
     if (fn == "ga_sqrt") return ecga::sqrt_versor(v(0), backend);
-    if (fn == "ga_interp") return ecga::interpolate(v(0), v(1), num(2), backend);
-    return std::nullopt;
+    if (fn != "ga_interp") throw RuntimeError("there is no built-in `" + fn + "`", span);
+    return ecga::interpolate(v(0), v(1), num(2), backend);
   }
 
   // --- ParMap, ParSet and ParIndex: the lock-free ordered store of par.hpp ----------------
@@ -2614,19 +2556,17 @@ class Vm {
       store->within(index, lo, hi, visit_with(a.at(3)));
       return UnitV{};
     }
-    if (op == "keys_from" || op == "values_from") {
-      ValueList out;
-      const std::int64_t limit = to_int(a.at(2));
-      if (limit <= 0) return out;
-      const std::string from = probe(a.at(1));
-      const bool keys = op == "keys_from";
-      store->walk(index, &from, nullptr, false, [&](const Entry& e) {
-        out.push_back(keys ? e.id : item(e));
-        return static_cast<std::int64_t>(out.size()) < limit;
-      });
-      return out;
-    }
-    throw std::runtime_error("`" + op + "` is not an operation of a parallel map or set");
+    if (op != "keys_from" && op != "values_from") throw std::runtime_error("`" + op + "` is not an operation of a parallel map or set");
+    ValueList out;
+    const std::int64_t limit = to_int(a.at(2));
+    if (limit <= 0) return out;
+    const std::string from = probe(a.at(1));
+    const bool keys = op == "keys_from";
+    store->walk(index, &from, nullptr, false, [&](const Entry& e) {
+      out.push_back(keys ? e.id : item(e));
+      return static_cast<std::int64_t>(out.size()) < limit;
+    });
+    return out;
   }
 
   /// load, store, exchange, fetch_add, fetch_sub and compare_exchange of an Atomic; the
@@ -2644,12 +2584,10 @@ class Vm {
     if (fn == "exchange") return give(cell.bits.exchange(arg(1), std::memory_order_seq_cst));
     if (fn == "fetch_add") return give(cell.bits.fetch_add(arg(1), std::memory_order_seq_cst));
     if (fn == "fetch_sub") return give(cell.bits.fetch_sub(arg(1), std::memory_order_seq_cst));
-    if (fn == "compare_exchange") {
-      std::uint64_t seen = arg(1);
-      cell.bits.compare_exchange_strong(seen, arg(2), std::memory_order_seq_cst);
-      return give(seen);
-    }
-    throw std::runtime_error("`" + fn + "` does not take an Atomic");
+    if (fn != "compare_exchange") throw std::runtime_error("`" + fn + "` does not take an Atomic");
+    std::uint64_t seen = arg(1);
+    cell.bits.compare_exchange_strong(seen, arg(2), std::memory_order_seq_cst);
+    return give(seen);
   }
 
   /// The built-ins that make a space a basis for meaning engines: entries with tags and a
@@ -2816,22 +2754,20 @@ class Vm {
         return result_err(e.what());
       }
     }
-    if (fn == "load") {
+    if (fn != "load") throw RuntimeError("there is no built-in `" + fn + "`", span);
+    try {
+      const RuntimeValue got_reply = request(sys_, router, "LoadIndex", {a.at(1)});
+      const ValueList& got = std::get<ValueList>(got_reply.v);
       try {
-        const RuntimeValue got_reply = request(sys_, router, "LoadIndex", {a.at(1)});
-        const ValueList& got = std::get<ValueList>(got_reply.v);
-        try {
-          (void)request(sys_, coordinator, "LoadNames", {a.at(1), got.at(0), got.at(1), got.at(2)});
-        } catch (const std::exception& e) {
-          (void)request(sys_, router, "Unload", {});  // all or nothing: the index goes too
-          return result_err(e.what());
-        }
-        return result_ok(got.at(1));
+        (void)request(sys_, coordinator, "LoadNames", {a.at(1), got.at(0), got.at(1), got.at(2)});
       } catch (const std::exception& e) {
+        (void)request(sys_, router, "Unload", {});  // all or nothing: the index goes too
         return result_err(e.what());
       }
+      return result_ok(got.at(1));
+    } catch (const std::exception& e) {
+      return result_err(e.what());
     }
-    throw RuntimeError("there is no built-in `" + fn + "`", span);
   }
 
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
@@ -3456,11 +3392,9 @@ class Vm {
       sys_.run_until_idle();
       return UnitV{};
     }
-    if (fn == "checkpoint") {
-      if (ctx_ != nullptr) ctx_->checkpoint();
-      return UnitV{};
-    }
-    throw std::runtime_error("there is no built-in function named `" + fn + "`");
+    if (fn != "checkpoint") throw std::runtime_error("there is no built-in function named `" + fn + "`");
+    if (ctx_ != nullptr) ctx_->checkpoint();
+    return UnitV{};
   }
 
   RuntimeValue route(const ir::RoutePlan& plan, const std::vector<RuntimeValue>& a) {
@@ -3852,9 +3786,9 @@ class Vm {
         (void)place_walk(place, place.steps.size(), regs);
         break;
       }
-      case OpCode::Jump:
+      case OpCode::Jump:  // GCOVR_EXCL_LINE: run() handles the jumps and the return; listed for -Wswitch
       case OpCode::JumpIfNot:
-      case OpCode::Return: break;  // handled by run()
+      case OpCode::Return: break;  // GCOVR_EXCL_LINE: as above
     }
   }
 
@@ -3920,12 +3854,10 @@ class ScriptActor final : public Actor {
 
   RuntimeValue receive(ActorContext& ctx, const ActorMessage& message) override {
     const auto it = code_->handlers.find(message.type);
-    if (it == code_->handlers.end() || message.type == "activate" || message.type == "passivate" || message.type == "failure") {
-      throw ActorError("the actor type " + code_->name + " does not handle the message " + message.type);
-    }
-    if (message.args.size() != it->second.params.size()) {
-      throw ActorError("the message " + message.type + " takes " + std::to_string(it->second.params.size()) + " argument(s)");
-    }
+    // The checker lets a program send only the messages a handler takes, with their arguments.
+    const bool handled = it != code_->handlers.end() && message.type != "activate" && message.type != "passivate" && message.type != "failure";
+    if (!handled) throw ActorError("the actor type " + code_->name + " does not handle the message " + message.type);
+    if (message.args.size() != it->second.params.size()) throw ActorError("the message " + message.type + " takes " + std::to_string(it->second.params.size()) + " argument(s)");
     return call(ctx, it->second, message.args);
   }
 
@@ -4255,30 +4187,26 @@ class NativeActorHost final : public Actor {
 
 // --- settings -----------------------------------------------------------------------------
 double const_number(const ast::Expr& e) {
+  // The checker lets only these through (E0306): a number, `pi`, a minus, and + - * / of them.
   using Kind = ast::Expr::Kind;
-  switch (e.kind) {
-    case Kind::Int: return static_cast<double>(e.integer);
-    case Kind::Float:
-    case Kind::Duration:
-    case Kind::Angle: return e.number;
-    case Kind::Ident:
-      if (e.text == "pi") return 3.14159265358979323846;
-      break;
-    case Kind::Unary:
-      if (e.text == "-") return -const_number(*e.args[0]);
-      break;
-    case Kind::Binary: {
-      const double a = const_number(*e.args[0]);
-      const double b = const_number(*e.args[1]);
-      if (e.text == "+") return a + b;
-      if (e.text == "-") return a - b;
-      if (e.text == "*") return a * b;
-      if (e.text == "/") return a / b;
-      break;
-    }
-    default: break;
+  if (e.kind == Kind::Int) return static_cast<double>(e.integer);
+  if (e.kind == Kind::Float || e.kind == Kind::Duration || e.kind == Kind::Angle) return e.number;
+  if (e.kind == Kind::Ident) {
+    if (e.text != "pi") throw RuntimeError("this setting needs a constant number", e.span);
+    return 3.14159265358979323846;
   }
-  throw RuntimeError("this setting needs a constant number", e.span);
+  if (e.kind == Kind::Unary) {
+    if (e.text != "-") throw RuntimeError("this setting needs a constant number", e.span);
+    return -const_number(*e.args[0]);
+  }
+  if (e.kind != Kind::Binary) throw RuntimeError("this setting needs a constant number", e.span);
+  const double a = const_number(*e.args[0]);
+  const double b = const_number(*e.args[1]);
+  if (e.text == "+") return a + b;
+  if (e.text == "-") return a - b;
+  if (e.text == "*") return a * b;
+  if (e.text != "/") throw RuntimeError("this setting needs a constant number", e.span);
+  return a / b;
 }
 
 std::chrono::nanoseconds const_duration(const ast::Expr& e, double dt) {
@@ -4322,10 +4250,8 @@ struct Engine::Impl {
     if (system) system->shutdown();
   }
 
+  /// The first chunk's `system { }`: validate refuses one in a later chunk.
   void read_system(const ast::ConfigDecl& decl) {
-    if (system) {
-      throw RuntimeError("the actor system is already running; `system { }` belongs to the first chunk", decl.span);
-    }
     for (const ast::KeyValue& kv : decl.props) {
       if (kv.key == "seed") {
         seed = static_cast<std::uint64_t>(const_number(*kv.value));
@@ -4488,13 +4414,9 @@ struct Engine::Impl {
       else if (kv.key == "max_level") spec->params.max_level = static_cast<int>(const_number(v));
       else if (kv.key == "path_steps") spec->path_steps = count();
       else if (kv.key == "metric") {
-        spec->metric = v.text;
-        if (v.text != "midpoint" && v.text != "path" && !interop::find_metric(v.text)) {
-          throw RuntimeError("no metric named `" + v.text + "` is registered", v.span);
-        }
+        spec->metric = v.text;  // validate refused a metric that is not registered
       } else if (kv.key == "embedding") {
-        spec->embedding = v.text;
-        if (!interop::find_embedding(v.text)) throw RuntimeError("no embedding named `" + v.text + "` is registered", v.span);
+        spec->embedding = v.text;  // and an embedding
       }
     }
     if (spec->params.M_max0 < spec->params.M) spec->params.M_max0 = 2 * spec->params.M;

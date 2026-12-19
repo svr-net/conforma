@@ -1,0 +1,185 @@
+// The interpreter's less travelled paths: run-time errors, values of the rarer kinds,
+// files that fail, settings, and the engine used as a session of several chunks.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "conforma/engine.hpp"
+#include "test_framework.hpp"
+
+using namespace conforma;
+
+namespace {
+
+struct Outcome {
+  bool ok = false;
+  std::vector<std::string> lines;
+  std::vector<Diagnostic> diagnostics;
+  std::string text() const {
+    std::string out;
+    for (const std::string& line : lines) out += line + "\n";
+    return out;
+  }
+  std::string errors() const {
+    std::string out;
+    for (const Diagnostic& d : diagnostics) out += d.code + " line " + std::to_string(d.span.line) + ": " + d.message + "\n";
+    return out;
+  }
+};
+
+/// Collects printed lines; the Console actor may call it from a pool thread.
+struct Sink {
+  SpinWord word;
+  std::vector<std::string> lines;
+  std::function<void(std::string_view)> fn() {
+    return [this](std::string_view line) {
+      const SpinHold hold(word);
+      lines.emplace_back(line);
+    };
+  }
+};
+
+/// Runs each chunk in turn on one engine (as the REPL does); the outcome of the last.
+Outcome run_chunks(const std::vector<std::string>& chunks, EngineOptions options = {}) {
+  Sink sink;
+  Outcome out;
+  {
+    options.out = sink.fn();
+    Engine engine(std::move(options));
+    for (const std::string& chunk : chunks) {
+      out.diagnostics.clear();
+      out.ok = engine.run(chunk, out.diagnostics);
+    }
+  }
+  out.lines = sink.lines;
+  return out;
+}
+
+Outcome run(const std::string& source, EngineOptions options = {}) { return run_chunks({source}, std::move(options)); }
+
+/// Prints what a program did (while the tests are written).
+void probe(const char* name, const std::string& source, EngineOptions options = {}) {
+  const Outcome out = run(source, std::move(options));
+  std::cout << "---- " << name << " ok=" << out.ok << "\n" << out.text() << out.errors();
+}
+
+
+/// Runs and expects these printed lines.
+void expect_out(const std::string& source, const std::string& expected, EngineOptions options = {}) {
+  const Outcome out = run(source, std::move(options));
+  CHECK_MSG(out.ok, "the program failed:\n" << out.errors() << "source:\n" << source);
+  CHECK_MSG(out.text() == expected, "printed:\n" << out.text() << "expected:\n" << expected << "source:\n" << source);
+}
+
+/// Expects `code` on `line` with `part` in its message (a run-time error is E0900).
+void expect_error_chunks(const std::vector<std::string>& chunks, const std::string& code, int line, const std::string& part) {
+  const Outcome out = run_chunks(chunks);
+  bool found = false;
+  for (const Diagnostic& d : out.diagnostics) {
+    found = found || (d.code == code && d.span.line == line && d.message.find(part) != std::string::npos);
+  }
+  CHECK_MSG(!out.ok && found, "expected " << code << " on line " << line << " containing \"" << part << "\", found:\n"
+                                          << out.errors() << "printed:\n" << out.text() << "source:\n" << chunks.back());
+}
+void expect_error(const std::string& source, const std::string& code, int line, const std::string& part) {
+  expect_error_chunks({source}, code, line, part);
+}
+}  // namespace
+
+TEST(cov_b_engine, settings_written_as_constant_expressions) {
+  expect_out("system { seed: 1 + 2 * 3 - 4 / 2, sweep: 10ms }\nquantum { seed: -(-3), dt: 2ns }\nprint(1);\n", "1\n");
+  expect_out("space S { dim: 3, omega0: pi }\nspace T { dim: 3, omega0: -(-2.0) * 2.0 / 1.0 - 1.0 + 1.0 }\nprint(1);\n", "1\n");
+  expect_out("space S { dim: 3, metric: path }\ninsert(S, \"a\", [1.0, 0.0, 0.0]);\nprint(size(S));\n", "1\n");
+}
+
+TEST(cov_b_engine, a_later_chunk_cannot_undo_what_an_earlier_one_set) {
+  expect_error_chunks({"let q = qubit();\n", "quantum { seed: 3 }\nprint(1);\n"}, "E0900", 1,
+               "the quantum settings cannot change while qubits are allocated");
+  expect_error_chunks({"print(1);\n", "system { seed: 3 }\nprint(2);\n"}, "E0900", 1, "the actor system is already running");
+  expect_error_chunks({"gate g(a) { h a; }\n", "gate g(a) { x a; }\nprint(2);\n"}, "E0900", 1, "gate 'g' is already defined");
+  const Outcome calibrated = run_chunks({"defcal h [duration: 30ns];\n", "defcal h [duration: 40ns];\nprint(2);\n"});
+  CHECK(calibrated.ok);
+}
+
+TEST(cov_b_engine, integers_of_128_bits_and_u64_in_min_max_and_operators) {
+  expect_out("let a = i128(-7);\nlet b = i128(2);\n"
+             "print(a / b, a % b, a >= b, u128(5) ^ u128(3), min(u128(4), u128(9)), max(i128(-1), i128(3)));\n"
+             "let x: U64 = 4;\nlet y: U64 = 9;\nprint(min(x, y), max(x, y));\n",
+             "-3 -1 false 6 4 3\n4 9\n");
+}
+
+TEST(cov_b_engine, values_of_the_rarer_kinds) {
+  expect_out("space S { dim: 3 }\nlet p = point(S, [1.0, 0.0, 0.0]);\nprint(p.space);\n", "S\n");
+  expect_out("var s = \"a\";\ns += \"b\";\nprint(s);\n", "ab\n");
+  expect_out("let b: Bytes = [1];\nprint(push(b, 2));\nlet e: Bytes = [];\nprint(e, len(e), push(e, 1));\n", "[1, 2]\n[] 0 [1]\n");
+  expect_out("def main() with io { print(stdout()); }\n", "<file stdout>\n");
+  expect_out("let xs: List<Float> = [3.0, 4.0];\nprint(normalize(xs));\nprint(norm(xs));\nprint(dot(xs, xs));\n", "[0.6, 0.8]\n5\n25\n");
+  expect_out("let v: Vec = [1.0];\nprint(matvec([], v));\n", "[]\n");
+  expect_out("let quarter = ga_rotor(ga_outer(ga_blade(3, 1), ga_blade(3, 2)), 1.5707963267948966);\n"
+             "print(len(ga_apply_all(quarter, [])), len(ga_gp_all(quarter, [])));\n",
+             "0 0\n");
+  expect_out("struct P { x: Int, y: Int }\nlet p = P(1, 2);\nprint(p.y);\n", "2\n");
+  expect_out("let r: Result<Int, String> = unpack([]);\nprint(r);\n", "Err(cannot unpack: the data ends inside a number (it is 0 bytes long))\n");
+}
+
+TEST(cov_b_engine, lists_of_numbers_and_bytes_change_in_place) {
+  expect_out("var v = [1.0, 2.0];\nlet x = v.pop();\nprint(x);\nv.clear();\nprint(len(v));\n"
+             "var b: Bytes = [1, 2];\nlet y = b.pop();\nprint(y);\nb.clear();\nprint(len(b));\n"
+             "var xs: List<Int> = [1, 2];\nxs.clear();\nprint(len(xs));\n",
+             "2\n0\n2\n0\n0\n");
+  expect_out("def inc(inout x: Float) { x = x + 1.0; }\nvar v = [1.0, 2.0];\ninc(inout v[0]);\nprint(v);\n"
+             "var b: Bytes = [1, 2];\ndef incb(inout x: U8) { x = x + 1; }\nincb(inout b[1]);\nprint(b);\n",
+             "[2, 2]\n[1, 3]\n");
+  expect_error("var e: Bytes = [];\nlet z = e.pop();\nprint(z);\n", "E0900", 2, "pop from an empty list");
+  expect_error("var v: Vec = [];\nlet z = v.pop();\nprint(z);\n", "E0900", 2, "pop from an empty list");
+}
+
+TEST(cov_b_engine, run_time_errors_of_numbers_spaces_and_observables) {
+  expect_error("print(floor(1e300));\n", "E0900", 1, "the number 1e+300 has no integer value");
+  expect_error("print(int(1e300));\n", "E0900", 1, "has no integer value");
+  expect_error("space S { dim: 2 }\nlet n: List<String> = [\"a\", \"b\"];\nlet p: List<Vec> = [[1.0, 0.0]];\nprint(insert_all(S, n, p));\n",
+               "E0900", 4, "`insert_all` needs one position for each name: 2 names, 1 positions");
+  expect_error("space S { dim: 2 }\nlet n: List<String> = [\"a\", \"a\"];\nlet p: List<Vec> = [[1.0, 0.0], [0.0, 1.0]];\nprint(insert_all(S, n, p));\n",
+               "E0900", 4, "the space `S` already holds an entity named \"a\"");
+  expect_error("space S { dim: 3 }\nlet v: Vec = [1.0, 0.0];\ninsert(S, \"a\", v);\n", "E0900", 3,
+               "the vector has 2 coordinates, but the space `S` has dim 3");
+  expect_error("let o = \"Z\";\nlet r = qreg(2);\nprint(expect(o, r));\n", "E0900", 3, "the observable \"Z\" has 1 letters for 2 qubit(s)");
+  expect_error("let o = \"AB\";\nlet r = qreg(2);\nprint(expect(o, r));\n", "E0900", 3, "an observable is a string of the letters I, X, Y and Z");
+}
+
+TEST(cov_b_engine, calls_nested_too_deep_through_walks_and_function_values) {
+  // A walk calls its function without the check of a call: the 198th nested call walks, and
+  // the walk inside the function of that walk goes one deeper than any call may.
+  expect_error("def deep(n: Int, s: ParSet<Int>) -> Bool {\n  if (n > 0) { return deep(n - 1, s); }\n"
+               "  s.walk(fn(x: Int) -> Bool { s.walk(fn(y: Int) -> Bool { return false; }); return false; });\n  return true;\n}\n"
+               "let s: ParSet<Int> = par_set();\ns.add(1);\nprint(deep(198, s));\n",
+               "E0900", 0, "calls are nested too deeply");
+  expect_out("def deep(n: Int, s: ParSet<Int>) -> Bool {\n  if (n > 0) { return deep(n - 1, s); }\n"
+             "  s.walk(fn(x: Int) -> Bool { s.walk(fn(y: Int) -> Bool { return false; }); return false; });\n  return true;\n}\n"
+             "let s: ParSet<Int> = par_set();\ns.add(1);\nprint(deep(197, s));\n",
+             "true\n");
+}
+
+TEST(cov_b_engine, actors_supervisors_and_qubits_in_functions) {
+  expect_out("actor A [on_failure: escalate] {\n on Hi() { print(1); } }\nA(\"x\") ! Hi();\n", "1\n");
+  expect_out("actor Boss {\n on failure(child, error) { return \"escalate\"; }\n on Go() { }\n}\n"
+             "actor W [supervisor: Boss(\"b\")] {\n on Go() { assert(false, \"no\"); }\n}\nW(\"w\") ! Go();\nprint(1);\n",
+             "1\n");
+  expect_out("def f() with quantum_stochastic { let q = qubit(); h q; let r = q; let m = measure r; print(len(str(m))); }\nf();\n", "1\n");
+  expect_out("space S { dim: 2 }\ninsert(S, \"a\", [1.0, 0.0]);\ninsert(S, \"b\", [0.0, 1.0]);\n"
+             "let q: List<Vec> = [[1.0, 0.0], [0.0, 1.0]];\nlet all = nearest_all(S, q, 1);\nprint(all[0][0].name, all[1][0].name);\n",
+             "a b\n");
+}
+
+TEST(cov_b_engine, saving_and_loading_a_space_with_a_removal) {
+  const std::string path = (std::filesystem::temp_directory_path() / "cov_b_remove_save_load.space").string();
+  expect_out("space S { dim: 2 }\nspace T { dim: 2 }\ndef main() -> Result<Unit, String> with io, actor_io, approx_route {\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n  let p = \"" + path + "\";\n  print(try save(S, p) > 0);\n"
+             "  remove(S, \"a\");\n  print(try save(S, p) > 0);\n  print(try load(T, p), size(T));\n  print(load(T, p));\n  return remove_file(p);\n}\n",
+             "true\ntrue\n1 1\nErr(`load` needs an empty space: `T` holds 1 entries)\n");
+  expect_out("space S { dim: 2 }\ndef main() with io, actor_io { insert(S, \"a\", [1.0, 0.0]);\n print(save(S, \"/no/such/dir/x.space\")); }\n",
+             "Err(cannot create /no/such/dir/x.space.part: No such file or directory)\n");
+}

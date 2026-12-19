@@ -17,6 +17,7 @@ The language is built around what a data engine keeps running into:
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
 | speed | ahead-of-time compilation to native code: 18x to 270x the interpreter on eight programs of `bench/`, between 0.83x and 1.93x the time of the same program written by hand in C++ ([measured](#measured)) |
+| code already written in C++ | an `extern` block declares C++ functions (`def root(x: Float) -> Float = "std::sqrt";`) and `conforma build` compiles and links the C++ files with the program; numbers, strings, bytes, lists and arrays cross as the C++ types the program already has, with no conversion, and a C++ exception is an error at the declaration ([docs](docs/language.md#calling-c)) |
 
 Three things are built in beyond that:
 
@@ -290,7 +291,7 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 328 of 328 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 332 of 332 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 67 of 67 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 130 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 129 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
@@ -340,6 +341,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   that builds (Emscripten's for `--target wasm`). It does not emit machine code or
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
   of threads (`threads: N`) is refused, and there is no loader for a browser.
+- A program calls C++ (`extern`), but C++ does not call Conforma, and only numbers,
+  Bool, String, Bytes, Vec, and lists and arrays of them cross. The interpreter has no
+  C++ to call: such a program runs compiled (`conforma run` builds it first).
 - One loop is shared out among threads: `par_collect` (`import "std:list";`), and only in
   a compiled program with `threads` above 1; the interpreter runs it in order. There is
   no parallel fold yet, no loop over a range without making its list, and no atomic

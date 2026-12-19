@@ -1289,6 +1289,54 @@ TEST(checker, an_array_holds_a_number_of_items_known_before_the_program_runs) {
   CHECK_REJECTS("let a = [0; 3;", "E0201");
 }
 
+TEST(checker, a_function_written_in_cpp_takes_and_gives_what_crosses_to_cpp) {
+  // tests/native/compiled/extern.conforma calls such functions in a compiled program.
+  CHECK_ACCEPTS("extern \"<cmath>\" { def root(x: Float) -> Float = \"std::sqrt\"; }\nprint(root(2.0));");
+  CHECK_ACCEPTS(
+      "extern \"geo.hpp\", \"geo.cpp\" {\n"
+      "  def scale(inout xs: List<Float>, by: Float) = \"geo::scale\";\n"
+      "  def count(data: Bytes, b: U8) -> Int;\n"
+      "  def flip(xs: Array<I32, 3>) -> Array<I32, 3>;\n"
+      "  def wide(x: U128, y: I128, z: F32, w: Vec) -> List<List<String>>;\n"
+      "  def log(line: String) with io;\n"
+      "}\n"
+      "def main() with io {\n"
+      "  var xs: List<Float> = [1.0];\n"
+      "  scale(inout xs, 2.0);\n"
+      "  let f: Fn(Bytes, U8) -> Int = count;\n"
+      "  print(f(bytes(\"a\"), 97), flip([1, 2, 3]));\n"
+      "  log(\"done\");\n"
+      "}");
+  // `extern` names a block only in front of a string: elsewhere it is a name.
+  CHECK_ACCEPTS("let extern = 1;\nprint(extern);");
+  // What C++ has no type for does not cross: an Option, a Map, a struct, a function, a qubit.
+  CHECK_REJECTS("extern \"a.hpp\" { def f(x: Option<Int>); }", "E0329");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() -> Map<String, Int>; }", "E0329");
+  CHECK_REJECTS("struct P { x: Int }\nextern \"a.hpp\" { def f(p: P); }", "E0329");
+  CHECK_REJECTS("extern \"a.hpp\" { def f(g: Fn(Int) -> Int) -> Int; }", "E0329");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() -> List<Option<Int>>; }", "E0329");
+  CHECK_REJECTS("extern \"a.hpp\" { def f(q: Qubit); }", "E0329");
+  // The program starts in Conforma.
+  CHECK_REJECTS("extern \"a.hpp\" { def main(); }", "E0329");
+  // A function written in C++ has the effects it says, as any other.
+  CHECK_REJECTS("extern \"a.hpp\" { def log(line: String) with io; }\ndef f() { log(\"x\"); }", "E0401");
+  // A header, a C++ file and a C++ name are written as C++ has them.
+  CHECK_REJECTS("extern \"\" { def f(); }", "E0216");
+  CHECK_REJECTS("extern \"<cmath\" { def f(); }", "E0216");
+  CHECK_REJECTS("extern \"a<b>.hpp\" { def f(); }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\", \"\" { def f(); }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() = \"a b\"; }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() = \"geo::\"; }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() = \"9lives\"; }", "E0216");
+  // A function written in C++ is plain, its body is in C++, and the block declares one.
+  CHECK_REJECTS("extern \"a.hpp\" { def T.f(); }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f<T>(x: T); }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() { } }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { }", "E0216");
+  CHECK_REJECTS("extern \"a.hpp\" { def f(); ", "E0203");
+  CHECK_REJECTS("extern \"a.hpp\" { def f() = geo; }", "E0201");
+}
+
 TEST(checker, a_program_with_main_starts_there) {
   CHECK_ACCEPTS("def main() { print(1); }");
   CHECK_ACCEPTS("def main() -> Int { return 3; }");
@@ -2394,6 +2442,23 @@ TEST(format, a_case_that_looks_inside_a_variant_is_printed_as_it_is_written) {
            std::string("match (o) {\n  Some(Circle(r)) => {\n  }\n  _ => {\n  }\n}\n"));
 }
 
+TEST(format, an_extern_block_is_printed_as_it_is_written) {
+  const std::string text =
+      "// From the system.\nextern \"<cmath>\" {\n  def root(x: Float) -> Float = \"std::sqrt\";\n}\n\n"
+      "extern \"geo.hpp\", \"geo.cpp\", \"more.cpp\" {\n  // In place.\n  def scale(inout xs: List<Float>, by: Float) = \"geo::scale\";\n"
+      "  def log(line: String) with io;\n  def count(data: Bytes) -> Int;\n}\n\n"
+      "def main() {\n  print(root(2.0));\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("// From the system.\nextern \"<cmath>\"{def root(x:Float)->Float=\"std::sqrt\";}\n"
+                     "extern \"geo.hpp\",\"geo.cpp\",\"more.cpp\"{\n// In place.\ndef scale(inout xs:List<Float>,by:Float)=\"geo::scale\";"
+                     "def log(line:String) with io;def count(data:Bytes)->Int=\"count\";}\n"
+                     "def main(){print(root(2.0));}\n"),
+           text);
+  // Two blocks for one header stay two blocks.
+  const std::string two = "extern \"a.hpp\" {\n  def f();\n}\n\nextern \"a.hpp\" {\n  def g();\n}\n";
+  CHECK_EQ(formatted(two), two);
+}
+
 TEST(format, a_case_with_several_values_at_a_place_is_printed_as_it_is_written) {
   const std::string text =
       "match (o) {\n  Some(Circle(x) | Rect(x, _)) if x > 1.0 => {\n    print(x);\n  }\n"
@@ -2752,4 +2817,44 @@ print(pair("http"), len(pair("https")));
   CHECK(has("pair", "made.slot(key) = INT64_C(1);"));
   CHECK(has("pair", "made.slot(key) = fn_port(ctx"));
   CHECK(body_of(cpp, "pair").find("INT64_C(1)") < body_of(cpp, "pair").find("fn_port(ctx"));
+}
+
+TEST(codegen, a_function_written_in_cpp_is_called_through_a_function_that_turns_its_exceptions_into_errors) {
+  // tests/native/compiled/extern.conforma compiles, links and runs these, natively and in WebAssembly.
+  const std::string cpp = cpp_of(R"(extern "<cmath>" {
+  def root(x: Float) -> Float = "std::sqrt";
+}
+extern "geo.hpp", "geo.cpp" {
+  def scale(inout xs: List<Float>, by: Float) = "geo::scale";
+  def total(xs: List<Float>) -> Float;
+}
+extern "<cmath>" {
+  def cube(x: Float) -> Float = "std::cbrt";
+}
+var xs: List<Float> = [1.0];
+scale(inout xs, 2.0);
+print(root(total(xs)), cube(8.0));
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // Each header is included once, before the runtime: a header of the system as it is
+  // written, another by its absolute path, made from the directory of the file that names it.
+  const std::size_t runtime = cpp.find("#include \"conforma/native.hpp\"");
+  const std::size_t cmath = cpp.find("#include <cmath>\n");
+  CHECK(cmath != std::string::npos && cmath < runtime);
+  CHECK(cpp.find("#include <cmath>\n", cmath + 1) == std::string::npos);
+  const std::size_t geo = cpp.find("#include \"" + (std::filesystem::current_path() / "geo.hpp").lexically_normal().string() + "\"\n");
+  CHECK(geo != std::string::npos && geo < runtime);
+  // The call is made by the C++ name, with the program's own types; a result is turned
+  // into the type the program has for it, an exception into an error at the declaration.
+  CHECK(cpp.find("static double fn_root(cf::Ctx& ctx, double v_x) {") != std::string::npos);
+  CHECK(has("root", "return static_cast<double>(std::sqrt(v_x));"));
+  CHECK(has("root", "catch (const cf::Failure&)"));
+  CHECK(has("root", "catch (const std::exception& e)"));
+  CHECK(has("root", "the C++ function `std::sqrt` failed: "));
+  // `inout` hands C++ the caller's own list; a function that gives nothing gives Unit.
+  CHECK(cpp.find("static cf::Unit fn_scale(cf::Ctx& ctx, std::vector<double>& v_xs, double v_by) {") != std::string::npos);
+  CHECK(has("scale", "geo::scale(v_xs, v_by);"));
+  CHECK(has("scale", "return {};"));
+  // Without a C++ name, the function is called by its own.
+  CHECK(has("total", "static_cast<double>(total(v_xs))"));
 }

@@ -1,0 +1,37 @@
+// Functions written in C++, compiled and linked with the program: from a header of the
+// system, and from a header and a C++ file beside this file.
+extern "<cmath>" {
+  def root(x: Float) -> Float = "std::sqrt";
+  def hypot(x: Float, y: Float) -> Float = "std::hypot";
+}
+
+extern "extern_geo.hpp", "extern_geo.cpp" {
+  // Changes the caller's list in place.
+  def scale(inout xs: List<Float>, by: Float) = "geo::scale";
+  def total(xs: List<Float>) -> Float = "geo::total";
+  def shout(text: String) -> String = "geo::shout";
+  def count_bytes(data: Bytes, value: U8) -> Int = "geo::count_bytes";
+  def reversed(xs: Array<Int, 3>) -> Array<Int, 3> = "geo::reversed";
+  def doubled(x: I128) -> I128 = "geo::doubled";
+  def words(text: String) -> List<String> = "geo::words";
+  def half(x: F32) -> F32 = "geo::half";
+  def odd(x: I32) -> Bool = "geo::odd";
+  def checked(x: Int) -> Int with io = "geo::checked";
+}
+
+def main() -> Int with io {
+  print(root(2.0), hypot(3.0, 4.0));
+  var xs: List<Float> = [1.0, 2.0, 3.0];
+  scale(inout xs, 2.5);
+  print(xs, total(xs));
+  print(shout("arrays"), count_bytes(bytes("banana"), 97));
+  let big: I128 = 42535295865117307932921825928971026431;
+  print(reversed([1, 2, 3]), doubled(big), words("one two three"));
+  let x: F32 = 5.0;
+  let n: I32 = 7;
+  print(half(x), odd(n));
+  let f: Fn(Float) -> Float = root;
+  print(f(16.0), checked(4));
+  print(checked(-2));
+  return 0;
+}

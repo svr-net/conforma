@@ -3609,6 +3609,17 @@ bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) 
 bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   (void)impl_->checker.check(*program, found);
+  // A function written in C++ is compiled with the program: the interpreter has no C++ to call.
+  for (const ast::Item& item : program->items) {
+    if (has_errors(found)) break;
+    if (item.kind != ast::Item::Kind::Func || !item.func->external) continue;
+    Diagnostic d;
+    d.code = "E0802";
+    d.message = "`" + item.func->name + "` is written in C++: a program that calls C++ runs compiled";
+    d.hint = "`conforma build`, or `conforma run`, which builds the program and runs it";
+    d.span = item.func->span;
+    found.push_back(std::move(d));
+  }
   if (!has_errors(found)) {
     const auto runtime_error = [&found](const std::string& message, Span span) {
       Diagnostic d;

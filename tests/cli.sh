@@ -197,6 +197,52 @@ has "pool.conforma:2:3: error\[E0801\]: \`threads: 3\`: a WebAssembly program ha
 [ $? -eq 2 ] && echo "ok    build: an unknown target exits with 2" || fail "build: an unknown target must exit with 2"
 has "target is native or wasm, not mips" "$tmp/out.txt" "build: an unknown target is named"
 
+# A program that calls C++: `run` builds it in a directory of its own, runs it with its
+# arguments, gives its exit status and removes the directory; a C++ file of the block is
+# compiled with it, an object named with --link is linked in. The interpreter refuses it.
+mkdir -p "$tmp/cpp/work"
+cat > "$tmp/cpp/twice.hpp" <<'END'
+#include <cstdint>
+std::int64_t twice(std::int64_t x);
+std::int64_t thrice(std::int64_t x);
+END
+printf '#include "twice.hpp"\nstd::int64_t twice(std::int64_t x) { return 2 * x; }\n' > "$tmp/cpp/twice.cpp"
+printf '#include "twice.hpp"\nstd::int64_t thrice(std::int64_t x) { return 3 * x; }\n' > "$tmp/cpp/thrice.cpp"
+cat > "$tmp/cpp/calls.conforma" <<'END'
+extern "twice.hpp", "twice.cpp" {
+  def twice(x: Int) -> Int;
+  def thrice(x: Int) -> Int;
+}
+
+def main(args: List<String>) -> Int {
+  print(twice(len(args)), thrice(len(args)));
+  return 3;
+}
+END
+if ${CXX:-c++} -c "$tmp/cpp/thrice.cpp" -o "$tmp/cpp/thrice.o" 2> "$tmp/out.txt"; then
+  (cd "$tmp/cpp/work" && TMPDIR="$tmp/cpp/work" "$bin" run --link "$tmp/cpp/thrice.o" ../calls.conforma a b > "$tmp/cpp/run.txt" 2>&1)
+  status=$?
+  has "^4 6$" "$tmp/cpp/run.txt" "run: a program that calls C++ is built and runs compiled, with its arguments"
+  [ "$status" -eq 3 ] && echo "ok    run: and exits with what its main returns" || fail "run: a program that calls C++ exited with $status: $(head -n 3 "$tmp/cpp/run.txt")"
+  [ -z "$(ls -A "$tmp/cpp/work")" ] && echo "ok    run: the directory it was built in is removed" || fail "run: left $(ls -A "$tmp/cpp/work")"
+else
+  fail "run: no C++ compiler to make the object of thrice.cpp: $(head -n 3 "$tmp/out.txt")"
+fi
+(cd "$tmp/cpp/work" && TMPDIR="$tmp/cpp/work" "$bin" run ../calls.conforma > "$tmp/cpp/run.txt" 2>&1)
+status=$?
+[ "$status" -ne 0 ] && grep -q "thrice" "$tmp/cpp/run.txt" && echo "ok    run: a C++ function that is not linked in is reported by the linker" \
+  || fail "run: without the object of thrice.cpp exited with $status"
+[ -z "$(ls -A "$tmp/cpp/work")" ] && echo "ok    run: a build that failed leaves no directory" || fail "run: a failed build left $(ls -A "$tmp/cpp/work")"
+"$bin" run - < "$tmp/cpp/calls.conforma" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && echo "ok    run: a program that calls C++ is not taken from standard input" || fail "run: a program that calls C++ from standard input must exit with 2"
+has "is built before it runs: give it as a file" "$tmp/out.txt" "run: and says why"
+"$bin" explain "$tmp/cpp/calls.conforma" > "$tmp/out.txt" 2>&1
+status=$?
+has "calls.conforma:2:7: error\[E0802\]: \`twice\` is written in C++: a program that calls C++ runs compiled" "$tmp/out.txt" "explain: the interpreter refuses a program that calls C++"
+[ "$status" -eq 1 ] && echo "ok    explain: and exits with 1" || fail "explain: a program that calls C++ exited with $status"
+"$bin" build "$tmp/cpp/calls.conforma" --link > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && echo "ok    build: --link without a value exits with 2" || fail "build: --link without a value must exit with 2"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

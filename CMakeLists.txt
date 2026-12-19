@@ -16,12 +16,12 @@ option(CONFORMA_TESTS "Build the unit tests (test_conforma); OFF builds only the
 option(CONFORMA_GPU "Build the Vulkan level of the math backend `gpu` (needs the Vulkan headers and glslangValidator; Vulkan itself is opened at run time)" OFF)
 
 # ---------------------------------------------------------------------------
-# Build types: Debug, Release (default), ASan, UBSan, ASanUBSan, TSan.
+# Build types: Debug, Release (default), ASan, UBSan, ASanUBSan, TSan, Coverage.
 # ---------------------------------------------------------------------------
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
-set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release ASan UBSan ASanUBSan TSan)
+set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release ASan UBSan ASanUBSan TSan Coverage)
 
 set(_conforma_san_common "-O1 -g -fno-omit-frame-pointer")
 set(CMAKE_CXX_FLAGS_ASAN "${_conforma_san_common} -fsanitize=address"
@@ -33,13 +33,22 @@ set(CMAKE_CXX_FLAGS_ASANUBSAN
     CACHE STRING "Flags for combined ASan+UBSan builds" FORCE)
 set(CMAKE_CXX_FLAGS_TSAN "${_conforma_san_common} -fsanitize=thread"
     CACHE STRING "Flags for ThreadSanitizer builds" FORCE)
+# Coverage (the docker target `coverage`): no optimisation, so that each line is counted where
+# it is written; the counters are updated atomically, because the actor runtime and the
+# kernels run on several threads; the paths in the notes are absolute, for gcovr. No debug
+# information: gcov does not read it, and the programs compiled against the library would be
+# tens of megabytes each.
+set(CMAKE_CXX_FLAGS_COVERAGE "-O0 --coverage -fprofile-update=atomic -fprofile-abs-path"
+    CACHE STRING "Flags for coverage builds" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_COVERAGE "--coverage" CACHE STRING "" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_ASAN "-fsanitize=address" CACHE STRING "" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_UBSAN "-fsanitize=undefined" CACHE STRING "" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_ASANUBSAN "-fsanitize=address,undefined" CACHE STRING "" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_TSAN "-fsanitize=thread" CACHE STRING "" FORCE)
 mark_as_advanced(CMAKE_CXX_FLAGS_ASAN CMAKE_CXX_FLAGS_UBSAN CMAKE_CXX_FLAGS_ASANUBSAN
-                 CMAKE_CXX_FLAGS_TSAN CMAKE_EXE_LINKER_FLAGS_ASAN CMAKE_EXE_LINKER_FLAGS_UBSAN
-                 CMAKE_EXE_LINKER_FLAGS_ASANUBSAN CMAKE_EXE_LINKER_FLAGS_TSAN)
+                 CMAKE_CXX_FLAGS_TSAN CMAKE_CXX_FLAGS_COVERAGE CMAKE_EXE_LINKER_FLAGS_ASAN
+                 CMAKE_EXE_LINKER_FLAGS_UBSAN CMAKE_EXE_LINKER_FLAGS_ASANUBSAN CMAKE_EXE_LINKER_FLAGS_TSAN
+                 CMAKE_EXE_LINKER_FLAGS_COVERAGE)
 
 find_package(Threads REQUIRED)
 
@@ -160,6 +169,12 @@ if(CONFORMA_TESTS)
     CONFORMA_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
     CONFORMA_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
   conforma_configure(test_conforma)
+  if(CMAKE_BUILD_TYPE STREQUAL "Coverage")
+    # Every inline function of the headers, emitted whether or not anything calls it, so that
+    # one nothing calls counts as not covered rather than not being seen at all.
+    target_sources(test_conforma PRIVATE tests/coverage_headers.cpp)
+    set_source_files_properties(tests/coverage_headers.cpp PROPERTIES COMPILE_OPTIONS -fkeep-inline-functions)
+  endif()
 endif()
 
 # `conforma build` looks for the headers and the library beside the binary:

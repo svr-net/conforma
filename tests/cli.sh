@@ -355,6 +355,71 @@ has "exports no function: a library is what C and JavaScript call, its \`export 
 [ $? -eq 2 ] && echo "ok    build --lib: --link exits with 2" || fail "build --lib: --link must exit with 2"
 has "goes to the program that links the library" "$tmp/out.txt" "build --lib: and says where --link goes"
 
+# What the command reads and writes: a directory given as the program, a file it cannot
+# write, a build that stops before the compiler. `ulimit -f 0` lets no byte be written to a
+# file (and SIGXFSZ, ignored, turns that into an error of the write). A build for coverage
+# says on stderr that it cannot write its counts there: those lines (gcov's) are dropped.
+io="$tmp/io"
+mkdir -p "$io"
+"$bin" run "$io" > "$tmp/out.txt" 2>&1
+status=$?
+[ "$status" -eq 2 ] && [ "$(cat "$tmp/out.txt")" = "conforma: cannot read $io" ] && echo "ok    run: a directory is not a program, it cannot be read" \
+  || fail "run of a directory: exit $status: $(head -n 2 "$tmp/out.txt")"
+"$bin" fmt "$io" > "$tmp/out.txt" 2>&1
+status=$?
+[ "$status" -eq 2 ] && [ "$(cat "$tmp/out.txt")" = "conforma: cannot read $io" ] && echo "ok    fmt: a directory cannot be read" \
+  || fail "fmt of a directory: exit $status: $(head -n 2 "$tmp/out.txt")"
+mkdir "$io/part.conforma"
+printf 'import "part.conforma";\n\nprint(1);\n' > "$io/main.conforma"
+"$bin" check "$io/main.conforma" > "$tmp/out.txt" 2>&1
+status=$?
+[ "$status" -eq 1 ] && has "main.conforma:1:1: error\[E0213\]" "$tmp/out.txt" "check: an import of a directory cannot be read" \
+  || fail "check of an import of a directory: exit $status"
+printf 'print( 1+2 );\n' > "$io/ugly.conforma"
+out=$( (trap '' XFSZ; ulimit -f 0; "$bin" fmt --write "$io/ugly.conforma" 2>&1; echo "exit $?") | grep -v -e '^profiling:' -e '^libgcov profiling error:')
+if [ "$out" = "conforma: cannot write $io/ugly.conforma
+exit 2" ] && [ "$(cat "$io/ugly.conforma")" = "print( 1+2 );" ] && [ "$(ls "$io" | tr '\n' ' ')" = "main.conforma part.conforma ugly.conforma " ]; then
+  echo "ok    fmt --write: a file it cannot write is reported, with the status 2, and left as it was"
+else
+  fail "fmt --write without room to write: $out / $(cat "$io/ugly.conforma") / $(ls "$io" | tr '\n' ' ')"
+fi
+"$bin" fmt --write "$io/ugly.conforma" > "$tmp/out.txt" 2>&1
+status=$?
+[ "$status" -eq 0 ] && [ ! -s "$tmp/out.txt" ] && [ "$(cat "$io/ugly.conforma")" = "print(1 + 2);" ] \
+  && echo "ok    fmt --write: the file in canonical form" || fail "fmt --write: exit $status, the file holds $(cat "$io/ugly.conforma")"
+printf 'let q = qubit();\nh q;\nlet b = measure q;\n' > "$io/coin.conforma"
+out=$( (trap '' XFSZ; ulimit -f 0; "$bin" export-qasm "$io/coin.conforma" -o "$io/out.qasm" 2>&1; echo "exit $?") | grep -v -e '^profiling:' -e '^libgcov profiling error:')
+if [ "$out" = "conforma: cannot write $io/out.qasm
+exit 2" ]; then
+  echo "ok    export-qasm -o: a file it cannot write is reported, with the status 2"
+else
+  fail "export-qasm -o without room to write: $out"
+fi
+# A runtime of empty files gets `build` past looking for one (--runtime); a directory stands
+# where the archive of a library, or the loader of a WebAssembly program, is to be written.
+mkdir -p "$io/rt/include/conforma" "$io/rt/lib/wasm" "$io/b/four.a"
+: > "$io/rt/include/conforma/native.hpp"
+: > "$io/rt/lib/libconforma.a"
+: > "$io/rt/lib/wasm/libconforma.a"
+printf 'export def four() -> Int {\n  return 4;\n}\n' > "$io/b/four.conforma"
+(cd "$io/b" && "$bin" build --lib --runtime "$io/rt" four.conforma -o four > "$tmp/out.txt" 2>&1)
+status=$?
+[ "$status" -eq 2 ] && grep -q "^conforma: cannot write four.a: " "$tmp/out.txt" \
+  && echo "ok    build --lib: an archive it cannot write is reported, with the status 2" || fail "build --lib over a directory: exit $status: $(head -n 2 "$tmp/out.txt")"
+[ "$(ls "$io/b" | tr '\n' ' ')" = "four.a four.conforma " ] && echo "ok    build --lib: and the C++ and the header it wrote are removed" \
+  || fail "build --lib that stopped left $(ls "$io/b" | tr '\n' ' ')"
+rmdir "$io/b/four.a"
+mkdir "$io/b/four.loader.js"
+(cd "$io/b" && "$bin" build --target wasm --runtime "$io/rt" four.conforma -o four > "$tmp/out.txt" 2>&1)
+status=$?
+[ "$status" -eq 2 ] && [ "$(cat "$tmp/out.txt")" = "conforma: cannot write four.loader.js" ] \
+  && echo "ok    build --target wasm: a loader it cannot write is reported, with the status 2" || fail "build --target wasm over a directory: exit $status: $(head -n 2 "$tmp/out.txt")"
+[ "$(ls "$io/b" | tr '\n' ' ')" = "four.conforma four.loader.js " ] && echo "ok    build --target wasm: and the C++ it wrote is removed" \
+  || fail "build --target wasm that stopped left $(ls "$io/b" | tr '\n' ' ')"
+(cd "$io/b" && "$bin" build --target wasm --keep-cpp --runtime "$io/rt" four.conforma -o four > /dev/null 2>&1)
+[ "$(ls "$io/b" | tr '\n' ' ')" = "four.conforma four.cpp four.loader.js " ] && echo "ok    build --keep-cpp: a build that stopped keeps the C++" \
+  || fail "build --keep-cpp that stopped left $(ls "$io/b" | tr '\n' ' ')"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

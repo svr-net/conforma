@@ -25,11 +25,14 @@ jobs:
     # wasm: the programs of native compiled to WebAssembly by Emscripten, run by Node.js and compared the same way.
     # browser: the WebAssembly libraries of tests/native/exported called from a page in Chromium's headless shell.
     # gpu: built with the Vulkan level of the math backend `gpu` and run on Mesa's lavapipe (Vulkan in software).
+    # coverage: the unit tests, tests/cli.sh, tests/native.sh and tests/site.sh on a build for coverage; the lines,
+    # functions and branches of src/ and include/ they ran (gcovr), held to the floor of tests/coverage-floor.txt.
     # native and wasm are each run as two jobs, part 1 and part 2 of the programs (CONFORMA_SHARD, tests/native.sh);
     # the unit tests run as one process for each processor (tests/run_tests.sh).
     name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # coverage runs everything unoptimised (38 minutes on 4 busy processors where it was measured).
+    timeout-minutes: ${{ matrix.target == 'coverage' && 90 || 60 }}
     permissions:
       contents: read
       packages: write  # the layer cache, ghcr.io/svr-net/conforma-cache
@@ -53,6 +56,7 @@ jobs:
             part: 2
           - target: browser
           - target: gpu
+          - target: coverage
     env:
       # The name of this job's artifact, output directory and cache: the target, and its part when it has parts.
       JOB_KEY: ${{ matrix.target }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
@@ -86,6 +90,9 @@ jobs:
           # same files. A cache that cannot be read or written makes the build slower, never different or failed.
           cache-from: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }}
           cache-to: type=registry,ref=ghcr.io/svr-net/conforma-cache:${{ env.JOB_KEY }},mode=max,ignore-error=true
+      - name: Coverage is not below the floor of tests/coverage-floor.txt
+        if: ${{ matrix.target == 'coverage' }}
+        run: sh tests/coverage_floor.sh _out/coverage tests/coverage-floor.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:

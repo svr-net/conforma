@@ -159,8 +159,10 @@ bool Writer::close(bool sync) {
   if (!ok) fail("cannot write " + path_);
   errno = 0;
   if (std::fclose(f_) != 0 && ok) {
+    // GCOVR_EXCL_START: reached only when the system fails to close a file it has flushed
     ok = false;
     fail("cannot finish writing " + path_);
+    // GCOVR_EXCL_STOP
   }
   f_ = nullptr;
   return ok && why_.empty();
@@ -180,8 +182,10 @@ bool Reader::open(const std::string& path, std::string& why, const char* magic, 
   }
   struct stat st {};
   if (::fstat(fileno(f_), &st) != 0) {
+    // GCOVR_EXCL_START: reached only when the system cannot describe a file it has just opened
     why = "cannot look at " + path + os_reason();
     return false;
+    // GCOVR_EXCL_STOP
   }
   size_ = static_cast<std::uint64_t>(st.st_size);
   std::uint8_t header[kHeaderBytes];

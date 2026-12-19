@@ -139,7 +139,7 @@ class Scratch {
   T* data_ = nullptr;
 };
 
-// Each kernel below is offered to the manifold's backend first (math::offer_map, offer_grid,
+// Each kernel below is offered to the manifold's backend first (math::offer_map, offer_column,
 // offer_sum); else the CPU runs the same item in the compiled loops of math.hpp.
 template <class F>
 void run_map(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
@@ -147,8 +147,8 @@ void run_map(const math::Backend* backend, const conforma_math_kernel& k, double
 }
 
 template <class F>
-void run_grid(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
-  math::offer_grid(backend, k, out, f);
+void run_column(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  math::offer_column(backend, k, out, f);
 }
 
 template <class F>
@@ -167,7 +167,7 @@ void chords(const math::Backend* backend, const double* u, std::size_t n, const 
   const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, u, nullptr}, {CONFORMA_MATH_BY_ROW, nullptr, rows}};
   const double sc[] = {s};
   const conforma_math_kernel k{CONFORMA_MATH_SUM_SQRT, code, sizeof code, in, 2, sc, 1, n, count, 1};
-  run_grid(backend, k, out, [u, rows, s](std::size_t r, std::size_t, std::size_t i) {
+  run_column(backend, k, out, [u, rows, s](std::size_t r, std::size_t, std::size_t i) {
     const double t = u[i] - s * rows[r][i];
     return t * t;
   });
@@ -1660,10 +1660,10 @@ const Vec* EcHnsw::vector_of(Label label) const {
   Vec* seen = node.view.load(std::memory_order_acquire);
   if (seen != nullptr) return seen;
   auto made = std::make_unique<Vec>(row(it->second), row(it->second) + dim_);
-  if (node.view.compare_exchange_strong(seen, made.get(), std::memory_order_acq_rel, std::memory_order_acquire)) {
-    return made.release();
-  }
-  return seen;  // another thread made it first
+  // Ours, or the one another thread made first (then ours is freed).
+  return node.view.compare_exchange_strong(seen, made.get(), std::memory_order_acq_rel, std::memory_order_acquire)
+             ? made.release()
+             : seen;
 }
 
 bool EcHnsw::point_of(Label label, Vec& out) const {
@@ -2244,8 +2244,8 @@ void EcHnsw::parallel_for(std::size_t n, unsigned threads, const std::function<v
         work(slot);
         out.fetch_add(1, std::memory_order_release);
       }).detach();
-    } catch (const std::exception&) {
-      break;  // no more threads: the ones there are, and this one, do the rest
+    } catch (const std::exception&) {  // GCOVR_EXCL_LINE: reached only when the system refuses a thread
+      break;  // GCOVR_EXCL_LINE: no more threads: the ones there are, and this one, do the rest
     }
   }
   work(0);

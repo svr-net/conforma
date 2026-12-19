@@ -5038,6 +5038,15 @@ struct Checker::Impl {
     }
     // Elliptic conformal geometric algebra (src/ecga.cpp): a multivector is a Vec of 2^(n+2)
     // coordinates; points, normals and translations are Vecs of n; counts are Ints.
+    if (fn == "ga_apply_all" || fn == "ga_gp_all") {
+      // One versor (or multivector) and a list of multivectors: v x ~v, or v x, for each.
+      const Type all = list_of(make(K::Vec));
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::Vec), "`" + fn + "`");
+        expect_type(arg(1), all, "the multivectors of `" + fn + "`");
+      }
+      return all;
+    }
     if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) {
       struct Signature {
         const char* name;
@@ -5065,11 +5074,15 @@ struct Checker::Impl {
         return make(sig.result);
       }
     }
-    if (fn == "dot") {
+    if (fn == "dot" || fn == "dot_accurate") {
       if (arity(e, 2, 2)) {
-        expect_type(arg(0), make(K::Vec), "`dot`");
-        expect_type(arg(1), make(K::Vec), "`dot`");
+        expect_type(arg(0), make(K::Vec), "`" + fn + "`");
+        expect_type(arg(1), make(K::Vec), "`" + fn + "`");
       }
+      return make(K::Float);
+    }
+    if (fn == "norm_accurate") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Vec), "`norm_accurate`");
       return make(K::Float);
     }
     if (fn == "norm" || fn == "normalize") {

@@ -19,8 +19,11 @@ what comes next. These are the rules that do not change.
   `docker run ... g++`, no compiler or CMake on the host. A binary exported by the `cli`
   target may be run on the host to try a program.
 - While writing a change: build the `cli` target and try programs with it.
-- Before pushing: the `test` and `native` targets pass on the exact tree that is
-  committed.
+- Before pushing: the `test` target passes on the exact tree that is committed. The
+  other targets (`native` among them) run on the pull request, on GitHub's machines, in
+  parallel; nothing merges unless they are green. While writing a change, rebuild only what
+  changed and run only the tests it touches (`test_conforma --filter=...`): the cloud
+  machine has 4 processors, and a full `native` run there takes about ten minutes alone.
 - The pull request runs all ten targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
   `direct`, `dist`, `wasm`, `browser`, `gpu`) as twelve jobs: `native` and `wasm` in two parts
   each (`--build-arg CONFORMA_SHARD=i/2`). Nothing merges unless all are green there.

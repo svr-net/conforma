@@ -78,6 +78,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_engine.cpp
   tests/test_library.cpp
   tests/test_math.cpp
+  tests/test_ecga_kernels.cpp
   tests/test_wasm.cpp
   tests/test_ecga.cpp
 )

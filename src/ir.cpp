@@ -1658,7 +1658,7 @@ void print_function(const Function& fn, const Module& module, const std::string&
       case OpCode::Fused: {
         // The kernel's shape, then what it does to one item, in postfix order.
         const fuse::Kernel& k = module.kernels[static_cast<std::size_t>(op.index)];
-        line += std::string(" ") + (k.shape == CONFORMA_MATH_MAP ? "map" : k.shape == CONFORMA_MATH_SUM ? "sum" : "sqrt-sum") + " " +
+        line += std::string(" ") + (k.shape == CONFORMA_MATH_MAP ? "map" : k.shape == CONFORMA_MATH_SUM ? "sum" : k.shape == CONFORMA_MATH_SUM_SQRT ? "sqrt-sum" : k.shape == CONFORMA_MATH_SUM_ACCURATE ? "accurate-sum" : "sqrt-accurate-sum") + " " +
                 quoted(op.name) + " (" + reg_list(op.args) + "):";
         for (std::size_t pc = 0; pc < k.code.size(); ++pc) {
           switch (k.code[pc]) {

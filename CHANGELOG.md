@@ -5,6 +5,37 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Faster and more accurate kernels for geometric algebra
+
+- `math.h` has the accurate sums `CONFORMA_MATH_SUM_ACCURATE` and
+  `CONFORMA_MATH_SUM_ACCURATE_SQRT`: the digits of a sum done in about twice the precision,
+  rounded once (Dot2 and Sum2: each product taken exactly with `fma`, TwoSum in every lane and
+  join), in the lanes and blocks of a sum. They run on the compiled loops, `shared`, the C++
+  back end and the GPU simulated on the CPU, with the same digits; the Vulkan GPU and the
+  QPU's circuit hand them back. `dot_accurate(x, y)` and `norm_accurate(x)` are the built-ins.
+- Products of multivectors are sparse kernels: only the coordinates of `a` that are not 0
+  (the items) and the result blades that can be other than 0 (the rows), the signs computed
+  as the kernel's tables are filled, in runs of rows of at most 32,768 items, so nothing is
+  kept in proportion to 2^(n+2) squared. Each coordinate is an accurate sum. Measured (median
+  of 7, one core): a point by a point 6.10 -> 0.59 us at n = 3 and 2372 -> 2.13 us at n = 6; a
+  rotor applied to a point 12.04 -> 0.95 and 4446 -> 2.86 us; the meet of two spheres
+  21.65 -> 0.80 and 7090 -> 2.42 us.
+- Bases go up to n = 10 (4096 coordinates), up from 6.
+- `ga_apply_all(V, xs)` and `ga_gp_all(a, xs)` apply one versor, or multiply by one
+  multivector, a whole `List<Vec>` in one kernel: a rotor applied to 100,000 points of a base
+  of 3 took 41.6 ms against 101.3 ms one by one (measured; 208.5 against 432.6 ms at n = 6).
+- The norm of a multivector and `|x|^2` of a point are accurate sums. For points 1e-8 apart
+  (n = 3, |x| about 1, 1000 pairs), the error of `X . Y` against the exact inner product of
+  the coordinates as stored went from 1.01 times `|x - y|^2 / 2` on average (9.13 at most) to
+  8.9e-17 times it (1.2e-15 at most), and the error of the norm of a point from 1.7e-8 to
+  3.3e-24 (measured against sums in 113 bits). Against the true `-|x - y|^2 / 2` the error
+  stays about 1.4 times it: the coordinates as stored carry the rounding of `|x|^2 / 2`.
+- A matrix kernel of one column (the index's distance batches, a product's rows) is tiled
+  four rows at a time: a batch of 32 distances in 32 dimensions took 380 ns against 1209 ns
+  (measured), with the same digits.
+- The digits of the `ga_` products changed: each coordinate is now an accurate sum of the
+  pairs whose coordinates are not 0, where it was a plain sum over every pair.
+
 ## 0.5.0
 
 Elliptic conformal geometry on the fused kernels: the operations on one value in `math.h`

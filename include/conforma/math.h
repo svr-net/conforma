@@ -64,10 +64,29 @@ enum {
 
 /* What is made of the items. */
 enum {
-  CONFORMA_MATH_MAP = 0,     /* out[i] = item i, i < n (rows and cols are 1) */
-  CONFORMA_MATH_SUM = 1,     /* out[r * cols + c] = the sum of the items i < n at (r, c) */
-  CONFORMA_MATH_SUM_SQRT = 2 /* the same, then its square root */
+  CONFORMA_MATH_MAP = 0,      /* out[i] = item i, i < n (rows and cols are 1) */
+  CONFORMA_MATH_SUM = 1,      /* out[r * cols + c] = the sum of the items i < n at (r, c) */
+  CONFORMA_MATH_SUM_SQRT = 2, /* the same, then its square root */
+  CONFORMA_MATH_SUM_ACCURATE = 3,     /* the sum, compensated (below) */
+  CONFORMA_MATH_SUM_ACCURATE_SQRT = 4 /* the same, then its square root */
 };
+
+/* The accurate sums: the digits of a sum done in about twice the precision of a double,
+ * rounded once (Ogita, Rump and Oishi's Dot2 and Sum2), in the order of a sum above.
+ *  - When the description ends with MUL, the item is the product x * y of the two values
+ *    under it, taken exactly: h = x * y and e = fma(x, y, -h), the C library's correctly
+ *    rounded fused multiply-add. Otherwise the item is its value v, taken as v * 1.0
+ *    (h = v, e = 0).
+ *  - Each lane holds a pair (s, c), from (+0.0, +0.0): for each item, in order,
+ *    s' = s + h and t = the rounding error of that addition (TwoSum: z = s' - s,
+ *    t = (s - (s' - z)) + (h - z)), then c' = c + (t + e).
+ *  - Pairs join as (a.s, a.c) + (b.s, b.c) = (a.s + b.s, (a.c + b.c) + t), t the rounding
+ *    error of a.s + b.s: the lanes of a block in the tree of a sum, then the blocks in
+ *    order, from (+0.0, +0.0).
+ *  - The result is s + c (s itself when s is an infinity or a NaN, so that a sum that
+ *    overflows is infinite as a plain sum is), then its square root for ACCURATE_SQRT.
+ * A backend that cannot promise these digits (a GPU whose fma is not correctly rounded)
+ * hands such a kernel back. */
 
 #define CONFORMA_MATH_LANES 8
 #define CONFORMA_MATH_BLOCK 4096

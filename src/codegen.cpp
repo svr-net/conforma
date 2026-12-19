@@ -1072,7 +1072,12 @@ class Generator {
       for (std::size_t i = 0; i < scalar_names.size(); ++i) text += (i == 0 ? "" : ", ") + scalar_names[i];
       text += "}; ";
     }
-    const char* shape = k.shape == CONFORMA_MATH_MAP ? "CONFORMA_MATH_MAP" : k.shape == CONFORMA_MATH_SUM ? "CONFORMA_MATH_SUM" : "CONFORMA_MATH_SUM_SQRT";
+    const char* shape = k.shape == CONFORMA_MATH_MAP              ? "CONFORMA_MATH_MAP"
+                        : k.shape == CONFORMA_MATH_SUM            ? "CONFORMA_MATH_SUM"
+                        : k.shape == CONFORMA_MATH_SUM_SQRT       ? "CONFORMA_MATH_SUM_SQRT"
+                        : k.shape == CONFORMA_MATH_SUM_ACCURATE   ? "CONFORMA_MATH_SUM_ACCURATE"
+                                                                  : "CONFORMA_MATH_SUM_ACCURATE_SQRT";
+    const bool exact = k.shape == CONFORMA_MATH_SUM_ACCURATE || k.shape == CONFORMA_MATH_SUM_ACCURATE_SQRT;
     text += "const conforma_math_kernel " + m + "k{" + shape + ", " + m + "code, sizeof " + m + "code, " + m + "in, " +
             std::to_string(input_names.size()) + ", " + (scalar_names.empty() ? std::string("nullptr") : m + "sc") + ", " +
             std::to_string(scalar_names.size()) + ", " + m + "n, " + rows + ", " + cols + "}; ";
@@ -1105,15 +1110,21 @@ class Generator {
       } else {
         const std::string b = std::move(stack.back());
         stack.pop_back();
+        if (exact && op == CONFORMA_MATH_MUL && pc + 1 == k.code.size()) {
+          // An accurate sum (math.h): the final product's two values, taken exactly.
+          stack.back() = "::conforma::math::Two{" + stack.back() + ", " + b + "}";
+          continue;
+        }
         const char* sign = op == CONFORMA_MATH_ADD ? " + " : op == CONFORMA_MATH_SUB ? " - " : op == CONFORMA_MATH_MUL ? " * " : " / ";
         stack.back() = "(" + stack.back() + sign + b + ")";
       }
     }
-    const std::string item = stack.empty() ? "0.0" : stack.back();
+    std::string item = stack.empty() ? "0.0" : stack.back();
+    if (exact && !(k.code.size() > 0 && k.code.back() == CONFORMA_MATH_MUL)) item = "::conforma::math::Two{" + item + ", 1.0}";
     const std::string call = m + "k, [&](" + (grid ? std::string("std::size_t") + (uses_r ? " r" : "") + ", std::size_t" + (uses_c ? " c" : "") + ", " : "") +
                              "std::size_t i) { return " + item + "; })";
     if (k.gives == fuse::Gives::Float) {
-      text += "return cf::fused_sum(ctx, " + call + "; })()";
+      text += std::string("return cf::") + (exact ? "fused_accurate_sum" : "fused_sum") + "(ctx, " + call + "; })()";
     } else if (!grid) {
       text += "return cf::fused_map(ctx, " + call + "; })()";
     } else if (k.gives == fuse::Gives::Vec) {

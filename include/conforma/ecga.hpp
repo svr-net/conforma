@@ -12,12 +12,24 @@
 // A point x embeds as the null vector X = x + |x|^2 / 2 einf + e0, so X . Y = -|x - y|^2 / 2; a
 // point of the unit sphere (the space of an elliptic manifold) has X . Y = cos(angle) - 1.
 //
-// Every product is one fused kernel (conforma/math.h): out[k] = the sum over i of
-// a[i] * b[i xor k] * s_k[i], with s_k[i] the sign and metric of e_i e_(i xor k) (0 where the
-// kind of product drops the pair), a grid of 2^(n+2) results by 2^(n+2) items, summed in the
-// order of math.h. Reversion, grade projection and the constructors are map kernels; a norm is
-// a sum kernel. Each kernel is offered first to the program's math backend. No coordinate of a
-// result is -0.
+// A product is sparse: its items are the coordinates of a that are not 0, i_0 < i_1 < ..., and
+// its rows the result blades that can be other than 0 (i xor j for a_i != 0, b_j != 0 and a
+// pair the kind of product keeps). Coordinate k of a b is the accurate sum (math.h,
+// CONFORMA_MATH_SUM_ACCURATE) over t of a[i_t] * s * b[i_t xor k], s the sign of the pair
+// (blade_factor; 0 where b's coordinate is 0 or the kind drops the pair): item t in lane
+// t mod 8, each product taken exactly, so the digits are those of the sum done in about
+// twice the precision, rounded once. A product whose rows by items pass 2^15 runs as several
+// kernels of runs of rows, with the same digits: nothing is kept in proportion to
+// 2^(n+2) squared. Every other coordinate is exactly 0. Reversion, grade projection and the
+// constructors are map kernels; a norm and |x|^2 of a point are accurate sum kernels. Each
+// kernel is offered first to the program's math backend. No coordinate of a result is -0.
+//
+// kMaxDim is 10 (4096 coordinates): the products of points, spheres, rotors and translators
+// take time in proportion to their coordinates that are not 0, but a multivector is dense, so
+// each operation also walks its 2^(n+2) coordinates. Measured (median, one core): a point by
+// a point, a rotor applied to a point and the meet of two spheres take 0.6, 1.0 and 0.8 us at
+// n = 3; 10, 24 and 33 us at n = 10; 28, 147 and 199 us at n = 12 (16,384 coordinates, a
+// multivector 128 KB) and 98, 639 and 929 us at n = 14.
 #pragma once
 
 #include <cstddef>
@@ -33,7 +45,7 @@ namespace ecga {
 
 using Vec = std::vector<double>;
 
-inline constexpr std::size_t kMaxDim = 6;
+inline constexpr std::size_t kMaxDim = 10;  // see above
 
 /// The base dimension n of a multivector of `size` = 2^(n+2) coordinates, n in 1 .. kMaxDim;
 /// 0 for any other size.
@@ -85,6 +97,17 @@ Vec translator(const Vec& t, const math::Backend* backend);
 Vec dilator(std::size_t n, double s, const math::Backend* backend);
 /// v x ~v: the versor v applied to x.
 Vec apply(const Vec& v, const Vec& x, const math::Backend* backend);
+/// v x ~v for each x of xs, as one kernel: the matrix of the map x -> v x ~v (its columns the
+/// images of the blades that are not 0 in some x, each two products) by the multivectors.
+/// Each coordinate of a result is one accurate sum over those blades in increasing order, so
+/// it can differ from apply(v, x) in the last place. A map whose matrix would pass 2^20
+/// entries (dense multivectors of a large base) applies to each x on its own: apply's digits.
+std::vector<Vec> apply_all(const Vec& v, const std::vector<Vec>& xs, const math::Backend* backend);
+/// The geometric product a x for each x of xs, as one kernel: the matrix of x -> a x (each
+/// entry a coordinate of a times a sign, exact) by the multivectors. Each coordinate of a
+/// result is one accurate sum over the blades that are not 0 in some x, in increasing order,
+/// so it can differ from product(Geometric, a, x) in the last place.
+std::vector<Vec> product_all(const Vec& a, const std::vector<Vec>& xs, const math::Backend* backend);
 /// The elliptic geodesic distance between the points of the unit sphere that X and Y embed
 /// (each Euclidean point normalised): the kernels of `dist` in an elliptic space of dim n.
 double dist(const Vec& X, const Vec& Y, const math::Backend* backend);

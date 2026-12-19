@@ -1,10 +1,13 @@
 // Conforma - elliptic conformal geometric algebra on the fused kernels. See conforma/ecga.hpp.
 #include "conforma/ecga.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "conforma/geometry.hpp"
 #include "conforma/math.hpp"
@@ -20,7 +23,8 @@ std::size_t dim_of(const Vec& a, const char* what) {
   const std::size_t n = base_dim(a.size());
   if (n == 0) {
     throw std::invalid_argument(std::string(what) + " has " + std::to_string(a.size()) +
-                                " coordinates; a multivector has 2^(n+2) of them: 8, 16, 32, 64, 128 or 256");
+                                " coordinates; a multivector has 2^(n+2) of them, n from 1 to " + std::to_string(kMaxDim) +
+                                ": 8, 16, 32, ... " + std::to_string(std::size_t{1} << (kMaxDim + 2)));
   }
   return n;
 }
@@ -97,9 +101,9 @@ Vec embed(const Vec& x, double r, const math::Backend* backend) {
   {
     static constexpr std::uint8_t code[] = {kIn, 0, kIn, 0, CONFORMA_MATH_MUL};
     const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, x.data(), nullptr}};
-    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 1, nullptr, 0, n, 1, 1};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM_ACCURATE, code, sizeof code, in, 1, nullptr, 0, n, 1, 1};
     const double* p = x.data();
-    q = math::offer_sum(backend, k, [p](std::size_t i) { return p[i] * p[i]; });
+    q = math::offer_accurate_sum(backend, k, [p](std::size_t i) { return math::Two{p[i], p[i]}; });
   }
   // (base + lift * (q / 2)) - lift * (r^2 / 2): base is x, then -1/2 and 1/2; lift is 0 for x.
   std::vector<double> base(x.begin(), x.end());
@@ -127,6 +131,111 @@ Vec embed(const Vec& x, double r, const math::Backend* backend) {
   return out;
 }
 
+/// True when the product of the given kind keeps the pair e_i e_j.
+inline bool kept(Product kind, std::size_t i, std::size_t j) noexcept {
+  return kind == Product::Geometric || (kind == Product::Outer && (i & j) == 0) || (kind == Product::Inner && (i & j) == i);
+}
+
+/// The most items one kernel of a product or a batch holds in its tables: a product whose rows
+/// by items pass it runs as several kernels, each a run of its rows (each row's sum is the
+/// same whichever kernel holds it), so nothing grows as size^2.
+constexpr std::size_t kChunkItems = std::size_t{1} << 15;
+
+/// The rows a kernel of `width` items holds.
+std::size_t chunk_rows(std::size_t width) noexcept { return std::max<std::size_t>(1, kChunkItems / std::max<std::size_t>(1, width)); }
+
+/// The scratch of a sparse product a b: the coordinates of a that are not 0 (`ia`, increasing,
+/// and their values `xa`: the items), the result blades that can be other than 0 (`rows`,
+/// increasing: i xor j for a_i != 0, b_j != 0 and a pair the product keeps), and one run of
+/// rows of the table y[r][t] = s b_j (j = ia[t] xor rows[r], s the sign of e_i e_j; 0 when
+/// b_j is 0 or the product drops the pair). One per thread, used again from call to call; a
+/// call made while it is in use (a backend that calls back) makes one of its own.
+struct Terms {
+  std::vector<std::uint32_t> ia, jb;
+  std::vector<double> xa;
+  std::vector<std::uint8_t> hit;      // for each result blade: 0 between calls
+  std::vector<std::uint32_t> rows;
+  std::vector<double> y;              // a run of rows x ia.size()
+  std::vector<const double*> yr;      // each row's start
+  std::vector<double> got;            // the sum of each row of the run
+  bool busy = false;
+
+  void gather(Product kind, const Vec& a, const Vec& b) {
+    const std::size_t size = a.size();
+    ia.clear();
+    jb.clear();
+    xa.clear();
+    rows.clear();
+    for (std::size_t i = 0; i < size; ++i) {
+      if (a[i] != 0.0) {
+        ia.push_back(static_cast<std::uint32_t>(i));
+        xa.push_back(a[i]);
+      }
+    }
+    for (std::size_t j = 0; j < size; ++j) {
+      if (b[j] != 0.0) jb.push_back(static_cast<std::uint32_t>(j));
+    }
+    if (ia.empty() || jb.empty()) return;
+    if (hit.size() < size) hit.resize(size, 0);
+    for (const std::uint32_t i : ia) {
+      for (const std::uint32_t j : jb) {
+        if (!kept(kind, i, j)) continue;
+        const std::uint32_t k = i ^ j;
+        if (hit[k] == 0) {
+          hit[k] = 1;
+          rows.push_back(k);
+        }
+      }
+    }
+    std::sort(rows.begin(), rows.end());
+    for (const std::uint32_t k : rows) hit[k] = 0;
+  }
+
+  /// Fills y for rows [r0, r1).
+  void fill(Product kind, const Vec& b, std::size_t n, std::size_t r0, std::size_t r1) {
+    const std::size_t width = ia.size();
+    y.resize((r1 - r0) * width);
+    yr.resize(r1 - r0);
+    for (std::size_t r = r0; r < r1; ++r) {
+      const std::uint32_t k = rows[r];
+      double* to = y.data() + (r - r0) * width;
+      yr[r - r0] = to;
+      for (std::size_t t = 0; t < width; ++t) {
+        const std::uint32_t i = ia[t];
+        const std::uint32_t j = i ^ k;
+        to[t] = b[j] != 0.0 && kept(kind, i, j) ? blade_factor(n, i, j) * b[j] : 0.0;  // exact: the sign is +1 or -1
+      }
+    }
+  }
+};
+
+/// The product a b of the given kind into out (all 0 on entry), as SUM_ACCURATE grid kernels
+/// of rows by one result, the items the coordinates of a that are not 0 in increasing order.
+void sparse_product(Product kind, const Vec& a, const Vec& b, Vec& out, const math::Backend* backend) {
+  thread_local Terms mine;
+  Terms own;
+  Terms& t = mine.busy ? own : mine;
+  t.gather(kind, a, b);
+  if (t.rows.empty()) return;
+  t.busy = true;
+  const std::size_t n = base_dim(a.size());
+  const std::size_t width = t.ia.size();
+  const std::size_t run = chunk_rows(width);
+  static constexpr std::uint8_t code[] = {kIn, 0, kIn, 1, CONFORMA_MATH_MUL};
+  for (std::size_t r0 = 0; r0 < t.rows.size(); r0 += run) {
+    const std::size_t r1 = std::min(t.rows.size(), r0 + run);
+    t.fill(kind, b, n, r0, r1);
+    t.got.assign(r1 - r0, 0.0);
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, t.xa.data(), nullptr}, {CONFORMA_MATH_BY_ROW, nullptr, t.yr.data()}};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM_ACCURATE, code, sizeof code, in, 2, nullptr, 0, width, r1 - r0, 1};
+    const double* x = t.xa.data();
+    const double* const* y = t.yr.data();
+    math::offer_accurate_grid(backend, k, t.got.data(), [x, y](std::size_t r, std::size_t, std::size_t i) { return math::Two{x[i], y[r][i]}; });
+    for (std::size_t r = r0; r < r1; ++r) out[t.rows[r]] = t.got[r - r0] + 0.0;
+  }
+  t.busy = false;
+}
+
 }  // namespace
 
 std::size_t base_dim(std::size_t size) noexcept {
@@ -136,52 +245,22 @@ std::size_t base_dim(std::size_t size) noexcept {
   return 0;
 }
 
-int grade_of(std::size_t i) noexcept {
-  int g = 0;
-  for (; i != 0; i &= i - 1) ++g;
-  return g;
-}
+int grade_of(std::size_t i) noexcept { return std::popcount(i); }
 
 double blade_factor(std::size_t n, std::size_t a, std::size_t b) noexcept {
-  // The swaps that put the vectors of e_a e_b in increasing order, then the squares of the
-  // vectors they share: only e- squares to -1.
+  // The swaps that put the vectors of e_a e_b in increasing order (each vector of b passes the
+  // vectors of a above it), then the squares of the vectors they share: only e- squares to -1.
   int swaps = 0;
-  for (std::size_t x = a >> 1; x != 0; x >>= 1) swaps += grade_of(x & b);
+  for (std::size_t x = a >> 1; x != 0; x >>= 1) swaps += std::popcount(x & b);
   double f = (swaps & 1) != 0 ? -1.0 : 1.0;
   if (((a & b) >> (n + 1)) & 1U) f = -f;
   return f;
 }
 
 Vec product(Product kind, const Vec& a, const Vec& b, const math::Backend* backend) {
-  const std::size_t n = dims_of(a, b);
-  const std::size_t size = a.size();
-  // Row k of the grid: the coordinates of b moved to i (b[i xor k]) and the factors of the
-  // pairs (e_i e_(i xor k), or 0 where the kind of product drops the pair).
-  std::vector<double> moved(size * size);
-  std::vector<double> factors(size * size);
-  std::vector<const double*> moved_rows(size);
-  std::vector<const double*> factor_rows(size);
-  for (std::size_t k = 0; k < size; ++k) {
-    for (std::size_t i = 0; i < size; ++i) {
-      const std::size_t j = i ^ k;
-      const bool kept = kind == Product::Geometric || (kind == Product::Outer && (i & j) == 0) ||
-                        (kind == Product::Inner && (i & j) == i);
-      moved[k * size + i] = b[j];
-      factors[k * size + i] = kept ? blade_factor(n, i, j) : 0.0;
-    }
-    moved_rows[k] = moved.data() + k * size;
-    factor_rows[k] = factors.data() + k * size;
-  }
-  static constexpr std::uint8_t code[] = {kIn, 0, kIn, 1, CONFORMA_MATH_MUL, kIn, 2, CONFORMA_MATH_MUL};
-  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, a.data(), nullptr},
-                                    {CONFORMA_MATH_BY_ROW, nullptr, moved_rows.data()},
-                                    {CONFORMA_MATH_BY_ROW, nullptr, factor_rows.data()}};
-  const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 3, nullptr, 0, size, size, 1};
-  Vec out(size);
-  const double* x = a.data();
-  const double* const* m = moved_rows.data();
-  const double* const* f = factor_rows.data();
-  math::offer_grid(backend, k, out.data(), [x, m, f](std::size_t r, std::size_t, std::size_t i) { return x[i] * m[r][i] * f[r][i]; });
+  (void)dims_of(a, b);
+  Vec out(a.size(), 0.0);
+  sparse_product(kind, a, b, out, backend);
   return out;
 }
 
@@ -226,12 +305,13 @@ double norm(const Vec& a, const math::Backend* backend) {
   for (std::size_t i = 0; i < a.size(); ++i) squares[i] = ((i >> (n + 1)) & 1U) != 0 ? -1.0 : 1.0;
   double total = 0.0;
   {
-    static constexpr std::uint8_t code[] = {kIn, 0, kIn, 0, CONFORMA_MATH_MUL, kIn, 1, CONFORMA_MATH_MUL};
+    // a_i * (a_i * s_i), the product taken exactly (s_i is +1 or -1): an accurate sum.
+    static constexpr std::uint8_t code[] = {kIn, 0, kIn, 0, kIn, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_MUL};
     const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, a.data(), nullptr}, {CONFORMA_MATH_VECTOR, squares.data(), nullptr}};
-    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, a.size(), 1, 1};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM_ACCURATE, code, sizeof code, in, 2, nullptr, 0, a.size(), 1, 1};
     const double* x = a.data();
     const double* s = squares.data();
-    total = math::offer_sum(backend, k, [x, s](std::size_t i) { return x[i] * x[i] * s[i]; });
+    total = math::offer_accurate_sum(backend, k, [x, s](std::size_t i) { return math::Two{x[i], x[i] * s[i]}; });
   }
   return std::sqrt(std::fabs(total));  // one value: no kernel for it
 }
@@ -329,6 +409,156 @@ Vec dilator(std::size_t n, double s, const math::Backend* backend) {
   const double l = std::log(s);
   const Vec boost = blade(n, (std::size_t{1} << n) | (std::size_t{1} << (n + 1)));  // e+ e- = einf ^ e0
   return combine(std::cosh(0.5 * l), blade(n, 0), -std::sinh(0.5 * l), boost, backend);
+}
+
+namespace {
+
+/// The linear map whose matrix has rows `out` and items `in` (fill(r, row) writes row r:
+/// row[t] is coordinate out[r] of the image of blade in[t]) applied to each multivector of
+/// xs: SUM_ACCURATE grid kernels of the rows by the multivectors, each result an accurate sum
+/// over the blades of `in` in increasing order; a matrix whose rows by items pass kChunkItems
+/// runs as several kernels, each a run of its rows. Each result has `size` coordinates, 0
+/// but at `out`.
+template <class Fill>
+std::vector<Vec> apply_rows(const std::vector<std::uint32_t>& in, const std::vector<std::uint32_t>& out, Fill&& fill,
+                            const std::vector<Vec>& xs, std::size_t size, const math::Backend* backend) {
+  const std::size_t width = in.size();
+  const std::size_t count = xs.size();
+  std::vector<Vec> results(count, Vec(size, 0.0));
+  if (out.empty() || count == 0 || width == 0) return results;
+  // The items of each multivector at the blades of `in`: its own coordinates when `in` is
+  // every blade, else gathered.
+  const bool every = width == size;
+  std::vector<double> gathered(every ? 0 : count * width);
+  std::vector<const double*> cols(count);
+  for (std::size_t c = 0; c < count; ++c) {
+    if (every) {
+      cols[c] = xs[c].data();
+      continue;
+    }
+    double* to = gathered.data() + c * width;
+    for (std::size_t t = 0; t < width; ++t) to[t] = xs[c][in[t]];
+    cols[c] = to;
+  }
+  const std::size_t run = chunk_rows(width);
+  std::vector<double> m(std::min(run, out.size()) * width);
+  std::vector<const double*> mr(std::min(run, out.size()));
+  std::vector<double> got;
+  static constexpr std::uint8_t code[] = {kIn, 0, kIn, 1, CONFORMA_MATH_MUL};
+  for (std::size_t r0 = 0; r0 < out.size(); r0 += run) {
+    const std::size_t r1 = std::min(out.size(), r0 + run);
+    for (std::size_t r = r0; r < r1; ++r) {
+      mr[r - r0] = m.data() + (r - r0) * width;
+      fill(r, m.data() + (r - r0) * width);
+    }
+    got.assign((r1 - r0) * count, 0.0);
+    const conforma_math_input inputs[] = {{CONFORMA_MATH_BY_ROW, nullptr, mr.data()}, {CONFORMA_MATH_BY_COL, nullptr, cols.data()}};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM_ACCURATE, code, sizeof code, inputs, 2, nullptr, 0, width, r1 - r0, count};
+    const double* const* mp = mr.data();
+    const double* const* cp = cols.data();
+    math::offer_accurate_grid(backend, k, got.data(),
+                              [mp, cp](std::size_t r, std::size_t c, std::size_t t) { return math::Two{mp[r][t], cp[c][t]}; });
+    for (std::size_t r = r0; r < r1; ++r) {
+      for (std::size_t c = 0; c < count; ++c) results[c][out[r]] = got[(r - r0) * count + c] + 0.0;
+    }
+  }
+  return results;
+}
+
+/// The most entries apply_all keeps of a map's matrix (8 MB); a larger map applies to each
+/// multivector on its own.
+constexpr std::size_t kMatrixEntries = std::size_t{1} << 20;
+
+/// The blades that are not 0 in any of xs, in increasing order; xs all of one size.
+std::vector<std::uint32_t> support(const std::vector<Vec>& xs, std::size_t size) {
+  std::vector<std::uint8_t> seen(size, 0);
+  for (const Vec& x : xs) {
+    for (std::size_t i = 0; i < size; ++i) seen[i] |= x[i] != 0.0 ? 1 : 0;
+  }
+  std::vector<std::uint32_t> out;
+  for (std::size_t i = 0; i < size; ++i) {
+    if (seen[i] != 0) out.push_back(static_cast<std::uint32_t>(i));
+  }
+  return out;
+}
+
+/// Checks that each multivector of a batch has the size of `v`.
+void check_batch(const Vec& v, const std::vector<Vec>& xs) {
+  (void)dim_of(v, "the first multivector");
+  for (std::size_t c = 0; c < xs.size(); ++c) {
+    if (xs[c].size() != v.size()) {
+      throw std::invalid_argument("multivector " + std::to_string(c) + " of the list has " + std::to_string(xs[c].size()) +
+                                  " coordinates, the first multivector " + std::to_string(v.size()));
+    }
+  }
+}
+
+}  // namespace
+
+std::vector<Vec> product_all(const Vec& a, const std::vector<Vec>& xs, const math::Backend* backend) {
+  check_batch(a, xs);
+  const std::size_t size = a.size();
+  const std::size_t n = base_dim(size);
+  const std::vector<std::uint32_t> in = support(xs, size);
+  std::vector<std::uint32_t> ia;
+  for (std::size_t i = 0; i < size; ++i) {
+    if (a[i] != 0.0) ia.push_back(static_cast<std::uint32_t>(i));
+  }
+  // The result blades i xor t; row r of the matrix: s a_i at item t, i = out[r] xor in[t].
+  std::vector<std::uint8_t> hit(size, 0);
+  for (const std::uint32_t i : ia) {
+    for (const std::uint32_t t : in) hit[i ^ t] = 1;
+  }
+  std::vector<std::uint32_t> out;
+  for (std::size_t k = 0; k < size; ++k) {
+    if (hit[k] != 0) out.push_back(static_cast<std::uint32_t>(k));
+  }
+  const auto fill = [&](std::size_t r, double* row) {
+    for (std::size_t t = 0; t < in.size(); ++t) {
+      const std::uint32_t i = out[r] ^ in[t];
+      row[t] = a[i] != 0.0 ? blade_factor(n, i, in[t]) * a[i] : 0.0;  // exact
+    }
+  };
+  return apply_rows(in, out, fill, xs, size, backend);
+}
+
+std::vector<Vec> apply_all(const Vec& v, const std::vector<Vec>& xs, const math::Backend* backend) {
+  check_batch(v, xs);
+  const std::size_t size = v.size();
+  const std::size_t n = base_dim(size);
+  const std::vector<std::uint32_t> in = support(xs, size);
+  // The image v e_t ~v of each blade the multivectors hold, as its coordinates that are not 0:
+  // the columns of the map's matrix.
+  const Vec rv = reverse(v, backend);
+  std::vector<std::vector<std::pair<std::uint32_t, double>>> images(in.size());
+  std::vector<std::uint8_t> hit(size, 0);
+  for (std::size_t t = 0; t < in.size(); ++t) {
+    const Vec image = product(Product::Geometric, product(Product::Geometric, v, blade(n, in[t]), backend), rv, backend);
+    for (std::size_t k = 0; k < size; ++k) {
+      if (image[k] == 0.0) continue;
+      images[t].emplace_back(static_cast<std::uint32_t>(k), image[k]);
+      hit[k] = 1;
+    }
+  }
+  std::vector<std::uint32_t> out;
+  std::vector<std::uint32_t> row_of(size, 0);
+  for (std::size_t k = 0; k < size; ++k) {
+    if (hit[k] == 0) continue;
+    row_of[k] = static_cast<std::uint32_t>(out.size());
+    out.push_back(static_cast<std::uint32_t>(k));
+  }
+  if (out.size() * in.size() > kMatrixEntries) {
+    std::vector<Vec> results;
+    results.reserve(xs.size());
+    for (const Vec& x : xs) results.push_back(apply(v, x, backend));
+    return results;
+  }
+  std::vector<double> m(out.size() * in.size(), 0.0);
+  for (std::size_t t = 0; t < in.size(); ++t) {
+    for (const auto& [k, value] : images[t]) m[row_of[k] * in.size() + t] = value;
+  }
+  const auto fill = [&](std::size_t r, double* row) { std::copy_n(m.data() + r * in.size(), in.size(), row); };
+  return apply_rows(in, out, fill, xs, size, backend);
 }
 
 Vec apply(const Vec& v, const Vec& x, const math::Backend* backend) {

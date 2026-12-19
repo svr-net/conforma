@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 33 (map literals `["a": 1]` and `[:]`, and
-constant maps).
+Last edited on 2026-12-19, in pull request 34 (arrays of a fixed length, `Array<T, N>` and
+`[x; N]`).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -146,13 +146,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 31 | a compiled loop over `bytes(s)`, `keys(m)` or `values(m)` walks the string or the map where it is; `shortest(x)`; `std:json` writes numbers with it (item 9 below); writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms |
 | 32 | constant lists (`const K: List<U32> = [...]`), built once when the program starts and read where they are, in both back ends; `conforma fmt` wraps a long one; `std:hash`, `std:sign` and `std:deflate` keep their tables as constants (item 5 below) |
 | 33 | map literals (`["http": 80, "https": 443]`, `[:]`) in both back ends and `conforma fmt`; constant maps, built once like constant lists; `None` and `[:]` in a list or a map take the type of the other items (item 5 below) |
+| 34 | arrays of a fixed length: `Array<T, N>` and `[x; N]` in both back ends, a `std::array` in a compiled program, packed with no count; E0328 for an index known to be outside (item 5 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-33 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+34 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 323 of 323 unit tests, 67 of 67 command-line checks.
-- `native`: 128 programs give the same standard output, standard error and exit status
+- `test`: 328 of 328 unit tests, 67 of 67 command-line checks.
+- `native`: 130 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -387,9 +388,9 @@ come before a network transport, in this order:
    gzip **in pull request 28**; JSON **in pull request 29** (below). Nothing is missing
    here for the engine's own needs.
 5. Constant lists and maps; arrays of a fixed length. Constant lists are **done in pull
-   request 32**, map literals and constant maps **in pull request 33** (below). **Take
-   the rest of 5 next**: arrays of a fixed length.
-6. Calling C++ (`extern`).
+   request 32**, map literals and constant maps **in pull request 33**, arrays of a fixed
+   length **in pull request 34** (below). Nothing is missing here.
+6. Calling C++ (`extern`). **Take this next.**
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
 8. Moves at the last use in the C++ back end: **done in pull request 30** (below).
@@ -1041,6 +1042,63 @@ was built:
   `tests/native/map_literals.conforma`, and the example in the section "Maps" of
   `docs/language.md`. No test was rewritten: `CHECK_REJECTS("const A: Map<String, Int> =
   map();", "E0318")` still holds, since `map()` is a call.
+
+**Arrays of a fixed length: done in pull request 34.** As it was built:
+
+- There is no new kind of type: an array is a `Type::Kind::List` whose `n` (the field
+  that holds the size of a `QReg<N>`) is its length, `n >= 0`; a list has `n == -1`.
+  `operator==` on types compares `n` for lists, so an array of another length, or a list,
+  is another type. `Type::str` writes `Array<T, N>`; `written()` gives back a `TypeRef`
+  named `Array`. Everything that works on a list works on an array unless it looks at
+  `n`; what gives a list (`slice`, `push`) returns `as_list(t)`.
+- `include/conforma/ast.hpp`: `Expr::Kind::Repeat` (`[x; N]`, args = the item and the
+  count); `TypeRef::arg` holds the constant an `Array<T, NAME>` names, `TypeRef::n` a
+  written number; `ProgramInfo::repeat_counts` gives each `[x; N]` its count for the
+  back ends.
+- `src/parser.cpp`: `Array<T, N>` in `parse_type` (N a number up to 2^30 or a name with
+  `.` parts; the namer renames a constant of a module); in `primary`, a `;` after the
+  first item of `[` makes a `Repeat` ("expected `]` to close the array"). The formatter
+  prints `[x; N]`.
+- `src/typecheck.cpp`: `resolve` makes an array (`array_length`: 0 to `kMaxArray` =
+  65536; `constant_count` for a named length). `count_of` works out a whole number from
+  literals, whole-number constants, unary `-`, the integer conversions and `+ - * / % <<
+  >> & | ^`; `repeat_count` checks `N` of `[x; N]` with it. A struct or an enum is
+  declared before the constants are checked, so `whole_constant` also looks in
+  `early_consts` (every `const` of the program, by name, filled at the start of `run`)
+  and trusts a declared integer type or no type. `fits` lets an array go where a list or
+  a `Vec` is wanted (`same_shape(as_list(from), to)`), never the other way; `flow`
+  checks the count of a list literal against a wanted array and flows `[x; N]` the item
+  type of a wanted list, array or `Vec`. `array_index` reports E0328 for an index
+  `count_of` can work out. `append`, `pop` and `clear` refuse an array; `bind` binds `T`
+  of `Array<T, N>` from a list, an array or a `Vec`; `inout` needs the same type, so an
+  array is never lent to a `List<T>`.
+- `src/ir.cpp`: `[x; N]` is `OpCode::List` with `args = {x}` and `tag = N` (the item is
+  worked out once; `index` 1 / 2 / 0 for a `Vec`, `Bytes` or a list as for a literal);
+  `ir::print` writes `list (r1) x N`. `src/engine.cpp` fills N copies.
+- `src/codegen.cpp`: `ctype` of an array is `std::array<T, N>`; `is_vector` takes
+  `std::array<` too, so indexing, `len`, `slice`, `push` and `for` take the typed path;
+  `kernel_body` (`par_collect`) still wants a `std::vector`. `[x; N]` is
+  `cf::filled<T, N>(x)` for an array and `std::vector<T>(N, x)` for a list. `==` of two
+  arrays of one type is C++'s; of an array and a list, the boxed comparison.
+- `include/conforma/native.hpp`: `Boxer<std::array<T, N>>` (boxed as the list the
+  interpreter holds; read back only with N items), `IsArray`, `IsList` and `key_hash` for
+  arrays (an array of `U8` hashes as `Bytes` does), `conv` array to vector and array to
+  array, `at`, `at_mut`, `len`, `push` and `slice` for `std::array`, `filled`.
+- `src/pack.cpp`: the layout `A<N>;<T>`; the items are written with no count and read
+  as the interpreter holds them (a `Vec` for `Float`, `Bytes` for `U8`, else a list);
+  `state_shape` writes `Array<T,N>`.
+- Tests: `checker.an_array_holds_a_number_of_items_known_before_the_program_runs`,
+  `format.an_array_is_printed_as_it_is_written`,
+  `ir.an_array_of_copies_works_out_its_item_once`,
+  `codegen.an_array_is_a_std_array_and_its_copies_are_made_in_place`,
+  `engine.an_array_holds_its_items_and_packs_them_without_a_count`,
+  `tests/native/arrays.conforma`, and the example in the section "Arrays of a fixed
+  length" of `docs/language.md`. No test was rewritten.
+- Left as they were: a numeric list literal with no type around it is still a `Vec`
+  (`let m = [[1, 2]: "a"];` makes `Vec` keys, which are refused; write the map's type);
+  the length in a type is a number or a constant's name, not an expression (`[x; N]`
+  takes one); there is no way to turn a list into an array but building one (`[x; N]`
+  and setting the items).
 
 ### 5. Moving the meaning engine onto Conforma
 

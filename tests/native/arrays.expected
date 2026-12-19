@@ -1,0 +1,27 @@
+[[1, 2], [3, 3]] 2 3
+{o: [0, 2.5, 0], p: [1, 2, 3]}
+[None, None, None] [Some(1), None] x 4
+[Pair(first: 0, second: a), Pair(first: 1, second: b)] b
+full 2
+5 7
+[15, 10, 11] 36 [11, 10, 15] true
+[false, true, false]
+Pair(first: [1, 2], second: 3) 2
+abcd
+[2, 20, 3] 3 25
+say 5
+[7, 7, 7] false true [5, 5]
+[2, 20, 3] [2, 20, 3, 4] [20, 3] 3
+[[0, 0], [1.5, 0]] [1.5, 0]
+Cell(hits: [0, 0, 9], name: c) 9
+[2, 3, 5, 7, 11] [0, 0, 0, 0] 11 [1, 1, 1, 1, 1, 1, 1, 1] 8
+[1, 2, 3, 255] 255
+3 true [2, 20, 3] Err(cannot unpack: the data ends inside a number (it is 2 bytes long))
+16 4 5
+{[1, 2]: a} a 7
+[false, false] false
+[] 0 []
+[2, 20, 3] [-1, 20, 3] [2, 20, 3]
+[x, y] true
+[3, 3] 2
+exit 0

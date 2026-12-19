@@ -79,6 +79,7 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `F32`, `F64` | a 32-bit float, see [32-bit floats](#32-bit-floats-f32); `Float` is `F64` |
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
+| `Array<T, N>` | `[1, 2, 3]`, `[0.0; 4]`: exactly `N` items, `N` known before the program runs, see [arrays](#arrays-of-a-fixed-length) |
 | `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
 | `Map<K, V>` | `["a": 1, "b": 2]`, `[:]`: values by key, in the order the keys were first set; a key is made of integers, Strings and Bools, see [maps](#maps-and-changing-a-value-where-it-is) |
 | a `struct`, an `enum` | declared by the program, see [structs and enums](#structs-and-enums) |
@@ -833,6 +834,57 @@ and a value passed to a function that only reads it are served where the value s
 What is copied is what the program asks for: `let ys = xs;`. A compiled program copies
 even that only when `xs` is read again afterwards (see [Compiling ahead of
 time](#compiling-ahead-of-time)).
+
+## Arrays of a fixed length
+
+`Array<T, N>` holds exactly `N` items of the type `T`, and `N` is known before the program
+runs: a whole number or a whole-number constant (`Array<U32, 8>`, `Array<Float, DIM>`), 0 to
+65536. `[x; N]` is `N` copies of `x`, which is worked out once; its `N` may also be operators
+on numbers and constants (`[0.0; DIM * 2]`). A list written with its items, where an array
+is wanted, has `N` of them (E0302).
+
+An array is read as a list is - `a[i]`, `len(a)`, `for x in a`, `slice(a, from, to)` - and
+its items change where they are (`a[i] = v`, `a[i] += 1`, `inout a[i]`), but its length
+never does: `append`, `pop` and `clear` refuse it (E0302). It goes where a list of its items
+is wanted, as a copy (`let xs: List<Float> = a;`, a parameter `List<T>` of a generic
+function, `push(a, x)` and `slice`, which give lists), but a list is never an array, nor is
+an array of another length: their lengths are not known to be `N`. An index known before
+the run is checked then (E0328); any other when the program runs, as a list's is.
+
+A compiled program holds an array where it is, as a `std::array`: in a variable, a field
+or another array, with nothing allocated, and a copy is a copy of the items. `pack` writes
+the items alone, with no count: the type says how many.
+
+```conforma
+const DIM = 3;
+
+struct Body {
+  at: Array<Float, DIM>,
+  hits: Array<U8, 4>,
+}
+
+def moved(b: Body, by: Array<Float, DIM>) -> Body {
+  var out = b;
+  for i in 0 .. DIM {
+    out.at[i] += by[i];
+  }
+  return out;
+}
+
+def main() {
+  var b = Body([0.0; DIM], [0; 4]);
+  b.hits[2] = 7;
+  let m = moved(b, [1, 2, 3]);
+  let items: List<Float> = m.at;
+  print(m.at, b.at, b.hits, len(pack(m)), push(items, 4), slice(m.at, 1, 3));
+}
+```
+
+prints
+
+```
+[1, 2, 3] [0, 0, 0] [0, 0, 7, 0] 28 [1, 2, 3, 4] [2, 3]
+```
 
 ## Functions of a type
 
@@ -1630,8 +1682,8 @@ app/
 ```
 
 `const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
-an angle, a duration, or a list or a map of them (lists of lists and maps of lists too),
-that never changes. Its value is built from literals, lists, maps, other constants,
+an angle, a duration, or a list, an array or a map of them (lists of lists and maps of
+lists too), that never changes. Its value is built from literals, lists, maps, other constants,
 operators and number conversions (E0318), and it is known in every function, handler and
 file. Nothing changes a constant: not `=`, not `append`, not an index, not `inout` (E0307);
 `var xs = K;` makes a copy that can change. A list or a map constant is built once, when
@@ -1648,6 +1700,7 @@ private const ROUND: List<U32> = [
 ];
 const ROWS: List<List<Int>> = [[1, 2], [3], []];
 const PORTS: Map<String, Int> = ["http": 80, "https": 443];
+const ZERO: Array<Float, 4> = [0.0; 4];
 ```
 
 A program that declares `main` starts there. `main` takes nothing or the program's
@@ -2473,6 +2526,7 @@ unpack(data);`). Where nothing names it, that is an error (E0312).
 | `F32` | four bytes, IEEE 754, low byte first |
 | `String`, `Bytes` | the length in bytes as a varint, then the bytes |
 | `Vec`, `List<T>` | the count as a varint, then the items (a `Vec` item is eight bytes) |
+| `Array<T, N>` | the `N` items alone, with no count |
 | `Map<K, V>` | the count as a varint, then key and value of each entry, in the map's order |
 | `Option<T>` | one byte, 0 for `None` or 1 for `Some`, then the value |
 | `Result<T, E>` | one byte, 0 for `Ok` or 1 for `Err`, then the value |
@@ -3118,6 +3172,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
 | E0327 | a function handed to `par_collect` that does more than give a value: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
+| E0328 | an index of an array, known before the program runs, outside the array: `[0; 3][3]` |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

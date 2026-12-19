@@ -691,6 +691,15 @@ TEST(ir, a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built_onc
   CHECK_MSG(port.find("store") == std::string::npos, port);
 }
 
+TEST(ir, an_array_of_copies_works_out_its_item_once) {
+  const auto lowered = lower_source("def f() -> Int { return 2; }\nlet a = [f(); 3];\nlet b: Array<Int, 2> = [1, 2];\nprint(a, b);\n");
+  const std::string listing = ir::print(lowered->module);
+  CHECK_MSG(listing.find(") x 3") != std::string::npos, listing);
+  std::size_t calls = 0;
+  for (std::size_t at = listing.find("callfn \"f\""); at != std::string::npos; at = listing.find("callfn \"f\"", at + 1)) ++calls;
+  CHECK_EQ(calls, 1u);
+}
+
 TEST(ir, functions_actors_and_quantum_templates) {
   const auto lowered = lower_source("def twice(n: Int) -> Int { return n * 2; }\n"
                                     "actor A { state total: Int = 1; on Add(n: Int) -> Int { total = total + n; return total; } }\n"
@@ -1240,6 +1249,44 @@ TEST(checker, a_constant_map_is_built_from_constants_and_never_changes) {
   CHECK_REJECTS("struct P { x: Int }\nconst M = [P(1): 2];", "E0318");
   CHECK_REJECTS("const M = [:];", "E0312");
   CHECK_REJECTS("const M: Map<String, U8> = [\"a\": 300];", "E0102");
+}
+
+TEST(checker, an_array_holds_a_number_of_items_known_before_the_program_runs) {
+  CHECK_ACCEPTS("var a: Array<Int, 3> = [1, 2, 3];\na[1] = 20;\nlet b = [7; 3];\nlet c: Array<Float, 2> = [1, 2.5];\n"
+                "let g: Array<Array<Float, 2>, 2> = [[0.0; 2]; 2];\nlet l: List<Int> = a;\nlet p = push(a, 4);\nlet e: Array<Int, 0> = [];\n"
+                "print(a == b, len(a), slice(a, 0, 2), l, p, g[1][0], c, e, [0; 0]);");
+  CHECK_ACCEPTS("const N = 4;\nconst K: Array<U32, N> = [0; N * 2 - N];\nconst T = [1; N];\n"
+                "def total(xs: Array<U32, N>) -> U32 { var s: U32 = 0; for x in xs { s += x; } return s; }\nprint(total(K), T, K[N - 1]);");
+  // A generic parameter takes the type of the items; `inout` lends the array itself.
+  CHECK_ACCEPTS("def head<T>(xs: Array<T, 3>) -> T { return xs[0]; }\ndef bump(inout xs: Array<Int, 2>) { xs[0] += 1; }\n"
+                "struct Cell { hits: Array<Int, 2> }\nvar a = [0; 2];\nbump(inout a);\nvar c = Cell([0; 2]);\nc.hits[1] = 3;\n"
+                "let rows: List<Array<Int, 2>> = [[1, 2], [3; 2]];\nprint(head([\"x\", \"y\", \"z\"]), a, c, rows);");
+  // A struct or an enum may name a constant declared after it.
+  CHECK_ACCEPTS("struct Body { at: Array<Float, DIM> }\nenum Shape { Box(Array<Float, DIM>) }\nconst DIM: U8 = 3;\n"
+                "print(Body([0.0; DIM]), Box([1.0; DIM * 2 - 3]));");
+  CHECK_REJECTS("struct Body { at: Array<Float, D> }\nconst D = 3.0;", "E0302");
+  CHECK_REJECTS("struct Body { at: Array<Float, D> }\nconst D: Float = 3;", "E0302");
+  CHECK_REJECTS("struct Body { at: Array<Float, D> }", "E0302");
+  CHECK_REJECTS("let a: Array<Int, 3> = [1, 2];", "E0302");
+  CHECK_REJECTS("let n = 3;\nlet a = [0; n];", "E0302");
+  CHECK_REJECTS("let a = [0; 2.5];", "E0302");
+  CHECK_REJECTS("let a = [0; -1];", "E0302");
+  CHECK_REJECTS("let a: Array<Int, 70000> = [0; 70000];", "E0302");
+  // Its length never changes...
+  CHECK_REJECTS("var a = [0; 3];\nappend(a, 1);", "E0302");
+  CHECK_REJECTS("var a = [0; 3];\nlet x = pop(a);", "E0302");
+  CHECK_REJECTS("var a = [0; 3];\nclear(a);", "E0302");
+  CHECK_REJECTS("def grow(inout xs: List<Int>) { append(xs, 1); }\nvar a = [0; 3];\ngrow(inout a);", "E0302");
+  // ...so a list, or an array of another length, is not one.
+  CHECK_REJECTS("let l: List<Int> = [1, 2];\nlet a: Array<Int, 2> = l;", "E0302");
+  CHECK_REJECTS("let a: Array<Int, 2> = [0; 2];\nlet b: Array<Int, 3> = a;", "E0302");
+  // An index known before the run is inside it.
+  CHECK_REJECTS("let a = [0; 3];\nprint(a[3]);", "E0328");
+  CHECK_REJECTS("const N = 2;\nvar a: Array<Int, N> = [0; N];\na[N] = 1;", "E0328");
+  CHECK_REJECTS("let q = qubit();\nlet a = [q; 2];", "E0506");
+  CHECK_REJECTS("const A = [0; 2];\nA[0] = 1;", "E0307");
+  CHECK_REJECTS("let a: Array<Int> = [1];", "E0201");
+  CHECK_REJECTS("let a = [0; 3;", "E0201");
 }
 
 TEST(checker, a_program_with_main_starts_there) {
@@ -2315,6 +2362,16 @@ TEST(format, a_map_is_printed_as_it_is_written) {
            text);
 }
 
+TEST(format, an_array_is_printed_as_it_is_written) {
+  const std::string text =
+      "const K: Array<U32, 8> = [0; 8];\n\ndef f(xs: Array<Float, 4>) -> Array<Float, 4> {\n  return [xs[0]; 4];\n}\n\n"
+      "def main() {\n  let a: Array<Array<Int, 2>, K_N> = [[1, 2]; 3];\n}\n\nconst K_N = 3;\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("const K:Array<U32,8>=[0;8];\ndef f(xs:Array<Float,4>)->Array<Float,4>{return [xs[0];4];}\n"
+                     "def main(){let a:Array<Array<Int,2>,K_N>=[[1,2];3];}\nconst K_N=3;\n"),
+           text);
+}
+
 TEST(format, imports_of_packages_and_names_through_modules_are_printed_as_they_are_written) {
   const std::string text =
       "import \"geometry:lib\" as geo;\nprivate import \"text:words\" as words;\n\n"
@@ -2636,6 +2693,37 @@ print(pick(1));
   CHECK(has("pick", "cf::at(k0_B, "));
   CHECK(has("pick", "cf::len(k1_A)"));
   CHECK(!has("pick", "std::vector<"));
+}
+
+TEST(codegen, an_array_is_a_std_array_and_its_copies_are_made_in_place) {
+  // tests/native/arrays.conforma runs these and more, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(struct Cell {
+  hits: Array<Int, 3>,
+}
+def total(xs: Array<Int, 3>) -> Int {
+  var s = 0;
+  for x in xs {
+    s += x;
+  }
+  return s;
+}
+def grid() -> Array<Array<Float, 2>, 2> {
+  return [[0.0; 2]; 2];
+}
+def as_list(xs: Array<Int, 3>) -> List<Int> {
+  return xs;
+}
+print(total([1, 2, 3]), grid(), Cell([0; 3]), as_list([4; 3]));
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // An array is held where it is, with no allocation: in a field, a parameter, a result.
+  CHECK(cpp.find("std::array<std::int64_t, 3> f_hits") != std::string::npos);
+  CHECK(cpp.find("fn_total(cf::Ctx& ctx, const std::array<std::int64_t, 3>& v_xs)") != std::string::npos);
+  CHECK(!has("total", "std::vector<"));
+  // `[x; N]` makes its N copies in place, the inner array first.
+  CHECK(has("grid", "cf::filled<std::array<double, 2>, 2>(cf::filled<double, 2>(0.0))"));
+  // An array where a list is wanted is copied into one.
+  CHECK(has("as_list", "std::vector<std::int64_t>"));
 }
 
 TEST(codegen, a_map_literal_sets_its_entries_and_a_constant_map_is_built_when_the_program_starts) {

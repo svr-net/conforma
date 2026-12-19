@@ -88,6 +88,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_cov_b_value.cpp
   tests/test_cov_b_interop.cpp
   tests/test_cov_b_engine.cpp
+  tests/test_cov_b_native.cpp
 )
 
 function(conforma_configure target)

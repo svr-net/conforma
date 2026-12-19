@@ -4161,10 +4161,7 @@ class NativeActorHost final : public Actor {
       native.abandon();
       // The place travels in the text: the failure crosses actors as a plain exception.
       throw ActorError(e.span.line > 0 ? "line " + std::to_string(e.span.line) + ": " + e.what() : std::string(e.what()));
-    } catch (const ActorError&) {
-      native.abandon();
-      throw;
-    } catch (const std::exception& e) {
+    } catch (const std::exception& e) {  // an ActorError among them: it goes on as one, with its text
       native.abandon();
       throw ActorError(e.what());
     }
@@ -4861,12 +4858,8 @@ void fail_slice(std::int64_t from, std::int64_t to, std::size_t size, Span where
   throw Failure("slice " + std::to_string(from) + " .. " + std::to_string(to) + " is outside 0 .. " + std::to_string(size), where);
 }
 void fail_int(double value, Span where) {
-  try {
-    (void)to_int(RuntimeValue(value));  // the interpreter's own message
-  } catch (const std::exception& e) {
-    throw Failure(e.what(), where);
-  }
-  throw Failure("the number has no integer value", where);
+  // Called only for a value int_of refuses, which is what to_int refuses: the interpreter's message.
+  throw Failure("the number " + format_double(value) + " has no integer value", where);
 }
 
 double dot(const std::vector<double>& a, const std::vector<double>& b, Span where) {

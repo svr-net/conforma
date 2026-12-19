@@ -3,7 +3,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <vector>
 
@@ -59,13 +58,6 @@ Outcome run_chunks(const std::vector<std::string>& chunks, EngineOptions options
 }
 
 Outcome run(const std::string& source, EngineOptions options = {}) { return run_chunks({source}, std::move(options)); }
-
-/// Prints what a program did (while the tests are written).
-void probe(const char* name, const std::string& source, EngineOptions options = {}) {
-  const Outcome out = run(source, std::move(options));
-  std::cout << "---- " << name << " ok=" << out.ok << "\n" << out.text() << out.errors();
-}
-
 
 /// Runs and expects these printed lines.
 void expect_out(const std::string& source, const std::string& expected, EngineOptions options = {}) {
@@ -182,4 +174,24 @@ TEST(cov_b_engine, saving_and_loading_a_space_with_a_removal) {
              "true\ntrue\n1 1\nErr(`load` needs an empty space: `T` holds 1 entries)\n");
   expect_out("space S { dim: 2 }\ndef main() with io, actor_io { insert(S, \"a\", [1.0, 0.0]);\n print(save(S, \"/no/such/dir/x.space\")); }\n",
              "Err(cannot create /no/such/dir/x.space.part: No such file or directory)\n");
+}
+
+TEST(cov_b_engine, files_the_operating_system_refuses) {
+  // A directory opens for reading and refuses to be read; /dev/full takes no bytes.
+  expect_out(
+      "def main() -> Result<Unit, String> with io {\n"
+      "  let dir = try open(\"/tmp\");\n"
+      "  print(is_err(read(dir, 16)), is_err(read_line(dir)));\n"
+      "  let full = try open_append(\"/dev/full\");\n"
+      "  print(is_ok(write(full, \"x\")), is_err(flush(full)));\n"
+      "  var big = \"x\";\n"
+      "  for i in 0 .. 17 {\n"
+      "    big = big + big;\n"
+      "  }\n"
+      "  print(is_err(write(full, big)));\n"
+      "  let ns: List<U8> = [104, 105, 10];\n"
+      "  print(is_ok(write(stderr(), ns)));\n"
+      "  return flush(stderr());\n"
+      "}\n",
+      "true true\ntrue true\ntrue\ntrue\n");
 }

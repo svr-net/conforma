@@ -1,0 +1,262 @@
+// The library side of compiled programs (conforma/native.hpp), driven by programs written
+// here by hand as `conforma build` would generate them: a program's files, its actors and
+// its first statements. What a compiled program reaches only when something fails.
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "conforma/engine.hpp"
+#include "conforma/native.hpp"
+#include "test_framework.hpp"
+
+extern "C" {
+const char* conforma_error(void);
+const void* conforma_result(void);
+void conforma_close(void);
+}
+
+using namespace conforma;
+
+namespace {
+
+template <class Fn>
+std::string failure_of(Fn&& fn) {
+  try {
+    fn();
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return "<nothing thrown>";
+}
+
+std::string errors(const std::vector<Diagnostic>& diagnostics) {
+  std::string out;
+  for (const Diagnostic& d : diagnostics) out += d.code + " line " + std::to_string(d.span.line) + ": " + d.message + "\n";
+  return out;
+}
+
+void add_source(native::Program& program, const std::string& text) {
+  program.sources.files.push_back(SourceFile{"cov_b.conforma", text, {}});
+}
+
+/// An actor whose handlers are written here: `Hi` takes one argument, `Boom` throws what is
+/// not a run-time error of the program, `failure` answers with `answer`.
+class HandActor final : public native::NativeActor {
+ public:
+  explicit HandActor(std::string answer = "") : answer_(std::move(answer)) {}
+  void init(native::Ctx&, const std::vector<bool>&) override {}
+  int arity(std::string_view message) const override {
+    if (message == "Hi") return 1;
+    if (message == "Boom") return 0;
+    if (message == "failure") return answer_.empty() ? -1 : 2;
+    return -1;
+  }
+  RuntimeValue receive(native::Ctx&, std::string_view message, const ValueList&) override {
+    if (message == "Boom") throw std::logic_error("the handler broke");
+    if (message == "failure") return RuntimeValue(answer_);
+    return UnitV{};
+  }
+  void save(ValueList&) const override {}
+  void load(const std::string&, const RuntimeValue&) override {}
+
+ private:
+  std::string answer_;
+};
+
+const char* const kActors =
+    "actor A {\n  on Hi(n: Int) { }\n  on Boom() { }\n}\n"
+    "actor Boss {\n  on failure(child, error) { return \"escalate\"; }\n}\n"
+    "actor W [supervisor: Boss(\"b\")] {\n  on Boom() { }\n}\n";
+
+native::Program actors_program(void (*main)(native::Ctx&)) {
+  native::Program program;
+  add_source(program, kActors);
+  program.actors.push_back(native::ActorEntry{"A", [] { return std::unique_ptr<native::NativeActor>(new HandActor()); }, {}});
+  program.actors.push_back(native::ActorEntry{"Boss", [] { return std::unique_ptr<native::NativeActor>(new HandActor("escalate")); }, {}});
+  program.actors.push_back(native::ActorEntry{"W", [] { return std::unique_ptr<native::NativeActor>(new HandActor()); }, {}});
+  program.main = main;
+  return program;
+}
+
+}  // namespace
+
+TEST(cov_b_native, the_helpers_of_compiled_code) {
+  const Span where{3, 1, 0};
+  CHECK_EQ(failure_of([&] { native::fail_int(1e300, where); }), std::string("the number 1e+300 has no integer value"));
+  CHECK_EQ(failure_of([&] { (void)native::int_of(-1e19, where); }), std::string("the number -1e+19 has no integer value"));
+  CHECK_EQ(failure_of([&] { (void)native::dot({1.0}, {1.0, 2.0}, where); }), std::string("the two vectors have different sizes"));
+  CHECK_EQ(native::dot({1.0, 2.0}, {3.0, 4.0}, where), 11.0);
+  CHECK_EQ(native::norm({3.0, 4.0}), 5.0);
+}
+
+TEST(cov_b_native, a_main_that_throws_what_is_not_a_failure) {
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx&) { throw std::logic_error("not a run-time error"); };
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  CHECK(!engine.run_native(program, diagnostics));
+  CHECK_MSG(errors(diagnostics) == "E0900 line 0: not a run-time error\n", errors(diagnostics));
+
+  // The same program opened for calls from C: it does not open.
+  Engine opened;
+  std::vector<Diagnostic> found;
+  CHECK(opened.open_native(program, found) == nullptr);
+  CHECK_MSG(errors(found) == "E0900 line 0: not a run-time error\n", errors(found));
+
+  native::Program failing;
+  add_source(failing, "print(0);\n");
+  failing.main = [](native::Ctx&) { throw native::Failure("stopped here", Span{1, 1, 0}); };
+  Engine third;
+  std::vector<Diagnostic> more;
+  CHECK(third.open_native(failing, more) == nullptr);
+  CHECK_MSG(errors(more) == "E0900 line 1: stopped here\n", errors(more));
+}
+
+namespace {
+std::string g_asked;  // what the asks of compiled_actors_that_fail answered
+
+void ask_and_keep(native::Ctx& ctx, const char* key, const char* message, std::vector<RuntimeValue> args) {
+  try {
+    (void)ctx.await(ctx.ask(RuntimeValue(ActorId{"A", key}), message, std::move(args), Span{}), Span{});
+    g_asked += "answered\n";
+  } catch (const std::exception& e) {
+    g_asked += std::string(e.what()) + "\n";
+  }
+}
+}  // namespace
+
+TEST(cov_b_native, compiled_actors_that_fail) {
+  // A message the actor has no handler for, one with the wrong number of arguments, and a
+  // handler that throws what is not a run-time error: each fails the call.
+  g_asked.clear();
+  const native::Program program = actors_program([](native::Ctx& ctx) {
+    ask_and_keep(ctx, "x", "Nope", {});
+    ask_and_keep(ctx, "y", "Hi", {});
+    ask_and_keep(ctx, "z", "Boom", {});
+    ask_and_keep(ctx, "z", "Hi", {RuntimeValue(std::int64_t{1})});
+    // A supervisor that answers "escalate" passes the failure up.
+    ctx.tell(RuntimeValue(ActorId{"W", "w"}), "Boom", {}, Span{});
+  });
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+  CHECK_MSG(g_asked.find("the actor type A does not handle the message Nope") != std::string::npos, g_asked);
+  CHECK_MSG(g_asked.find("the message Hi takes 1 argument(s)") != std::string::npos, g_asked);
+  CHECK_MSG(g_asked.find("the handler broke") != std::string::npos, g_asked);
+  CHECK_MSG(g_asked.find("answered") != std::string::npos, g_asked);
+  std::string failures;
+  for (const RootFailure& f : engine.root_failures()) failures += f.actor.str() + ": " + f.error + "\n";
+  CHECK_EQ(failures, std::string("W/w: the handler broke\n"));
+}
+
+TEST(cov_b_native, a_compiled_program_started_with_arguments) {
+  static std::atomic<int> runs{0};
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx& ctx) {
+    runs.fetch_add(1);
+    ctx.tell(RuntimeValue(ActorId{"A", "x"}), "Nope", {}, Span{});
+  };
+  program = actors_program(program.main);
+  const std::string store = (std::filesystem::temp_directory_path() / "cov_b_native_store").string();
+  std::string a0 = "prog", a1 = "--seed", a2 = "3", a3 = "--threads", a4 = "0", a5 = "--store", a6 = store, a7 = "--", a8 = "x";
+  char* argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data(), a5.data(), a6.data(), a7.data(), a8.data()};
+  const int status = native::run(program, 9, argv);
+  CHECK_EQ(status, 0);
+  CHECK_EQ(runs.load(), 1);
+  std::filesystem::remove_all(store);
+}
+
+TEST(cov_b_native, a_compiled_main_that_returns_an_error) {
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx& ctx) {
+    RecordV err;  // Err("gave up") of a Result<Unit, String>
+    err.tag = 1;
+    err.fields.push_back(RuntimeValue(std::string("gave up")));
+    (void)ctx.builtin("$exit", {RuntimeValue(std::move(err))}, Span{});
+  };
+  std::string a0 = "prog";
+  char* argv[] = {a0.data()};
+  CHECK_EQ(native::run(program, 1, argv), 1);
+}
+
+TEST(cov_b_native, compiled_code_writes_a_list_of_numbers_as_bytes) {
+  // Compiled code may hand `write` its bytes as a list of numbers.
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx& ctx) {
+    const RuntimeValue err = ctx.builtin("stderr", {}, Span{});
+    ValueList bytes{RuntimeValue(std::int64_t{104}), RuntimeValue(std::int64_t{105}), RuntimeValue(std::int64_t{10})};
+    const RuntimeValue result = ctx.builtin("write", {err, RuntimeValue(std::move(bytes))}, Span{});
+    if (native::as_record(result, 0).tag != 0) throw std::logic_error("the write failed");
+  };
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+}
+
+namespace {
+
+void build_actors(native::Program& program) {
+  program = actors_program([](native::Ctx&) {});
+}
+void build_broken(native::Program& program) {
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx&) { throw std::logic_error("did not start"); };
+}
+
+}  // namespace
+
+TEST(cov_b_native, exported_calls_in_the_wrong_order) {
+  conforma_close();  // nothing is open: nothing happens
+  CHECK(conforma_error() == nullptr);
+  {
+    native::ExportCall call(&build_actors);
+    CHECK(call.ctx() != nullptr);
+    // A call, or conforma_close, from inside a call on the same thread is refused.
+    {
+      native::ExportCall inner(&build_actors);
+      CHECK(inner.ctx() == nullptr);
+      CHECK(std::string(conforma_error()).find("while another ran on the same thread") != std::string::npos);
+    }
+    conforma_close();
+    CHECK(std::string(conforma_error()).find("conforma_close() was called while an exported function ran") != std::string::npos);
+    call.failed(std::logic_error("plain"));
+    CHECK_EQ(std::string(conforma_error()), std::string("error: plain\n"));
+    call.failed(native::Failure("placed", Span{2, 1, 0}));
+    CHECK(std::string(conforma_error()).find("placed") != std::string::npos);
+  }
+  // Another thread waits, spinning, while a call runs; so does conforma_close.
+  {
+    std::atomic<int> stage{0};
+    std::thread other([&] {
+      while (stage.load() == 0) spin_pause();
+      { native::ExportCall waiting(&build_actors); }
+      conforma_close();
+      stage.store(3);
+    });
+    {
+      native::ExportCall holding(&build_actors);
+      stage.store(1);
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+      while (std::chrono::steady_clock::now() < until) spin_pause();  // the other thread spins meanwhile
+    }
+    while (stage.load() != 3) spin_pause();
+    other.detach();  // it has stored its last word and returns
+  }
+  // A program that does not start: every call says why.
+  {
+    native::ExportCall call(&build_broken);
+    CHECK(call.ctx() == nullptr);
+    CHECK(std::string(conforma_error()).find("did not start") != std::string::npos);
+  }
+  conforma_close();
+  CHECK(conforma_result() != nullptr || native::export_result().empty());
+}

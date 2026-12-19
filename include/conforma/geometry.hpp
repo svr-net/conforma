@@ -556,6 +556,9 @@ class EcHnsw {
   /// points in one array; this is a copy made on the first call, which stays valid until the
   /// entry's point changes, the entry is removed by compact(), or the index is destroyed.
   const Vec* vector_of(Label label) const;
+  /// Copies the entry's point (unit length) into out, keeping no copy of its own; false if
+  /// the label is unknown.
+  bool point_of(Label label, Vec& out) const;
   /// The entry's links on `layer`, live entries only, in their stored order.
   std::vector<Label> neighbors(Label label, int layer) const;
   std::size_t size() const noexcept { return live_; }

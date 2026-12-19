@@ -1666,6 +1666,13 @@ const Vec* EcHnsw::vector_of(Label label) const {
   return seen;  // another thread made it first
 }
 
+bool EcHnsw::point_of(Label label, Vec& out) const {
+  const auto it = by_label_.find(label);
+  if (it == by_label_.end()) return false;
+  out.assign(row(it->second), row(it->second) + dim_);
+  return true;
+}
+
 std::vector<Label> EcHnsw::neighbors(Label label, int layer) const {
   std::vector<Label> out;
   const auto it = by_label_.find(label);

@@ -624,6 +624,11 @@ TEST(space, the_vector_of_an_entry_stays_put_while_the_index_grows) {
   CHECK(moved != nullptr);
   CHECK(*moved == normalize(more[0]));
   CHECK(b.index->vector_of(8000) == nullptr);
+  // A copy without one kept by the index.
+  Vec copy;
+  CHECK(b.index->point_of(9, copy));
+  CHECK(copy == normalize(b.data[9]));
+  CHECK(!b.index->point_of(8000, copy));
 }
 
 namespace {

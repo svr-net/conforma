@@ -257,6 +257,17 @@ inline int z_compare(const std::uint64_t* a, const std::uint64_t* b, unsigned d)
   if (high == 0) return 0;
   return a[top] < b[top] ? -1 : 1;
 }
+/// The first 64 bits of the interleaved key of a point of `d` coordinates (the highest bit of
+/// each coordinate, the first coordinate first, then the next bit of each): z_compare orders
+/// points as their interleaved keys, so two points whose heads differ are ordered by them.
+inline std::uint64_t z_head(const std::uint64_t* a, unsigned d) noexcept {
+  std::uint64_t h = 0;
+  unsigned got = 0;
+  for (int bit = 63; bit >= 0 && got < 64; --bit) {
+    for (unsigned i = 0; i < d && got < 64; ++i, ++got) h = (h << 1) | ((a[i] >> bit) & 1);
+  }
+  return h;
+}
 inline bool inside(const std::uint64_t* p, const std::uint64_t* lo, const std::uint64_t* hi, unsigned d) noexcept {
   for (unsigned i = 0; i < d; ++i) {
     if (p[i] < lo[i] || p[i] > hi[i]) return false;
@@ -880,10 +891,17 @@ class Store final : public MessagePayload {
     return out;
   }
 
-  /// The head of a key in an order: its first eight bytes, the highest first; in Z-order none
-  /// (every cell is compared by its whole key).
+  /// The head of a key in an order: its first eight bytes, the highest first; in Z-order the
+  /// first 64 bits of its interleaved coordinates (as many as compare_keys compares).
   static std::uint64_t list_head(const List& l, const unsigned char* bytes, std::size_t len) noexcept {
-    return l.order == Order::Lex ? head_of(bytes, len) : 0;
+    if (l.order == Order::Lex) return head_of(bytes, len);
+    const unsigned words = static_cast<unsigned>(len / 8);
+    unsigned d = l.dims != 0 ? l.dims : words - (l.secondary && words > 0 ? 1 : 0);
+    d = std::min({d, words, kMaxDims});
+    if (d == 0) return 0;
+    std::uint64_t a[kMaxDims];
+    std::memcpy(a, bytes, 8 * d);
+    return z_head(a, d);
   }
   static Probe probe_of(const List& l, std::string_view key) noexcept {
     const auto* b = reinterpret_cast<const unsigned char*>(key.data());

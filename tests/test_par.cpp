@@ -448,3 +448,64 @@ TEST(par, a_rising_run_of_keys_fills_each_chunk) {
   CHECK_EQ(down.size(), 6400u);
   CHECK(down.front() == 6399 && down.back() == 0);
 }
+
+TEST(par, z_order_heads_keep_the_order_of_the_points) {
+  // Points of 2, 3 and 16 coordinates over the whole 64-bit range: an index in Z order walks
+  // them in the order z_compare gives (the head of each key, the first 64 bits of its
+  // interleaved coordinates, decides first), and `within` finds what a scan of every point
+  // finds.
+  for (const unsigned d : {2u, 3u, 16u}) {
+    auto points = std::make_shared<std::vector<std::vector<std::uint64_t>>>();
+    std::uint64_t r = 88172645463325252ull + d;
+    const auto next = [&r] {
+      r ^= r << 13;
+      r ^= r >> 7;
+      r ^= r << 17;
+      return r;
+    };
+    constexpr std::int64_t n = 3000;
+    for (std::int64_t i = 0; i < n; ++i) {
+      std::vector<std::uint64_t> p(d);
+      // Half the points share their high bits, so heads are often equal and the whole key decides.
+      for (unsigned j = 0; j < d; ++j) p[j] = i % 2 == 0 ? next() : (next() & 0xffffull) | 0x8000000000000000ull;
+      points->push_back(p);
+    }
+    auto s = int_map(false);
+    const unsigned z = s->add_order(par::Order::Z, d, [points](NoEnv&, const std::int64_t& k, const std::int64_t&, std::string& out) {
+      par::put_z_key(out, (*points)[static_cast<std::size_t>(k)]);
+    });
+    NoEnv env;
+    bool done = false;
+    for (std::int64_t i = 0; i < n; ++i) (void)s->put(env, i, i, true, done);
+    const std::vector<std::int64_t> order = keys_in_order(*s, z, false);
+    CHECK_EQ(static_cast<std::int64_t>(order.size()), n);
+    bool rising = true;
+    for (std::size_t i = 1; i < order.size(); ++i) {
+      const auto& a = (*points)[static_cast<std::size_t>(order[i - 1])];
+      const auto& b = (*points)[static_cast<std::size_t>(order[i])];
+      rising = rising && par::z_compare(a.data(), b.data(), d) <= 0;
+    }
+    CHECK(rising);
+    CHECK(keys_in_order(*s, z, true) == std::vector<std::int64_t>(order.rbegin(), order.rend()));
+    for (int box = 0; box < 20; ++box) {
+      std::vector<std::uint64_t> lo(d);
+      std::vector<std::uint64_t> hi(d);
+      for (unsigned j = 0; j < d; ++j) {
+        const std::uint64_t a = box % 2 == 0 ? next() : (next() & 0xffffull) | 0x8000000000000000ull;
+        const std::uint64_t b = box % 2 == 0 ? next() : (next() & 0xffffull) | 0x8000000000000000ull;
+        lo[j] = std::min(a, b);
+        hi[j] = std::max(a, b);
+      }
+      std::set<std::int64_t> seen;
+      s->within(z, lo, hi, [&](const IntStore::Entry& e) {
+        seen.insert(e.id);
+        return true;
+      });
+      std::set<std::int64_t> want;
+      for (std::int64_t i = 0; i < n; ++i) {
+        if (par::inside((*points)[static_cast<std::size_t>(i)].data(), lo.data(), hi.data(), d)) want.insert(i);
+      }
+      CHECK(seen == want);
+    }
+  }
+}

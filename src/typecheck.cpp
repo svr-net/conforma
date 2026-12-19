@@ -4630,6 +4630,10 @@ struct Checker::Impl {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`parse_float`");
       return option_of(make(K::Float));
     }
+    if (fn == "shortest") {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`shortest`");
+      return make(K::String);
+    }
     if (fn == "fixed") {
       if (arity(e, 2, 2)) {
         numeric_arg(arg(0), "`fixed`");

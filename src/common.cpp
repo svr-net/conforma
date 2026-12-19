@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -188,6 +189,27 @@ std::string fixed_text(double value, std::int64_t decimals) {
   std::snprintf(out.data(), out.size() + 1, "%.*f", places, value);
   if (!out.empty() && out[0] == '-' && out.find_first_not_of("0.", 1) == std::string::npos) out.erase(0, 1);  // no "-0.00"
   return out;
+}
+
+std::string shortest_text(double value) {
+  if (!std::isfinite(value)) return format_double(value, 17);
+  int digits = 1;
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  // The shortest digits that read back as `value`: no fewer can do, so the search starts there.
+  char buf[64];
+  const std::to_chars_result r = std::to_chars(buf, buf + sizeof buf, value, std::chars_format::scientific);
+  if (r.ec == std::errc()) {
+    int count = 0;
+    for (const char* p = buf; p < r.ptr && *p != 'e'; ++p) count += *p >= '0' && *p <= '9' ? 1 : 0;
+    digits = std::max(count, 1);
+  }
+#endif
+  for (; digits < 17; ++digits) {
+    std::string text = format_double(value, digits);
+    double back = 0.0;
+    if (parse_float_text(text, back) && back == value) return text;
+  }
+  return format_double(value, 17);
 }
 
 bool parse_float_text(std::string_view text, double& out) {

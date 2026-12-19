@@ -1873,6 +1873,7 @@ class Vm {
     if (fn == "rad") return AngleV{num(0)};
     if (fn == "str") return a.size() == 2 ? RuntimeValue(float_text(num(0), to_int(a[1]))) : RuntimeValue(a.at(0).to_string());
     if (fn == "fixed") return fixed_text(num(0), to_int(a.at(1)));
+    if (fn == "shortest") return shortest_text(num(0));
     if (fn == "parse_float") {
       RecordV out;
       out.type = option_type();

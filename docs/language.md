@@ -621,12 +621,14 @@ double, and each function gives what the C library's function of that name gives
 | `leading_zeros(n)`, `trailing_zeros(n)` | how many bits are 0 above the highest 1, below the lowest 1; of 0, the width |
 | `rotate_left(n, by)`, `rotate_right(n, by)` | the bits turned round by `by` places (any `Int`, a negative one turns the other way), in the type of `n` |
 | `str(x, digits)` | a number as text with `digits` significant digits (C's `%.*g`), 1 .. 17: 17 gives every Float back through `parse_float` |
+| `shortest(x)` | a number as text with the fewest significant digits that give the same Float back through `parse_float`, written as `str(x, digits)` writes them: `shortest(0.1)` is `0.1`, `shortest(1.0 / 3.0)` is `0.3333333333333333`, `shortest(100.0)` is `1e+02`; an infinity is `inf` |
 | `fixed(x, decimals)` | a number as text with `decimals` digits after the point (C's `%.*f`), 0 .. 40; a value that comes out as zero has no minus sign |
 | `parse_float(s)` | the Float a text writes, as an `Option`: digits with a point and an exponent (`-1.5e-3`, `.5`, `5.`), or `inf`, `infinity` or `nan` in any case, after an optional sign; `None` for anything else, spaces included. Too large a number is an infinity, too small one 0 |
 
 The bit functions count in the width of the type: a `U8` has 8 bits, an `I16` 16, an
 `Int` 64; a signed integer counts the bits of its two's complement. `print` and `str(x)`
-write six significant digits; `str(x, 17)` writes all a Float holds.
+write six significant digits; `str(x, 17)` writes all a Float holds, and `shortest(x)` no
+more digits than that takes.
 
 ```conforma
 let flags: U8 = 0x16;
@@ -2191,7 +2193,7 @@ digits that give the same Float back, always with a point or an exponent so that
 read back as a `Number`. A Float that is not finite, which JSON cannot write, is written
 `null`. Compiled, it read 18.3 MB of JSON lines (10,000 records, each with a text of about
 1,700 bytes) and took each record's text in 122-130 ms, and read an array of 100,000 small
-objects (6.4 MB) in 162-175 ms and wrote it back in 177-199 ms (three runs each); Python's
+objects (6.4 MB) in 162-175 ms and wrote it back in 66-75 ms (three runs each); Python's
 `json`, which is written in C, took 41, 98 and 68 ms (in docker, on the machine these
 lines were written on).
 
@@ -2480,6 +2482,13 @@ the value is copied, as the language says:
 The program does the same either way: only copies are left out. Reading the 6.4 MB
 document of the `std:json` measurement in [the library](#the-library) took 436-459 ms
 when these values were copied and takes 162-175 ms now.
+
+A loop over `bytes(s)`, `keys(m)` or `values(m)` makes no list: it walks the bytes of the
+string or the entries of the map where they are, and in a loop over `keys(m)`, `m[k]` with
+`k` the loop's key is the entry the loop is at, found without a lookup. When the body
+changes `s` or `m`, the loop walks a copy of the string, or of the map's keys or values,
+made before it starts, as the language says. Writing the same document went from 177-199
+ms to 154-172 ms with this.
 
 The compiler needs a C++20 compiler on the machine that builds (`--cxx`, `$CXX` or
 `c++`) and the runtime (`--runtime DIR`, `$CONFORMA_HOME`, or beside the `conforma`

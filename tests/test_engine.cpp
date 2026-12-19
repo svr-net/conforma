@@ -1297,6 +1297,49 @@ TEST(engine, the_number_functions_read_and_write_the_bits_and_the_text_of_number
   CHECK_EQ(out.lines[4], std::string("Some(-0.001) Some(0.5) Some(inf) None None None"));
 }
 
+TEST(engine, shortest_gives_the_fewest_digits_that_read_back_as_the_number) {
+  // `slow` is what `shortest` gives, one count of digits at a time.
+  const Outcome out = run_ok("def slow(x: Float) -> String {\n"
+                             "  for d in 1 .. 17 {\n"
+                             "    let t = str(x, d);\n"
+                             "    if (parse_float(t) == Some(x)) {\n"
+                             "      return t;\n"
+                             "    }\n"
+                             "  }\n"
+                             "  return str(x, 17);\n"
+                             "}\n"
+                             "print(shortest(0.1), shortest(1.0 / 3.0), shortest(1e22), shortest(5e-324), shortest(-0.0), shortest(100.0), "
+                             "shortest(7));\n"
+                             "print(shortest(123456789012345680.0), shortest(float(f32(0.1))), shortest(float_from_bits(0x7ff0000000000000)), "
+                             "shortest(-float_from_bits(0x7ff0000000000000)));\n"
+                             "var s: U64 = 0x9e3779b97f4a7c15;\n"
+                             "var finite = 0;\n"
+                             "var same = 0;\n"
+                             "var near = 0;\n"
+                             "for i in 0 .. 3000 {\n"
+                             "  s = s ^ s << 13;\n"
+                             "  s = s ^ s >> 7;\n"
+                             "  s = s ^ s << 17;\n"
+                             "  let x = float_from_bits(s);\n"
+                             "  if (is_finite(x)) {\n"
+                             "    finite += 1;\n"
+                             "    if (shortest(x) == slow(x)) {\n"
+                             "      same += 1;\n"
+                             "    }\n"
+                             "  }\n"
+                             "  let y = float(i) * 0.37 - 123.4;\n"
+                             "  if (shortest(y) == slow(y)) {\n"
+                             "    near += 1;\n"
+                             "  }\n"
+                             "}\n"
+                             "print(finite, same == finite, near);\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("0.1 0.3333333333333333 1e+22 5e-324 -0 1e+02 7"));
+  CHECK_EQ(out.lines[1], std::string("1.2345678901234568e+17 0.10000000149011612 inf -inf"));
+  CHECK_EQ(out.lines[2], std::string("2999 true 3000"));  // 2999 random bit patterns are finite numbers
+}
+
 TEST(engine, an_i128_and_a_u128_wrap_around_in_128_bits) {
   const Outcome out = run_ok("let top: U128 = 340282366920938463463374607431768211455;\n"
                              "let low: I128 = -170141183460469231731687303715884105728;\n"

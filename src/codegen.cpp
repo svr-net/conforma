@@ -291,6 +291,13 @@ struct Code {
   bool stable = false;
 };
 
+/// The texts of `codes`, in order.
+std::vector<std::string> texts_of(const std::vector<Code>& codes) {
+  std::vector<std::string> out;
+  for (const Code& c : codes) out.push_back(c.text);
+  return out;
+}
+
 bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" || fn == "clear" || fn == "erase"; }
 
 /// The variable a place is in: `xs` for `xs[i].name`. Empty when the expression is not a place.
@@ -1894,11 +1901,6 @@ class Generator {
 
     // --- structs, enums, Option and Result: plain C++ values ----------------------------------
     const std::size_t n = e.args.size();
-    const auto texts_of = [](const std::vector<Code>& codes) {
-      std::vector<std::string> out(codes.size());
-      std::transform(codes.begin(), codes.end(), out.begin(), [](const Code& c) { return c.text; });
-      return out;
-    };
     // What is built from a struct or an enum with type parameters is the struct or enum made
     // for this use: the type of the expression names it.
     const std::string built = info_.patterns.count(fn) != 0 ? t.name : fn;

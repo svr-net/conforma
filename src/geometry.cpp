@@ -139,7 +139,7 @@ class Scratch {
   T* data_ = nullptr;
 };
 
-// Each kernel below is offered to the manifold's backend first (math::offer_map, offer_grid,
+// Each kernel below is offered to the manifold's backend first (math::offer_map, offer_column,
 // offer_sum); else the CPU runs the same item in the compiled loops of math.hpp.
 template <class F>
 void run_map(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
@@ -147,8 +147,8 @@ void run_map(const math::Backend* backend, const conforma_math_kernel& k, double
 }
 
 template <class F>
-void run_grid(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
-  math::offer_grid(backend, k, out, f);
+void run_column(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  math::offer_column(backend, k, out, f);
 }
 
 template <class F>
@@ -167,7 +167,7 @@ void chords(const math::Backend* backend, const double* u, std::size_t n, const 
   const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, u, nullptr}, {CONFORMA_MATH_BY_ROW, nullptr, rows}};
   const double sc[] = {s};
   const conforma_math_kernel k{CONFORMA_MATH_SUM_SQRT, code, sizeof code, in, 2, sc, 1, n, count, 1};
-  run_grid(backend, k, out, [u, rows, s](std::size_t r, std::size_t, std::size_t i) {
+  run_column(backend, k, out, [u, rows, s](std::size_t r, std::size_t, std::size_t i) {
     const double t = u[i] - s * rows[r][i];
     return t * t;
   });

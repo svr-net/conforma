@@ -1,0 +1,56 @@
+// Constant lists: built once, when the program starts, and read where they are.
+const KIB = 1024;
+const SIZES: List<Int> = [1, 2, KIB, 4 * KIB];
+const NAMES: List<String> = ["zero", "one", "two"];
+const ROWS: List<List<Int>> = [[1, 2], [3], []];
+const BOTH: List<List<Int>> = [SIZES, [KIB]];
+const EMPTY: List<U8> = [];
+const WAVE = [0.5, 1, 2];
+const ROUND: List<U32> = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+];
+
+def total(xs: List<Int>) -> Int {
+  var n = 0;
+  for x in xs {
+    n += x;
+  }
+  return n;
+}
+
+def mix() -> U32 {
+  var h: U32 = 0;
+  for i in 0 .. len(ROUND) {
+    h = rotate_left(h, 5) ^ ROUND[i];
+  }
+  return h;
+}
+
+def name(i: Int) -> String {
+  if (i < len(NAMES)) {
+    return NAMES[i];
+  }
+  return "many";
+}
+
+actor Meter {
+  state total: Int = 0;
+
+  on Add(i: Int) -> Int {
+    total += SIZES[i];
+    return total;
+  }
+}
+
+def main() -> Int with actor_io {
+  var copy = SIZES;
+  copy.append(9);
+  print(total(SIZES), len(copy), SIZES, copy);
+  print(name(1), name(7), ROWS, BOTH, len(EMPTY), mix());
+  let f = fn(i: Int) -> Int => SIZES[i] + 1;
+  print(f(3), ROWS[0][1], NAMES[2] + "!", WAVE[0] + WAVE[2], WAVE);
+  let m = Meter("m");
+  print(await m ? Add(3));
+  return 0;
+}

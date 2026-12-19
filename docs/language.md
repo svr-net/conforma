@@ -1601,9 +1601,23 @@ app/
 ```
 
 `const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
-an angle or a duration that never changes. Its value is built from literals, other
-constants, operators and number conversions (E0318), and it is known in every function,
-handler and file.
+an angle, a duration, or a list of them (a list of lists too), that never changes. Its
+value is built from literals, lists, other constants, operators and number conversions
+(E0318), and it is known in every function, handler and file. Nothing changes a constant:
+not `=`, not `append`, not an index, not `inout` (E0307); `var xs = K;` makes a copy that
+can change. A list constant is built once, when the program starts, before its first
+statement - an item that cannot be worked out, such as a division by zero, stops the
+program there - and a function reads it where it is: `K[i]` and `f(K)` copy nothing. The
+interpreter reads it the same way, from a register each call fills once. `conforma fmt`
+writes a list too long for one line with as many items to a line as fit in 100 columns.
+
+```conforma
+private const ROUND: List<U32> = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+];
+const ROWS: List<List<Int>> = [[1, 2], [3], []];
+```
 
 A program that declares `main` starts there. `main` takes nothing or the program's
 arguments (`args: List<String>`), and returns nothing, an `Int` - the exit status,

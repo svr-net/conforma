@@ -1,0 +1,6 @@
+// A constant list is built when the program starts: an item that cannot be worked out stops
+// it there, before its first statement.
+print("never printed");
+const PARTS = [1, 2 / NONE];
+const NONE = 0;
+print(PARTS);

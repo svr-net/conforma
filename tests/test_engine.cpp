@@ -1672,6 +1672,25 @@ TEST(engine, constants_are_their_values_wherever_they_are_used) {
   CHECK_EQ(out.lines[1], std::string("96"));
 }
 
+TEST(engine, a_constant_list_is_built_once_when_the_program_starts) {
+  const Outcome out = run_ok("const ROWS: List<List<Int>> = [BASE, [STEP], []];\nconst BASE: List<Int> = [1, STEP, STEP * 4];\n"
+                             "const STEP = 16;\nconst NAMES = [\"zero\", \"one\"];\nconst WAVE = [0.5, 1, 2];\n"
+                             "def total(xs: List<Int>) -> Int { var n = 0; for x in xs { n += x; } return n; }\n"
+                             "def name(i: Int) -> String { if (i < len(NAMES)) { return NAMES[i]; } return \"many\"; }\n"
+                             "actor Tally { state n: Int = 0; on Add(i: Int) -> Int { n += BASE[i]; return n; } }\n"
+                             "var copy = BASE;\ncopy.append(5);\n"
+                             "print(total(BASE), BASE, copy, ROWS, name(1), name(5), WAVE[0] + WAVE[2]);\n"
+                             "print(await (Tally(\"t\") ? Add(2)), len(ROWS[2]));\n");
+  CHECK_EQ(out.lines.size(), 2u);
+  if (out.lines.size() != 2) return;
+  CHECK_EQ(out.lines[0], std::string("81 [1, 16, 64] [1, 16, 64, 5] [[1, 16, 64], [16], []] one many 2.5"));
+  CHECK_EQ(out.lines[1], std::string("64 0"));
+  // An item that cannot be worked out stops the program before its first statement.
+  expect_runtime_error("print(1);\nconst A = [1, 2 / ZERO];\nconst ZERO = 0;\nprint(A);\n", 2, "division by zero");
+  const Outcome stopped = run("print(1);\nconst A = [1, 2 / ZERO];\nconst ZERO = 0;\nprint(A);\n");
+  CHECK(stopped.lines.empty());
+}
+
 TEST(engine, main_is_the_start_and_gives_the_exit_status) {
   Sink sink;
   EngineOptions options;

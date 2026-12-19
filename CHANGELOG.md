@@ -105,6 +105,15 @@ notes of a release are its section here (see `.github/release.sh`).
   shortest digits C++'s `to_chars` finds, where the C++ library has it, and otherwise
   tries one count of digits after another. `std:json` writes its numbers with it:
   writing a 6.4 MB document went from 154-172 ms to 66-75 ms.
+- A constant may be a list - of numbers, Bools, Strings, angles, durations or lists of
+  them - built from literals, lists, other constants, operators and number conversions:
+  `const ROWS: List<List<Int>> = [[1, 2], [3]];`. It is built once, when the program
+  starts, before its first statement, and read where it is: `K[i]` and `f(K)` copy
+  nothing. Nothing changes it (E0307 for `=`, `append`, an index and `inout`); `var xs =
+  K;` is a copy that can change. An item that cannot be worked out, such as a division by
+  zero, stops the program before its first statement, in the interpreter and compiled.
+  `conforma fmt` writes a list too long for one line with as many items to a line as fit.
+  Before, a list was refused as a constant (E0318).
 
 **Actors**
 
@@ -120,6 +129,9 @@ notes of a release are its section here (see `.github/release.sh`).
 
 **Library**
 
+- `std:hash`, `std:sign` and `std:deflate` keep their tables as constant lists: the round
+  constants of SHA-256 and SHA-512, the order of Ed25519's base point, and the order in
+  which a DEFLATE block gives its code lengths.
 - The functions that compare or compute say so: `sort`, `sorted`, `is_sorted`,
   `lower_bound`, `binary_search`, `largest`, `smallest` and `clamp` take a `T: Ordered`;
   `sign`, `ipow`, `sum` and `product` a `T: Number`; `gcd` and `lcm` a `T: Integer`. A
@@ -186,6 +198,8 @@ notes of a release are its section here (see `.github/release.sh`).
   string or the map where it is, and `m[k]` with `k` the loop's key is the entry the loop
   is at, found without a lookup. A body that changes `s` or `m` walks a copy made before
   the loop, as before. Writing a 6.4 MB JSON document went from 177-199 ms to 154-172 ms.
+- A compiled program holds each list constant in one vector, built when it starts, that
+  every function reads where it is.
 
 ## 0.2.1
 

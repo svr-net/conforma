@@ -91,6 +91,7 @@ std::string Type::str() const {
     case Kind::Map:
       return "Map<" + (elem ? elem->str() : std::string("Any")) + ", " + (elem2 ? elem2->str() : std::string("Any")) + ">";
     case Kind::File: return "File";
+    case Kind::Atomic: return "Atomic<" + (elem ? elem->str() : std::string("Int")) + ">";
     case Kind::Fn: {
       std::string out = "Fn(";
       for (std::size_t i = 0; i < params.size(); ++i) out += (i == 0 ? "" : ", ") + params[i].str();
@@ -175,6 +176,12 @@ Type map_of(Type key, Type value) {
   Type t = make(K::Map);
   t.elem = std::make_shared<Type>(std::move(key));
   t.elem2 = std::make_shared<Type>(std::move(value));
+  return t;
+}
+/// Atomic<Int>, Atomic<U64>: `item` is what it holds.
+Type atomic_of(Type item) {
+  Type t = make(K::Atomic);
+  t.elem = std::make_shared<Type>(std::move(item));
   return t;
 }
 
@@ -279,6 +286,9 @@ struct Checker::Impl {
   // Method calls whose receiver has no type: what the receiver's own error says is what is
   // reported, not a function of the same name that some other type has.
   std::set<const Expr*> lost_receivers;
+  /// What over_range took out of the tree: kept until the check ends, so that no other
+  /// expression is made where one of them was.
+  std::vector<std::shared_ptr<const Expr>> retired;
   /// While the body of a pattern is checked where it is written (see check_pattern): each name
   /// that stands for a type, with the traits it asks for. In that check's own copy of the
   /// checker each is a struct with no fields, so a value of it is copied, compared with `==`,
@@ -518,6 +528,20 @@ struct Checker::Impl {
       }
       if (!array_length(count, ref.span)) return make(K::Error);
       return array_of(std::move(item), static_cast<int>(count));
+    }
+    if (ref.name == "Atomic") {
+      if (!ref.elem) {
+        error(ref.span, "E0302", "`Atomic` needs the integer it holds: `Atomic<Int>` or `Atomic<U64>`");
+        return make(K::Error);
+      }
+      Type item = resolve(*ref.elem);
+      if (item.kind == K::Error) return make(K::Error);
+      if (item.kind != K::Int && item.kind != K::U64) {
+        error(ref.elem->span, "E0302", "an Atomic holds an Int or a U64, not a " + item.str(),
+              "keep a wider value in an actor, or count in an `Atomic<Int>`");
+        return make(K::Error);
+      }
+      return atomic_of(std::move(item));
     }
     if (ref.name == "Option") {
       if (!ref.elem) error(ref.span, "E0302", "`Option` needs the type it may hold, as in `Option<Int>`");
@@ -885,23 +909,32 @@ struct Checker::Impl {
   /// actor's state, not packed, and not compared.
   bool holds_fn(const Type& t) const {
     std::set<std::string> seen;
-    return holds_fn(t, seen);
+    return holds(t, K::Fn, seen);
   }
-  bool holds_fn(const Type& t, std::set<std::string>& seen) const {
-    if (t.kind == K::Fn) return true;
-    if ((t.elem && holds_fn(*t.elem, seen)) || (t.elem2 && holds_fn(*t.elem2, seen))) return true;
+  /// Does a value of this type hold an Atomic somewhere inside? The cell of an Atomic is
+  /// shared by every copy of the value, so such a value is not kept as an actor's state
+  /// (written to snapshots), not packed and not compared; it may travel in a message, and the
+  /// actor that receives it shares the cell.
+  bool holds_atomic(const Type& t) const {
+    std::set<std::string> seen;
+    return holds(t, K::Atomic, seen);
+  }
+  /// Does a value of type `t` hold a value of the kind `kind` somewhere inside?
+  bool holds(const Type& t, K kind, std::set<std::string>& seen) const {
+    if (t.kind == kind) return true;
+    if ((t.elem && holds(*t.elem, kind, seen)) || (t.elem2 && holds(*t.elem2, kind, seen))) return true;
     if (t.kind == K::Struct) {
       const auto st = info.structs.find(t.name);
       if (st == info.structs.end() || !seen.insert(t.name).second) return false;
       for (const auto& field : st->second.fields) {
-        if (holds_fn(field.second, seen)) return true;
+        if (holds(field.second, kind, seen)) return true;
       }
     } else if (t.kind == K::Enum) {
       const auto en = info.enums.find(t.name);
       if (en == info.enums.end() || !seen.insert(t.name).second) return false;
       for (const VariantInfo& v : en->second.variants) {
         for (const Type& held : v.fields) {
-          if (holds_fn(held, seen)) return true;
+          if (holds(held, kind, seen)) return true;
         }
       }
     }
@@ -1262,11 +1295,12 @@ struct Checker::Impl {
     }
     for (const StateDecl& s : decl.state) {
       Type t = resolve(s.type);
-      if (!travels(t) || t.kind == K::Route) {
+      if (!travels(t) || t.kind == K::Route || holds_atomic(t)) {
         error(s.span, "E0704", "the state variable `" + s.name + "` has type " + t.str() + ", which cannot be kept in a snapshot",
               affine(t) ? "a qubit lives in the quantum executor; an actor can only hold classical values"
               : holds_fn(t) ? "a function cannot be written to a snapshot; keep what tells which function to call, and choose it in the handler"
-                            : "");
+              : holds_atomic(t) ? "an Atomic is shared by its copies, and a snapshot holds values; keep the number, or hand the Atomic over in each message"
+                                : "");
       }
       if (actor.state.count(s.name) != 0) error(s.span, "E0305", "the state variable `" + s.name + "` is declared twice");
       if (s.name == "pi" || s.name == "self") error(s.span, "E0305", "`" + s.name + "` is a reserved name");
@@ -1876,7 +1910,7 @@ struct Checker::Impl {
     static const std::set<std::string> built_in = {"Unit",   "Bool",  "Int",    "Float", "String", "Angle", "Duration", "Stretch", "Vec",
                                                    "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
                                                    "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
-                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128", "Array"};
+                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128", "Array", "Atomic"};
     return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0 ||
            is_pattern_type(name);
   }
@@ -1897,6 +1931,7 @@ struct Checker::Impl {
         break;
       case K::Future: ref.name = "Future"; ref.elem = inner(t.elem); break;
       case K::Option: ref.name = "Option"; ref.elem = inner(t.elem); break;
+      case K::Atomic: ref.name = "Atomic"; ref.elem = inner(t.elem); break;
       case K::Result: ref.name = "Result"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
       case K::Map: ref.name = "Map"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
       case K::Point: ref.name = "Point"; ref.arg = t.name; break;
@@ -1977,7 +2012,7 @@ struct Checker::Impl {
     }
     const bool one = (ref.name == "List" && got.kind == K::List) || (ref.name == "Array" && got.kind == K::List) ||
                      (ref.name == "Future" && got.kind == K::Future) ||
-                     (ref.name == "Option" && got.kind == K::Option);
+                     (ref.name == "Option" && got.kind == K::Option) || (ref.name == "Atomic" && got.kind == K::Atomic);
     const bool two = (ref.name == "Result" && got.kind == K::Result) || (ref.name == "Map" && got.kind == K::Map);
     if ((one || two) && ref.elem && got.elem) bind(names, *ref.elem, *got.elem, bound);
     if (two && ref.elem2 && got.elem2) bind(names, *ref.elem2, *got.elem2, bound);
@@ -2345,8 +2380,15 @@ struct Checker::Impl {
     const auto bound = fn_bindings.find(kernel.name);
     if (made == made_for.end() || bound == fn_bindings.end()) return;
     const Span at = made->second.second;
-    const std::string pattern = plain_name(kernel.name.substr(0, kernel.name.find('<')));
+    std::string pattern = plain_name(kernel.name.substr(0, kernel.name.find('<')));
+    if (pattern.size() > 6 && pattern.compare(pattern.size() - 6, 6, "_range") == 0) pattern.resize(pattern.size() - 6);  // as written
     const std::string head = "`" + pattern + "` calls the function handed to it on several threads at once: ";
+    // What to do instead of changing a variable, or of printing, inside the calls.
+    const std::string change_hint = pattern == "par_for"    ? "count or add up in an `Atomic` (`let n = atomic(0);`, `n.fetch_add(1)`)"
+                                    : pattern == "par_fold" ? "let the function give the new value: `par_fold` hands it to the next call"
+                                                            : "let the function give a value, and change the variable with the list `" + pattern +
+                                                                  "` gives back";
+    const std::string print_hint = pattern == "par_collect" ? "print the list `par_collect` gives back" : "print before or after the call";
     for (const auto& handed_in : bound->second) {
       const FnValue& handed = handed_in.second;
       const std::string& target = handed.target;
@@ -2372,8 +2414,7 @@ struct Checker::Impl {
         const auto decl = info.func_decls.find(target);
         const std::size_t index = sig->second.params.size() - handed.extras.size() + k;
         const std::string var = decl != info.func_decls.end() && index < decl->second->params.size() ? decl->second->params[index].name : "a variable";
-        error(at, "E0327", head + who + " changes `" + var + "`, a variable of the function around it",
-              "let the function give a value, and change the variable with the list `" + pattern + "` gives back");
+        error(at, "E0327", head + who + " changes `" + var + "`, a variable of the function around it", change_hint);
         lends = true;
       }
       if (lends) continue;
@@ -2385,7 +2426,7 @@ struct Checker::Impl {
       std::string hint;
       if (look.what == "prints") {
         why = ", and lines printed on several threads at once would come in no fixed order";
-        hint = "print the list `" + pattern + "` gives back";
+        hint = print_hint;
       } else if (look.what == "uses qubits") {
         why = ", and the quantum machine takes the instructions of one program in one order";
         hint = "use the qubits before or after the call";
@@ -3641,6 +3682,11 @@ struct Checker::Impl {
               "compare the values the function is told apart by");
         return make(K::Bool);
       }
+      if (holds_atomic(a) || holds_atomic(b)) {
+        error(e.span, "E0302", "`" + op + "` cannot compare a " + (holds_atomic(a) ? a : b).str() + ": an Atomic changes while it is read",
+              "compare what `load` gives");
+        return make(K::Bool);
+      }
       if (a.kind == K::Point && b.kind == K::Point) {
         if (a.name != b.name) {
           error(e.span, "E0301", "`" + op + "` compares points of the spaces `" + a.name + "` and `" + b.name + "`",
@@ -4552,6 +4598,39 @@ struct Checker::Impl {
 
   Type hits_of(const std::string& space) { return list_of(make(K::Hit, space)); }
 
+  /// `par_collect(range(a, b), f)`, `par_fold(range(a, b), init, step, combine)` and
+  /// `par_for(range(a, b), f)` of std:list become calls of the forms over a range
+  /// (`par_collect_range(a, b, f)`, ...), which give the same and never make the list of the
+  /// integers. Only the library's own functions are read so; the call is changed before
+  /// anything of it is checked.
+  void over_range(const Expr& written) {
+    const std::string& fn = written.text;
+    if (written.method != 0 || written.args.empty() || !written.names.empty()) return;
+    if (fn != "par_collect" && fn != "par_fold" && fn != "par_for") return;
+    const auto kernel = generics.find(fn);
+    const auto ranged = generics.find(fn + "_range");
+    if (kernel == generics.end() || ranged == generics.end() || !kernel->second->kernel || !ranged->second->kernel ||
+        info.funcs.count(fn) != 0 || find(fn) != nullptr) {
+      return;
+    }
+    const Expr& first = *written.args[0];
+    if (first.kind != Expr::Kind::Call || first.text != "range" || first.method != 0 || first.args.size() != 2 || !first.names.empty() ||
+        find("range") != nullptr) {
+      return;
+    }
+    const auto range = info.func_decls.find("range");
+    if (range == info.func_decls.end() || range->second->span.file < kLibraryFile) return;
+    Expr& e = const_cast<Expr&>(written);  // the tree is the caller's own; see settle_call
+    ExprPtr whole = std::move(e.args[0]);
+    std::vector<ExprPtr> args;
+    args.push_back(std::move(whole->args[0]));
+    args.push_back(std::move(whole->args[1]));
+    for (std::size_t i = 1; i < e.args.size(); ++i) args.push_back(std::move(e.args[i]));
+    e.args = std::move(args);
+    e.text = fn + "_range";
+    retired.push_back(std::shared_ptr<const Expr>(std::move(whole)));
+  }
+
   Type call_type(const Expr& e) {
     if (e.method == 1) settle_call(e);
     if (lost_receivers.count(&e) != 0) {
@@ -4577,6 +4656,8 @@ struct Checker::Impl {
     if (!e.names.empty() && info.structs.count(fn) == 0) {
       error(e.span, "E0303", "only a struct is built with named values; `" + fn + "` takes its arguments in order");
     }
+
+    over_range(e);
 
     // --- a function with type parameters becomes the function for the types of this call ---
     if (const auto pattern = generics.find(fn); pattern != generics.end() && info.funcs.count(fn) == 0) {
@@ -4861,6 +4942,39 @@ struct Checker::Impl {
         if (m.kind != K::Error) error(arg(0).span, "E0302", "`erase` needs a map, found " + m.str());
       }
       return make(K::Bool);
+    }
+
+    // --- Atomic<Int> and Atomic<U64>: one integer, shared by every copy, changed by atomic instructions ---
+    if (fn == "atomic") {
+      if (!arity(e, 1, 1)) return make(K::Error);
+      const Type t = check_expr(arg(0));
+      if (t.kind == K::Int || t.kind == K::U64) return atomic_of(t);
+      if (t.kind != K::Error) {
+        error(arg(0).span, "E0302", "`atomic` holds an Int or a U64, found " + t.str(),
+              t.integral() ? "make it one first: `atomic(int(x))` or `atomic(u64(x))`" : "");
+      }
+      return make(K::Error);
+    }
+    if ((fn == "load" && e.args.size() == 1) || fn == "store" || fn == "exchange" || fn == "fetch_add" || fn == "fetch_sub" ||
+        fn == "compare_exchange") {
+      const std::size_t takes = fn == "load" ? 1 : fn == "compare_exchange" ? 3 : 2;
+      if (!arity(e, takes, takes)) return make(K::Error);
+      const Type cell = check_expr(arg(0));
+      if (cell.kind != K::Atomic) {
+        if (cell.kind != K::Error && cell.kind != K::Any) {
+          error(arg(0).span, "E0302", "`" + fn + "` works on an Atomic<Int> or an Atomic<U64>, found " + cell.str(),
+                "make one with `atomic(0)`, and hand it to the functions that share it");
+        }
+        for (std::size_t i = 1; i < e.args.size(); ++i) check_expr(arg(i));
+        return make(K::Error);
+      }
+      const Type item = cell.elem ? *cell.elem : make(K::Int);
+      for (std::size_t i = 1; i < e.args.size(); ++i) {
+        const std::string what = fn == "compare_exchange" ? (i == 1 ? "the value `compare_exchange` expects" : "the value it puts in")
+                                                          : "the value `" + fn + "` takes";
+        expect_type(arg(i), item, what);
+      }
+      return fn == "store" ? make(K::Unit) : item;
     }
 
     // --- integers of a fixed width ---------------------------------------------------------------
@@ -7027,7 +7141,7 @@ struct Checker::Impl {
       static const std::set<std::string> builtin_types = {
           "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
           "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
-          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128", "Array"};
+          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128", "Array", "Atomic"};
       if (builtin_types.count(name) != 0 || reserved_variant(name)) {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||

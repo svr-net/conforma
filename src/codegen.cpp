@@ -224,6 +224,7 @@ std::string ctype(const Type& t) {
     case K::Option: return "cf::Option<" + part(t.elem) + ">";
     case K::Result: return "cf::Result<" + part(t.elem) + ", " + part(t.elem2) + ">";
     case K::Map: return "cf::Map<" + part(t.elem) + ", " + part(t.elem2) + ">";
+    case K::Atomic: return "cf::Atomic<" + (t.elem ? ctype(*t.elem) : std::string("std::int64_t")) + ">";
     case K::Fn: {
       std::string out = "cf::Fn<" + (t.elem ? ctype(*t.elem) : std::string("cf::Unit")) + "(";
       for (std::size_t i = 0; i < t.params.size(); ++i) out += (i == 0 ? "" : ", ") + ctype(t.params[i]);
@@ -254,6 +255,7 @@ bool has_boxed(const Type& t) {
     case K::Vec:
     case K::Struct:
     case K::Fn:
+    case K::Atomic:
     case K::Enum: return false;
     case K::List:
     case K::Option: return !t.elem || has_boxed(*t.elem);
@@ -1851,6 +1853,26 @@ class Generator {
     }
     if (is_mutator(fn) && n >= 1) return mutation(e);
 
+    // --- Atomic<Int> and Atomic<U64>: one atomic instruction each (cf::Atomic) ----------------
+    if (fn == "atomic" && n == 1 && t.kind == K::Atomic && t.elem) {
+      const Code x = as(arg(0), *t.elem);
+      return {ctype(t) + "(" + x.text + ")", x.effect};
+    }
+    if (n >= 1 && first_kind == K::Atomic &&
+        ((fn == "load" && n == 1) || ((fn == "store" || fn == "exchange" || fn == "fetch_add" || fn == "fetch_sub") && n == 2) ||
+         (fn == "compare_exchange" && n == 3))) {
+      const Type item = arg_type(0).elem ? *arg_type(0).elem : make(K::Int);
+      std::vector<Code> parts{gen(arg(0))};
+      for (std::size_t i = 1; i < n; ++i) parts.push_back(as(arg(i), item));
+      return {ordered(parts, fn == "store" ? "cf::Unit" : ctype(item),
+                      [&](const std::vector<std::string>& o) {
+                        std::string text = "(" + o[0] + ")." + fn + "(";
+                        for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 ? "" : ", ") + o[i];
+                        return text + ")";
+                      }),
+              true};
+    }
+
     // --- integers of a fixed width: a conversion keeps the low bits ---------------------------
     static const std::map<std::string, K> casts = {{"u8", K::U8},  {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
                                                    {"i8", K::I8},  {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
@@ -2647,36 +2669,163 @@ class Generator {
     return out + ")";
   }
 
-  /// The body of an instance of a kernel (`par_collect` of std:list): the loop the library
-  /// writes, `for x in xs { out.append(f(x)); }`, with its calls shared out among the
-  /// program's threads (cf::par_collect, Ctx::parallel); `f(x)` is compiled as it would be
-  /// in the loop, with the Ctx of the thread that runs it. The checker made sure that `f`
-  /// gives a value and does nothing else. False, having written nothing, for another body.
+  /// The body of an instance of a kernel of std:list (par_collect, par_fold, par_for and their
+  /// forms over a range): the loops the library writes, with the calls of the functions handed
+  /// in shared out among the program's threads (cf::par_collect, cf::par_fold, cf::par_for and
+  /// Ctx::parallel). Each call is compiled as it would be in the library's loop, with the Ctx of
+  /// the thread that runs it. The checker made sure that those functions give a value and do
+  /// nothing else (E0327). False, having written nothing, for a body of another shape: the
+  /// function is then compiled as written, and runs on one thread.
   bool kernel_body(const FuncDecl& fn, const FuncSig& sig) {
+    const std::string pattern = fn.name.substr(0, fn.name.find('<'));
+    if (pattern == "par_collect" || pattern == "par_collect_range") return collect_body(fn, sig, pattern == "par_collect_range");
+    if (pattern == "par_fold" || pattern == "par_fold_range") return fold_body(fn, sig, pattern == "par_fold_range");
+    if (pattern == "par_for" || pattern == "par_for_range") return for_body(fn, pattern == "par_for_range");
+    return false;
+  }
+
+  /// The C++ name of a parameter of the function being written.
+  std::string param_cpp(const std::string& name) const {
+    const Local* local = lookup(name);
+    return local != nullptr ? local->cpp : std::string();
+  }
+
+  /// `for x in xs { out.append(f(x)); }` (par_collect) or `for i in from .. to { ... }`
+  /// (par_collect_range).
+  bool collect_body(const FuncDecl& fn, const FuncSig& sig, bool over_range) {
     if (fn.body.stmts.size() != 3 || sig.ret.kind != K::List || !sig.ret.elem) return false;
     const Stmt& loop = *fn.body.stmts[1];
-    if (loop.kind != Stmt::Kind::ForIn || !loop.value || !loop.body || loop.body->stmts.size() != 1) return false;
+    if (loop.kind != (over_range ? Stmt::Kind::ForRange : Stmt::Kind::ForIn) || !loop.value || !loop.body || loop.body->stmts.size() != 1) return false;
     const Stmt& add = *loop.body->stmts[0];
     if (add.kind != Stmt::Kind::ExprStmt || !add.value || add.value->kind != Expr::Kind::Call || add.value->text != "append" ||
         add.value->args.size() != 2) {
       return false;
     }
-    const Type list = type_of(*loop.value);
-    if (ctype(list).rfind("std::vector<", 0) != 0) return false;
-    const Type item = elem_of(list);
     const Type gives = *sig.ret.elem;
-    const Code xs = gen(*loop.value);
-    const std::string x = fresh(loop.name);
-    line("return cf::par_collect<" + ctype(gives) + ">(ctx, " + xs.text + ", [&](cf::Ctx& ctx, const " + ctype(item) + "& " + x +
-         ") -> " + ctype(gives) + " {");
-    ++indent_;
-    scopes_.emplace_back();
-    bind(loop.name, x, item, false, true);
+    if (over_range) {
+      if (!loop.value2) return false;
+      const std::string from = as(*loop.value, make(K::Int)).text;
+      const std::string to = as(*loop.value2, make(K::Int)).text;
+      const std::string k = temp("k");
+      const std::string i = fresh(loop.name);
+      line("return cf::par_collect_n<" + ctype(gives) + ">(ctx, cf::range_count(" + from + ", " + to + "), [&](cf::Ctx& ctx, std::size_t " + k +
+           ") -> " + ctype(gives) + " {");
+      ++indent_;
+      line("const std::int64_t " + i + " = cf::range_at(" + from + ", " + k + ");");
+      scopes_.emplace_back();
+      bind(loop.name, i, make(K::Int), false, true);
+    } else {
+      const Type list = type_of(*loop.value);
+      if (ctype(list).rfind("std::vector<", 0) != 0) return false;
+      const Type item = elem_of(list);
+      const Code xs = gen(*loop.value);
+      const std::string x = fresh(loop.name);
+      line("return cf::par_collect<" + ctype(gives) + ">(ctx, " + xs.text + ", [&](cf::Ctx& ctx, const " + ctype(item) + "& " + x +
+           ") -> " + ctype(gives) + " {");
+      ++indent_;
+      scopes_.emplace_back();
+      bind(loop.name, x, item, false, true);
+    }
     const std::string value = as(*add.value->args[1], gives).text;
     line("return " + value + ";");
     scopes_.pop_back();
     --indent_;
     line("});");
+    return true;
+  }
+
+  /// The statement `name = <call>;` of a block, looked for at any depth.
+  static const Stmt* assigned_call(const Block& b, const std::string& name) {
+    for (const auto& s : b.stmts) {
+      if (s->kind == Stmt::Kind::Assign && s->name == name && !s->target && s->op.empty() && s->value && s->value->kind == Expr::Kind::Call) {
+        return s.get();
+      }
+      for (const Block* inner : {s->body.get(), s->orelse.get()}) {
+        if (inner == nullptr) continue;
+        if (const Stmt* found = assigned_call(*inner, name)) return found;
+      }
+    }
+    return nullptr;
+  }
+
+  /// par_fold, par_fold_range: `acc = step(acc, xs[i]);` (or `step(acc, i)`) folds a part, and
+  /// `total = combine(total, part);` joins the parts; cf::par_fold cuts the items into the
+  /// parts the library cuts them into.
+  bool fold_body(const FuncDecl& fn, const FuncSig& sig, bool over_range) {
+    const Stmt* step = assigned_call(fn.body, "acc");
+    const Stmt* combine = assigned_call(fn.body, "total");
+    const std::string init = param_cpp("init");
+    const std::string xs = param_cpp("xs");
+    const std::string from = param_cpp("from");
+    const std::string to = param_cpp("to");
+    if (step == nullptr || combine == nullptr || init.empty() || (over_range ? from.empty() || to.empty() : xs.empty())) return false;
+    if (!over_range && !is_vector(ctype(lookup("xs")->type))) return false;
+    const Type a = sig.ret;
+    const std::string ca = ctype(a);
+    const std::string count = over_range ? "cf::range_count(" + from + ", " + to + ")" : xs + ".size()";
+    const std::string k = temp("k");
+    const std::string acc = fresh("acc");
+    const std::string i = fresh("i");
+    line("return cf::par_fold<" + ca + ">(ctx, " + count + ", " + init + ", [&](cf::Ctx& ctx, " + ca + " " + acc + ", std::size_t " + k + ") -> " + ca + " {");
+    ++indent_;
+    line("(void)ctx;");
+    line("const std::int64_t " + i + " = " + (over_range ? "cf::range_at(" + from + ", " + k + ")" : "static_cast<std::int64_t>(" + k + ")") + ";");
+    scopes_.emplace_back();
+    bind("acc", acc, a, false, true);
+    bind("i", i, make(K::Int), false, true);
+    line("return " + as(*step->value, a).text + ";");
+    scopes_.pop_back();
+    --indent_;
+    const std::string total = fresh("total");
+    const std::string part = fresh("part");
+    line("}, [&](cf::Ctx& ctx, " + ca + " " + total + ", " + ca + " " + part + ") -> " + ca + " {");
+    ++indent_;
+    line("(void)ctx;");
+    scopes_.emplace_back();
+    bind("total", total, a, false, true);
+    bind("part", part, a, false, true);
+    line("return " + as(*combine->value, a).text + ";");
+    scopes_.pop_back();
+    --indent_;
+    line("});");
+    return true;
+  }
+
+  /// par_for, par_for_range: `for x in xs { f(x); }` or `for i in from .. to { f(i); }`.
+  bool for_body(const FuncDecl& fn, bool over_range) {
+    if (fn.body.stmts.size() != 1) return false;
+    const Stmt& loop = *fn.body.stmts[0];
+    if (loop.kind != (over_range ? Stmt::Kind::ForRange : Stmt::Kind::ForIn) || !loop.value || !loop.body || loop.body->stmts.size() != 1) return false;
+    const Stmt& call = *loop.body->stmts[0];
+    if (call.kind != Stmt::Kind::ExprStmt || !call.value || call.value->kind != Expr::Kind::Call) return false;
+    const std::string k = temp("k");
+    const std::string x = fresh(loop.name);
+    if (over_range) {
+      if (!loop.value2) return false;
+      const std::string from = as(*loop.value, make(K::Int)).text;
+      const std::string to = as(*loop.value2, make(K::Int)).text;
+      line("cf::par_for(ctx, cf::range_count(" + from + ", " + to + "), [&](cf::Ctx& ctx, std::size_t " + k + ") {");
+      ++indent_;
+      line("const std::int64_t " + x + " = cf::range_at(" + from + ", " + k + ");");
+      scopes_.emplace_back();
+      bind(loop.name, x, make(K::Int), false, true);
+    } else {
+      const Type list = type_of(*loop.value);
+      if (!is_vector(ctype(list))) return false;
+      const Type item = elem_of(list);
+      const Code xs = gen(*loop.value);
+      line("cf::par_for(ctx, (" + xs.text + ").size(), [&](cf::Ctx& ctx, std::size_t " + k + ") {");
+      ++indent_;
+      line("const " + ctype(item) + "& " + x + " = (" + xs.text + ")[" + k + "];");
+      scopes_.emplace_back();
+      bind(loop.name, x, item, false, true);
+    }
+    line("(void)ctx;");
+    line("(void)(" + gen(*call.value).text + ");");
+    scopes_.pop_back();
+    --indent_;
+    line("});");
+    line("return cf::Unit{};");
     return true;
   }
 

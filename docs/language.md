@@ -1750,6 +1750,9 @@ written by hand costs.
 | `each(xs, f)` | nothing: calls `f` with each item, first to last |
 | `collect(xs, f)` | a list of what `f` gives for each item |
 | `par_collect(xs, f)` | the list `collect` gives; a compiled program shares the calls out among its threads (below) |
+| `par_fold(xs, init, step, combine)` | one value: the items folded in parts by `step` from `init`, the parts joined first to last by `combine`; a compiled program folds the parts on its threads (below) |
+| `par_for(xs, f)` | nothing: calls `f` with each item; a compiled program shares the calls out among its threads, in no fixed order (below) |
+| `par_collect_range(a, b, f)`, `par_fold_range(a, b, init, step, combine)`, `par_for_range(a, b, f)` | the same over the integers `a .. b`: `par_collect(range(a, b), f)` and the others are these calls, so no list is made |
 | `keep(xs, test)` | a list of the items `test` holds for |
 | `fold(xs, start, step)` | one value: `step(step(start, xs[0]), xs[1])` and so on |
 | `any(xs, test)`, `all(xs, test)`, `count(xs, test)` | whether `test` holds for one item, for every item; for how many |
@@ -1777,7 +1780,8 @@ thread - makes its calls on the thread it came on.
 So `f` gives a value and does nothing else, and the checker sees to it (E0327): `f` is pure
 (no `with`); neither `f` nor a function it calls prints, uses qubits or calls a function
 kept as a value; and a `fn` reads the variables around it but changes none. The items, and
-whatever `f` reads, are only read while the calls run.
+whatever `f` reads, are only read while the calls run. What the calls may change together is
+an `Atomic` (below).
 
 ```conforma
 import "std:list";
@@ -1807,6 +1811,114 @@ prints
 ```
 Some(261) 3748
 [0, 100, 700, 200, 500] [101, 102]
+```
+
+`par_fold(xs, init, step, combine)` works one value out of the items in parts. The parts
+are decided by the number of items alone, never by the number of threads: up to 1024 items
+make one part, and more make at most 1024 parts of equal size, the last one shorter. Each
+part is folded by `step` from `init`, as `fold` does it, and the values of the parts are
+joined first to last by `combine`. So the value is the same on one thread and on many,
+Floats included, digit for digit; with one part it is what `fold` gives, and `combine` is
+not called. For the value to be the fold of all items, `combine` joins two values the way
+`step` goes on, and `init` changes nothing (`0` and `+`, `1` and `*`, `""` and `+` on Strings).
+A compiled program with a pool of threads folds the parts on its threads and joins them on
+the thread that called; the interpreter, a program with `threads: 0` and a WebAssembly
+program fold them one after another. All parts are folded before any is joined: of steps
+that fail, the one reported is that of the first item, as on one thread.
+
+`par_for(xs, f)` calls `f` with each item, the calls shared out in no fixed order. `step`,
+`combine` and the `f` of `par_for` are checked as the `f` of `par_collect` is (E0327): what
+`par_for` does, it does to an `Atomic` (below).
+
+`range(a, b)` handed to `par_collect`, `par_fold` or `par_for` makes no list: the call is
+read as `par_collect_range(a, b, f)`, `par_fold_range(a, b, init, step, combine)` or
+`par_for_range(a, b, f)`, which go over the integers from `a` up to, not including, `b`
+(none when `b <= a`), in the interpreter and in a compiled program alike. A `for i in a .. b`
+loop makes no list either.
+
+```conforma
+import "std:list";
+
+def square(acc: Int, i: Int) -> Int {
+  return acc + i * i;
+}
+
+def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+let n = 1000000;
+print(par_fold(range(0, n), 0, square, add));
+let harmonic = par_fold(range(1, n + 1), 0.0, fn(acc: Float, i: Int) -> Float => acc + 1.0 / float(i), fn(a: Float, b: Float) -> Float => a + b);
+print(str(harmonic, 17));
+let marks = par_fold(range(0, 3000), "", fn(s, i) => s + ".", fn(a, b) => a + "|" + b);
+print(len(marks), slice(marks, 1020, 1030));
+```
+
+prints
+
+```
+333332833333500000
+14.392726722865737
+3002 ....|.....
+```
+
+`Atomic<Int>` and `Atomic<U64>` hold one integer that every copy of the value shares, read
+and changed by atomic instructions - lock-free `std::atomic` in a compiled program, the same
+operations on the same kind of cell in the interpreter - so the calls of a `par_` function,
+and actors, can count and keep a largest value together without a lock. `atomic(x)` makes
+one from an Int or a U64. The operations are written as methods:
+
+| Operation | Gives |
+|---|---|
+| `a.load()` | the value |
+| `a.store(x)` | nothing: the value becomes `x` |
+| `a.exchange(x)` | the value before, which becomes `x` |
+| `a.fetch_add(x)`, `a.fetch_sub(x)` | the value before `x` was added, taken away; the sum wraps as an Int's does |
+| `a.compare_exchange(expected, x)` | the value it found; when that is `expected` the value became `x` |
+
+Each is sequentially consistent. A copy of an Atomic - a `let`, an argument, a field, an
+item of a list, what a `fn` takes along - is the same cell, which is how the calls of
+`par_for` reach it although they change no variable around them. An Atomic travels in a
+message, and the actor that gets it shares the cell. It is not kept in an actor's state
+(E0704): a snapshot holds values, and the cell would be gone. Two Atomics are not compared
+(compare what `load` gives), and an Atomic is no map key and has no packed form (E0302).
+`print` shows `Atomic(5)` with the value at the moment it is read. Where several calls
+change one Atomic, the values they see on the way depend on the order the threads take, and
+only the end value is fixed (for additions, it is their sum).
+
+```conforma
+import "std:list";
+
+let hits = atomic(0);
+par_for(range(0, 3000), fn(i: Int) {
+  if (i % 3 == 0) {
+    hits.fetch_add(1);
+  }
+});
+let best = atomic(-1);
+par_for(range(0, 1000), fn(i: Int) {
+  let v = (i * 37) % 1001;
+  var seen = best.load();
+  while (v > seen) {
+    let got = best.compare_exchange(seen, v);
+    if (got == seen) {
+      break;
+    }
+    seen = got;
+  }
+});
+let copy = hits;
+copy.fetch_add(1);
+let down = atomic(u64(0));
+down.fetch_sub(1);
+print(hits.load(), best.load(), hits, down.load(), down.exchange(7), down.compare_exchange(7, 8), down);
+```
+
+prints
+
+```
+1001 1000 Atomic(1001) 18446744073709551615 18446744073709551615 7 Atomic(8)
 ```
 
 `std:text` works on strings. Positions and lengths count bytes, as `len` and `slice` do;
@@ -3950,8 +4062,8 @@ print("configured");
 
 With `threads: 0` the same seed gives the same run: the same order of messages, the
 same index, the same measurement results. See [concurrency](concurrency.md).
-A compiled program also shares the calls of `par_collect` out among the threads of the
-pool (see [the library](#the-library)).
+A compiled program also shares the calls of `par_collect`, `par_fold` and `par_for` out
+among the threads of the pool (see [the library](#the-library)).
 `store: "dir"` keeps the state of the actors in files: see
 [State that outlasts the program](#state-that-outlasts-the-program).
 
@@ -4145,7 +4257,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait. (A body that does more with a `T` than its traits give is E0302, or E0300 for a function its type does not have.) |
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
-| E0327 | a function handed to `par_collect` that does more than give a value: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
+| E0327 | a function handed to `par_collect`, `par_fold` or `par_for` that does more than give a value or change an `Atomic`: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
 | E0328 | an index of an array, known before the program runs, outside the array: `[0; 3][3]` |
 | E0329 | a function written in C++ that takes or gives a type that does not cross to C++ (an `Option`, a `Result`, a map, a struct, a function, a qubit), or is `main` |
 | E0330 | an exported function (`export def`) that takes or gives a type that does not cross to C and JavaScript (an `Option`, a `Result`, a map, a struct, a list of strings, Bools or lists, an array, a 128-bit number, a function, a qubit), takes an `inout` parameter, has type parameters or takes a function, is `main` or a function of a type, or is named as a word of C or C++, a function of the C library or the runtime (`conforma_...`), or as another exported function |

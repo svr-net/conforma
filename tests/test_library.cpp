@@ -110,6 +110,134 @@ TEST(library, par_collect_takes_a_function_that_gives_a_value_and_does_nothing_e
 
 // --- std:map --------------------------------------------------------------------------------
 
+// --- par_fold, par_for and the forms over a range -------------------------------------------
+
+TEST(library, par_fold_folds_parts_decided_by_the_number_of_items_and_joins_them_in_order) {
+  expect_lines(
+      "import \"std:list\";\n"
+      "let xs: List<Int> = [1, 2, 3, 4];\n"
+      "print(par_fold(xs, 0, fn(a, x) => a + x, fn(a, b) => a + b), par_fold(xs, 10, fn(a, x) => a * x, fn(a, b) => a * b));\n"
+      // Up to 1024 items make one part: `combine` is never called, and the value is fold's.
+      "print(par_fold(range(0, 1024), \"\", fn(s, i) => s + \".\", fn(a, b) => a + \"|\" + b) == fold(range(0, 1024), \"\", fn(s, i) => s + \".\"));\n"
+      // 3000 items: parts of 1024, 1024 and 952, joined first to last.
+      "let marks = par_fold(range(0, 3000), \"\", fn(s, i) => s + \".\", fn(a, b) => a + \"|\" + b);\n"
+      "print(len(marks), slice(marks, 1022, 1027), slice(marks, 2047, 2052));\n"
+      // 2,000,000 items: at most 1024 parts, of 1954 items, the last one shorter.
+      "print(par_fold(range(0, 2000000), 0, fn(c, i) => c, fn(a, b) => a + 1), par_fold(range(0, 2000000), 0, fn(c, i) => c + 1, fn(a, b) => a + b));\n"
+      // An empty list, an empty range and a range that runs backwards give `init`.
+      "let none: List<Int> = [];\n"
+      "print(par_fold(none, 7, fn(a, x) => a + x, fn(a, b) => a + b), par_fold(range(4, 4), 7, fn(a, i) => a + i, fn(a, b) => a + b),"
+      " par_fold(range(9, 2), 7, fn(a, i) => a + i, fn(a, b) => a + b));\n"
+      "print(par_fold(range(-3, 3), 0, fn(a, i) => a * 10 + i + 4, fn(a, b) => a + b));\n",
+      {"10 240", "true", "3002 ..|.. ..|..", "1023 2000000", "7 7 7", "123456"});
+}
+
+TEST(library, par_for_and_par_collect_over_a_range_count_in_atomics) {
+  expect_lines(
+      "import \"std:list\";\n"
+      "let hits = atomic(0);\n"
+      "par_for(range(0, 100), fn(i: Int) {\n  if (i % 4 == 0) {\n    hits.fetch_add(i);\n  }\n});\n"
+      "let names = [\"a\", \"bb\", \"ccc\"];\n"
+      "let length = atomic(0);\n"
+      "par_for(names, fn(s) => length.fetch_add(len(s)));\n"
+      "let calls = atomic(u64(0));\n"
+      "print(hits.load(), length.load(), par_collect(range(2, 6), fn(i) => i * i + int(calls.fetch_add(1)) * 0), calls.load());\n",
+      {"1200 6 [4, 9, 16, 25] 4"});
+}
+
+TEST(library, a_range_handed_to_a_par_function_makes_no_list) {
+  SpinWord word;
+  std::vector<std::string> lines;
+  EngineOptions options;
+  options.out = [&word, &lines](std::string_view line) {
+    const SpinHold hold(word);
+    lines.emplace_back(line);
+  };
+  Engine engine(std::move(options));
+  std::vector<Diagnostic> diagnostics;
+  CHECK(engine.run("import \"std:list\";\n"
+                   "let n = 3000;\n"
+                   "let hits = atomic(0);\n"
+                   "par_for(range(0, n), fn(i) => hits.fetch_add(1));\n"
+                   "print(par_fold(range(0, n), 0, fn(a, i) => a + i, fn(a, b) => a + b), len(par_collect(range(0, n), fn(i) => i)), hits.load());\n",
+                   diagnostics));
+  CHECK_EQ(lines.size(), std::size_t{1});
+  if (!lines.empty()) CHECK_EQ(lines[0], std::string("4498500 3000 3000"));
+  // The calls are those of the forms over a range, and `range` itself is never called.
+  const std::string ir = engine.ir();
+  CHECK_MSG(ir.find("callfn \"par_fold_range<") != std::string::npos && ir.find("callfn \"par_collect_range<") != std::string::npos &&
+                ir.find("callfn \"par_for_range<") != std::string::npos,
+            ir);
+  CHECK_MSG(ir.find("callfn \"range\"") == std::string::npos, ir);
+}
+
+TEST(library, par_fold_and_par_for_take_functions_that_do_nothing_else) {
+  const std::string head =
+      "import \"std:list\";\n"
+      "def shout(a: Int, x: Int) -> Int {\n  print(x);\n  return a + x;\n}\n"
+      "def add(a: Int, b: Int) -> Int {\n  return a + b;\n}\n";
+  const auto in_main = [&head](const std::string& body) {
+    return head + "def main() {\n  let xs: List<Int> = [1, 2, 3];\n  var total = 0;\n" + body + "  print(total);\n}\n";
+  };
+  CHECK_EQ(first_error(in_main("  print(par_fold(xs, total, add, add), par_fold(range(0, 3), 0, fn(a, i) => a + i + total, add));\n")),
+           std::string());
+  CHECK_EQ(first_error(in_main("  print(par_fold(xs, 0, shout, add));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(par_fold(range(0, 3), 0, add, shout));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  par_for(xs, fn(x: Int) {\n    total += x;\n  });\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  par_for(range(0, 3), fn(i: Int) {\n    total += i;\n  });\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  par_for(range(0, 3), fn(i) => print(i));\n")), std::string("E0327"));
+  // The message names the function as it was written, and says what to do instead.
+  std::vector<Diagnostic> found;
+  (void)Engine::check(in_main("  par_for(range(0, 3), fn(i: Int) {\n    total += i;\n  });\n"), found);
+  std::string messages;
+  for (const Diagnostic& d : found) messages += d.message + " / " + d.hint + "\n";
+  CHECK_MSG(messages.find("`par_for` calls the function handed to it on several threads at once: the `fn` handed to it changes `total`") !=
+                std::string::npos,
+            messages);
+  CHECK_MSG(messages.find("`n.fetch_add(1)`") != std::string::npos, messages);
+}
+
+// --- Atomic<Int> and Atomic<U64> ------------------------------------------------------------
+
+TEST(library, an_atomic_is_one_integer_shared_by_its_copies) {
+  expect_lines(
+      "struct Tally {\n  name: String,\n  count: Atomic<Int>,\n}\n"
+      "def bump(t: Tally, by: Int) -> Int {\n  return t.count.fetch_add(by);\n}\n"
+      "let a = atomic(5);\n"
+      "let b = a;\n"
+      "print(b.fetch_add(2), a.load(), a.fetch_sub(10), b.load(), a.exchange(4), b.load());\n"
+      "print(a.compare_exchange(3, 9), a.load(), a.compare_exchange(4, 9), a.load(), a, str(b));\n"
+      "a.store(-1);\n"
+      "let t = Tally(\"t\", a);\n"
+      "print(bump(t, 3), b.load(), t.count);\n"
+      "let u = atomic(u64(1));\n"
+      "print(u.fetch_sub(2), u.load(), u.fetch_add(1), u.load());\n"
+      "let cells: List<Atomic<Int>> = [atomic(0), atomic(0)];\n"
+      "for i in 0 .. 5 {\n  cells[i % 2].fetch_add(i);\n}\n"
+      "print(cells[0].load(), cells[1].load());\n",
+      {"5 7 7 -3 -3 4", "4 4 4 9 Atomic(9) Atomic(9)", "-1 2 Atomic(2)", "1 18446744073709551615 18446744073709551615 0", "6 4"});
+}
+
+TEST(library, an_atomic_is_checked_where_it_is_made_used_kept_and_compared) {
+  CHECK_EQ(first_error("let a = atomic(0);\nprint(a.fetch_add(1), a.load(), a.compare_exchange(1, 2));\n"), std::string());
+  CHECK_EQ(first_error("let a = atomic(u64(0));\na.store(7);\nprint(a.exchange(3));\n"), std::string());
+  CHECK_EQ(first_error("let a = atomic(1.5);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a = atomic(u8(1));\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a: Atomic<Float> = atomic(0);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a: Atomic<U64> = atomic(0);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let n = 3;\nprint(n.fetch_add(1));\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a = atomic(0);\nprint(a.fetch_add(1.5));\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a = atomic(0);\nprint(a.compare_exchange(1));\n"), std::string("E0303"));
+  CHECK_EQ(first_error("let a = atomic(0);\nlet b = atomic(0);\nprint(a == b);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let m: Map<Atomic<Int>, Int> = map();\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let a = atomic(0);\nprint(pack(a));\n"), std::string("E0302"));
+  // An actor's state is written to snapshots: no Atomic in it. A message may carry one.
+  CHECK_EQ(first_error("actor Keeper {\n  state cell: Atomic<Int> = atomic(0);\n}\n"), std::string("E0704"));
+  CHECK_EQ(first_error("actor Adder {\n  on Add(cell: Atomic<Int>, n: Int) -> Int {\n    return cell.fetch_add(n);\n  }\n}\n"
+                       "let c = atomic(0);\nprint(await Adder(\"a\") ? Add(c, 2), c.load());\n"),
+           std::string());
+}
+
 TEST(library, a_map_is_read_entry_by_entry) {
   expect_lines(
       "import \"std:map\";\n"

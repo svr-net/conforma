@@ -1101,7 +1101,7 @@ void StateLog::save(const ActorId& id, std::string bytes) {
   std::vector<std::size_t> all(latest->size());
   for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
   append_fields(id, std::move(latest), all);
-  snapshot(id, false);
+  snapshot(id, true);  // the file holds it now: memory keeps none of it (a passivated actor's)
 }
 
 std::optional<std::string> StateLog::load(const ActorId& id) {

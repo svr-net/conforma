@@ -233,6 +233,17 @@ notes of a release are its section here (see `.github/release.sh`).
   has no C++ to call (E0802), so `conforma run` builds such a program in a directory of its
   own and runs it compiled. `tests/native/compiled/extern.conforma` calls `std::sqrt`,
   `std::hypot` and a C++ file beside it with every type that crosses.
+- C and JavaScript call a program's functions: `export def name(...)` exports one, and
+  `conforma build --lib` builds the program as a library, natively `name.a` and `name.h`
+  (each function a C function of its name), with `--target wasm` `name.wasm` and
+  `name.js`, whose `conformaLoad()` gives a promise of an object with a JavaScript
+  function for each (Int as a BigInt, String as a string, Bytes and lists of numbers as
+  typed arrays). The first call starts the program; it stays, with its actors, until
+  `conforma_close()`. Calls run one at a time, waiting on an atomic flag. An error makes
+  the function give 0 and `conforma_error()` the message, with the line (JavaScript: an
+  `Error`). Types that do not cross, `inout`, `main`, functions of a type, generic
+  functions and names C cannot have are E0330. `tests/native/exported/` calls a library
+  from C natively and from JavaScript in Node.js.
 
 ## 0.2.1
 

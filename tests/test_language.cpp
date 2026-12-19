@@ -54,7 +54,7 @@ std::string read_file(const std::filesystem::path& path) {
 }
 
 /// The C++ the native back end writes for `source`, a program without errors.
-std::string cpp_of(const std::string& source) {
+std::string cpp_of(const std::string& source, bool library = false) {
   std::vector<Diagnostic> diagnostics;
   const auto program = parse(source, diagnostics);
   Checker checker;
@@ -63,7 +63,7 @@ std::string cpp_of(const std::string& source) {
   if (!ok) return {};
   SourceSet sources;
   sources.files.push_back(SourceFile{"moves.conforma", source, {}});
-  return codegen::emit_cpp(*program, checker.info(), sources);
+  return codegen::emit_cpp(*program, checker.info(), sources, library);
 }
 
 /// The body of the program's function `name` in that C++.
@@ -1337,6 +1337,46 @@ TEST(checker, a_function_written_in_cpp_takes_and_gives_what_crosses_to_cpp) {
   CHECK_REJECTS("extern \"a.hpp\" { def f() = geo; }", "E0201");
 }
 
+TEST(checker, an_exported_function_takes_and_gives_what_crosses_to_c_and_javascript) {
+  // tests/native/exported/exported.conforma is called from C and from JavaScript.
+  CHECK_ACCEPTS("export def add(a: Int, b: Int) -> Int { return a + b; }");
+  CHECK_ACCEPTS(
+      "export def f(a: Bool, b: String, c: Bytes, d: List<F32>, e: Vec, g: U64, h: I8, i: List<U16>, j: Float) -> String {\n"
+      "  return b;\n}\n"
+      "export def g(xs: List<Int>) -> List<Float> { return [1.0]; }\n"
+      "export def h() -> Bytes { return bytes(\"x\"); }\n"
+      "export def note(line: String) { print(line); }\n"
+      "export def read_it(path: String) -> Int with io { return 0; }\n"
+      "def main() { print(add(1, 2)); }\n"
+      "export def add(a: Int, b: Int) -> Int { return a + b; }");
+  // `export` stands for exporting only in front of `def`: elsewhere it is a name.
+  CHECK_ACCEPTS("let export = 1;\nprint(export);");
+  // What C has no type for does not cross: an Option, a Map, a struct, a list of strings or
+  // of lists, an array, a 128-bit number, a function, a qubit.
+  CHECK_REJECTS("export def f(x: Option<Int>) { }", "E0330");
+  CHECK_REJECTS("export def f() -> Map<String, Int> { return [:]; }", "E0330");
+  CHECK_REJECTS("struct P { x: Int }\nexport def f(p: P) { }", "E0330");
+  CHECK_REJECTS("export def f(xs: List<String>) { }", "E0330");
+  CHECK_REJECTS("export def f(xs: List<Bool>) { }", "E0330");
+  CHECK_REJECTS("export def f() -> List<List<Int>> { return []; }", "E0330");
+  CHECK_REJECTS("export def f(xs: Array<Int, 3>) { }", "E0330");
+  CHECK_REJECTS("export def f(x: U128) { }", "E0330");
+  CHECK_REJECTS("export def f(g: Fn(Int) -> Int) { }", "E0330");
+  CHECK_REJECTS("export def f<T>(x: T) { }", "E0330");
+  CHECK_REJECTS("export def f(q: Qubit) { }", "E0330");
+  // C and JavaScript hand over copies.
+  CHECK_REJECTS("export def f(inout xs: List<Int>) { }", "E0330");
+  // The program starts at `main`; a function of a type is called through a plain one.
+  CHECK_REJECTS("export def main() { }", "E0330");
+  CHECK_REJECTS("struct P { x: Int }\nexport def P.f(p: P) -> Int { return p.x; }", "E0330");
+  // The name is the C name: not a word of C or C++, not the runtime's.
+  CHECK_REJECTS("export def double(x: Int) -> Int { return 2 * x; }", "E0330");
+  CHECK_REJECTS("export def free(x: Int) { }", "E0330");
+  CHECK_REJECTS("export def conforma_mine() { }", "E0330");
+  // An exported function has the effects it says, as any other.
+  CHECK_REJECTS("export def f(path: String) { let s = open(path); }", "E0401");
+}
+
 TEST(checker, a_program_with_main_starts_there) {
   CHECK_ACCEPTS("def main() { print(1); }");
   CHECK_ACCEPTS("def main() -> Int { return 3; }");
@@ -2459,6 +2499,14 @@ TEST(format, an_extern_block_is_printed_as_it_is_written) {
   CHECK_EQ(formatted(two), two);
 }
 
+TEST(format, an_exported_function_is_printed_as_it_is_written) {
+  const std::string text = "// Called from C.\nexport def add(a: Int, b: Int) -> Int {\n  return a + b;\n}\n\n"
+                           "export def note(line: String) with io {\n  print(line);\n}\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("// Called from C.\nexport   def add(a:Int,b:Int)->Int{return a+b;}\nexport def note(line:String) with io {print(line);}\n"),
+           text);
+}
+
 TEST(format, a_case_with_several_values_at_a_place_is_printed_as_it_is_written) {
   const std::string text =
       "match (o) {\n  Some(Circle(x) | Rect(x, _)) if x > 1.0 => {\n    print(x);\n  }\n"
@@ -2857,4 +2905,89 @@ print(root(total(xs)), cube(8.0));
   CHECK(has("scale", "return {};"));
   // Without a C++ name, the function is called by its own.
   CHECK(has("total", "static_cast<double>(total(v_xs))"));
+}
+
+TEST(codegen, an_exported_function_is_called_from_c_by_its_name) {
+  // tests/native/exported/exported.conforma is built so, natively and in WebAssembly, and
+  // called from C and JavaScript.
+  const std::string source = R"(print("started");
+export def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+export def greet(name: String) -> String {
+  return "hello, " + name;
+}
+export def scaled(xs: List<F32>, by: F32) -> List<F32> {
+  return xs;
+}
+export def note(line: String) {
+  print(line);
+}
+export def is_even(n: I32) -> Bool {
+  return n % 2 == 0;
+}
+)";
+  const std::string cpp = cpp_of(source, true);
+  // A library has no `main`: the program is built at the first call, by conforma_program.
+  CHECK(cpp.find("int main(") == std::string::npos);
+  CHECK(cpp.find("void conforma_program(cf::Program& program) {") != std::string::npos);
+  // Each exported function is a C function of its name that calls the program's function in
+  // the context the runtime keeps, and gives 0 after an error.
+  const std::size_t add = cpp.find("extern \"C\" std::int64_t add(std::int64_t p_a, std::int64_t p_b) {\n");
+  CHECK(add != std::string::npos);
+  const std::string add_body = cpp.substr(add, cpp.find("\n}\n", add) - add);
+  CHECK(add_body.find("cf::ExportCall call(&conforma_program);") != std::string::npos);
+  CHECK(add_body.find("const std::int64_t made = fn_add(*ctx, p_a, p_b);") != std::string::npos);
+  CHECK(add_body.find("call.done();") != std::string::npos);
+  CHECK(add_body.find("call.failed(error);") != std::string::npos);
+  CHECK(add_body.find("return {};") != std::string::npos);
+  // A String comes as its bytes and their number; a String, Bytes or a list goes back
+  // through conforma_result(), the function giving its length.
+  CHECK(cpp.find("extern \"C\" std::size_t greet(const char* p_name, std::size_t p_name_size) {") != std::string::npos);
+  CHECK(cpp.find("cf::give(fn_greet(*ctx, std::string(p_name, p_name_size)))") != std::string::npos);
+  CHECK(cpp.find("extern \"C\" std::size_t scaled(const float* p_xs, std::size_t p_xs_count, float p_by) {") != std::string::npos);
+  CHECK(cpp.find("cf::give(fn_scaled(*ctx, std::vector<float>(p_xs, p_xs + p_xs_count), p_by))") != std::string::npos);
+  // A function that gives nothing gives nothing to C.
+  CHECK(cpp.find("extern \"C\" void note(const char* p_line, std::size_t p_line_size) {") != std::string::npos);
+  CHECK(cpp.find("extern \"C\" bool is_even(std::int32_t p_n) {") != std::string::npos);
+  // A program is built as before: its start, and no C functions.
+  const std::string program = cpp_of(source);
+  CHECK(program.find("int main(int argc, char** argv) {\n  cf::Program program;\n  conforma_program(program);\n") != std::string::npos);
+  CHECK(program.find("extern \"C\"") == std::string::npos);
+
+  std::vector<Diagnostic> diagnostics;
+  const auto parsed = parse(source, diagnostics);
+  Checker checker;
+  CHECK(checker.check(*parsed, diagnostics));
+  CHECK(codegen::export_names(*parsed) == (std::vector<std::string>{"add", "greet", "scaled", "note", "is_even"}));
+  // The header C includes: each function as C declares it, with the declaration it was
+  // written as, and what the runtime gives.
+  const std::string h = codegen::exports_header(*parsed, checker.info(), "lib.conforma");
+  CHECK(h.find("#pragma once") != std::string::npos);
+  CHECK(h.find("#ifdef __cplusplus\nextern \"C\" {\n#endif") != std::string::npos);
+  CHECK(h.find("/* add(a: Int, b: Int) -> Int */\nint64_t add(int64_t a, int64_t b);") != std::string::npos);
+  CHECK(h.find("size_t greet(const char* name, size_t name_size);") != std::string::npos);
+  CHECK(h.find("size_t scaled(const float* xs, size_t xs_count, float by);") != std::string::npos);
+  CHECK(h.find("/* note(line: String) */\nvoid note(const char* line, size_t line_size);") != std::string::npos);
+  CHECK(h.find("bool is_even(int32_t n);") != std::string::npos);
+  CHECK(h.find("const char* conforma_error(void);") != std::string::npos);
+  CHECK(h.find("const void* conforma_result(void);") != std::string::npos);
+  CHECK(h.find("void conforma_close(void);") != std::string::npos);
+  // The end of the WebAssembly loader: a function for each, which turns JavaScript's values
+  // into C's and back and throws the error a call ended in.
+  const std::string js = codegen::exports_js(*parsed, checker.info(), "lib.wasm");
+  CHECK(js.find("var conformaLoad = function (options) {") != std::string::npos);
+  // Node.js reads the module from beside the loader (the fetch of Node.js 18 takes no file).
+  CHECK(js.find("options.wasmBinary = require('fs').readFileSync(require('path').join(__dirname, 'lib.wasm'));") != std::string::npos);
+  CHECK(codegen::exports_js(*parsed, checker.info(), "it's.wasm").find("__dirname, 'it\\'s.wasm')") != std::string::npos);
+  CHECK(js.find("add: function (a0, a1) {\n        var r = m._add(BigInt(a0), BigInt(a1));\n        check();\n        return r;") !=
+        std::string::npos);
+  CHECK(js.find("var b0 = encoder.encode(String(a0));") != std::string::npos);
+  CHECK(js.find("return decoder.decode(result(r));") != std::string::npos);
+  CHECK(js.find("var b0 = items(Float32Array, a0);") != std::string::npos);
+  CHECK(js.find("m._scaled(place(b0, held), b0.length, a1)") != std::string::npos);
+  CHECK(js.find("return new Float32Array(result(r * Float32Array.BYTES_PER_ELEMENT).buffer);") != std::string::npos);
+  CHECK(js.find("return r !== 0;") != std::string::npos);
+  CHECK(js.find("close: function () { m._conforma_close(); check(); }") != std::string::npos);
+  CHECK(js.find("module.exports = conformaLoad;") != std::string::npos);
 }

@@ -28,6 +28,7 @@ here is what both back ends do.
 - [Packed records](#packed-records)
 - [Compiling ahead of time](#compiling-ahead-of-time)
 - [Calling C++](#calling-c)
+- [Calling Conforma from C and JavaScript](#calling-conforma-from-c-and-javascript)
 - [Spaces](#spaces)
 - [Actors](#actors)
 - [Quantum operations](#quantum-operations)
@@ -2718,6 +2719,108 @@ returns its exit status and removes the directory; `explain`, `export-qasm` and 
 and a header and a C++ file beside it, with every type above, natively and in
 WebAssembly.
 
+## Calling Conforma from C and JavaScript
+
+A program offers functions to C and JavaScript with `export def`. `conforma build --lib`
+builds it as a library: natively `geo.a` and `geo.h`, which a C or C++ program includes
+and links, and with `--target wasm` `geo.wasm` and `geo.js`, which a page, a worker or
+Node.js loads.
+
+```
+// geo.conforma
+print("geo is ready");  // once, at the first call
+
+export def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+export def greet(name: String) -> String {
+  return "hello, " + name + "!";
+}
+
+export def scaled(xs: List<F32>, by: F32) -> List<F32> {
+  var out: List<F32> = [];
+  for x in xs {
+    out.append(x * by);
+  }
+  return out;
+}
+```
+
+From C, each is a function of its name, declared in `geo.h`:
+
+```
+// conforma build --lib geo.conforma
+// cc -c main.c && c++ main.o geo.a -pthread -o main
+#include <stdio.h>
+#include "geo.h"
+
+int main(void) {
+  printf("%lld\n", (long long)add(40, 2));
+  size_t n = greet("C", 1);
+  printf("%.*s\n", (int)n, (const char*)conforma_result());
+  if (conforma_error() != NULL) fputs(conforma_error(), stderr);
+  conforma_close();
+  return 0;
+}
+```
+
+From JavaScript, `conformaLoad()` gives a promise of an object with a function for each:
+
+```
+// conforma build --target wasm --lib geo.conforma
+const conformaLoad = require('./geo.js');  // or a <script src="geo.js">
+conformaLoad().then((geo) => {
+  console.log(geo.add(40n, 2n));             // 42n
+  console.log(geo.greet('JavaScript'));      // hello, JavaScript!
+  console.log(geo.scaled([0.5, 1.5], 2));    // Float32Array [ 1, 3 ]
+});
+```
+
+What crosses, and how each side holds it:
+
+| Conforma | C | JavaScript |
+|---|---|---|
+| `Bool` | `bool` | a boolean |
+| `Int`, `U64` | `int64_t`, `uint64_t` | a BigInt (a number is taken too) |
+| `Float`, `F32` | `double`, `float` | a number |
+| `U8` - `U32`, `I8` - `I32` | `uint8_t` - `uint32_t`, `int8_t` - `int32_t` | a number |
+| `String` | `const char* s, size_t s_size`: the bytes, in UTF-8 | a string |
+| `Bytes` | `const uint8_t* b, size_t b_count` | a `Uint8Array` |
+| `List<T>` of numbers, `Vec` | `const T* xs, size_t xs_count` | a typed array (`Float32Array`, `BigInt64Array`, ...); an array is taken too |
+
+A function that gives a String, Bytes or a list gives C its length (bytes or items) and
+leaves what it gave at `conforma_result()`, until the next call on the thread; JavaScript
+gets the string or a typed array of its own. A function that gives nothing is a `void`
+one. Other types - an `Option`, a `Result`, a map, a struct, a list of strings, an array,
+a 128-bit number, a function, a qubit - do not cross (E0330); neither does an `inout`
+parameter, since C and JavaScript hand over copies. An exported function is a plain
+function: not `main`, not a function of a type, without type parameters or functions as
+parameters. Its name is its C name, so it is not a word of C or C++ (`double`), a function
+of the C library (`free`), or one that starts with `conforma_`, and two functions are not
+exported by the same name.
+
+The first call starts the program: its declarations are applied and its statements
+outside functions run, once. Then the program stays, with its actors, for the calls that
+follow, until `conforma_close()` (JavaScript: `close()`) passivates the actors and writes
+their state, as the end of a program does; a call after that starts it again. Calls run
+one at a time: a call made while another runs, from another thread, waits for it, spinning
+on an atomic flag (no lock); one made from inside a call, by C++ the program calls, fails
+with an error instead of waiting for itself. After each call the actors work until none has anything left
+to do.
+
+An error in a call - a run-time error, or an actor that failed while it worked - makes the
+function give 0 (nothing, a `false`, an empty result). `conforma_error()` then gives the
+message, with the line, as `conforma run` reports it, until the next call on the thread,
+and null after a call that went well; in JavaScript the function throws an `Error` with
+that message. The library's next call works as before.
+
+A WebAssembly library's files are in memory (Emscripten's), not the machine's, so that it
+loads in a browser as well as in Node.js; its program has no pool of threads.
+`tests/native/exported/exported.conforma` is built as a library and called from C,
+natively, and from JavaScript in Node.js, with every type above, an actor, an error and a
+`close()`.
+
 ## Spaces
 
 ```conforma
@@ -3264,6 +3367,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0327 | a function handed to `par_collect` that does more than give a value: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
 | E0328 | an index of an array, known before the program runs, outside the array: `[0; 3][3]` |
 | E0329 | a function written in C++ that takes or gives a type that does not cross to C++ (an `Option`, a `Result`, a map, a struct, a function, a qubit), or is `main` |
+| E0330 | an exported function (`export def`) that takes or gives a type that does not cross to C and JavaScript (an `Option`, a `Result`, a map, a struct, a list of strings, Bools or lists, an array, a 128-bit number, a function, a qubit), takes an `inout` parameter, has type parameters or takes a function, is `main` or a function of a type, or is named as a word of C or C++, a function of the C library or the runtime (`conforma_...`), or as another exported function |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |
@@ -3286,7 +3390,10 @@ conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
 conforma build --target wasm <file> [-o program]
                                                 compile to WebAssembly: program.wasm and program.js,
                                                 run by `node program.js [arguments]`
-conforma emit-cpp <file> [-o out.cpp]           the C++ translation unit `build` compiles
+conforma build --lib <file> [-o name] [--target wasm]
+                                                a library of the functions the program exports (`export def`):
+                                                name.a and name.h, or name.wasm and name.js
+conforma emit-cpp <file> [-o out.cpp] [--lib]   the C++ translation unit `build` compiles
 conforma check <file> [--json]                  report problems; nothing runs
 conforma fmt <file> [--write | --check]         the canonical form
 conforma explain <file> [--ir] [--json]         run and print the trace

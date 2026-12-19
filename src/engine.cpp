@@ -3199,6 +3199,9 @@ struct Engine::Impl {
   std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
   std::shared_ptr<const ModuleNames> names;  ///< and the names of the session that not every file knows
   std::unique_ptr<ActorSystem> system;
+  /// The context the calls of a program's exported functions run in (`open_native`); it
+  /// goes before the actor system does.
+  std::unique_ptr<NativeCtx> exported;
   std::atomic<bool> closing{false};
 
   // settings gathered from `system { }` and `quantum { }`
@@ -3685,6 +3688,49 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
   }
 }
 
+native::Ctx* Engine::open_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
+  std::vector<Diagnostic> found;
+  std::unique_ptr<ast::Program> declarations = parse_sources(program.sources, found);
+  if (!has_errors(found)) {
+    try {
+      const ast::Program& kept = *declarations;
+      impl_->shared.programs.push_back(std::move(declarations));
+      native::Program setup = program;
+      setup.main = nullptr;  // the actors are registered; the statements run below, in the kept context
+      impl_->run_native(setup, kept);
+      impl_->exported = std::make_unique<NativeCtx>(impl_->shared, *impl_->system, "main", nullptr);
+      if (program.main != nullptr) {
+        try {
+          program.main(*impl_->exported);
+          impl_->exported->flush();
+        } catch (...) {
+          impl_->exported->abandon();
+          throw;
+        }
+      }
+    } catch (const RuntimeError& e) {
+      found.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", e.what(), e.span, {}});
+    } catch (const std::exception& e) {
+      found.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", e.what(), Span{}, {}});
+    }
+  }
+  const bool ok = !has_errors(found) && settle_native(found);
+  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
+  if (!ok) impl_->exported.reset();
+  return impl_->exported.get();
+}
+
+bool Engine::settle_native(std::vector<Diagnostic>& diagnostics) {
+  if (!impl_->system) return true;
+  try {
+    impl_->system->run_until_idle();
+  } catch (const std::exception& e) {
+    diagnostics.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", std::string("while the actors worked: ") + e.what(), Span{}, {}});
+    return false;
+  }
+  return true;
+}
+
 bool Engine::run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
   std::unique_ptr<ast::Program> declarations = parse_sources(program.sources, found);
@@ -3811,7 +3857,129 @@ int run(const Program& program, int argc, char** argv) {
   return engine.exit_status();
 }
 
+// --- exported functions ---------------------------------------------------------------------
+namespace {
+
+/// The program of the exported functions and its engine, made at the first call. Read and
+/// changed only by the caller that holds `export_busy`.
+struct Exported {
+  Program program;
+  std::unique_ptr<Engine> engine;
+  Ctx* ctx = nullptr;
+  std::string start_error;  ///< why the engine did not start
+};
+std::atomic<bool> export_busy{false};
+Exported* exported = nullptr;
+thread_local std::string export_error;
+thread_local std::vector<std::uint8_t> export_bytes;
+thread_local bool export_inside = false;  ///< this thread is in a call: one more would wait for itself
+
+std::string rendered(const std::vector<Diagnostic>& diagnostics, const SourceSet& sources) {
+  std::string out;
+  for (const Diagnostic& d : diagnostics) out += render(d, sources);
+  return out;
+}
+
+}  // namespace
+
+std::vector<std::uint8_t>& export_result() { return export_bytes; }
+
+ExportCall::ExportCall(void (*build)(Program&)) {
+  if (export_inside) {
+    export_error = "error: an exported function was called while another ran on the same thread (from C++ the program called)\n";
+    return;
+  }
+  bool expected = false;
+  while (!export_busy.compare_exchange_weak(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) {
+    expected = false;
+    spin_pause();
+  }
+  holds_ = true;
+  export_inside = true;
+  export_error.clear();
+  if (exported == nullptr) {
+    exported = new Exported;
+    build(exported->program);
+    exported->engine = std::make_unique<Engine>(EngineOptions{});
+    std::vector<Diagnostic> diagnostics;
+    exported->ctx = exported->engine->open_native(exported->program, diagnostics);
+    exported->start_error = rendered(diagnostics, exported->program.sources);
+    if (exported->ctx == nullptr && exported->start_error.empty()) exported->start_error = "error: the program did not start\n";
+  }
+  ctx_ = exported->ctx;
+  if (ctx_ == nullptr) {
+    export_error = exported->start_error;
+  } else {
+    ctx_->stack_limit = stack_floor();  // the stack of the thread that calls
+  }
+}
+
+ExportCall::~ExportCall() {
+  if (!holds_) return;
+#if defined(__EMSCRIPTEN__)
+  std::fflush(stdout);  // what the call printed is on the console before JavaScript goes on
+#endif
+  export_inside = false;
+  export_busy.store(false, std::memory_order_release);
+}
+
+void ExportCall::done() {
+  std::vector<Diagnostic> diagnostics;
+  if (!exported->engine->settle_native(diagnostics)) export_error = rendered(diagnostics, exported->program.sources);
+}
+
+void ExportCall::failed(const std::exception& error) {
+  if (ctx_ != nullptr) static_cast<NativeCtx*>(ctx_)->abandon();
+  if (const auto* failure = dynamic_cast<const Failure*>(&error)) {
+    export_error = rendered({Diagnostic{Diagnostic::Severity::Error, "E0900", failure->what(), failure->span, {}}}, exported->program.sources);
+  } else {
+    export_error = std::string("error: ") + error.what() + "\n";
+  }
+}
+
 }  // namespace native
+}  // namespace conforma
+
+// What C and JavaScript read after calling an exported function, and how they end the program.
+extern "C" {
+#if defined(__EMSCRIPTEN__)
+#define CONFORMA_EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define CONFORMA_EXPORT __attribute__((visibility("default")))
+#endif
+/// What went wrong in the last call on this thread, as the command line reports it; null
+/// when nothing did.
+CONFORMA_EXPORT const char* conforma_error(void) {
+  return conforma::native::export_error.empty() ? nullptr : conforma::native::export_error.c_str();
+}
+/// The String, Bytes or list the last call on this thread gave: its bytes, as many as that
+/// call's result says (a list: items of the list's type, one after another).
+CONFORMA_EXPORT const void* conforma_result(void) { return conforma::native::export_bytes.data(); }
+/// Ends the program the exported functions belong to: its actors are passivated and their
+/// state written, as when a program ends. A call after this starts it again.
+CONFORMA_EXPORT void conforma_close(void) {
+  using namespace conforma::native;
+  if (export_inside) {
+    export_error = "error: conforma_close() was called while an exported function ran on the same thread\n";
+    return;
+  }
+  bool expected = false;
+  while (!export_busy.compare_exchange_weak(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) {
+    expected = false;
+    conforma::spin_pause();
+  }
+  export_error.clear();
+  if (exported != nullptr) {
+    std::vector<conforma::Diagnostic> diagnostics;
+    if (exported->ctx != nullptr && !exported->engine->close(diagnostics)) export_error = rendered(diagnostics, exported->program.sources);
+    delete exported;
+    exported = nullptr;
+  }
+  export_busy.store(false, std::memory_order_release);
+}
+}
+
+namespace conforma {
 
 #if defined(__EMSCRIPTEN__)
 // Emscripten 3.1.6 starts a program at the symbol `main`, and the compiler it is packaged

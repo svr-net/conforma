@@ -243,6 +243,24 @@ has "calls.conforma:2:7: error\[E0802\]: \`twice\` is written in C++: a program 
 "$bin" build "$tmp/cpp/calls.conforma" --link > "$tmp/out.txt" 2>&1
 [ $? -eq 2 ] && echo "ok    build: --link without a value exits with 2" || fail "build: --link without a value must exit with 2"
 
+# A library (`build --lib`): the functions a program exports, for C and JavaScript.
+# tests/native.sh builds one and calls it from C and from JavaScript.
+mkdir -p "$tmp/lib"
+printf 'export def add(a: Int, b: Int) -> Int {\n  return a + b;\n}\n' > "$tmp/lib/add.conforma"
+"$bin" emit-cpp --lib "$tmp/lib/add.conforma" > "$tmp/lib/add.cpp" 2> "$tmp/out.txt"
+[ $? -eq 0 ] && grep -q '^extern "C" std::int64_t add(std::int64_t p_a, std::int64_t p_b) {$' "$tmp/lib/add.cpp" && ! grep -q "int main(" "$tmp/lib/add.cpp" \
+  && echo "ok    emit-cpp --lib: a C function for each exported function, and no main" || fail "emit-cpp --lib: $(head -n 3 "$tmp/out.txt")"
+"$bin" emit-cpp "$tmp/lib/add.conforma" > "$tmp/lib/add.cpp" 2> "$tmp/out.txt"
+grep -q "int main(" "$tmp/lib/add.cpp" && ! grep -q 'extern "C"' "$tmp/lib/add.cpp" \
+  && echo "ok    emit-cpp: a program that exports functions is still a program" || fail "emit-cpp: of a program that exports functions"
+(cd "$tmp/lib" && "$bin" build --lib "$examples/tour.conforma" -o none > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && echo "ok    build --lib: a program that exports nothing exits with 1" || fail "build --lib: a program that exports nothing must exit with 1"
+has "exports no function: a library is what C and JavaScript call, its \`export def\`s" "$tmp/out.txt" "build --lib: and says why"
+[ -z "$(ls "$tmp/lib" | grep none)" ] && echo "ok    build --lib: and writes nothing" || fail "build --lib: wrote $(ls "$tmp/lib")"
+"$bin" build --lib --link -lz "$tmp/lib/add.conforma" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && echo "ok    build --lib: --link exits with 2" || fail "build --lib: --link must exit with 2"
+has "goes to the program that links the library" "$tmp/out.txt" "build --lib: and says where --link goes"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

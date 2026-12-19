@@ -5,8 +5,8 @@
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N] [--store DIR]
 //   conforma export-qasm <file> [-o out.qasm] [--seed N] [--store DIR]
-//   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...
-//   conforma emit-cpp <file> [-o out.cpp]
+//   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]... [--lib]
+//   conforma emit-cpp <file> [-o out.cpp] [--lib]
 //   conforma repl [--seed N]
 //   conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
 //
@@ -56,7 +56,9 @@ const char* const kUsage =
     "                                              `node program.js` (through Emscripten: COMPILER defaults to\n"
     "                                              $EMXX or em++; DIR holds lib/wasm/libconforma.a)\n"
     "        [--link ARG]...                       hand ARG to the linker: a library (-lz, -L dir) or an object file\n"
-    "  emit-cpp <file> [-o out.cpp]              the C++ translation unit `build` compiles\n"
+    "        [--lib]                               the functions it exports (`export def`), for C and JavaScript: native,\n"
+    "                                              program.a and program.h; WebAssembly, program.wasm and program.js\n"
+    "  emit-cpp <file> [-o out.cpp] [--lib]      the C++ translation unit `build` compiles\n"
     "  repl [--seed N]                           read and run one statement or declaration at a time\n"
     "  lib [module]                              the modules of the library (`import \"std:list\";`), or the\n"
     "                                            source of one\n"
@@ -78,6 +80,7 @@ struct Args {
   std::string self;  ///< argv[0]
   std::vector<std::string> program_args;  ///< run: what the program itself is given
   bool keep_cpp = false;
+  bool lib = false;  ///< build --lib: the exported functions, for C and JavaScript to call
   std::vector<std::string> links;  ///< build, run: what the linker is also handed (`--link`)
   std::optional<std::uint64_t> seed;
   std::optional<unsigned> threads;
@@ -153,6 +156,8 @@ Args parse_args(int argc, char** argv) {
       }
     } else if (arg == "--keep-cpp") {
       args.keep_cpp = true;
+    } else if (arg == "--lib") {
+      args.lib = true;
     } else if (arg == "--link") {
       if (i + 1 >= argc) {
         args.error = "--link needs what to hand the linker";
@@ -362,7 +367,17 @@ int cmd_export_qasm(const Args& args) {
 /// For WebAssembly (`wasm`), what the target does not have is an error of the program too.
 /// The program checked and translated to C++; `sources` gets the C++ files its `extern` blocks
 /// name.
-bool translate(const Args& args, std::string& cpp, bool wasm = false, std::vector<std::string>* cpp_files = nullptr) {
+/// What a library gives besides its C++ (`build --lib`): the names it exports, its C header
+/// and the JavaScript that loads it.
+struct LibraryParts {
+  std::string wasm_file;  ///< in: the name of the module beside the loader (name.wasm)
+  std::vector<std::string> exports;
+  std::string header;
+  std::string js;
+};
+
+bool translate(const Args& args, std::string& cpp, bool wasm = false, std::vector<std::string>* cpp_files = nullptr,
+               LibraryParts* parts = nullptr) {
   conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
   const auto program = load(args, sources, diagnostics);
@@ -375,7 +390,17 @@ bool translate(const Args& args, std::string& cpp, bool wasm = false, std::vecto
   report(diagnostics, sources, args.json);
   if (conforma::has_errors(diagnostics)) return false;
   if (args.file == "-") sources.files[0].name = "<stdin>";
-  cpp = conforma::codegen::emit_cpp(*program, checker.info(), sources);
+  if (parts != nullptr) {
+    parts->exports = conforma::codegen::export_names(*program);
+    if (parts->exports.empty()) {
+      std::fprintf(stderr, "conforma: %s exports no function: a library is what C and JavaScript call, its `export def`s\n",
+                   sources.files[0].name.c_str());
+      return false;
+    }
+    parts->header = conforma::codegen::exports_header(*program, checker.info(), sources.files[0].name);
+    parts->js = conforma::codegen::exports_js(*program, checker.info(), parts->wasm_file);
+  }
+  cpp = conforma::codegen::emit_cpp(*program, checker.info(), sources, parts != nullptr);
   if (cpp_files != nullptr) *cpp_files = conforma::codegen::cpp_sources(*program, sources);
   return true;
 }
@@ -390,7 +415,8 @@ bool write_file(const std::string& path, const std::string& text) {
 
 int cmd_emit_cpp(const Args& args) {
   std::string cpp;
-  if (!translate(args, cpp)) return 1;
+  LibraryParts parts;
+  if (!translate(args, cpp, false, nullptr, args.lib ? &parts : nullptr)) return 1;
   if (args.output.empty()) {
     std::fwrite(cpp.data(), 1, cpp.size(), stdout);
     return 0;
@@ -445,7 +471,24 @@ int cmd_build(const Args& args) {
   // For WebAssembly the program comes first: one that asks for what the target does not
   // have is refused whether or not Emscripten and the runtime are on this machine.
   std::vector<std::string> cpp_files;  // the C++ files of the program's `extern` blocks
-  if (wasm && !translate(args, cpp, true, &cpp_files)) return 1;
+  LibraryParts parts;                  // --lib
+  LibraryParts* const lib = args.lib ? &parts : nullptr;
+  if (args.lib && !args.links.empty()) {
+    std::fprintf(stderr, "conforma: --link goes to the program that links the library, not to the library\n");
+    return 2;
+  }
+  std::string output = args.output;
+  if (wasm || args.lib) {  // `-o program`, `-o program.js` and `-o program.wasm` all name program.wasm and program.js
+    for (const std::string_view ending : {".js", ".wasm", ".a"}) {
+      if (output.size() > ending.size() && output.ends_with(ending)) output.erase(output.size() - ending.size());
+    }
+  }
+  if (output.empty()) {
+    output = args.file == "-" ? "program" : fs::path(args.file).stem().string();
+    if (output.empty()) output = "program";
+  }
+  parts.wasm_file = fs::path(output).filename().string() + ".wasm";
+  if (wasm && !translate(args, cpp, true, &cpp_files, lib)) return 1;
   std::string include_dir;
   std::string library;
   if (!find_runtime(args, wasm, include_dir, library)) {
@@ -455,17 +498,7 @@ int cmd_build(const Args& args) {
                                 "libconforma.a); pass --runtime DIR or set CONFORMA_HOME\n");
     return 2;
   }
-  if (!wasm && !translate(args, cpp, false, &cpp_files)) return 1;
-  std::string output = args.output;
-  if (wasm) {  // `-o program`, `-o program.js` and `-o program.wasm` all name program.wasm and program.js
-    for (const std::string_view ending : {".js", ".wasm"}) {
-      if (output.size() > ending.size() && output.ends_with(ending)) output.erase(output.size() - ending.size());
-    }
-  }
-  if (output.empty()) {
-    output = args.file == "-" ? "program" : fs::path(args.file).stem().string();
-    if (output.empty()) output = "program";
-  }
+  if (!wasm && !translate(args, cpp, false, &cpp_files, lib)) return 1;
   const std::string cpp_path = output + ".cpp";
   if (!write_file(cpp_path, cpp)) return 2;
   std::string cxx = args.cxx;
@@ -480,13 +513,14 @@ int cmd_build(const Args& args) {
   std::string links;  // after the runtime, as a linker reads libraries
   for (const std::string& link : args.links) links += " " + shell_quote(link);
   std::string command;
+  std::error_code ec_copy;
   const std::string object_path = output + ".wasm.o";     // WebAssembly: the program, compiled
   const std::string loader_path = output + ".loader.js";  // WebAssembly: becomes the end of program.js
-  std::vector<std::string> objects;                       // WebAssembly: the C++ files of `extern` blocks, compiled
+  std::vector<std::string> objects;                       // the C++ files of `extern` blocks (and a library's program), compiled
   if (wasm) {
     // Two steps: the program (and each C++ file it names) is compiled with all optimisations,
     // then linked with the runtime.
-    if (!write_file(loader_path, std::string(conforma::wasm::loader()))) return 2;
+    if (!write_file(loader_path, args.lib ? parts.js : std::string(conforma::wasm::loader()))) return 2;
     const std::string compile = std::string(conforma::wasm::compile_options());
     command = shell_quote(cxx) + flags + shell_quote(cpp_path) + " " + compile + " -c -o " + shell_quote(object_path);
     for (std::size_t k = 0; k < cpp_files.size(); ++k) {
@@ -495,8 +529,27 @@ int cmd_build(const Args& args) {
     }
     command += " && " + shell_quote(cxx) + " " + shell_quote(object_path);
     for (const std::string& object : objects) command += " " + shell_quote(object);
-    command += " " + shell_quote(library) + links + " " + std::string(conforma::wasm::link_options()) + " --extern-post-js " +
-               shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
+    command += " " + shell_quote(library) + links + " " +
+               (args.lib ? conforma::wasm::library_link_options(parts.exports) : std::string(conforma::wasm::link_options())) +
+               " --extern-post-js " + shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
+  } else if (args.lib) {
+    // A library: the program and the C++ files it names, compiled, join a copy of the runtime
+    // library, so that a program in C or C++ links one archive (and -pthread).
+    if (!write_file(output + ".h", parts.header)) return 2;
+    fs::copy_file(library, output + ".a", fs::copy_options::overwrite_existing, ec_copy);
+    if (ec_copy) {
+      std::fprintf(stderr, "conforma: cannot write %s.a: %s\n", output.c_str(), ec_copy.message().c_str());
+      return 2;
+    }
+    objects.push_back(output + ".program.o");
+    command = shell_quote(cxx) + flags + shell_quote(cpp_path) + " -c -o " + shell_quote(objects.back());
+    for (std::size_t k = 0; k < cpp_files.size(); ++k) {
+      objects.push_back(output + ".extern" + std::to_string(k) + ".o");
+      command += " && " + shell_quote(cxx) + flags + shell_quote(cpp_files[k]) + " -c -o " + shell_quote(objects.back());
+    }
+    const char* ar = std::getenv("AR");
+    command += " && " + shell_quote(ar != nullptr && *ar != '\0' ? ar : "ar") + " rs " + shell_quote(output + ".a");
+    for (const std::string& object : objects) command += " " + shell_quote(object);
   } else {
     command = shell_quote(cxx) + flags + shell_quote(cpp_path);
     for (const std::string& file : cpp_files) command += " " + shell_quote(file);
@@ -508,10 +561,14 @@ int cmd_build(const Args& args) {
   if (wasm) {
     fs::remove(object_path, ec);
     fs::remove(loader_path, ec);
-    for (const std::string& object : objects) fs::remove(object, ec);
   }
+  for (const std::string& object : objects) fs::remove(object, ec);
   if (status != 0) {
     std::fprintf(stderr, "conforma: the C++ compiler failed: %s\n", command.c_str());
+    if (args.lib && !wasm) {  // nothing half made is left
+      fs::remove(output + ".a", ec);
+      fs::remove(output + ".h", ec);
+    }
     return 1;
   }
   return 0;
@@ -537,6 +594,7 @@ int run_compiled(const Args& args) {
   build.target = "native";
   build.output = dir + "/program";
   build.keep_cpp = false;
+  build.lib = false;
   const int built = cmd_build(build);
   if (built != 0) {
     fs::remove_all(dir, ec);

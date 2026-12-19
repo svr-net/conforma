@@ -1,0 +1,76 @@
+// Functions a program in C or JavaScript calls (`export def`). tests/native.sh builds this
+// with `conforma build --lib`; exported.c calls the native library and exported.js the
+// WebAssembly one, and both print what exported.expected holds.
+system {
+  seed: 1,
+  threads: 0,
+}
+
+// An actor keeps its state from one call to the next.
+actor Account {
+  state balance: Int = 0;
+
+  on Deposit(amount: Int) -> Int {
+    balance = balance + amount;
+    return balance;
+  }
+}
+
+// The statements outside functions run once, at the first call.
+print("started");
+
+export def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+export def greet(name: String) -> String {
+  return "hello, " + name + "!";
+}
+
+export def mean(xs: List<Float>) -> Float {
+  var total = 0.0;
+  for x in xs {
+    total = total + x;
+  }
+  return total / float(len(xs));
+}
+
+export def scaled(xs: List<F32>, by: F32) -> List<F32> {
+  var out: List<F32> = [];
+  for x in xs {
+    out.append(x * by);
+  }
+  return out;
+}
+
+export def sum(data: Bytes) -> U32 {
+  var total: U32 = 0;
+  for b in data {
+    total = total + u32(b);
+  }
+  return total;
+}
+
+export def utf8(text: String) -> Bytes {
+  return bytes(text);
+}
+
+export def is_even(n: I32) -> Bool {
+  return n % 2 == 0;
+}
+
+export def next(n: U64) -> U64 {
+  return n + 1;
+}
+
+export def deposit(amount: Int) -> Int with actor_io {
+  return await Account("a") ? Deposit(amount);
+}
+
+export def note(line: String) {
+  print("note:", line);
+}
+
+export def third(xs: List<Int>) -> Int {
+  return xs[2];
+}

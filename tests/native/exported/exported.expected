@@ -1,0 +1,20 @@
+started
+add: 42
+greet: hello, world!
+mean: 2.5
+scaled: 1 3 4.5
+sum: 256
+utf8: 104 195 169
+is_even: true false
+next: 9223372036854775808
+deposit: 5 12
+note: from the host
+third: 0
+exported.conforma:75:10: error[E0900]: index 2 is outside 0 .. 2 (exclusive)
+ 75 |   return xs[2];
+    |          ^^
+ok
+add again: 3
+ok
+started
+after close: 1

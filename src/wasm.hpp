@@ -36,6 +36,11 @@ std::string_view compile_options();
 /// optimised when they are compiled, and its slower pass over the whole module is left out.
 std::string_view link_options();
 
+/// The options em++ links a library with (`conforma build --target wasm --lib`): no start;
+/// `exports` (the program's exported functions) and what their loader needs are reachable
+/// from JavaScript; it loads in a browser, a worker or Node.js; its files are in memory.
+std::string library_link_options(const std::vector<std::string>& exports);
+
 /// The end of program.js: starts the module on a thread whose stack holds calls nested
 /// as deep as the module's own stack allows, hands it the arguments and passes on its
 /// exit status.

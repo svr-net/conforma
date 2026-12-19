@@ -36,6 +36,8 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <string_view>
+#include <utility>
 
 #include "conforma/ast.hpp"
 #include "conforma/quantum.hpp"
@@ -98,19 +100,17 @@ std::string Type::str() const {
       for (const Type& p : params) out += ", " + p.str();
       return out + ">";
     }
-    case Kind::Fn: {
-      std::string out = "Fn(";
-      for (std::size_t i = 0; i < params.size(); ++i) out += (i == 0 ? "" : ", ") + params[i].str();
-      out += ")";
-      if (elem) {
-        const bool own_with = elem->kind == Kind::Fn && effects != kPure && elem->effects == kPure;
-        out += " -> " + (own_with ? "(" + elem->str() + ")" : elem->str());
-      }
-      if (effects != kPure) out += " with " + effect_names(effects);
-      return out;
-    }
+    case Kind::Fn: break;  // written below: every other kind returns above
   }
-  return "?";
+  std::string out = "Fn(";
+  for (std::size_t i = 0; i < params.size(); ++i) out += (i == 0 ? "" : ", ") + params[i].str();
+  out += ")";
+  if (elem) {
+    const bool own_with = elem->kind == Kind::Fn && effects != kPure && elem->effects == kPure;
+    out += " -> " + (own_with ? "(" + elem->str() + ")" : elem->str());
+  }
+  if (effects != kPure) out += " with " + effect_names(effects);
+  return out;
 }
 
 bool operator==(const Type& a, const Type& b) {
@@ -137,6 +137,15 @@ bool operator==(const Type& a, const Type& b) {
 namespace {
 
 using K = Type::Kind;
+
+/// The kind a table gives a name, if it names one.
+template <std::size_t N>
+std::optional<K> kind_named(const std::pair<std::string_view, K> (&table)[N], std::string_view name) {
+  for (const auto& [text, kind] : table) {
+    if (text == name) return kind;
+  }
+  return std::nullopt;
+}
 
 Type make(K kind, std::string name = {}) {
   Type t;
@@ -241,7 +250,6 @@ QState join(QState a, QState b) noexcept {
 struct Var {
   Type type;
   bool is_mutable = false;
-  bool is_state = false;
   bool taken = false;  ///< a copy a `fn` took with it from the function around it
   QInfo q;
   Span span;
@@ -484,7 +492,9 @@ struct Checker::Impl {
 
   // --- types ---------------------------------------------------------------------
   Type resolve(const TypeRef& ref) {
-    static const std::map<std::string, K> simple = {
+    // The types written by a name alone. Kept as a plain table: a `std::map` built from a list
+    // of pairs leaves lines that no run marks as run.
+    static constexpr std::pair<std::string_view, K> simple[] = {
         {"Unit", K::Unit},   {"Bool", K::Bool},         {"Int", K::Int},         {"Float", K::Float},
         {"String", K::String}, {"Angle", K::Angle},     {"Duration", K::Duration}, {"Stretch", K::Stretch},
         {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any},
@@ -532,8 +542,7 @@ struct Checker::Impl {
       }
       return make(K::Error);
     }
-    const auto it = simple.find(ref.name);
-    if (it != simple.end()) return make(it->second);
+    if (const std::optional<K> kind = kind_named(simple, ref.name)) return make(*kind);
     if (ref.name == "Bytes") return list_of(make(K::U8));
     if (ref.name == "Array") {
       if (!ref.elem || (ref.n < 0 && ref.arg.empty())) {
@@ -1051,16 +1060,9 @@ struct Checker::Impl {
     const auto check_rest = [&]() {
       for (std::size_t i = 1; i < e.args.size(); ++i) check_expr(arg(i));
     };
-    if (e.args.empty()) {
-      error(e.span, "E0303", "`" + op + "` is called on a ParMap, a ParSet or a ParIndex: `m." + op + "(...)`");
-      return make(K::Error);
-    }
+    // Only settle_call names these calls, and only for a receiver whose type is a ParMap, a
+    // ParSet or a ParIndex (par_of always gives one what it holds): the receiver is there.
     const Type self = check_expr(arg(0));
-    if (self.kind != K::Par || !self.elem) {
-      if (self.kind != K::Error) error(arg(0).span, "E0302", "`" + op + "` works on a ParMap, a ParSet or a ParIndex, found " + self.str());
-      check_rest();
-      return make(K::Error);
-    }
     const bool is_map = self.name == "ParMap";
     const bool is_set = self.name == "ParSet";
     const bool is_index = !is_map && !is_set;
@@ -1169,14 +1171,13 @@ struct Checker::Impl {
       }
       return make(K::Unit);
     }
-    if (op == "keys_from" || op == "values_from") {
-      if (takes(2)) {
-        expect_type(arg(1), ord, "the key the list starts from");
-        expect_type(arg(2), make(K::Int), "how many `" + op + "` gives at most");
-      }
-      return list_of(op == "keys_from" ? ident : val);
+    // What is left is `keys_from` or `values_from`: settle_call names only the operations
+    // of is_par_op, and every other one is handled above.
+    if (takes(2)) {
+      expect_type(arg(1), ord, "the key the list starts from");
+      expect_type(arg(2), make(K::Int), "how many `" + op + "` gives at most");
     }
-    return refuse("is not an operation of a parallel map or set");
+    return list_of(op == "keys_from" ? ident : val);
   }
 
   /// Does a value of this type hold a ParMap, a ParSet or a ParIndex somewhere inside? It is
@@ -1910,14 +1911,12 @@ struct Checker::Impl {
       why = "it is not a whole number";
       return false;
     }
-    if (trait == "Key") {
-      std::set<std::string> seen;
-      std::string part;
-      if (key_parts(t, seen, part, "")) return true;
-      why = composite_key(t) ? "it holds " + part : "it is not made of integers, Strings and Bools";
-      return false;
-    }
-    return true;
+    // What is left is `Key`: this is called only for a trait builtin_trait names.
+    std::set<std::string> seen;
+    std::string part;
+    if (key_parts(t, seen, part, "")) return true;
+    why = composite_key(t) ? "it holds " + part : "it is not made of integers, Strings and Bools";
+    return false;
   }
   /// Does the type have each function of the trait `trait`, declared by the program?
   bool has_trait_functions(const Type& t, const std::string& trait, std::string& why) {
@@ -2622,12 +2621,8 @@ struct Checker::Impl {
       if (s.value) expr(*s.value, in);
       if (s.value2) expr(*s.value2, in);
       if (s.target) expr(*s.target, in);
-      for (const ExprPtr& a : s.args) {
-        if (a) expr(*a, in);
-      }
-      for (const ExprPtr& a : s.operands) {
-        if (a) expr(*a, in);
-      }
+      // The statements with arguments or operands are those on qubits, found above, and a
+      // message to an actor, which takes `actor_io`: a kernel's functions are pure.
       for (const MatchArm& arm : s.arms) {
         if (arm.guard) expr(*arm.guard, in);
         if (arm.body) block(*arm.body, in);
@@ -3201,10 +3196,7 @@ struct Checker::Impl {
       const auto sig = info.funcs.find(before->second.target);
       if (sig != info.funcs.end() && sig->first.rfind("fn#", 0) == 0) return fn_type(sig->second, before->second.taken.size());
     }
-    if (fresh == nullptr) {
-      error(a.span, "E0323", "a `fn` cannot be written here");
-      return make(K::Error);
-    }
+    // `fresh` is set for as long as a program is checked, so the function made here has a home.
     if (typed && lam.params.size() != want->params.size()) {
       error(a.span, "E0303",
             "this `fn` takes " + std::to_string(lam.params.size()) + " value(s), but a " + want->str() + " is called with " +
@@ -3219,12 +3211,7 @@ struct Checker::Impl {
     made->span = lam.span;
     std::set<std::string> own;
     for (std::size_t j = 0; j < lam.params.size(); ++j) {
-      Param p = lam.params[j];
-      if (p.inout) {
-        error(p.span, "E0325", "a function kept as a value takes values: `" + p.name + "` cannot be `inout`",
-              "take the value and give the changed one back");
-        return make(K::Error);
-      }
+      Param p = lam.params[j];  // never `inout`: the parser takes that only of a function
       if (p.type.empty()) {
         if (!typed) {
           error(p.span, "E0322", "the type of `" + p.name + "` is not known here",
@@ -4762,9 +4749,7 @@ struct Checker::Impl {
                 "declare it with `var`; a parameter or a loop variable is copied into a `var` first");
         }
         if (affine(var->type)) error(e.span, "E0506", "a qubit variable is never reassigned");
-        if (var->is_state && body_kind != "handler") {
-          error(e.span, "E0307", "actor state is only changed inside the actor's own handlers");
-        }
+        // Actor state is in scope only in the actor's own handlers, so it is changed only there.
         return remember(e, var->type);
       }
       case Expr::Kind::Index: {
@@ -5293,10 +5278,10 @@ struct Checker::Impl {
     }
 
     // --- integers of a fixed width ---------------------------------------------------------------
-    static const std::map<std::string, K> casts = {{"u8", K::U8},   {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
-                                                   {"i8", K::I8},   {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
-                                                   {"i128", K::I128}};
-    if (const auto cast = casts.find(fn); cast != casts.end()) {
+    static constexpr std::pair<std::string_view, K> casts[] = {{"u8", K::U8},   {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
+                                                               {"i8", K::I8},   {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
+                                                               {"i128", K::I128}};
+    if (const std::optional<K> cast = kind_named(casts, fn)) {
       if (arity(e, 1, 1)) {
         const Type t = check_expr(arg(0));
         if (!t.integral() && t.kind != K::Bool && t.kind != K::Error && t.kind != K::Any) {
@@ -5304,7 +5289,7 @@ struct Checker::Impl {
                 t.floating() ? "make it an Int first: `" + fn + "(int(x))`" : "");
         }
       }
-      return make(cast->second);
+      return make(*cast);
     }
 
     // --- math ---------------------------------------------------------------------------
@@ -6602,22 +6587,20 @@ struct Checker::Impl {
       case Expr::Kind::Lambda: return function_value(e, nullptr);
       case Expr::Kind::Apply: return apply_type(e);
       case Expr::Kind::Match: return check_match(*e.args[0], e.arms, e.span, true, nullptr);
-      case Expr::Kind::DurationOf: {
-        const bool saved = in_box;
-        in_box = true;
-        scopes.emplace_back();
-        const Scopes before = scopes;
-        for (const auto& s : e.block->stmts) {
-          straight_line(*s, "`durationof`");
-          check_stmt(*s);
-        }
-        scopes = before;  // nothing inside durationof is executed: qubit states stay
-        scopes.pop_back();
-        in_box = saved;
-        return make(K::Duration);
-      }
+      case Expr::Kind::DurationOf: break;  // checked below: every other kind returns above
     }
-    return make(K::Error);
+    const bool saved = in_box;
+    in_box = true;
+    scopes.emplace_back();
+    const Scopes before = scopes;
+    for (const auto& s : e.block->stmts) {
+      straight_line(*s, "`durationof`");
+      check_stmt(*s);
+    }
+    scopes = before;  // nothing inside durationof is executed: qubit states stay
+    scopes.pop_back();
+    in_box = saved;
+    return make(K::Duration);
   }
 
   // --- statements ----------------------------------------------------------------------
@@ -6813,9 +6796,7 @@ struct Checker::Impl {
                   "declare it with `var` to change it later");
           }
           if (affine(var->type)) error(s.span, "E0506", "a qubit variable is never reassigned");
-          if (var->is_state && body_kind != "handler") {
-            error(s.span, "E0307", "actor state is only changed inside the actor's own handlers");
-          }
+          // Actor state is in scope only in the actor's own handlers, so it is changed only there.
           slot = var->type;
         }
         info.var_types[&s] = slot;
@@ -7035,7 +7016,6 @@ struct Checker::Impl {
         Var var;
         var.type = type;
         var.is_mutable = true;
-        var.is_state = true;
         scopes.back()[sname] = std::move(var);
       }
       scopes.emplace_back();

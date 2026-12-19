@@ -5,6 +5,11 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.4.0
+
+The math backends `gpu` and `qpu`, with their fallback levels: a program asks for a GPU or
+a QPU and runs on the first level that is there, down to the CPU.
+
 ### Math backends `gpu` and `qpu`
 
 - `math { backend: gpu }` and `math { backend: qpu }` are the engine's own, as chains of
@@ -25,6 +30,8 @@ notes of a release are its section here (see `.github/release.sh`).
   lavapipe, a Vulkan device in software.
 - `QuantumMachine::hadamard_kernel(u, v)`: the signed overlap of two amplitude-encoded
   vectors, from a Hadamard test.
+- CI runs the docker target `gpu` (Vulkan on Mesa's lavapipe, no GPU needed) as a job of
+  its own.
 
 ## 0.3.1
 

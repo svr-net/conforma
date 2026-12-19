@@ -212,8 +212,8 @@ docker build --target browser  -o out .   # the WebAssembly libraries of tests/n
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
 `native.txt`, `native_bench.txt`, `dist.txt`). A stage copies only the files it reads, so
 docker makes a layer again only when they change: `native`, `wasm` and `browser` compile
-the command and the library alone, without the unit tests. CI runs the nine targets as
-eleven jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
+the command and the library alone, without the unit tests. CI runs the ten targets as
+twelve jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
 registry cache, `ghcr.io/svr-net/conforma-cache`, which pull requests and `main` share. Without CMake the compiler alone is enough:
 
 ```

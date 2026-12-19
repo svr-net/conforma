@@ -8,7 +8,8 @@ Stats(count: 100000, low: 0, high: 100002)
 100002 18446744073709550616 1498500 1499500 1500500
 [odd=2500, even=2501] Tally(name: odd, count: Atomic(2500))
 36 0 36 Atomic(5)
-par_fold.conforma:129:43: error[E0900]: index 9 is outside 0 .. 3 (exclusive)
- 129 | print(par_fold(at, 0, fn(acc, i) => acc + table[i], add));
+5 Atomic(0) Tally(name: even, count: Atomic(0)) 2501 Tally(name: even, count: Atomic(0))
+par_fold.conforma:135:43: error[E0900]: index 9 is outside 0 .. 3 (exclusive)
+ 135 | print(par_fold(at, 0, fn(acc, i) => acc + table[i], add));
      |                                           ^^^^^
 exit 1

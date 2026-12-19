@@ -1159,7 +1159,9 @@ class Generator {
       }
       case Expr::Kind::Angle: return {"Value(conforma::AngleV{" + number(e.number) + "})", false};
       case Expr::Kind::Ident: {
-        if (const Local* local = lookup(e.text)) return {local->cpp, false, true};
+        // A variable that holds an Atomic is read where its place in the order is: a call
+        // beside it may change the cell, and what is printed of it is the cell as it is then.
+        if (const Local* local = lookup(e.text)) return {local->cpp, holds_atomic(local->type), true};
         if (e.text == "pi") return {"3.14159265358979323846", false};
         if (e.text == "self" && body_ == Body::Handler) return {"ctx.self(" + sp + ")", false};
         if (t.kind == K::Space) return {"Value(" + text_literal(e.text) + ")", false};
@@ -2681,6 +2683,32 @@ class Generator {
     if (pattern == "par_collect" || pattern == "par_collect_range") return collect_body(fn, sig, pattern == "par_collect_range");
     if (pattern == "par_fold" || pattern == "par_fold_range") return fold_body(fn, sig, pattern == "par_fold_range");
     if (pattern == "par_for" || pattern == "par_for_range") return for_body(fn, pattern == "par_for_range");
+    return false;
+  }
+
+  /// Does a value of type `t` hold an Atomic somewhere inside (in a list, a field, a variant)?
+  bool holds_atomic(const Type& t) const {
+    std::set<std::string> seen;
+    return holds_atomic(t, seen);
+  }
+  bool holds_atomic(const Type& t, std::set<std::string>& seen) const {
+    if (t.kind == K::Atomic) return true;
+    if ((t.elem && holds_atomic(*t.elem, seen)) || (t.elem2 && holds_atomic(*t.elem2, seen))) return true;
+    if (t.kind == K::Struct && seen.insert(t.name).second) {
+      if (const auto st = info_.structs.find(t.name); st != info_.structs.end()) {
+        for (const auto& field : st->second.fields) {
+          if (holds_atomic(field.second, seen)) return true;
+        }
+      }
+    } else if (t.kind == K::Enum && seen.insert(t.name).second) {
+      if (const auto en = info_.enums.find(t.name); en != info_.enums.end()) {
+        for (const VariantInfo& v : en->second.variants) {
+          for (const Type& held : v.fields) {
+            if (holds_atomic(held, seen)) return true;
+          }
+        }
+      }
+    }
     return false;
   }
 

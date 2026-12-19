@@ -35,6 +35,10 @@ def join(a: Stats, b: Stats) -> Stats {
   return Stats(a.count + b.count, min(a.low, b.low), max(a.high, b.high));
 }
 
+def drain(c: Atomic<Int>) -> Int {
+  return c.exchange(0);
+}
+
 def scatter(i: Int) -> Int {
   return (i * 7919) % 100003;
 }
@@ -122,6 +126,8 @@ for k in 0 .. 8 {
   ready += await Counter(str(k)) ? Done();
 }
 print(shared.load(), ready, shared.exchange(5), shared);
+// What is printed of an Atomic is the cell when the line is printed: after the call beside it.
+print(drain(shared), shared, tallies[1], drain(tallies[1].count), tallies[1]);
 
 // Of steps that fail, the one reported is that of the first item, as on one thread.
 let at = par_collect(range(0, 6000), place);

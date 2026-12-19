@@ -1883,7 +1883,8 @@ item of a list, what a `fn` takes along - is the same cell, which is how the cal
 message, and the actor that gets it shares the cell. It is not kept in an actor's state
 (E0704): a snapshot holds values, and the cell would be gone. Two Atomics are not compared
 (compare what `load` gives), and an Atomic is no map key and has no packed form (E0302).
-`print` shows `Atomic(5)` with the value at the moment it is read. Where several calls
+`print` shows `Atomic(5)`, the value the cell holds when the line is printed, after every
+argument of the `print` has been worked out. Where several calls
 change one Atomic, the values they see on the way depend on the order the threads take, and
 only the end value is fixed (for additions, it is their sum).
 

@@ -329,3 +329,120 @@ TEST(par, four_threads_put_remove_get_walk_and_pop_at_once) {
   CHECK_EQ(out, static_cast<std::int64_t>(by_key.size()));
   CHECK_EQ(s->size(), 0);
 }
+
+TEST(par, four_threads_split_chunks_while_others_walk_both_ways) {
+  // Four threads put 40000 keys, each thread every fourth key of a scattered order, so that
+  // the same chunks fill and split under all of them; meanwhile each thread walks a stretch of
+  // both orders up and down: every walk sees its keys once, in order.
+  auto s = int_map(true);
+  auto bad = std::make_shared<std::atomic<int>>(0);
+  constexpr std::int64_t n = 40000;
+  on_threads(4, [s, bad](unsigned t) {
+    NoEnv env;
+    bool done = false;
+    for (std::int64_t i = t; i < n; i += 4) {
+      const std::int64_t k = (i * 7919) % n;
+      (void)s->put(env, k, -k, true, done);
+      if (i % 2000 < 4) {
+        for (unsigned index = 0; index < 2; ++index) {
+          std::int64_t last = std::numeric_limits<std::int64_t>::min();
+          s->walk(index, nullptr, nullptr, false, [&](const IntStore::Entry& e) {
+            const std::int64_t at = index == 0 ? e.id : e.val;
+            if (at <= last || e.val != -e.id) bad->fetch_add(1);
+            last = at;
+            return true;
+          });
+          last = std::numeric_limits<std::int64_t>::max();
+          s->walk(index, nullptr, nullptr, true, [&](const IntStore::Entry& e) {
+            const std::int64_t at = index == 0 ? e.id : e.val;
+            if (at >= last) bad->fetch_add(1);
+            last = at;
+            return true;
+          });
+        }
+      }
+    }
+  });
+  CHECK_EQ(bad->load(), 0);
+  CHECK_EQ(s->size(), n);
+  const std::vector<std::int64_t> up = keys_in_order(*s, 0, false);
+  CHECK_EQ(static_cast<std::int64_t>(up.size()), n);
+  bool rising = true;
+  for (std::int64_t k = 0; k < static_cast<std::int64_t>(up.size()); ++k) rising = rising && up[k] == k;
+  CHECK(rising);
+  std::vector<std::int64_t> by_value = keys_in_order(*s, 1, true);
+  CHECK(by_value == up);
+  // Each order is in chunks of at most 64 cells, n cells in all.
+  for (unsigned index = 0; index < 2; ++index) {
+    const auto [headers, cells] = s->chunks(index);
+    CHECK_EQ(cells, static_cast<std::size_t>(n));
+    CHECK(headers >= static_cast<std::size_t>(n / 64));
+  }
+}
+
+TEST(par, walks_go_on_while_every_entry_is_taken_out_and_put_back) {
+  // Two threads take every key out (one from each end, by pop and by remove) and put half of
+  // them back, while two walk up and down: a walk sees keys in order, once; chunks left empty
+  // take their headers out, and the map is whole again after.
+  auto s = int_map(true);
+  NoEnv env;
+  bool done = false;
+  constexpr std::int64_t n = 20000;
+  for (std::int64_t k = 0; k < n; ++k) (void)s->put(env, k, k, true, done);
+  auto bad = std::make_shared<std::atomic<int>>(0);
+  auto taken = std::make_shared<std::atomic<std::int64_t>>(0);
+  auto writers = std::make_shared<std::atomic<int>>(2);
+  on_threads(4, [s, bad, taken, writers](unsigned t) {
+    NoEnv e;
+    bool d = false;
+    if (t < 2) {
+      for (std::int64_t i = 0; i < n / 2; ++i) {
+        if (t == 0) {
+          if (s->pop(1, false).has_value()) taken->fetch_add(1);
+        } else {
+          if (s->remove(key_of(n - 1 - i)).has_value()) taken->fetch_add(1);
+        }
+        if (i % 4 == 0) (void)s->put(e, n + i * 2 + t, n + i * 2 + t, true, d);
+      }
+      writers->fetch_sub(1);
+      return;
+    }
+    while (writers->load() > 0) {
+      std::int64_t last = t == 2 ? std::numeric_limits<std::int64_t>::min() : std::numeric_limits<std::int64_t>::max();
+      s->walk(t == 2 ? 0u : 1u, nullptr, nullptr, t == 3, [&](const IntStore::Entry& x) {
+        if (t == 2 ? x.id <= last : x.val >= last) bad->fetch_add(1);
+        last = t == 2 ? x.id : x.val;
+        return true;
+      });
+    }
+  });
+  CHECK_EQ(bad->load(), 0);
+  CHECK_EQ(taken->load(), n);
+  const std::int64_t back = 2 * ((n / 2 + 3) / 4);
+  CHECK_EQ(s->size(), back);
+  CHECK_EQ(static_cast<std::int64_t>(keys_in_order(*s, 0, true).size()), back);
+  CHECK_EQ(static_cast<std::int64_t>(keys_in_order(*s, 1, false).size()), back);
+  const auto [headers, cells] = s->chunks(0);
+  CHECK_EQ(cells, static_cast<std::size_t>(back));
+  CHECK(headers <= static_cast<std::size_t>(back / 16 + 2));
+  while (s->pop(0, true).has_value()) {
+  }
+  CHECK_EQ(s->size(), 0);
+  CHECK_EQ(s->chunks(0).first, 1u);
+  CHECK_EQ(s->chunks(1).first, 1u);
+  for (std::int64_t k = 0; k < 1000; ++k) (void)s->put(env, k, k, true, done);
+  CHECK_EQ(keys_in_order(*s, 0, false).size(), 1000u);
+}
+
+TEST(par, a_rising_run_of_keys_fills_each_chunk) {
+  auto s = int_map(false);
+  NoEnv env;
+  bool done = false;
+  for (std::int64_t k = 0; k < 64 * 100; ++k) (void)s->put(env, k, k, true, done);
+  const auto [headers, cells] = s->chunks(0);
+  CHECK_EQ(cells, 6400u);
+  CHECK(headers <= 101u);
+  std::vector<std::int64_t> down = keys_in_order(*s, 0, true);
+  CHECK_EQ(down.size(), 6400u);
+  CHECK(down.front() == 6399 && down.back() == 0);
+}

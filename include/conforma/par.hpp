@@ -564,6 +564,21 @@ class Store final : public MessagePayload {
     return n;
   }
 
+  /// How many headers of an order hold a chunk, and how many cells those hold (when no thread
+  /// is changing the store): what the tests read of the shape of an order.
+  std::pair<std::size_t, std::size_t> chunks(unsigned index) const {
+    epoch::Guard guard;
+    std::size_t headers = 0;
+    std::size_t cells = 0;
+    for (Node* h = lists_[index].head; h != nullptr; h = ptr(h->next()[0].load(std::memory_order_acquire))) {
+      void* w = h->entry.load(std::memory_order_acquire);
+      if (w == redirect() || removed(h)) continue;
+      ++headers;
+      cells += chunk_of(w)->count;
+    }
+    return {headers, cells};
+  }
+
   /// A new order of the entries by `key` (an index), made before the first entry goes in;
   /// gives its number. std::runtime_error after the first entry, or past kMaxOrders.
   unsigned add_order(Order order, unsigned dims, KeyFn key) const {

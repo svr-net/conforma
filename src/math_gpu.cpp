@@ -103,8 +103,8 @@ void invocations(std::size_t count, bool threaded, const Body& body) {
         work();
         out.fetch_add(1, std::memory_order_release);
       }).detach();
-    } catch (const std::exception&) {
-      break;  // no more threads: the ones there are, and this one, do the rest
+    } catch (const std::exception&) {  // GCOVR_EXCL_LINE: reached only when the system refuses a thread
+      break;  // GCOVR_EXCL_LINE: no more threads: the ones there are, and this one, do the rest
     }
   }
   work();

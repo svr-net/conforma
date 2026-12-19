@@ -1,0 +1,30 @@
+import "std:list";
+import "std:text";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def reading_of(line: String) -> Option<Reading> {
+  let parts = split(line, "=");
+  if (len(parts) != 2) {
+    return None;
+  }
+  let level = parse_int(trim(parts[1]));
+  if (is_none(level)) {
+    return None;
+  }
+  return Some(Reading(trim(parts[0]), unwrap(level)));
+}
+
+var readings: List<Reading> = [];
+for line in lines("dam = 71\nweir = 18\n\nlock = 44\nsluice = high\n") {
+  let r = reading_of(line);
+  if (is_some(r)) {
+    readings.append(unwrap(r));
+  }
+}
+readings.sort_by(fn(a, b) => a.level > b.level);
+print(join(readings.collect(fn(r) => upper(r.place) + ":" + pad_left(r.level.str(), 3, "0")), " "));
+print(readings.collect(fn(r) => r.level).fold(0, fn(sum, n) => sum + n), readings.find(fn(r) => r.level < 20).is_some());

@@ -1,0 +1,8 @@
+Some(1) Some(café) Some(4.5) Null
+Some(2) Some(tea) None Text(hot)
+a value expected, found `}` at line 1, column 19
+{"count":2,"texts":["café","tea"],"share":0.6666666666666666}
+[
+  null,
+  true
+]

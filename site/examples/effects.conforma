@@ -1,0 +1,71 @@
+// Effects: what a function may do is part of its signature.
+//
+//   (nothing)            pure: exact values only; the same arguments give the same result
+//   approx_route         reads the conformal field or routes through the index: the answer
+//                        is approximate and the distance is not a metric
+//   quantum_stochastic   measures, samples or applies noise: the answer is a random draw
+//   actor_io             sends messages or changes what an actor owns
+//
+// A function can only call what its own effects allow, so a caller always sees what it
+// is paying for. The files in examples/errors/ show what the checker rejects.
+space Map {
+  dim: 3,
+  model: elliptic,
+  M: 4,
+  ef_construction: 16,
+  seed: 1,
+}
+
+quantum {
+  seed: 7,
+}
+
+// Pure: exact geometry of the manifold. No field and no index are involved.
+def midpoint_angle(a: Point<Map>, b: Point<Map>) -> Angle {
+  return angle(a, b) / 2;
+}
+
+// approx_route: the conformal distance depends on the field, the route on the index.
+def closest(q: Point<Map>) -> String with approx_route {
+  let hits = nearest(Map, q, 1);
+  if (len(hits) == 0) {
+    return "nothing";
+  }
+  return hits[0].name;
+}
+
+// quantum_stochastic: a random bit.
+def coin() -> Int with quantum_stochastic {
+  let q = qubit();
+  h q;
+  return int(measure q);
+}
+
+// actor_io: changes the space, which is owned by actors.
+def place(name: String, v: Vec) -> Int with actor_io {
+  return insert(Map, name, v);
+}
+
+// Effects add up: this function routes and draws.
+def random_neighbour(q: Point<Map>) -> String with approx_route, quantum_stochastic {
+  let hits = nearest(Map, q, 2);
+  return hits[coin()].name;
+}
+
+place("x", [1.0, 0.0, 0.0]);
+place("y", [0.0, 1.0, 0.0]);
+place("z", [0.0, 0.0, 1.0]);
+let p = point(Map, [0.9, 0.1, 0.2]);
+print("pure:               half the angle to x is", round(midpoint_angle(p, lookup(Map, "x")) / 1deg, 3), "degrees");
+print("approx_route:       closest to p is", closest(p));
+print("quantum_stochastic: coins", coin(), coin(), coin(), coin(), coin(), coin(), coin(), coin());
+print("both:               a random one of the two nearest is", random_neighbour(p));
+
+// An actor's handler has actor_io by default; `with` narrows it.
+actor Scout {
+  on Nearest(v: Vec) -> String with approx_route {
+    return closest(point(Map, v));
+  }
+}
+
+print("through an actor:   closest to z is", await Scout("s") ? Nearest([0.1, 0.2, 0.9]));

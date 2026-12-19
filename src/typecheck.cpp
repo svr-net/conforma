@@ -1401,9 +1401,18 @@ struct Checker::Impl {
             error(kv.value->span, "E0306", "the setting `store` needs the name of a directory, as a string",
                   "store: \"state\" keeps each actor's state in a file in the directory `state`");
           }
+        } else if (kv.key == "durability") {
+          if (kv.value->kind != Expr::Kind::String ||
+              (kv.value->text != "none" && kv.value->text != "flush" && kv.value->text != "sync")) {
+            error(kv.value->span, "E0306", "the setting `durability` is \"none\", \"flush\" or \"sync\"",
+                  "\"flush\" (the default) writes each change of state to the store's log before the message is "
+                  "acknowledged; \"sync\" also waits for the device; \"none\" keeps no log");
+          }
+        } else if (kv.key == "log_bytes") {
+          check_number_setting(kv, 4096, 1e15, true);
         } else {
           error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `system`",
-                "the settings are seed, threads, ask_timeout, sweep, entity_idle and store");
+                "the settings are seed, threads, ask_timeout, sweep, entity_idle, store, durability and log_bytes");
         }
       }
     }

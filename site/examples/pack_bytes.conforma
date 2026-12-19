@@ -1,0 +1,5 @@
+let small: U16 = 300;
+print(pack(1), pack(-1), pack(300), pack(small));
+print(pack("hi"), pack(true), pack(Some(7)));
+let both: Result<Int, String> = Err("no");
+print(pack(both), pack(1.0));

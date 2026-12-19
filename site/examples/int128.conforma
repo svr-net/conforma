@@ -1,0 +1,9 @@
+let top: U128 = 0xffffffffffffffffffffffffffffffff;
+let big: I128 = 3037000500;
+print(top, top + 1, big * big * big, -big * big > 0);
+let one: U128 = 1;
+print(one << 100, count_ones(top), leading_zeros(one), int(top), u64((one << 64) + 7));
+var seen: Map<U128, String> = map();
+seen[one << 64] = "far";
+let xs: List<I128> = [-1, 170141183460469231731687303715884105727];
+print(seen, len(pack(xs)), i128(top), u128(-2));

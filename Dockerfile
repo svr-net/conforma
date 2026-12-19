@@ -2,7 +2,8 @@
 #
 #   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma as one process for
 #                                             each processor (tests/run_tests.sh), then the binary on every example
-#                                             and command (tests/cli.sh)
+#                                             and command (tests/cli.sh), and every program of the website
+#                                             against the page that shows it (tests/site.sh)
 #   docker build --target clang    -o out .   the same with clang++
 #   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
@@ -33,9 +34,13 @@ ARG DIST_CHECK_IMAGE=mirror.gcr.io/library/debian:13-slim@sha256:8aa5a7bf5a1955b
 # for the browser.
 FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS toolchain
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make ccache \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+# Compiles go through ccache, kept in a BuildKit cache mount (CCACHE below): a build whose
+# tree differs in a few files compiles only those, here and in every other worktree's build.
+# CI starts with an empty mount, so there it changes nothing.
+ENV CCACHE_DIR=/root/.cache/ccache CCACHE_MAXSIZE=1500M CCACHE_BASEDIR=/app
 
 # Each stage copies only what it reads, so that a layer is used again (here and from the cache of
 # CI) until what it was made from changes: the command and the library are compiled from
@@ -52,14 +57,14 @@ COPY tests/*.cpp tests/*.hpp tests/
 # --- g++ Release -------------------------------------------------------------
 # The command and the library alone (CONFORMA_TESTS=OFF): what native, wasm and browser use.
 FROM cli-sources AS cli-build
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_TESTS=OFF > /dev/null \
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_TESTS=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 
 # The same build with the unit tests added: the objects of the library are kept.
 FROM cli-build AS gcc-build
 COPY tests/*.cpp tests/*.hpp tests/
-RUN cmake -S . -B build -DCONFORMA_TESTS=ON > /dev/null \
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCONFORMA_TESTS=ON > /dev/null \
  && { cmake --build build -j"$(nproc)" > /tests-build.txt 2>&1; s=$?; cat /tests-build.txt; cat /tests-build.txt >> /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 
@@ -75,6 +80,10 @@ RUN mkdir -p /out && cp /build.txt /out/build.txt \
  && { sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 # The binary itself: every example, every rejected program, one pass over each command.
 RUN { sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; s=$?; cat /out/cli.txt; exit $s; }
+# The website: every program its pages show runs and prints what the page says (tests/site.sh).
+# site/ comes in last, so that a change to the site builds nothing again; no other image holds it.
+COPY site/ site/
+RUN { sh tests/site.sh /app/build/conforma /app/site > /out/site.txt 2>&1; s=$?; cat /out/site.txt; exit $s; }
 
 FROM scratch AS test
 COPY --from=gcc-run /out/ /
@@ -92,7 +101,7 @@ RUN apt-get update \
 
 FROM clang-toolchain AS clang-build
 COPY --from=sources /app /app
-RUN cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 COPY tests/ tests/
@@ -106,7 +115,7 @@ COPY --from=clang-build /out/ /
 
 # --- sanitizers ----------------------------------------------------------------
 FROM sources AS sanitize-build
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=ASanUBSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCMAKE_BUILD_TYPE=ASanUBSan -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
 COPY tests/ tests/
 COPY examples/ examples/
 COPY docs/ docs/
@@ -117,7 +126,7 @@ FROM scratch AS sanitize
 COPY --from=sanitize-build /out/ /
 
 FROM sources AS tsan-build
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=TSan > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCMAKE_BUILD_TYPE=TSan -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null && cmake --build build -j"$(nproc)" --target test_conforma
 COPY tests/ tests/
 COPY examples/ examples/
 COPY docs/ docs/
@@ -139,7 +148,7 @@ RUN apt-get update \
 
 FROM gpu-toolchain AS gpu-build
 COPY --from=sources /app /app
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_GPU=ON > /dev/null \
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_GPU=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
 COPY tests/ tests/

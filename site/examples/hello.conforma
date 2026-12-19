@@ -1,0 +1,32 @@
+import "std:list";
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+}
+
+def area(s: Shape) -> Float {
+  return match (s) {
+    Circle(r) => pi * r * r,
+    Rect(w, h) => w * h,
+  };
+}
+
+def side(text: String) -> Result<Float, String> {
+  match (parse_float(text)) {
+    Some(x) => {
+      return Ok(x);
+    }
+    None => {
+      return Err("not a number: " + text);
+    }
+  }
+}
+
+def main() -> Result<Unit, String> {
+  let shapes = [Circle(1.0), Rect(try side("2.5"), 4.0), Circle(0.5)];
+  let areas = par_collect(shapes, area);
+  print(areas, largest(areas));
+  print(side("two"));
+  return Ok();
+}

@@ -1,0 +1,4 @@
+// A fault of the program itself stops it: E0900, with the line, and exit status 1.
+let ns: List<Int> = [1, 2, 3];
+print(ns[1]);
+print(ns[3]);

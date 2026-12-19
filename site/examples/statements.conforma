@@ -1,0 +1,16 @@
+let fixed = 3;         // cannot be assigned again
+var total = 0;         // can
+for i in 0 .. 5 {      // 0, 1, 2, 3, 4
+  total = total + i;
+}
+while (total < 20) {
+  total = total * 2;
+}
+if (total == 20) {
+  print("twenty");
+} else {
+  print(total, fixed);
+}
+for word in ["a", "b"] {
+  print(word);
+}

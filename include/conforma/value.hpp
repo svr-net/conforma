@@ -290,6 +290,15 @@ struct StateField {
 /// then its value. `values[i]` is the value of `fields[i]`.
 std::string save_state(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values);
 
+/// The entries of save_state, one for each field: its name, type, shape and value, serialized.
+std::vector<std::string> state_entries(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values);
+/// A stored state made of entries (save_state is join_state of state_entries).
+std::string join_state(const std::vector<std::string>& entries);
+/// The entries of a stored state, in its order. std::runtime_error on bytes join_state did not write.
+std::vector<std::string> split_state(std::string_view bytes);
+/// The name of the field an entry holds.
+std::string state_entry_name(std::string_view entry);
+
 /// The values a snapshot written by save_state holds for the fields the program declares
 /// now, in their order: none for a field the snapshot does not hold (it starts from its
 /// initialiser). A field the program no longer declares is left out. std::runtime_error

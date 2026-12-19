@@ -1,0 +1,44 @@
+struct Account {
+  owner: String,
+  cents: Int,
+  log: List<String>
+}
+
+def Account.open(owner: String) -> Account {
+  return Account(owner, 0, []);
+}
+
+def Account.deposit(inout a: Account, cents: Int) {
+  a.cents += cents;
+  a.log.append("in " + cents.str());
+}
+
+def Account.withdraw(inout a: Account, cents: Int) -> Result<Int, String> {
+  if (cents > a.cents) {
+    return Err(a.owner + " has only " + a.cents.str());
+  }
+  a.cents -= cents;
+  a.log.append("out " + cents.str());
+  return Ok(a.cents);
+}
+
+def Account.rich(a: Account) -> Bool {
+  return a.cents >= 1000;
+}
+
+def Int.euros(cents: Int) -> String {
+  return (cents / 100).str() + "." + (cents % 100 + 100).str().slice(1, 3);
+}
+
+var a = Account.open("ada");
+a.deposit(1250);
+let left = a.withdraw(300);
+let refused = a.withdraw(5000);
+print(left, refused);
+print(a.cents.euros(), a.rich(), a.log.len(), a.log);
+
+var book: Map<String, Account> = map();
+book["bo"] = Account.open("bo");
+book["bo"].deposit(75);
+Account.deposit(inout book["bo"], 5);
+print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());

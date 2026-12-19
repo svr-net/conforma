@@ -1,0 +1,41 @@
+// std:sign: Ed25519 keys and signatures against test 2 of RFC 8032 and a key made from a
+// hash, with the checks that turn down a changed message, signature and key.
+import "std:hash";
+import "std:sign";
+
+def digit(c: U8) -> U8 {
+  if (c < 0x3a) {
+    return c - 0x30;
+  }
+  return c - 0x57;
+}
+
+def unhex(s: String) -> Bytes {
+  let b = bytes(s);
+  var out: Bytes = [];
+  for i in 0 .. len(b) / 2 {
+    out.append(digit(b[2 * i]) * 16 + digit(b[2 * i + 1]));
+  }
+  return out;
+}
+
+def flip(b: Bytes, at: Int) -> Bytes {
+  var out = b;
+  out[at] = out[at] ^ 0x80;
+  return out;
+}
+
+def show(seed: Bytes, message: Bytes) {
+  let key = ed25519_public_key(seed);
+  let signature = ed25519_sign(seed, message);
+  print(hex(key));
+  print(hex(signature));
+  print(ed25519_verify(key, message, signature), ed25519_verify(key, flip(message, 0), signature));
+  print(ed25519_verify(key, message, flip(signature, 31)), ed25519_verify(key, message, flip(signature, 63)), ed25519_verify(flip(key, 0), message, signature));
+}
+
+def main() -> Int {
+  show(unhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"), unhex("72"));
+  show(sha256(bytes("a seed")), bytes("The quick brown fox jumps over the lazy dog"));
+  return 0;
+}

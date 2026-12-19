@@ -137,6 +137,12 @@ notes of a release are its section here (see `.github/release.sh`).
   (RFC 2104); `crc32(data)` and `crc32_more(crc, data)`, the CRC-32 of zip, gzip and PNG.
   Written in Conforma, and tested against the published vectors of FIPS 180-4, RFC 4231
   and the CRC-32 check value, in one piece and a piece at a time.
+- `std:sign`, a new module: Ed25519 signatures (RFC 8032). `ed25519_public_key(seed)`,
+  `ed25519_sign(seed, message)` and `ed25519_verify(public_key, message, signature)`.
+  Written in Conforma on `sha512`, which it imports with `private import "std:hash" as
+  hash;`. Tested against tests 1 to 3 of RFC 8032; `ed25519_verify` gives `false` for a
+  changed message, signature or key, for a second half of the signature that is not below
+  the order of the base point, and for wrong lengths.
 
 ## 0.2.1
 

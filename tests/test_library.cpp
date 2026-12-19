@@ -686,6 +686,79 @@ TEST(library, crc32_gives_its_check_value) {
 
 // --- every module -----------------------------------------------------------------------------
 
+// The program text that turns hex into bytes, for the Ed25519 tests.
+const char kUnhex[] =
+    "def digit(c: U8) -> U8 {\n  if (c < 0x3a) {\n    return c - 0x30;\n  }\n  return c - 0x57;\n}\n"
+    "def unhex(s: String) -> Bytes {\n  let b = bytes(s);\n  var out: Bytes = [];\n"
+    "  for i in 0 .. len(b) / 2 {\n    out.append(digit(b[2 * i]) * 16 + digit(b[2 * i + 1]));\n  }\n  return out;\n}\n";
+
+TEST(library, ed25519_gives_the_keys_and_signatures_of_rfc_8032) {
+  // Tests 1, 2 and 3 of RFC 8032, section 7.1: the seed, the message, the public key and
+  // the signature; each signature checks, and checks for no other message.
+  expect_lines(std::string("import \"std:sign\";\nimport \"std:hash\";\n") + kUnhex +
+                   "let seeds = [\"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\", "
+                   "\"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb\", "
+                   "\"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7\"];\n"
+                   "let messages = [\"\", \"72\", \"af82\"];\n"
+                   "for i in 0 .. 3 {\n"
+                   "  let seed = unhex(seeds[i]);\n"
+                   "  let message = unhex(messages[i]);\n"
+                   "  let key = ed25519_public_key(seed);\n"
+                   "  let signature = ed25519_sign(seed, message);\n"
+                   "  print(hex(key));\n"
+                   "  print(hex(signature));\n"
+                   "  print(ed25519_verify(key, message, signature), ed25519_verify(key, bytes(\"x\"), signature));\n"
+                   "}\n",
+               {"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+                "true false",
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+                "true false",
+                "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+                "true false"});
+}
+
+TEST(library, ed25519_verify_turns_down_what_was_not_signed) {
+  // A bit changed in the message, in either half of the signature or in the key; the second
+  // half plus L, the order of the base point, which names the same point but is not the
+  // signature (RFC 8032 checks that it is below L); lengths other than 32 and 64; a key whose
+  // y is p, which names no point. A seed made at random signs and checks.
+  expect_lines(std::string("import \"std:sign\";\n") + kUnhex +
+                   "def flip(b: Bytes, at: Int) -> Bytes {\n  var out = b;\n  out[at] = out[at] ^ 1;\n  return out;\n}\n"
+                   "let seed = unhex(\"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\");\n"
+                   "let key = ed25519_public_key(seed);\n"
+                   "let message = bytes(\"pay 10\");\n"
+                   "let signature = ed25519_sign(seed, message);\n"
+                   "print(ed25519_verify(key, message, signature), ed25519_verify(key, bytes(\"pay 11\"), signature));\n"
+                   "print(ed25519_verify(key, message, flip(signature, 0)), ed25519_verify(key, message, flip(signature, 40)), "
+                   "ed25519_verify(flip(key, 3), message, signature));\n"
+                   "let empty = unhex(\"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b\");\n"
+                   "let past = unhex(\"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b\");\n"
+                   "print(ed25519_verify(key, [], empty), ed25519_verify(key, [], past));\n"
+                   "print(ed25519_verify(slice(key, 0, 31), message, signature), ed25519_verify(key, message, slice(signature, 0, 63)), "
+                   "ed25519_verify(unhex(\"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f\"), message, signature));\n"
+                   "let other = random_bytes(32);\n"
+                   "let signed = ed25519_sign(other, message);\n"
+                   "print(len(signed), ed25519_verify(ed25519_public_key(other), message, signed), ed25519_verify(key, message, signed));\n",
+               {"true false", "false false false", "true false", "false false false", "64 true false"});
+}
+
+TEST(library, an_ed25519_seed_is_32_bytes) {
+  for (const char* call : {"ed25519_public_key(seed)", "ed25519_sign(seed, [])"}) {
+    std::vector<Diagnostic> diagnostics;
+    EngineOptions options;
+    options.out = [](std::string_view) {};
+    Engine engine(std::move(options));
+    const bool ok = engine.run(std::string("import \"std:sign\";\nlet seed: Bytes = [1, 2, 3];\nprint(") + call + ");\n", diagnostics);
+    CHECK_MSG(!ok, call << " did not fail");
+    bool found = false;
+    for (const Diagnostic& d : diagnostics) found = found || d.message.find("an Ed25519 seed is 32 bytes, not 3") != std::string::npos;
+    CHECK_MSG(found, call << " failed otherwise: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+  }
+}
+
 TEST(library, the_reference_names_everything_a_module_offers) {
   // The library section of docs/language.md: every function, struct and constant a module
   // offers (what is not `private`) is written there. A function of a type is found as

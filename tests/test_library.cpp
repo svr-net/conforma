@@ -585,6 +585,105 @@ TEST(library, a_hash_takes_its_data_a_piece_at_a_time) {
                {"a9993e364706816aba3e25717850c26c9cd0d89d true"});
 }
 
+TEST(library, sha256_and_sha512_give_their_published_hashes) {
+  // The vectors of the standard: nothing, "abc", the message of 448 bits and the one of 896.
+  expect_lines(
+      "import \"std:hash\";\n"
+      "print(hex(sha256(bytes(\"\"))));\n"
+      "print(hex(sha256(bytes(\"abc\"))));\n"
+      "print(hex(sha256(bytes(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"))));\n"
+      "print(hex(sha512(bytes(\"\"))));\n"
+      "print(hex(sha512(bytes(\"abc\"))));\n"
+      "print(hex(sha512(bytes(\"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu\"))));\n"
+      "print(len(sha256(bytes(\"abc\"))), len(sha512(bytes(\"abc\"))), Sha256.start().finish() == sha256(bytes(\"\")), Sha512.start().finish() == sha512(bytes(\"\")));\n",
+      {"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+       "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+       "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+       "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+       "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+       "32 64 true true"});
+  // Around the ends of a block of 64 bytes and of one of 128, where the padding changes
+  // shape: the first 8 bytes of the hashes another implementation gives for n times "a".
+  expect_lines(
+      "import \"std:hash\";\n"
+      "def many(b: U8, n: Int) -> Bytes {\n  var out: Bytes = [];\n  for i in 0 .. n {\n    out.append(b);\n  }\n  return out;\n}\n"
+      "let sizes: List<Int> = [1, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 239, 240, 256];\n"
+      "for n in sizes {\n  print(n, hex(slice(sha256(many(97, n)), 0, 8)), hex(slice(sha512(many(97, n)), 0, 8)));\n}\n",
+      {"1 ca978112ca1bbdca 1f40fc92da241694", "55 9f4390f8d30c2dd9 b0220c772cbf6c18", "56 b35439a4ac6f0948 962b64aae357d2a4",
+       "57 f13b2d724659eb3b d3115798e872fc1c", "63 7d3e74a05d7db15b c1b0f5c6d3b03dfe", "64 ffe054fe7ae0cb6d 01d35c10c6c38c2d",
+       "65 635361c48bb9eab1 b83086cd8494e557", "111 6374f73208854473 fa9121c7b32b9e01", "112 f54353008a255326 c01d080efd492776",
+       "113 ba02731ae695aae5 55ddd8ac210a6e18", "127 c57e9278af78fa3c 828613968b501dc0", "128 6836cf13bac400e9 b73d1929aa615934",
+       "129 c12cb024a2e5551c 4f681e0bd53cda4b", "239 064b3d122abe25c3 52c853cb8d907f3d", "240 9b3043905ca79556 4c296d90c61052a6",
+       "256 02d7160d77e18c64 6a9169eb662f136d"});
+}
+
+TEST(library, sha256_sha512_and_crc32_take_their_data_a_piece_at_a_time) {
+  // Whatever the sizes of the pieces, the hash is that of the whole; and asking for it
+  // does not end the work.
+  expect_lines(
+      "import \"std:hash\";\n"
+      "var data: Bytes = [];\n"
+      "for i in 0 .. 2000 {\n  data.append(u8((i * i * 31 + 7 * i + 3) % 256));\n}\n"
+      "let steps: List<Int> = [1, 63, 64, 65, 127, 128, 129, 2000];\n"
+      "var same = 0;\n"
+      "for step in steps {\n"
+      "  var a = Sha256.start();\n"
+      "  var b = Sha512.start();\n"
+      "  var c: U32 = 0;\n"
+      "  var at = 0;\n"
+      "  while (at < len(data)) {\n"
+      "    let to = min(at + step, len(data));\n"
+      "    a.add(slice(data, at, to));\n"
+      "    b.add(slice(data, at, to));\n"
+      "    c = crc32_more(c, slice(data, at, to));\n"
+      "    at = to;\n"
+      "  }\n"
+      "  if (a.finish() == sha256(data) && b.finish() == sha512(data) && c == crc32(data)) {\n    same += 1;\n  }\n"
+      "}\n"
+      "print(hex(sha256(data)));\n"
+      "print(hex(sha512(data)));\n"
+      "var s = Sha512.start();\n"
+      "s.add(bytes(\"ab\"));\n"
+      "let early = s.finish();\n"
+      "s.add(bytes(\"c\"));\n"
+      "print(crc32(data), same, len(steps), early == sha512(bytes(\"ab\")), s.finish() == sha512(bytes(\"abc\")));\n",
+      {"a7ef5ee37e3e7bfc9114432eeabf93d6c7e175f3f358cdee96a5c5b247fc5d64",
+       "e6ecd2551015b7ab0b008c1acb7f824bf69bd046c7029f48e21f2dd80694f0b41da03afdc4f4f2c89a4a25c2db631515f87e9e3f32da580f2153106a27767f17",
+       "191632000 8 8 true true"});
+}
+
+TEST(library, hmac_gives_the_values_of_rfc_4231) {
+  // Test cases 1, 2 and 6 of RFC 4231; the key of case 6 is longer than a block, so it is
+  // hashed first.
+  expect_lines(
+      "import \"std:hash\";\n"
+      "def many(b: U8, n: Int) -> Bytes {\n  var out: Bytes = [];\n  for i in 0 .. n {\n    out.append(b);\n  }\n  return out;\n}\n"
+      "let long = bytes(\"Test Using Larger Than Block-Size Key - Hash Key First\");\n"
+      "print(hex(hmac_sha256(many(0x0b, 20), bytes(\"Hi There\"))));\n"
+      "print(hex(hmac_sha256(bytes(\"Jefe\"), bytes(\"what do ya want for nothing?\"))));\n"
+      "print(hex(hmac_sha256(many(0xaa, 131), long)));\n"
+      "print(hex(hmac_sha512(many(0x0b, 20), bytes(\"Hi There\"))));\n"
+      "print(hex(hmac_sha512(bytes(\"Jefe\"), bytes(\"what do ya want for nothing?\"))));\n"
+      "print(hex(hmac_sha512(many(0xaa, 131), long)));\n",
+      {"b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+       "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+       "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+       "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+       "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+       "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"});
+}
+
+TEST(library, crc32_gives_its_check_value) {
+  // 0xcbf43926 is the check value of CRC-32: the CRC of "123456789".
+  expect_lines(
+      "import \"std:hash\";\n"
+      "print(crc32(bytes(\"123456789\")), crc32(bytes(\"123456789\")) == 0xcbf43926, crc32(bytes(\"\")));\n"
+      "print(crc32(bytes(\"a\")), crc32(bytes(\"abc\")), crc32(bytes(\"The quick brown fox jumps over the lazy dog\")));\n"
+      "print(crc32_more(crc32(bytes(\"12345\")), bytes(\"6789\")) == crc32(bytes(\"123456789\")), crc32_more(0, bytes(\"\")));\n",
+      {"3421780262 true 0", "3904355907 891568578 1095738169", "true 0"});
+}
+
 // --- every module -----------------------------------------------------------------------------
 
 TEST(library, the_reference_names_everything_a_module_offers) {

@@ -1269,10 +1269,11 @@ def DateTime.now() -> DateTime with io {
 
 const char kHash[] = R"conforma(// std:hash - hashes of bytes.
 //
-// `fnv1a` is fast and short, for tables and checks against accidents; `sha1` is the 160-bit
-// hash that names a content (it is no longer safe against someone who makes two contents
-// with one hash on purpose). Both can take their data a piece at a time, so a file is
-// hashed without holding it.
+// `fnv1a` and `crc32` are fast and short, for tables and checks against accidents; `sha1`
+// is the 160-bit hash that names a content (it is no longer safe against someone who makes
+// two contents with one hash on purpose); `sha256` and `sha512` are safe against that, and
+// `hmac_sha256` and `hmac_sha512` sign data with a secret key. Each can take its data a
+// piece at a time, so a file is hashed without holding it.
 //
 // Where FNV-1a starts: the hash of no bytes.
 const FNV1A_START: U64 = 0xcbf29ce484222325;
@@ -1417,6 +1418,364 @@ def sha1(data: Bytes) -> Bytes {
   var s = Sha1.start();
   s.add(data);
   return s.finish();
+}
+
+// A SHA-256 hash being worked out, as `Sha1` is: `Sha256.start()`, `add` for each piece,
+// `finish`. `h` is the state, eight words.
+struct Sha256 {
+  h: List<U32>,
+  rest: Bytes,
+  taken: Int,
+}
+
+// The 64 round constants of SHA-256.
+private def sha256_k() -> List<U32> {
+  var k: List<U32> = [];
+  put32(inout k, [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5]);
+  put32(inout k, [0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174]);
+  put32(inout k, [0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da]);
+  put32(inout k, [0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967]);
+  put32(inout k, [0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85]);
+  put32(inout k, [0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070]);
+  put32(inout k, [0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3]);
+  put32(inout k, [0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  return k;
+}
+
+// Puts `words` at the end of `k`.
+private def put32(inout k: List<U32>, words: List<U32>) {
+  for w in words {
+    k.append(w);
+  }
+}
+
+// Works the 64 bytes of `data` that start at `at` into the state.
+private def sha256_block(inout s: Sha256, k: List<U32>, data: Bytes, at: Int) {
+  var w: List<U32> = [];
+  for i in 0 .. 16 {
+    let j = at + 4 * i;
+    w.append(u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]));
+  }
+  for i in 16 .. 64 {
+    let x = w[i - 15];
+    let y = w[i - 2];
+    let s0 = rotate_right(x, 7) ^ rotate_right(x, 18) ^ x >> 3;
+    let s1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ y >> 10;
+    w.append(w[i - 16] + s0 + w[i - 7] + s1);
+  }
+  var a = s.h[0];
+  var b = s.h[1];
+  var c = s.h[2];
+  var d = s.h[3];
+  var e = s.h[4];
+  var f = s.h[5];
+  var g = s.h[6];
+  var hh = s.h[7];
+  for i in 0 .. 64 {
+    let t1 = hh + (rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25)) + (e & f ^ ~e & g) + k[i] + w[i];
+    let t2 = (rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22)) + (a & b ^ a & c ^ b & c);
+    hh = g;
+    g = f;
+    f = e;
+    e = d + t1;
+    d = c;
+    c = b;
+    b = a;
+    a = t1 + t2;
+  }
+  s.h = [s.h[0] + a, s.h[1] + b, s.h[2] + c, s.h[3] + d, s.h[4] + e, s.h[5] + f, s.h[6] + g, s.h[7] + hh];
+}
+
+def Sha256.start() -> Sha256 {
+  let h: List<U32> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  return Sha256(h, [], 0);
+}
+
+// Takes the next piece of the data. What it holds on to is less than one block.
+def Sha256.add(inout s: Sha256, data: Bytes) {
+  s.taken += len(data);
+  var at = 0;
+  if (len(s.rest) + len(data) < 64) {
+    for b in data {
+      s.rest.append(b);
+    }
+    return;
+  }
+  let k = sha256_k();
+  if (len(s.rest) > 0) {
+    while (len(s.rest) < 64) {
+      s.rest.append(data[at]);
+      at += 1;
+    }
+    let block = s.rest;
+    sha256_block(inout s, k, block, 0);
+    s.rest = [];
+  }
+  while (at + 64 <= len(data)) {
+    sha256_block(inout s, k, data, at);
+    at += 64;
+  }
+  while (at < len(data)) {
+    s.rest.append(data[at]);
+    at += 1;
+  }
+}
+
+// The hash of everything taken: 32 bytes. The state itself is not changed, so more may
+// be added to it afterwards.
+def Sha256.finish(s: Sha256) -> Bytes {
+  var last = s;
+  // As for SHA-1: a 1 bit, zeros up to 8 bytes before the end of a block, the count of bits.
+  var tail = s.rest;
+  tail.append(0x80);
+  while (len(tail) % 64 != 56) {
+    tail.append(0);
+  }
+  let bits = u64(s.taken) * 8;
+  for i in 0 .. 8 {
+    tail.append(u8(bits >> 56 - 8 * i));
+  }
+  let k = sha256_k();
+  var at = 0;
+  while (at < len(tail)) {
+    sha256_block(inout last, k, tail, at);
+    at += 64;
+  }
+  var out: Bytes = [];
+  for word in last.h {
+    out.append(u8(word >> 24));
+    out.append(u8(word >> 16));
+    out.append(u8(word >> 8));
+    out.append(u8(word));
+  }
+  return out;
+}
+
+// The SHA-256 hash of `data`: 32 bytes.
+def sha256(data: Bytes) -> Bytes {
+  var s = Sha256.start();
+  s.add(data);
+  return s.finish();
+}
+
+// A SHA-512 hash being worked out, as `Sha256` is, on words of 64 bits and blocks of 128
+// bytes.
+struct Sha512 {
+  h: List<U64>,
+  rest: Bytes,
+  taken: Int,
+}
+
+// The 80 round constants of SHA-512.
+private def sha512_k() -> List<U64> {
+  var k: List<U64> = [];
+  put64(inout k, [0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc]);
+  put64(inout k, [0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118]);
+  put64(inout k, [0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2]);
+  put64(inout k, [0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694]);
+  put64(inout k, [0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65]);
+  put64(inout k, [0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5]);
+  put64(inout k, [0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4]);
+  put64(inout k, [0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70]);
+  put64(inout k, [0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df]);
+  put64(inout k, [0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b]);
+  put64(inout k, [0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30]);
+  put64(inout k, [0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8]);
+  put64(inout k, [0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8]);
+  put64(inout k, [0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3]);
+  put64(inout k, [0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec]);
+  put64(inout k, [0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b]);
+  put64(inout k, [0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178]);
+  put64(inout k, [0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b]);
+  put64(inout k, [0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c]);
+  put64(inout k, [0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]);
+  return k;
+}
+
+// Puts `words` at the end of `k`.
+private def put64(inout k: List<U64>, words: List<U64>) {
+  for w in words {
+    k.append(w);
+  }
+}
+
+// Works the 128 bytes of `data` that start at `at` into the state.
+private def sha512_block(inout s: Sha512, k: List<U64>, data: Bytes, at: Int) {
+  var w: List<U64> = [];
+  for i in 0 .. 16 {
+    let j = at + 8 * i;
+    var word: U64 = 0;
+    for m in 0 .. 8 {
+      word = word << 8 | u64(data[j + m]);
+    }
+    w.append(word);
+  }
+  for i in 16 .. 80 {
+    let x = w[i - 15];
+    let y = w[i - 2];
+    let s0 = rotate_right(x, 1) ^ rotate_right(x, 8) ^ x >> 7;
+    let s1 = rotate_right(y, 19) ^ rotate_right(y, 61) ^ y >> 6;
+    w.append(w[i - 16] + s0 + w[i - 7] + s1);
+  }
+  var a = s.h[0];
+  var b = s.h[1];
+  var c = s.h[2];
+  var d = s.h[3];
+  var e = s.h[4];
+  var f = s.h[5];
+  var g = s.h[6];
+  var hh = s.h[7];
+  for i in 0 .. 80 {
+    let t1 = hh + (rotate_right(e, 14) ^ rotate_right(e, 18) ^ rotate_right(e, 41)) + (e & f ^ ~e & g) + k[i] + w[i];
+    let t2 = (rotate_right(a, 28) ^ rotate_right(a, 34) ^ rotate_right(a, 39)) + (a & b ^ a & c ^ b & c);
+    hh = g;
+    g = f;
+    f = e;
+    e = d + t1;
+    d = c;
+    c = b;
+    b = a;
+    a = t1 + t2;
+  }
+  s.h = [s.h[0] + a, s.h[1] + b, s.h[2] + c, s.h[3] + d, s.h[4] + e, s.h[5] + f, s.h[6] + g, s.h[7] + hh];
+}
+
+def Sha512.start() -> Sha512 {
+  let h: List<U64> = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
+  return Sha512(h, [], 0);
+}
+
+// Takes the next piece of the data. What it holds on to is less than one block.
+def Sha512.add(inout s: Sha512, data: Bytes) {
+  s.taken += len(data);
+  var at = 0;
+  if (len(s.rest) + len(data) < 128) {
+    for b in data {
+      s.rest.append(b);
+    }
+    return;
+  }
+  let k = sha512_k();
+  if (len(s.rest) > 0) {
+    while (len(s.rest) < 128) {
+      s.rest.append(data[at]);
+      at += 1;
+    }
+    let block = s.rest;
+    sha512_block(inout s, k, block, 0);
+    s.rest = [];
+  }
+  while (at + 128 <= len(data)) {
+    sha512_block(inout s, k, data, at);
+    at += 128;
+  }
+  while (at < len(data)) {
+    s.rest.append(data[at]);
+    at += 1;
+  }
+}
+
+// The hash of everything taken: 64 bytes. The state itself is not changed, so more may
+// be added to it afterwards.
+def Sha512.finish(s: Sha512) -> Bytes {
+  var last = s;
+  // A 1 bit, zeros up to 16 bytes before the end of a block, then the count of bits in
+  // those 16 bytes, high byte first.
+  var tail = s.rest;
+  tail.append(0x80);
+  while (len(tail) % 128 != 112) {
+    tail.append(0);
+  }
+  let bits = u128(s.taken) * 8;
+  for i in 0 .. 16 {
+    tail.append(u8(bits >> 120 - 8 * i));
+  }
+  let k = sha512_k();
+  var at = 0;
+  while (at < len(tail)) {
+    sha512_block(inout last, k, tail, at);
+    at += 128;
+  }
+  var out: Bytes = [];
+  for word in last.h {
+    for m in 0 .. 8 {
+      out.append(u8(word >> 56 - 8 * m));
+    }
+  }
+  return out;
+}
+
+// The SHA-512 hash of `data`: 64 bytes.
+def sha512(data: Bytes) -> Bytes {
+  var s = Sha512.start();
+  s.add(data);
+  return s.finish();
+}
+
+// The key of HMAC made the size of a block: hashed first when it is longer, then filled
+// with zeros, each byte xor-ed with `pad`.
+private def hmac_key(key: Bytes, block: Int, pad: U8) -> Bytes {
+  var k = key;
+  if (len(k) > block) {
+    if (block == 64) {
+      k = sha256(k);
+    } else {
+      k = sha512(k);
+    }
+  }
+  var out: Bytes = [];
+  for b in k {
+    out.append(b ^ pad);
+  }
+  while (len(out) < block) {
+    out.append(pad);
+  }
+  return out;
+}
+
+// The HMAC of `data` under `key` with SHA-256 (RFC 2104): 32 bytes, which only someone
+// holding the key can make.
+def hmac_sha256(key: Bytes, data: Bytes) -> Bytes {
+  var inner = Sha256.start();
+  inner.add(hmac_key(key, 64, 0x36));
+  inner.add(data);
+  var outer = Sha256.start();
+  outer.add(hmac_key(key, 64, 0x5c));
+  outer.add(inner.finish());
+  return outer.finish();
+}
+
+// The HMAC of `data` under `key` with SHA-512: 64 bytes.
+def hmac_sha512(key: Bytes, data: Bytes) -> Bytes {
+  var inner = Sha512.start();
+  inner.add(hmac_key(key, 128, 0x36));
+  inner.add(data);
+  var outer = Sha512.start();
+  outer.add(hmac_key(key, 128, 0x5c));
+  outer.add(inner.finish());
+  return outer.finish();
+}
+
+// The CRC-32 of `data` (the one of zip, gzip and PNG), continued from the CRC-32 `crc` of
+// what came before; the CRC-32 of no bytes is 0.
+def crc32_more(crc: U32, data: Bytes) -> U32 {
+  var c = ~crc;
+  for b in data {
+    c ^= u32(b);
+    for i in 0 .. 8 {
+      if (c & 1 == 1) {
+        c = c >> 1 ^ 0xedb88320;
+      } else {
+        c = c >> 1;
+      }
+    }
+  }
+  return ~c;
+}
+
+// The CRC-32 of `data`.
+def crc32(data: Bytes) -> U32 {
+  return crc32_more(0, data);
 }
 
 // Bytes as text: two hexadecimal digits a byte, `0` .. `9` and `a` .. `f`.

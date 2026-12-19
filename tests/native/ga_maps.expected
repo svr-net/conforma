@@ -1,0 +1,43 @@
+1 inside overlap disjoint
+1 disjoint touching inside inside
+1 inside cover sphere plane
+1 0.5 -2 3 [1.5]
+2 inside overlap disjoint
+2 disjoint touching inside inside
+2 inside cover sphere plane
+2 0.5 -2 3 [1.5, 0]
+3 inside overlap disjoint
+3 disjoint touching inside inside
+3 inside cover sphere plane
+3 0.5 -2 3 [1.5, 0, 0]
+4 inside overlap disjoint
+4 disjoint touching inside inside
+4 inside cover sphere plane
+4 0.5 -2 3 [1.5, 0, 0, 0]
+5 inside overlap disjoint
+5 disjoint touching inside inside
+5 inside cover sphere plane
+5 0.5 -2 3 [1.5, 0, 0, 0, 0]
+6 inside overlap disjoint
+6 disjoint touching inside inside
+6 inside cover sphere plane
+6 0.5 -2 3 [1.5, 0, 0, 0, 0, 0]
+circle [1.5, 0, 0] 1.75 imaginary circle
+1.5708 -0.125
+[0, 0, 1] 0.6 0.6 inside disjoint
+point pair [1, 2, 3] [0, 1, -1] [1, 2, 3] 2
+circle [0, 0, 0] 1 sphere
+line [0, 0, 2] [1, 1, 0] plane
+[1, 2, 1.5] [1.71429, 3.42857, 0.857143]
+[1, 3, 0] [1.21756, 1.59681, 0.399202]
+[0, 1, 0.5] 0
+[1, 2, 0.5]
+[0, 0.6, 0.8] [0.648054, 0, 0.761594] 0.761594
+[0, 2] [0, 2] [] 1 -1 -1
+1 -1 1 32
+true true 1
+[3, 4, 0] [0, 0, 5]
+0.707107 0.707107 true true
+true [0.5, 1, 1.5]
+[0.707107, 0.707107, 0]
+exit 0

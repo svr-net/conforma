@@ -36,6 +36,36 @@ notes of a release are its section here (see `.github/release.sh`).
 - The digits of the `ga_` products changed: each coordinate is now an accurate sum of the
   pairs whose coordinates are not 0, where it was a plain sum over every pair.
 
+### The rest of elliptic conformal geometric algebra
+
+- The objects and relations a meaning engine reads, in every dimension n: spheres, planes,
+  caps of the unit sphere (`ga_cap`) and points as regions (`P . X >= 0`), and
+  `ga_relation` of two of them: `equal`, `inside` (is-a), `contains`, `overlap` (some A are
+  B), `cover`, `disjoint`, each with ` touching` when the boundaries touch. `ga_lens` (where
+  two boundaries meet), `ga_radical`, `ga_signed_distance`, `ga_gap`, `ga_inversive` and
+  `ga_angle` (kept by every conformal map), `ga_cap_center`, `ga_cap_radius`,
+  `ga_cap_distance`.
+- Rounds and flats through points (`ga_round`, `ga_flat`) and their readouts: `ga_center`,
+  `ga_radius2` (signed, so imaginary rounds show), `ga_direction`, `ga_location`,
+  `ga_euclid`, the two ends of a point pair (`ga_ends`, `ga_other_end`) and `ga_kind`.
+- Conformal maps: `ga_sandwich` (`V^ X V^-1`, right for odd versors and versors of any
+  norm), `ga_dilator_at`, `ga_inversion`, `ga_reflection`, `ga_transversor`, `ga_motor`, and
+  the maps of the unit sphere `ga_sphere_rotor` and `ga_boost`. `ga_apply` is unchanged.
+- Every grade and involution: `ga_involute`, `ga_conjugate`, `ga_scalar`, `ga_grades`,
+  `ga_even`, `ga_odd`; the products `ga_rcontract`, `ga_scalar_product`, `ga_commutator`,
+  `ga_vee`; `ga_versor_inverse`, `ga_inverse` (any invertible multivector: LU with partial
+  pivoting on kernels and one step of refinement), `ga_normalize`, `ga_project`,
+  `ga_reject`.
+- `ga_exp` of a bivector (closed forms for one plane, a plane with a commuting null plane,
+  and two commuting planes; otherwise the series scaled and squared), `ga_log` of rotors,
+  translators, dilators, boosts, motors and two commuting planes (taken in the numbers that
+  1 and the grade-4 part span, never split into planes, so two planes of close or equal
+  angles keep every digit), `ga_sqrt` and `ga_interp`.
+- All of them are built of the products' fused kernels and of map and sum kernels offered to
+  the program's backend (`include/conforma/ecga_ops.hpp`, `src/ecga_ops.cpp`), the same in
+  the interpreter and in compiled programs. The language reference lists every `ga_`
+  built-in with its signature.
+
 ## 0.5.0
 
 Elliptic conformal geometry on the fused kernels: the operations on one value in `math.h`

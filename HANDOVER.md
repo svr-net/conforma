@@ -195,6 +195,11 @@ read that one first**, and continue from its commits.
 - Emscripten 3.1.6 with clang 15, from Ubuntu 24.04's packages: its standard library has
   no `operator<=>` for `std::string` (so `ActorId` orders itself by hand), and it never
   calls a `main` that takes arguments (a weak `main` in `src/engine.cpp` hands over).
+  The whole library is compiled with it, and two things that g++ and newer clang take
+  fail there (found in pull request 19): a lambda that uses a name from a structured
+  binding (`for (const auto& [name, type] : ...)` then `[&] { ... name ... }`), and
+  `std::size_t{1} << 40`, since `size_t` is 32 bits in WebAssembly. Local `test` and
+  `native` do not see either; `docker build --target wasm-build` does, in a few minutes.
 - Not verified: other versions of Emscripten and Node.js, a browser (there is no loader
   for one), a pool of threads, speed against native beyond `bench/`.
 

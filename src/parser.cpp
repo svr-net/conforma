@@ -1123,10 +1123,10 @@ class Parser {
   }
 
   /// How many whole patterns `p` stands for: one for each choice at each place with `|`
-  /// (saturating, well past kMostWays).
-  static std::size_t ways(const Pattern& p) {
-    constexpr std::size_t kCap = std::size_t{1} << 40;
-    std::size_t n = 0;
+  /// (saturating, well past kMostWays; 64 bits also where a size is 32).
+  static std::uint64_t ways(const Pattern& p) {
+    constexpr std::uint64_t kCap = std::uint64_t{1} << 40;
+    std::uint64_t n = 0;
     if (!p.either.empty()) {
       for (const Pattern& q : p.either) n = std::min(kCap, n + ways(q));
       return n;
@@ -1190,7 +1190,7 @@ class Parser {
         if (!accept("|")) break;
       }
       // `|` inside parentheses: the case takes a value in one way for each choice there.
-      std::size_t count = 0;
+      std::uint64_t count = 0;
       for (const Pattern& p : arm.alts) count += ways(p);
       if (count > kMostWays) {
         fail(start, "E0311",

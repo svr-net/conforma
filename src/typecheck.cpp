@@ -3514,7 +3514,9 @@ struct Checker::Impl {
   void same_names(const std::vector<std::pair<std::string, Type>>& first, const std::vector<std::pair<std::string, Type>>& mine,
                   Span span) {
     const std::string hint = "each way of a case with `|` names the same values, each of one type: the body reads them whichever way took the value";
-    for (const auto& [name, type] : mine) {
+    for (const auto& way : mine) {
+      const std::string& name = way.first;
+      const Type& type = way.second;
       const auto at = std::find_if(first.begin(), first.end(), [&](const auto& f) { return f.first == name; });
       if (at == first.end()) {
         error(span, "E0311", "this way of the case names `" + plain_name(name) + "`, and its first way does not", hint);
@@ -3524,7 +3526,8 @@ struct Checker::Impl {
               hint);
       }
     }
-    for (const auto& [name, type] : first) {
+    for (const auto& known : first) {
+      const std::string& name = known.first;
       if (std::none_of(mine.begin(), mine.end(), [&](const auto& m) { return m.first == name; })) {
         error(span, "E0311", "this way of the case does not name `" + plain_name(name) + "`, which its first way names", hint);
       }

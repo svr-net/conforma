@@ -680,7 +680,7 @@ void order_key(std::string& out, const T& x) {
   } else if constexpr (IsList<T>::value) {
     for (const auto& item : x) {
       out.push_back(1);
-      order_key(out, item);
+      order_key<typename T::value_type>(out, item);  // a List<Bool>'s item is a proxy in libc++
     }
     out.push_back(0);
   } else if constexpr (IsOptional<T>::value) {

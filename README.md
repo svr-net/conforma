@@ -192,6 +192,8 @@ docker build --target test     -o out .   # g++, warnings are errors: the test s
 docker build --target clang    -o out .   # the same suite with clang++
 docker build --target sanitize -o out .   # AddressSanitizer + UndefinedBehaviorSanitizer
 docker build --target tsan     -o out .   # ThreadSanitizer
+docker build --target gpu      -o out .   # built with the Vulkan level of `gpu` (-DCONFORMA_GPU=ON) and run on
+                                          #   Mesa's lavapipe (Vulkan in software): every test, the levels timed
 docker build --target bench    -o out .   # recall, hops, latency; simulator speed
 docker build --target cli      -o out .   # out/conforma
 docker build --target direct   -o out .   # the plain g++ command below
@@ -274,7 +276,8 @@ interpreter and no program text.
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
 | the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:set`, `std:num`, `std:time`, `std:hash`, `std:sign`, `std:deflate`, `std:json` | `src/stdlib.cpp` |
-| fused math kernels: the description every backend reads (C), the CPU loops, the registry of backends | `include/conforma/math.h`, `include/conforma/math.hpp`, `src/math.cpp` |
+| fused math kernels: the description every backend reads (C), the CPU loops, the registry of backends and the chains `gpu` and `qpu` | `include/conforma/math.h`, `include/conforma/math.hpp`, `src/math.cpp` |
+| the levels of the chains: the GPU simulated on the CPU, the engine's Vulkan GPU and its compute shader (`-DCONFORMA_GPU=ON`), the QPU's circuit simulated on a level of `gpu` | `src/math_levels.hpp`, `src/math_gpu.cpp`, `src/math_vulkan.cpp`, `src/math_gpu.comp`, `src/math_qpu.cpp` |
 | the planner that makes one kernel of an expression on vectors (interpreter and C++ back end) | `src/fuse.hpp` |
 | spin-wait, the signal threads spin on | `include/conforma/common.hpp`, `src/common.cpp` |
 | the pool of threads that runs a loop shared out (`par_collect`) | `include/conforma/kernel.hpp`, `src/kernel.cpp` |
@@ -302,11 +305,12 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 351 of 351 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 84 of 84 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 135 programs: the same standard output, standard error and exit status |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 351 of 351 tests pass in each of the four builds (0.3.1); 357 of 357 with g++ after the math backends `gpu` and `qpu` (the other three builds not yet run on them) |
+| command-line checks (`tests/cli.sh`) | 86 of 86 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 136 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 133 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; two left out, `tests/native/par_collect.conforma` and `tests/native/vectors_threads.conforma`, which set `threads: 4` (a WebAssembly program has no pool of threads) |
 | a WebAssembly library in a browser (`docker build --target browser`) | `tests/native/exported/exported.conforma`, built with `--target wasm --lib` and called from a page in Chromium 156 (the headless shell of Debian 13): the page shows the lines of `exported.expected`, as the C program and Node.js print them |
+| math backends `gpu` and `qpu` (`docker build --target gpu`, Mesa's lavapipe) | the Vulkan level and the GPU simulated on the CPU give the CPU's digits bit for bit on 25 kernels; the simulated QPU's levels give the same digits as each other, the CPU's for `norm` and `distances`, at most 2.3 x 2^-52 of the product of the lengths away for `dot`, `matvec`, `dots`; a dot of 2^20 items takes 0.83 ms on `cpu`, 5.2 ms on the GPU simulated on the CPU, 21.9 ms on lavapipe (a software device on the same CPU) |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
@@ -419,9 +423,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.
 - `-DCONFORMA_SIMD=ON` (the library built with `-mavx2`) and the CMake option
   `-DCONFORMA_WASM=ON` of the library exist as build options and have not been verified.
-- Math backends: only the CPU ones (`cpu`, `shared`) are built in. A GPU or a QPU backend is
-  registered through `include/conforma/math.h`; none is in this repository, and no GPU is in
-  the docker stages. (`--target wasm` does not
-  use that option: its runtime is built by the two commands of the `wasm` docker target.)
+  (`--target wasm` does not use that option: its runtime is built by the two commands of
+  the `wasm` docker target.)
+- Math backends `gpu` and `qpu`: the Vulkan level has run only on Mesa's lavapipe, a Vulkan
+  device in software on the CPU (`docker build --target gpu`); no hardware GPU, and no real
+  QPU, is in the docker stages, so the digits of a hardware device are not verified. The QPU
+  is a simulation of its circuit (a state vector), run on the levels of `gpu`.
 - Not measured: recall after large changes to the field, message overhead per search,
   fairness of the pool under load.

@@ -5188,6 +5188,10 @@ struct Checker::Impl {
       if (fn == "list_dir") return result_of(list_of(make(K::String)), make(K::String));
       return result_of(make(fn == "modified_ms" ? K::Int : K::Unit), make(K::String));
     }
+    if (fn == "math_backend") {
+      (void)arity(e, 0, 0);
+      return make(K::String);
+    }
     if (fn == "env") {
       need(kIo, &e, e.span, "`env`");
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the name of the variable");

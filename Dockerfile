@@ -8,6 +8,10 @@
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
 #   docker build --target bench    -o out .   EC-HNSW recall / hops / latency and circuit benchmarks (measured in the build)
 #   docker build --target native-bench -o out .  bench/: interpreter, native executable and hand-written C++, timed
+#   docker build --target gpu      -o out .   built with the Vulkan level of the math backend `gpu`
+#                                             (-DCONFORMA_GPU=ON) and run on Mesa's lavapipe, a Vulkan
+#                                             device in software: every test, the levels timed, programs
+#                                             on `gpu` and `qpu` against the CPU (tests/gpu.sh)
 #   docker build --target cli      -o out .   the conforma binary alone
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
@@ -122,6 +126,29 @@ RUN mkdir -p /out \
 
 FROM scratch AS tsan
 COPY --from=tsan-build /out/ /
+
+# --- the Vulkan level of the math backend `gpu` -----------------------------------------------
+# Mesa's lavapipe (Vulkan in software on the CPU, through LLVM; it does 64-bit floats), the
+# Vulkan loader and headers, and glslang, which compiles the compute shader to SPIR-V when the
+# engine is built: Ubuntu 24.04's packages, about 230 MB on the toolchain. No GPU is needed, so
+# GitHub's runners can run it too.
+FROM toolchain AS gpu-toolchain
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan-dev glslang-tools \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM gpu-toolchain AS gpu-build
+COPY --from=sources /app /app
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON -DCONFORMA_GPU=ON > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /build.txt
+COPY tests/ tests/
+COPY examples/ examples/
+COPY docs/ docs/
+RUN mkdir -p /out && { sh tests/gpu.sh /app/build > /out/gpu.txt 2>&1; s=$?; cat /out/gpu.txt; exit $s; }
+
+FROM scratch AS gpu
+COPY --from=gpu-build /out/ /
 
 # --- the plain g++ command of the README, without CMake -----------------------------
 FROM cli-sources AS direct-build

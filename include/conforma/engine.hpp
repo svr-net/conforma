@@ -114,6 +114,13 @@ class Engine {
   static bool check(std::string_view source, std::vector<Diagnostic>& diagnostics);
   static bool check(const ast::Program& program, std::vector<Diagnostic>& diagnostics);
 
+  /// The level the program's math backend (`math { backend: ... }`) resolved to, as
+  /// `math_backend()` gives it, and, for a level of the chains `gpu` and `qpu`, how many
+  /// kernels that level has run and handed back to the CPU in this process: what
+  /// `conforma run --verbose` prints, e.g. "math backend: gpu simulated on the CPU (12 kernels
+  /// ran there, 0 handed back to the CPU)".
+  std::string math_report() const;
+
   /// What the program's `main` returned: its Int, 1 after an Err, 0 otherwise.
   int exit_status() const noexcept;
   /// The Err of a `main` that returns a Result<Unit, String>; empty when it returned Ok.

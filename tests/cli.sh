@@ -73,6 +73,13 @@ if cmp -s "$tmp/a.txt" "$tmp/b.txt"; then echo "ok    the same seed prints the s
 printf 'print(6 * 7);\n' | "$bin" run - > "$tmp/out.txt" 2>&1
 has "42" "$tmp/out.txt" "run - reads standard input"
 
+# run --verbose: the level the chain of the math backend resolved to, on stderr. Without a
+# Vulkan GPU in the build (here) `qpu` is simulated on the gpu simulated on the CPU.
+printf 'math { backend: qpu }\nprint(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), math_backend());\n' > "$tmp/qpu.conforma"
+"$bin" run --verbose "$tmp/qpu.conforma" > "$tmp/out.txt" 2> "$tmp/err.txt" || fail "run --verbose"
+has "^32 qpu simulated on the gpu" "$tmp/out.txt" "run: math_backend() names the level"
+has "^math backend: qpu simulated on the gpu.* (1 kernel ran there, 0 handed back to the CPU)$" "$tmp/err.txt" "run --verbose: the level and what it ran"
+
 "$bin" bench --n 300 --queries 10 > "$tmp/bench.txt" 2>&1 || fail "bench"
 has "recall@10=" "$tmp/bench.txt" "bench"
 

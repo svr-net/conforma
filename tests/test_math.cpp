@@ -1,17 +1,23 @@
 // Fused math kernels (conforma/math.h, conforma/math.hpp): the order of a sum, the CPU's two
-// ways of running a kernel, the checks of a description, the registry of backends, and the
-// language's vector arithmetic, dot, norm, matvec, dots and distances on top of them.
+// ways of running a kernel, the checks of a description, the registry of backends, the
+// language's vector arithmetic, dot, norm, matvec, dots and distances on top of them, and the
+// chains `gpu` and `qpu`: each level, the fallback from one to the next, and their digits.
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "conforma/common.hpp"
 #include "conforma/engine.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/math.hpp"
+#include "conforma/quantum.hpp"
 #include "test_framework.hpp"
 
 using namespace conforma;
@@ -232,6 +238,8 @@ TEST(math, a_backend_needs_a_free_name) {
   const conforma_math_vtable none{nullptr};
   CHECK_EQ(conforma_register_math("cpu", &vtable, nullptr), 0);
   CHECK_EQ(conforma_register_math("shared", &vtable, nullptr), 0);
+  CHECK_EQ(conforma_register_math("gpu", &vtable, nullptr), 0);  // the chains are the engine's
+  CHECK_EQ(conforma_register_math("qpu", &vtable, nullptr), 0);
   CHECK_EQ(conforma_register_math("", &vtable, nullptr), 0);
   CHECK_EQ(conforma_register_math("2fast", &vtable, nullptr), 0);
   CHECK_EQ(conforma_register_math("has space", &vtable, nullptr), 0);
@@ -245,6 +253,10 @@ TEST(math, a_backend_needs_a_free_name) {
   CHECK(math::find_backend("cpu", &known) == nullptr);
   CHECK(known);
   CHECK(math::find_backend("shared", &known) != nullptr);
+  CHECK(math::find_backend("gpu", &known) != nullptr);
+  CHECK(known);
+  CHECK(math::find_backend("qpu", &known) != nullptr);
+  CHECK(known);
 }
 
 TEST(math, a_program_offers_every_kernel_to_the_backend_it_names) {
@@ -359,4 +371,468 @@ TEST(math, dot_and_norm_sum_in_the_order_of_the_kernels) {
     squares[i] = a[i] * a[i];
   }
   CHECK_EQ(out.last(), float_text(sum_as_written(products), 17) + " " + float_text(std::sqrt(sum_as_written(squares)), 17));
+}
+
+// --- the chains `gpu` and `qpu` (math.h) ------------------------------------------------------
+
+namespace {
+
+/// A device of the host for the tests, put at the head of a chain through the C ABI: it is
+/// available while `up` is 1, runs every kernel on the CPU (the CPU's digits) and counts it.
+struct TestDevice {
+  std::atomic<int> up{0};
+  std::atomic<int> ran{0};
+};
+TestDevice test_gpu;
+TestDevice test_qpu;
+
+int test_device_available(void* user) { return static_cast<TestDevice*>(user)->up.load(); }
+
+int test_device_run(void* user, const conforma_math_kernel* k, double* out) {
+  if (conforma_math_cpu(k, out) != 1) return 0;
+  static_cast<TestDevice*>(user)->ran.fetch_add(1);
+  return 1;
+}
+
+void register_test_devices() {
+  static const bool done = [] {
+    const conforma_math_device device{&test_device_available, &test_device_run};
+    return conforma_register_math_device("gpu", &device, &test_gpu) == 1 &&
+           conforma_register_math_device("qpu", &device, &test_qpu) == 1;
+  }();
+  CHECK(done);
+}
+
+/// The chains as the tests leave them: no device of the host, Vulkan allowed again.
+struct ChainsAsBefore {
+  ~ChainsAsBefore() {
+    test_gpu.up.store(0);
+    test_qpu.up.store(0);
+    (void)conforma_math_use_vulkan(1);
+  }
+};
+
+std::string level(const char* name) {
+  bool known = false;
+  return math::level_of(math::find_backend(name, &known));
+}
+
+bool starts_with(const std::string& text, const std::string& head) { return text.rfind(head, 0) == 0; }
+
+/// Runs a program and gives its lines and the engine's report (`conforma run --verbose`).
+std::pair<std::vector<std::string>, std::string> run_reported(const std::string& source) {
+  Sink sink;
+  std::string report;
+  {
+    EngineOptions options;
+    options.out = [&sink](std::string_view line) {
+      const SpinHold hold(sink.word);
+      sink.lines.emplace_back(line);
+    };
+    Engine engine(std::move(options));
+    std::vector<Diagnostic> diagnostics;
+    const bool ok = engine.run(source, diagnostics);
+    CHECK_MSG(ok, "the program failed");
+    report = engine.math_report();
+  }
+  return {sink.lines, report};
+}
+
+/// The kernels every level is compared on: maps, sums across blocks, grids of rows and of
+/// columns, a division, numbers below the normal range and infinities.
+struct Kernels {
+  std::vector<std::vector<double>> vectors;
+  std::vector<std::vector<const double*>> rows;
+  std::vector<std::vector<conforma_math_input>> inputs;
+  std::vector<std::vector<std::uint8_t>> codes;
+  std::vector<conforma_math_kernel> all;
+  std::vector<std::string> names;
+  std::vector<double> scalars{2.5, -0.75, 0.0};
+  const double* vec(std::vector<double> v) {
+    vectors.push_back(std::move(v));
+    return vectors.back().data();
+  }
+  void add(const std::string& name, std::uint32_t shape, std::vector<std::uint8_t> code, std::vector<conforma_math_input> in,
+           std::size_t n, std::size_t r, std::size_t c) {
+    codes.push_back(std::move(code));
+    inputs.push_back(std::move(in));
+    all.push_back(conforma_math_kernel{shape, codes.back().data(), codes.back().size(), inputs.back().data(), inputs.back().size(),
+                                       scalars.data(), scalars.size(), n, r, c});
+    names.push_back(name);
+  }
+  Kernels() {
+    vectors.reserve(64);
+    rows.reserve(8);
+    inputs.reserve(64);
+    codes.reserve(64);
+    using V = std::vector<std::uint8_t>;
+    const std::uint8_t I = CONFORMA_MATH_INPUT;
+    const std::uint8_t S = CONFORMA_MATH_SCALAR;
+    const V map_code = {I, 0, S, 0, I, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_ADD, S, 1, CONFORMA_MATH_DIV, I, 0, CONFORMA_MATH_NEG,
+                        CONFORMA_MATH_SUB};
+    const V product = {I, 0, I, 1, CONFORMA_MATH_MUL};
+    const V square = {I, 0, I, 0, CONFORMA_MATH_MUL};
+    const V distance = {I, 0, I, 1, CONFORMA_MATH_SUB, I, 0, I, 1, CONFORMA_MATH_SUB, CONFORMA_MATH_MUL};
+    for (const std::size_t n : {std::size_t{0}, std::size_t{1}, std::size_t{5}, std::size_t{4096}, std::size_t{4097},
+                                std::size_t{70000}}) {
+      const double* a = vec(numbers(n, 21 + n));
+      const double* b = vec(numbers(n, 22 + n));
+      const conforma_math_input va{CONFORMA_MATH_VECTOR, a, nullptr};
+      const conforma_math_input vb{CONFORMA_MATH_VECTOR, b, nullptr};
+      add("map n=" + std::to_string(n), CONFORMA_MATH_MAP, map_code, {va, vb}, n, 1, 1);
+      add("dot n=" + std::to_string(n), CONFORMA_MATH_SUM, product, {va, vb}, n, 1, 1);
+      add("norm n=" + std::to_string(n), CONFORMA_MATH_SUM_SQRT, square, {va}, n, 1, 1);
+    }
+    // Rows of a matrix (matvec, distances) and rows by columns (dots), not a multiple of a
+    // tile, items across blocks.
+    const std::size_t n = 5000;
+    std::vector<const double*> m;
+    for (std::size_t r = 0; r < 7; ++r) m.push_back(vec(numbers(n, 300 + r)));
+    std::vector<const double*> t;
+    for (std::size_t c = 0; c < 3; ++c) t.push_back(vec(numbers(n, 400 + c)));
+    rows.push_back(m);
+    rows.push_back(t);
+    const double* q = vec(numbers(n, 399));
+    const conforma_math_input by_row{CONFORMA_MATH_BY_ROW, nullptr, rows[0].data()};
+    const conforma_math_input by_col{CONFORMA_MATH_BY_COL, nullptr, rows[1].data()};
+    const conforma_math_input vq{CONFORMA_MATH_VECTOR, q, nullptr};
+    add("matvec 7x5000", CONFORMA_MATH_SUM, product, {by_row, vq}, n, 7, 1);
+    add("distances 7x5000", CONFORMA_MATH_SUM_SQRT, distance, {by_row, vq}, n, 7, 1);
+    add("dots 7x3x5000", CONFORMA_MATH_SUM, product, {by_row, by_col}, n, 7, 3);
+    // Below the normal range, a division by zero and infinities (no NaN: its bits are not
+    // the same from one machine to the next).
+    const double tiny = 4.9406564584124654e-324;
+    const double* d = vec({tiny, 3 * tiny, -tiny, 2.2250738585072009e-308, 1e-310, 7.0, -0.0, 1e300});
+    const double* e = vec({0.5, 0.25, 3.0, 0.5, 1e-10, 0.0, 2.0, 1e10});
+    const conforma_math_input vd{CONFORMA_MATH_VECTOR, d, nullptr};
+    const conforma_math_input ve{CONFORMA_MATH_VECTOR, e, nullptr};
+    add("map subnormal", CONFORMA_MATH_MAP, {I, 0, I, 1, CONFORMA_MATH_MUL}, {vd, ve}, 8, 1, 1);
+    add("map division by zero", CONFORMA_MATH_MAP, {I, 0, I, 1, CONFORMA_MATH_DIV}, {vd, ve}, 8, 1, 1);
+    add("dot subnormal", CONFORMA_MATH_SUM, {I, 0, I, 1, CONFORMA_MATH_MUL}, {vd, vd}, 5, 1, 1);
+    add("sum to infinity", CONFORMA_MATH_SUM, {I, 0, I, 1, CONFORMA_MATH_MUL}, {vd, ve}, 8, 1, 1);
+  }
+  std::size_t results(std::size_t at) const {
+    const conforma_math_kernel& k = all[at];
+    return k.shape == CONFORMA_MATH_MAP ? k.n : k.rows * k.cols;
+  }
+};
+
+/// Runs every kernel on `backend` and on the CPU: how many results differ in their bits
+/// (none, for a level of `gpu`), and that the level ran each one itself.
+std::size_t differing_bits(const math::Backend* backend, const Kernels& kernels, const std::string& level_name) {
+  std::size_t differ = 0;
+  for (std::size_t at = 0; at < kernels.all.size(); ++at) {
+    const std::size_t count = kernels.results(at);
+    std::vector<double> cpu(count + 1, 0.0);
+    std::vector<double> got(count + 1, 0.0);
+    CHECK_EQ(conforma_math_cpu(&kernels.all[at], cpu.data()), 1);
+    const bool ran = math::offer(backend, kernels.all[at], got.data());
+    CHECK_MSG(ran, level_name << " handed back " << kernels.names[at]);
+    for (std::size_t i = 0; ran && i < count; ++i) {
+      if (!same_bits(cpu[i], got[i])) {
+        if (differ == 0) {
+          CHECK_MSG(false, level_name << ", " << kernels.names[at] << ", result " << i << ": " << float_text(got[i], 17)
+                                      << " against the CPU's " << float_text(cpu[i], 17));
+        }
+        ++differ;
+      }
+    }
+  }
+  return differ;
+}
+
+/// How far a result is from the CPU's, in units of the last place of the larger.
+double ulps(double a, double b) {
+  if (same_bits(a, b)) return 0.0;
+  const double scale = std::max(std::fabs(a), std::fabs(b));
+  return std::fabs(a - b) / (std::nextafter(scale, INFINITY) - scale);
+}
+
+}  // namespace
+
+TEST(math, the_chains_take_devices_of_the_host_one_of_each_kind) {
+  register_test_devices();
+  const conforma_math_device device{&test_device_available, &test_device_run};
+  const conforma_math_device no_run{&test_device_available, nullptr};
+  const conforma_math_device no_available{nullptr, &test_device_run};
+  CHECK_EQ(conforma_register_math_device("gpu", &device, &test_gpu), 0);  // taken
+  CHECK_EQ(conforma_register_math_device("qpu", &device, &test_qpu), 0);
+  CHECK_EQ(conforma_register_math_device("tpu", &device, nullptr), 0);
+  CHECK_EQ(conforma_register_math_device(nullptr, &device, nullptr), 0);
+  CHECK_EQ(conforma_register_math_device("gpu", nullptr, nullptr), 0);
+  CHECK_EQ(conforma_register_math_device("gpu", &no_run, nullptr), 0);
+  CHECK_EQ(conforma_register_math_device("qpu", &no_available, nullptr), 0);
+}
+
+TEST(math, qpu_falls_back_to_the_gpu_and_the_gpu_to_the_cpu) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  const std::string program = "math { backend: qpu }\nprint(math_backend());\nprint(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));\n";
+  // 1. The host's QPU, available: it runs the dot itself.
+  test_qpu.up.store(1);
+  test_gpu.up.store(1);
+  CHECK_EQ(level("qpu"), std::string("qpu (the host's device)"));
+  int ran = test_qpu.ran.load();
+  auto [lines, report] = run_reported(program);
+  CHECK_EQ(lines.size(), 2u);
+  if (lines.size() == 2) {
+    CHECK_EQ(lines[0], std::string("qpu (the host's device)"));
+    CHECK_EQ(lines[1], std::string("32"));
+  }
+  CHECK_EQ(test_qpu.ran.load() - ran, 1);
+  CHECK(starts_with(report, "math backend: qpu (the host's device) ("));
+  // 2. The host's QPU not available: the QPU's circuit is simulated on the gpu, here the
+  //    host's GPU, which runs every gate and every sum of the circuit.
+  test_qpu.up.store(0);
+  CHECK_EQ(level("qpu"), std::string("qpu simulated on the gpu (the host's device)"));
+  CHECK_EQ(level("gpu"), std::string("gpu (the host's device)"));
+  ran = test_gpu.ran.load();
+  const int qpu_ran = test_qpu.ran.load();
+  std::tie(lines, report) = run_reported(program);
+  CHECK_EQ(lines.size(), 2u);
+  if (lines.size() == 2) {
+    CHECK_EQ(lines[0], std::string("qpu simulated on the gpu (the host's device)"));
+    CHECK_EQ(lines[1], std::string("32"));
+  }
+  CHECK(test_gpu.ran.load() - ran > 4);  // the items, the squares, the gates, the probability
+  CHECK_EQ(test_qpu.ran.load(), qpu_ran);
+  // 3. No GPU of the host either: the engine's Vulkan GPU, when this build and this machine
+  //    have one.
+  test_gpu.up.store(0);
+  const bool vulkan = conforma_math_use_vulkan(1) == 1;
+  std::printf("  measured: this build and this machine %s a Vulkan GPU for the chains: gpu is \"%s\"\n",
+              vulkan ? "have" : "do not have", level("gpu").c_str());
+  if (vulkan) {
+    CHECK(starts_with(level("gpu"), "gpu (Vulkan: "));
+    CHECK(starts_with(level("qpu"), "qpu simulated on the gpu (Vulkan: "));
+  } else {
+    CHECK_EQ(level("gpu"), std::string("gpu simulated on the CPU"));
+  }
+  // 4. No GPU at all (Vulkan kept out): the GPU's shader work is simulated on the CPU.
+  (void)conforma_math_use_vulkan(0);
+  CHECK_EQ(level("gpu"), std::string("gpu simulated on the CPU"));
+  CHECK_EQ(level("qpu"), std::string("qpu simulated on the gpu simulated on the CPU"));
+  ran = test_gpu.ran.load();
+  std::tie(lines, report) = run_reported(program);
+  CHECK_EQ(lines.size(), 2u);
+  if (lines.size() == 2) {
+    CHECK_EQ(lines[0], std::string("qpu simulated on the gpu simulated on the CPU"));
+    CHECK_EQ(lines[1], std::string("32"));
+  }
+  CHECK_EQ(test_gpu.ran.load(), ran);
+  CHECK(starts_with(report, "math backend: qpu simulated on the gpu simulated on the CPU (1 kernel ran there, ") ||
+        starts_with(report, "math backend: qpu simulated on the gpu simulated on the CPU ("));
+  std::printf("  measured: %s\n", report.c_str());
+  // The chain `gpu` on its own: the host's GPU, then the GPU simulated on the CPU.
+  test_gpu.up.store(1);
+  CHECK_EQ(level("gpu"), std::string("gpu (the host's device)"));
+  test_gpu.up.store(0);
+  CHECK_EQ(level("gpu"), std::string("gpu simulated on the CPU"));
+}
+
+TEST(math, a_program_and_the_report_say_which_level_ran) {
+  register_counted();
+  const ChainsAsBefore restore;
+  (void)conforma_math_use_vulkan(0);
+  CHECK_EQ(run_ok("print(math_backend());\n").last(), std::string("cpu"));
+  CHECK_EQ(run_ok("math { backend: cpu }\nprint(math_backend());\n").last(), std::string("cpu"));
+  CHECK_EQ(run_ok("math { backend: shared }\nprint(math_backend());\n").last(), std::string("shared"));
+  CHECK_EQ(run_ok("math { backend: counted_for_tests }\nprint(math_backend());\n").last(), std::string("counted_for_tests"));
+  CHECK_EQ(run_ok("math { backend: gpu }\nprint(math_backend());\n").last(), std::string("gpu simulated on the CPU"));
+  // A kernel a level does not take is handed back to the CPU, and counted as such: the
+  // circuit of the QPU computes no map.
+  auto [lines, report] = run_reported("math { backend: qpu }\nprint([1.0, 2.0] + [3.0, 4.0]);\n");
+  CHECK_EQ(lines.size(), 1u);
+  if (!lines.empty()) CHECK_EQ(lines[0], std::string("[4, 6]"));
+  CHECK_MSG(report.find(" handed back to the CPU)") != std::string::npos && report.find(", 0 handed back") == std::string::npos,
+            report);
+  std::tie(lines, report) = run_reported("print(1);\n");
+  CHECK_EQ(report, std::string("math backend: cpu"));
+}
+
+TEST(math, every_level_of_gpu_gives_the_digits_of_the_cpu) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  const Kernels kernels;
+  bool known = false;
+  // The GPU simulated on the CPU.
+  (void)conforma_math_use_vulkan(0);
+  const math::Backend* simulated = math::find_backend("gpu", &known);
+  CHECK_EQ(math::level_of(simulated), std::string("gpu simulated on the CPU"));
+  CHECK_EQ(differing_bits(simulated, kernels, "gpu simulated on the CPU"), 0u);
+  // The engine's Vulkan GPU, when there is one.
+  if (conforma_math_use_vulkan(1) == 1) {
+    const math::Backend* vulkan = math::find_backend("gpu", &known);
+    const std::string name = math::level_of(vulkan);
+    CHECK(starts_with(name, "gpu (Vulkan: "));
+    CHECK_EQ(differing_bits(vulkan, kernels, name), 0u);
+    std::printf("  measured: %s gave the CPU's digits on %zu kernels\n", name.c_str(), kernels.all.size());
+  } else {
+    std::printf("  not verified here: no Vulkan GPU in this build or on this machine\n");
+  }
+}
+
+TEST(math, every_simulated_level_of_qpu_gives_the_same_digits) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  const Kernels kernels;
+  bool known = false;
+  // The levels the simulated QPU can run on.
+  std::vector<std::pair<std::string, const math::Backend*>> levels;
+  (void)conforma_math_use_vulkan(0);
+  levels.emplace_back(level("qpu"), math::find_backend("qpu", &known));
+  test_gpu.up.store(1);
+  levels.emplace_back(level("qpu"), math::find_backend("qpu", &known));
+  test_gpu.up.store(0);
+  if (conforma_math_use_vulkan(1) == 1) levels.emplace_back(level("qpu"), math::find_backend("qpu", &known));
+  CHECK_EQ(levels[0].first, std::string("qpu simulated on the gpu simulated on the CPU"));
+  CHECK_EQ(levels[1].first, std::string("qpu simulated on the gpu (the host's device)"));
+  double worst = 0.0;  // units of 2^-52 of |u| |v|: the error of an inner product read off a state
+  double worst_ulps = 0.0;  // units in the last place of the result itself
+  std::string worst_at;
+  for (std::size_t at = 0; at < kernels.all.size(); ++at) {
+    const conforma_math_kernel& k = kernels.all[at];
+    const std::size_t count = kernels.results(at);
+    std::vector<double> cpu(count + 1, 0.0);
+    CHECK_EQ(conforma_math_cpu(&k, cpu.data()), 1);
+    std::vector<std::vector<double>> got;
+    std::vector<bool> ran;
+    for (const auto& [name, backend] : levels) {
+      got.emplace_back(count + 1, 0.0);
+      ran.push_back(math::offer(backend, k, got.back().data()));
+    }
+    // The circuit takes sums of products of up to 2^16 items with finite squares.
+    const bool takes =
+        k.shape != CONFORMA_MATH_MAP && k.n > 0 && k.n <= 65536 && kernels.names[at].find("infinity") == std::string::npos;
+    for (std::size_t l = 0; l < levels.size(); ++l) {
+      CHECK_MSG(ran[l] == takes, levels[l].first << (takes ? " handed back " : " ran ") << kernels.names[at]);
+    }
+    if (!takes || !ran[0]) continue;
+    for (std::size_t l = 1; l < levels.size(); ++l) {
+      bool same = true;
+      for (std::size_t i = 0; i < count; ++i) same = same && same_bits(got[0][i], got[l][i]);
+      CHECK_MSG(same, levels[l].first << " and " << levels[0].first << " differ on " << kernels.names[at]);
+    }
+    const bool one_description = k.code_size == 5 ? k.code[1] == k.code[3] : k.code_size == 11;  // X * X
+    // |u|^2 and |v|^2 of each result, on the CPU: the scale of the circuit's error.
+    std::vector<double> uu(count + 1, 0.0);
+    std::vector<double> vv(count + 1, 0.0);
+    if (!one_description) {
+      const std::uint8_t square[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_MUL};
+      conforma_math_kernel side = k;
+      side.code = square;
+      side.code_size = sizeof square;
+      side.n_inputs = 1;
+      side.inputs = &k.inputs[0];
+      CHECK_EQ(conforma_math_cpu(&side, uu.data()), 1);
+      side.inputs = &k.inputs[1];
+      CHECK_EQ(conforma_math_cpu(&side, vv.data()), 1);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      if (one_description) {
+        CHECK_MSG(same_bits(got[0][i], cpu[i]), kernels.names[at] << ": X * X gives the CPU's digits, result " << i);
+        continue;
+      }
+      const double scale = std::sqrt(uu[i]) * std::sqrt(vv[i]);
+      const double off = scale > 0.0 ? std::fabs(got[0][i] - cpu[i]) / (scale * 0x1p-52) : 0.0;
+      if (off > worst) {
+        worst = off;
+        worst_at = kernels.names[at];
+      }
+      worst_ulps = std::max(worst_ulps, ulps(got[0][i], cpu[i]));
+    }
+  }
+  std::printf("  measured: simulated QPU against the CPU, at most %.1f x 2^-52 of |u| |v| (%s); %.0f units in the last place "
+              "of a result\n",
+              worst, worst_at.c_str(), worst_ulps);
+  CHECK_MSG(worst < 1024.0, "the circuit's digits are " << worst << " x 2^-52 of |u| |v| from the CPU's");
+}
+
+TEST(math, the_simulated_qpu_is_the_hadamard_test_of_the_quantum_machine) {
+  const ChainsAsBefore restore;
+  (void)conforma_math_use_vulkan(0);
+  bool known = false;
+  const math::Backend* qpu = math::find_backend("qpu", &known);
+  quantum::QuantumMachine machine;
+  for (const std::size_t n : {std::size_t{1}, std::size_t{3}, std::size_t{8}, std::size_t{37}, std::size_t{200}}) {
+    const std::vector<double> u = numbers(n, 700 + n);
+    const std::vector<double> v = numbers(n, 800 + n);
+    const std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL};
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, u.data(), nullptr}, {CONFORMA_MATH_VECTOR, v.data(), nullptr}};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, n, 1, 1};
+    double dot = 0.0;
+    CHECK(math::offer(qpu, k, &dot));
+    double uu = 0.0;
+    double vv = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      uu += u[i] * u[i];
+      vv += v[i] * v[i];
+    }
+    const double cosine = machine.hadamard_kernel(u, v);
+    CHECK_NEAR(dot / (std::sqrt(uu) * std::sqrt(vv)), cosine, 1e-12);
+    double exact = 0.0;
+    for (std::size_t i = 0; i < n; ++i) exact += u[i] * v[i];
+    CHECK_NEAR(cosine, exact / (std::sqrt(uu) * std::sqrt(vv)), 1e-12);
+  }
+}
+
+// --- how long each level takes (test_conforma --bench --filter=math_levels) -------------------
+
+BENCH(math_levels) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  const auto timed = [](const char* level_name, const math::Backend* backend, const conforma_math_kernel& k, std::size_t results,
+                        const char* what) {
+    std::vector<double> out(results + 1, 0.0);
+    std::vector<double> cpu(results + 1, 0.0);
+    (void)conforma_math_cpu(&k, cpu.data());
+    const auto t0 = std::chrono::steady_clock::now();
+    bool ran = true;
+    int times = 0;
+    double seconds = 0.0;
+    do {
+      ran = backend == nullptr ? conforma_math_cpu(&k, out.data()) == 1 : math::offer(backend, k, out.data());
+      ++times;
+      seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    } while (ran && seconds < 0.5 && times < 50);
+    bool same = ran;
+    for (std::size_t i = 0; same && i < results; ++i) same = same_bits(out[i], cpu[i]);
+    std::printf("    %-52s %-26s %10.3f ms%s\n", level_name, what, 1000.0 * seconds / times,
+                !ran ? "  (handed back)" : same ? "  (the CPU's digits)" : "  (the circuit's digits)");
+  };
+  // A dot of 2^20 items, a matvec of 256 rows of 4096 and, for the QPU (at most 2^16 items
+  // and 256 results), a dot of 2^16 items and a matvec of 16 rows of 4096.
+  const std::uint8_t product[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL};
+  const std::vector<double> a = numbers(std::size_t{1} << 20, 1);
+  const std::vector<double> b = numbers(std::size_t{1} << 20, 2);
+  std::vector<std::vector<double>> m;
+  std::vector<const double*> pm;
+  for (std::size_t r = 0; r < 256; ++r) m.push_back(numbers(4096, 10 + r));
+  for (const auto& row : m) pm.push_back(row.data());
+  const conforma_math_input vab[] = {{CONFORMA_MATH_VECTOR, a.data(), nullptr}, {CONFORMA_MATH_VECTOR, b.data(), nullptr}};
+  const conforma_math_input mv[] = {{CONFORMA_MATH_BY_ROW, nullptr, pm.data()}, {CONFORMA_MATH_VECTOR, a.data(), nullptr}};
+  const conforma_math_kernel dot_big{CONFORMA_MATH_SUM, product, sizeof product, vab, 2, nullptr, 0, std::size_t{1} << 20, 1, 1};
+  const conforma_math_kernel matvec_big{CONFORMA_MATH_SUM, product, sizeof product, mv, 2, nullptr, 0, 4096, 256, 1};
+  const conforma_math_kernel dot_small{CONFORMA_MATH_SUM, product, sizeof product, vab, 2, nullptr, 0, std::size_t{1} << 16, 1, 1};
+  const conforma_math_kernel matvec_small{CONFORMA_MATH_SUM, product, sizeof product, mv, 2, nullptr, 0, 4096, 16, 1};
+  bool known = false;
+  timed("cpu (conforma_math_cpu)", nullptr, dot_big, 1, "dot 2^20");
+  timed("cpu (conforma_math_cpu)", nullptr, matvec_big, 256, "matvec 256x4096");
+  (void)conforma_math_use_vulkan(0);
+  const math::Backend* gpu_simulated = math::find_backend("gpu", &known);
+  const math::Backend* qpu_simulated = math::find_backend("qpu", &known);
+  timed(math::level_of(gpu_simulated).c_str(), gpu_simulated, dot_big, 1, "dot 2^20");
+  timed(math::level_of(gpu_simulated).c_str(), gpu_simulated, matvec_big, 256, "matvec 256x4096");
+  timed(math::level_of(qpu_simulated).c_str(), qpu_simulated, dot_small, 1, "dot 2^16");
+  timed(math::level_of(qpu_simulated).c_str(), qpu_simulated, matvec_small, 16, "matvec 16x4096");
+  if (conforma_math_use_vulkan(1) == 1) {
+    const math::Backend* gpu_vulkan = math::find_backend("gpu", &known);
+    const math::Backend* qpu_vulkan = math::find_backend("qpu", &known);
+    timed(math::level_of(gpu_vulkan).c_str(), gpu_vulkan, dot_big, 1, "dot 2^20");
+    timed(math::level_of(gpu_vulkan).c_str(), gpu_vulkan, matvec_big, 256, "matvec 256x4096");
+    timed(math::level_of(qpu_vulkan).c_str(), qpu_vulkan, dot_small, 1, "dot 2^16");
+    timed(math::level_of(qpu_vulkan).c_str(), qpu_vulkan, matvec_small, 16, "matvec 16x4096");
+  } else {
+    std::printf("    no Vulkan GPU in this build or on this machine\n");
+  }
 }

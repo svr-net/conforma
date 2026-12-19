@@ -434,9 +434,10 @@ come before a network transport, in this order:
    `match` looks into, into the names its case gives, when the variable is not read
    again, nor the left side of a String `+` (`s + t` could reuse `s`'s buffer). Reading
    the 6.4 MB takes 162-175 ms against Python's 98 ms.
-10. **Part one done in pull request 38** (see "Fused math kernels" below); **take part
-   two next**: a GPU backend and a QPU backend on `include/conforma/math.h`, then the
-   math of the spaces and of the conformal algebra on the same kernels. The owner's
+10. **Part one done in pull request 38** (see "Fused math kernels" below); **part two
+   done** (see "The math backends `gpu` and `qpu`" below): the chains `gpu` and `qpu`
+   on `include/conforma/math.h`, with their fallback levels. **Next**: the math of the
+   spaces and of the conformal algebra on the same kernels. The owner's
    instructions of 2026-12-19: "Any math goes to optimised fused kernels with Injectable
    CPU, GPU and QPU backends", and "Optimise fused kernels by using vector enroll and
    matrix tailing and make fuused kernels shearable across backends" (read as: unrolled
@@ -1351,6 +1352,76 @@ paralle actors and parallel fused kernels only spin-wait and compare-exchange."
   the docker stages, so it can be run only on a CPU stand-in here), a QPU backend (the
   quantum machine's backends are separate, `conforma_backend_vtable`), and the conformal
   algebra's products as kernels.
+
+### The math backends `gpu` and `qpu` (item 10, part two)
+
+The owner's instruction for the fallback, verbatim: "When QPU backend is not available
+fallback on GPU simulated QPU and further if GPU backend is not available fallback to CPU
+simulated GPU".
+
+- `math { backend: gpu }` / `qpu` resolve, when the program starts, to the first available
+  level (`resolve_gpu`, `resolve_qpu` in `src/math.cpp`):
+  `gpu`: the host's GPU device -> the engine's Vulkan GPU -> the GPU simulated on the CPU;
+  `qpu`: the host's QPU device -> the QPU's circuit simulated on whatever `gpu` resolves to.
+  Each level is a `math::Backend` of its own with a `level` text and `Counts` (kernels run
+  and handed back); `math::level_of` names it. A kernel a level of the QPU's simulation
+  hands back (too large for the host's GPU device, say) is run by the GPU simulated on the
+  CPU, with the same digits.
+- Devices of the host: `conforma_register_math_device("gpu" | "qpu", {available, run},
+  user)`, one of each kind, set once by compare-exchange; `available` is asked at each
+  resolution. `conforma_math_use_vulkan(0 | 1)` keeps the chain off the Vulkan GPU (the
+  tests use it to force "not available").
+- The GPU simulated on the CPU (`src/math_gpu.cpp`) runs the compute shader's work,
+  invocation by invocation (one item of a map; one lane of one block of a sum), on
+  detached helper threads that claim runs of 64 by `fetch_add` (from 65,536 items up); the
+  caller spins until they count themselves out. `join_lanes` joins the lanes and blocks in
+  math.h's order: the Vulkan level calls the same function.
+- The Vulkan GPU (`src/math_vulkan.cpp`, `src/math_gpu.comp`; `-DCONFORMA_GPU=ON`): the
+  shader is compiled to SPIR-V by `glslangValidator` at build time (`math_gpu_spirv.h` in the
+  build tree) and only loaded at run time. Vulkan is opened with `dlopen("libvulkan.so.1")`;
+  the device must do `shaderFloat64`. Every value of the shader is `precise` (no
+  contraction). Each call makes its own buffers, descriptor set, command pool and fence; the
+  queue is taken by `SpinHold` for `vkQueueSubmit` only; the fence is polled with
+  `vkGetFenceStatus` and `Backoff`. Without `CONFORMA_GPU` the file is three stubs (the
+  plain g++ command and the WebAssembly library compile it).
+- The QPU simulated (`src/math_qpu.cpp`): a sum of `X * Y`, at most 65,536 items and 256
+  results. Per result: the items of X and Y are maps on the gpu level, |x|^2 and |y|^2 sums;
+  the RY-tree angles of the two amplitude encodings (as `prepare_real_amplitudes`) on the
+  CPU; the state of an ancilla and m <= 16 qubits held on the CPU; H on the ancilla, the
+  tree of x on its |0> branch and of y on its |1> branch (one level of both trees at a time),
+  H again, all as `gate` = two map kernels on the gpu level; P(ancilla = 1) a sum kernel;
+  overlap = 1 - 2 P(1); result = |x| |y| overlap, or |x|^2 overlap when X and Y are one
+  description (`norm`, `distances`: overlap exactly 1, so the CPU's digits). A map, another
+  sum, a non-finite square or too large a kernel is handed back.
+  `QuantumMachine::hadamard_kernel` is the same test on the quantum machine; the tests
+  check the two agree to 1e-12.
+- `math_backend()` (typecheck + engine built-in; compiled programs reach it through
+  `ctx.builtin`), `Engine::math_report()`, `conforma run --verbose` (stderr line).
+- Tests (`tests/test_math.cpp`): `the_chains_take_devices_of_the_host_one_of_each_kind`,
+  `qpu_falls_back_to_the_gpu_and_the_gpu_to_the_cpu` (each step, forced through the test
+  devices' `available` and `conforma_math_use_vulkan`), `a_program_and_the_report_say_which_level_ran`,
+  `every_level_of_gpu_gives_the_digits_of_the_cpu` (25 kernels: maps, sums across blocks,
+  70,000 items on threads, grids by row and by column, division, subnormals, infinities;
+  bit for bit; the Vulkan level when there is one), `every_simulated_level_of_qpu_gives_the_same_digits`,
+  `the_simulated_qpu_is_the_hadamard_test_of_the_quantum_machine`, `BENCH(math_levels)`.
+  Changed: `a_backend_needs_a_free_name` (also refuses `gpu` and `qpu`, finds both).
+  `tests/cli.sh`: `run --verbose` and `math_backend()`. `tests/gpu.sh` and the docker
+  target `gpu` (lavapipe).
+- Measured (docker, this machine, 4 processors, one run): target `test` 357 of 357 tests
+  and 86 of 86 command-line checks; target `native` 136 programs the same compiled as
+  interpreted; target `gpu` (lavapipe: "llvmpipe (LLVM 20.1.2, 256 bits)") 357 of 357
+  tests, the Vulkan level bit for bit the CPU's on the 25 kernels of the test, the
+  three simulated levels of `qpu` (on the GPU simulated on the CPU, on a host device, on
+  Vulkan) bit for bit the same, at most 2.3 x 2^-52 of |x| |y| from the CPU's digits
+  (matvec 7 x 5000), `norm` and `distances` the CPU's digits. `BENCH(math_levels)`, ms
+  per kernel: dot of 2^20 items: cpu 0.83, gpu simulated 5.2, Vulkan on lavapipe 21.9;
+  matvec 256 x 4096: 0.53, 5.7, 16.0; qpu, dot of 2^16: 128 on the simulated GPU, 147 on
+  Vulkan; matvec 16 x 4096: 36, 151. (lavapipe runs on the same CPU, and each call makes
+  and fills its buffers: a speed of a hardware GPU is not measured.)
+- Not verified: a hardware GPU (only lavapipe, a software Vulkan device, has run the Vulkan
+  level; on another device the digits are the tests' to check), a real QPU (no device of
+  the host exists in this repository; the tests use one that runs on the CPU), and CI: the
+  workflow has no job for the target `gpu` yet (add one: it needs no GPU).
 
 ### 5. Moving the meaning engine onto Conforma
 

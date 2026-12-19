@@ -1,0 +1,95 @@
+// Conforma - the GPU math backend's compute shader (src/math_gpu.cpp). It is compiled to
+// SPIR-V when the engine is built (glslangValidator, with CONFORMA_GPU) and kept in the
+// engine: it is loaded and run, never compiled at run time.
+//
+// One shader runs every kernel: it reads the kernel's description (math.h) and runs it,
+// item by item, in 64-bit floats. Each operation is rounded on its own: every value is
+// `precise` (SPIR-V NoContraction), so no multiply and add are fused, and nothing is
+// reassociated.
+//  - A map: invocation i writes item i.
+//  - A sum: invocation w adds one lane of one block of one result, in order from +0.0, as
+//    math.h says: result rc = w / (8 * blocks), block b = (w / 8) % blocks, lane w % 8,
+//    items b * 4096 + lane, + 8, ... below the end of the block. The CPU joins the eight
+//    lanes of each block, and the blocks, in the order of math.h (and takes the square root).
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Code { uint code[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Data { double data[]; };
+// For input k: meta[2k] is its axis (0 vector, 1 by row, 2 by column) and meta[2k + 1]
+// where its items start in data (a vector) or where its table of rows starts in meta (a
+// matrix: meta[table + r] is where row r starts in data).
+layout(std430, set = 0, binding = 2) readonly buffer Meta { uint meta[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Scalars { double scalars[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Out { double results[]; };
+
+layout(push_constant) uniform Push {
+  uint shape;      // 0: a map; else a sum
+  uint code_size;
+  uint n;          // items along i
+  uint cols;
+  uint blocks;     // blocks of 4096 items
+  uint first;      // the first work item of this dispatch
+  uint count;      // work items in all
+} pc;
+
+double item(uint r, uint c, uint i) {
+  precise double stack[64];
+  uint sp = 0u;
+  for (uint p = 0u; p < pc.code_size; ++p) {
+    const uint op = code[p];
+    if (op == 1u) {
+      const uint k = code[++p];
+      const uint axis = meta[2u * k];
+      const uint at = meta[2u * k + 1u];
+      const uint base = axis == 0u ? at : meta[at + (axis == 1u ? r : c)];
+      stack[sp] = data[base + i];
+      ++sp;
+    } else if (op == 2u) {
+      stack[sp] = scalars[code[++p]];
+      ++sp;
+    } else if (op == 7u) {
+      precise double x = -stack[sp - 1u];
+      stack[sp - 1u] = x;
+    } else {
+      --sp;
+      const double a = stack[sp - 1u];
+      const double b = stack[sp];
+      precise double x;
+      if (op == 3u) {
+        x = a + b;
+      } else if (op == 4u) {
+        x = a - b;
+      } else if (op == 5u) {
+        x = a * b;
+      } else {
+        x = a / b;
+      }
+      stack[sp - 1u] = x;
+    }
+  }
+  return stack[0];
+}
+
+void main() {
+  const uint w = pc.first + gl_GlobalInvocationID.x;
+  if (w >= pc.count) return;
+  if (pc.shape == 0u) {
+    results[w] = item(0u, 0u, w);
+    return;
+  }
+  const uint lane = w % 8u;
+  const uint rest = w / 8u;
+  const uint b = rest % pc.blocks;
+  const uint rc = rest / pc.blocks;
+  const uint r = rc / pc.cols;
+  const uint c = rc % pc.cols;
+  const uint end = min(pc.n, (b + 1u) * 4096u);
+  precise double sum = 0.0lf;
+  for (uint i = b * 4096u + lane; i < end; i += 8u) {
+    precise double x = item(r, c, i);
+    sum = sum + x;
+  }
+  results[w] = sum;
+}

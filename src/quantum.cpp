@@ -1248,7 +1248,7 @@ double QuantumMachine::swap_test(std::span<const std::uint32_t> a, std::span<con
 }
 
 void QuantumMachine::prepare_real_amplitudes(const std::vector<double>& amps, std::span<const std::uint32_t> reg,
-                                             bool inverse) {
+                                             bool inverse, const std::uint32_t* control, bool control_one) {
   // Multiplexed RY tree: on level j the rotation of reg[j] is chosen by the
   // values of reg[0..j) (ctrl for bit 1, negctrl for bit 0). Signs are
   // carried by the last level, where atan2 sees the signed amplitudes.
@@ -1287,6 +1287,10 @@ void QuantumMachine::prepare_real_amplitudes(const std::vector<double>& amps, st
     const Step& step = steps[inverse ? steps.size() - 1 - s : s];
     std::vector<Modifier> mods;
     std::vector<std::uint32_t> operands;
+    if (control != nullptr) {
+      mods.push_back(Modifier{control_one ? Modifier::Kind::Ctrl : Modifier::Kind::NegCtrl, 1.0, 1});
+      operands.push_back(*control);
+    }
     for (std::size_t i = 0; i < step.level; ++i) {
       const bool one = ((step.prefix >> (step.level - 1 - i)) & 1u) != 0;
       mods.push_back(Modifier{one ? Modifier::Kind::Ctrl : Modifier::Kind::NegCtrl, 1.0, 1});
@@ -1330,6 +1334,53 @@ double QuantumMachine::swap_kernel(const std::vector<double>& u, const std::vect
   for (const std::uint32_t q : reg_b) release(q);
   for (const std::uint32_t q : reg_a) release(q);
   return value;
+}
+
+double QuantumMachine::hadamard_kernel(const std::vector<double>& u, const std::vector<double>& v, std::uint32_t shots) {
+  if (u.empty() || u.size() != v.size()) {
+    throw std::invalid_argument("Hadamard test needs two vectors of the same non-zero dimension");
+  }
+  std::size_t n = 1;
+  while ((std::size_t{1} << n) < u.size()) ++n;
+  const auto encode = [n](const std::vector<double>& x) {
+    std::vector<double> a(std::size_t{1} << n, 0.0);
+    double norm2 = 0.0;
+    for (const double c : x) norm2 += c * c;
+    if (!(norm2 > 1e-300) || !std::isfinite(norm2)) {
+      a[0] = 1.0;  // as swap_kernel: e_0
+      return a;
+    }
+    const double inv = 1.0 / std::sqrt(norm2);
+    for (std::size_t i = 0; i < x.size(); ++i) a[i] = x[i] * inv;
+    return a;
+  };
+  const std::vector<double> amps_u = encode(u);
+  const std::vector<double> amps_v = encode(v);
+  const std::uint32_t ancilla = allocate();
+  std::vector<std::uint32_t> reg;
+  for (std::size_t i = 0; i < n; ++i) reg.push_back(allocate());
+  BackendSink sink(this);
+  const Expander expander{gates_.get(), &sink};
+  const std::uint32_t anc[1] = {ancilla};
+  expander.expand("h", {}, {}, anc, {}, false, false, 0);
+  prepare_real_amplitudes(amps_u, reg, false, &ancilla, false);
+  prepare_real_amplitudes(amps_v, reg, false, &ancilla, true);
+  expander.expand("h", {}, {}, anc, {}, false, false, 0);
+  const double p1 = clamp01(backend_->prob_one(ancilla));
+  // Uncompute, in the reverse order: the ancilla and the register return to |0>.
+  expander.expand("h", {}, {}, anc, {}, false, false, 0);
+  prepare_real_amplitudes(amps_v, reg, true, &ancilla, true);
+  prepare_real_amplitudes(amps_u, reg, true, &ancilla, false);
+  expander.expand("h", {}, {}, anc, {}, false, false, 0);
+  for (std::size_t i = reg.size(); i > 0; --i) release(reg[i - 1]);
+  release(ancilla);
+  double value = 1.0 - 2.0 * p1;
+  if (shots > 0) {
+    std::uint32_t zeros = 0;
+    for (std::uint32_t s = 0; s < shots; ++s) zeros += rng_.uniform() >= p1 ? 1u : 0u;
+    value = 2.0 * static_cast<double>(zeros) / static_cast<double>(shots) - 1.0;
+  }
+  return std::max(-1.0, std::min(1.0, value));
 }
 
 InstrResult QuantumMachine::execute(const Instr& instr) {

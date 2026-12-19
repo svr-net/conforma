@@ -1,6 +1,6 @@
 // conforma - command-line driver.
 //
-//   conforma run <file> [--seed N] [--threads N] [--store DIR] [--] [the program's arguments]
+//   conforma run <file> [--seed N] [--threads N] [--store DIR] [--verbose] [--] [the program's arguments]
 //   conforma check <file> [--json]
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N] [--store DIR]
@@ -39,11 +39,12 @@ using conforma::Diagnostic;
 const char* const kUsage =
     "usage: conforma <command> [arguments]\n"
     "\n"
-    "  run <file> [--seed N] [--threads N] [--store DIR] [--] [arguments]\n"
+    "  run <file> [--seed N] [--threads N] [--store DIR] [--verbose] [--] [arguments]\n"
     "                                            run a program (threads 0, the default, replays by seed); what\n"
     "                                            follows the file, or `--`, are the program's own arguments;\n"
     "                                            DIR keeps the state of its actors (as `system { store }`); a\n"
-    "                                            program that calls C++ (`extern`) is built first and run compiled\n"
+    "                                            program that calls C++ (`extern`) is built first and run compiled;\n"
+    "                                            --verbose: then, on stderr, the level its math backend ran at\n"
     "  check <file> [--json]                     syntax, types, spaces, effects and qubit use; nothing runs\n"
     "  fmt <file> [--write | --check]            print the canonical form, rewrite the file, or compare\n"
     "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
@@ -89,6 +90,7 @@ struct Args {
   bool write = false;
   bool check = false;
   bool ir = false;
+  bool verbose = false;  ///< run: say on stderr what level the math backend ran at
   std::size_t n = 20000;
   std::size_t dim = 32;
   std::size_t queries = 500;
@@ -136,6 +138,8 @@ Args parse_args(int argc, char** argv) {
       args.check = true;
     } else if (arg == "--ir") {
       args.ir = true;
+    } else if (arg == "--verbose") {
+      args.verbose = true;
     } else if (arg == "--seed") {
       if (number(value)) args.seed = value;
     } else if (arg == "--threads") {
@@ -264,6 +268,7 @@ int cmd_run(const Args& args) {
   std::fflush(stdout);
   report(diagnostics, sources, args.json);
   report_failures(engine);
+  if (args.verbose) std::fprintf(stderr, "%s\n", engine.math_report().c_str());
   return status_of(engine, ok);
 }
 

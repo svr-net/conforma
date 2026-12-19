@@ -1333,6 +1333,10 @@ paralle actors and parallel fused kernels only spin-wait and compare-exchange."
 - Behaviour changed: `v / s` divides each item (it multiplied by `1 / s`); `dot` and
   `norm` (and `kernels::dot` of the spaces) sum in the lane order; `-DCONFORMA_SIMD=ON`
   only adds `-mavx2` (the AVX2/FMA `dot` is gone).
+- Measured (`docker build --target native-bench` with only `bench/vectors` in `bench/`, 4
+  cores, best of three): compiled 240 ms (before, on `88779fc`: 4,778 ms), interpreted
+  704 ms (before: 2,538 ms), hand-written C++ 176 ms; the same output, 402.881. On GitHub,
+  pull request 38: `test`, `clang`, `sanitize` and `tsan` 351 of 351 each.
 - New tests: `tests/test_math.cpp` (15), `codegen.arithmetic_on_vectors_is_a_fused_kernel_in_compiled_code`,
   `tests/native/vectors.conforma`, `vector_sizes_error.conforma`, `vectors_threads.conforma`
   (`threads: 4`; left out of the WebAssembly comparison like `par_collect.conforma`). No

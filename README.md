@@ -296,7 +296,7 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 335 of 335 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 351 of 351 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 84 of 84 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 135 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 133 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; two left out, `tests/native/par_collect.conforma` and `tests/native/vectors_threads.conforma`, which set `threads: 4` (a WebAssembly program has no pool of threads) |
@@ -318,7 +318,12 @@ of three runs, wall-clock time of the whole process; peak resident memory.
 | `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 52 ms | 2 ms | 2 ms | 26x | 1.00x | 42.2 / 5.8 / 4.1 MiB |
 | `byvalue` - the same work without `inout`: a new list each call | 11,490 ms | 114 ms | 122 ms | 101x | 0.93x | 54.3 / 6.8 / 5.3 MiB |
 | `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 6,374 ms | 45 ms | 44 ms | 142x | 1.02x | 6.0 / 5.3 / 3.6 MiB |
+| `vectors` - a map of four operations and a dot over a million items, 100 times (fused kernels) | 704 ms | 240 ms | 176 ms | 2.9x | 1.36x | 51.7 / 35.4 / 26.1 MiB |
 | `hello` - start and stop | 1 ms | 1 ms | 1 ms | - | - | 5.5 / 4.9 / 1.5 MiB |
+
+`vectors` before the fused kernels (the tree of `88779fc`, the same machine, the same
+program): 2,538 ms interpreted and 4,778 ms compiled, 82.0 / 88.7 MiB. The compiled program
+made a list for each operation, through the boxed operators of the runtime.
 
 The compiled `scan` on files of growing size - the memory does not grow with the file:
 

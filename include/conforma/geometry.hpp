@@ -51,6 +51,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -216,6 +217,7 @@ class GeodesicMetric final : public IDistanceMetric {
   const char* name() const noexcept override { return "geodesic"; }
   bool is_metric() const noexcept override { return true; }
   bool concurrent() const noexcept override { return m_.backend == nullptr; }
+  const Manifold& manifold() const noexcept { return m_; }
 
  private:
   Manifold m_;
@@ -235,6 +237,7 @@ class MidpointConformalMetric final : public IDistanceMetric {
   const char* name() const noexcept override { return "conformal-midpoint"; }
   bool is_metric() const noexcept override { return false; }
   bool concurrent() const noexcept override { return space_->manifold.backend == nullptr; }
+  const Space* space() const noexcept { return space_; }
 
  private:
   const Space* space_;
@@ -549,6 +552,9 @@ class EcHnsw {
   bool contains(Label label) const;
   /// Top layer of the node, or -1 if the label is unknown or deleted.
   int level_of(Label label) const;
+  /// The entry's point (unit length), or null if the label is unknown. The index keeps its
+  /// points in one array; this is a copy made on the first call, which stays valid until the
+  /// entry's point changes, the entry is removed by compact(), or the index is destroyed.
   const Vec* vector_of(Label label) const;
   /// The entry's links on `layer`, live entries only, in their stored order.
   std::vector<Label> neighbors(Label label, int layer) const;
@@ -566,34 +572,87 @@ class EcHnsw {
   struct Counters;
   static constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
 
+  /// Memory that starts on a cache line: a point of 8 coordinates, or a multiple of 8, then
+  /// takes whole lines and no more.
+  template <class T>
+  struct LineAllocator {
+    using value_type = T;
+    LineAllocator() = default;
+    template <class U>
+    LineAllocator(const LineAllocator<U>&) noexcept {}
+    T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t{64})); }
+    void deallocate(T* p, std::size_t) noexcept { ::operator delete(p, std::align_val_t{64}); }
+    friend bool operator==(const LineAllocator&, const LineAllocator&) noexcept { return true; }
+    friend bool operator!=(const LineAllocator&, const LineAllocator&) noexcept { return false; }
+  };
+
   std::size_t cap(int layer) const noexcept { return layer == 0 ? params_.M_max0 : params_.M; }
-  double dist_query(const Vec& q, double omega_q, std::uint32_t id, Counters& c) const;
-  /// The routing distances from q to the nodes ids[0 .. count), into out: one batch.
-  void dist_batch(const Vec& q, double omega_q, const std::uint32_t* ids, std::size_t count, double* out,
-                  Counters& c) const;
-  std::vector<Cand> search_layer(const Vec& q, double omega_q, const std::vector<Cand>& entries,
-                                 std::size_t ef, int layer, Counters& c, std::uint32_t exclude) const;
-  std::vector<std::uint32_t> select(std::uint32_t self, const Vec& q, double omega_q,
+  // --- storage: the arrays a search reads, indexed by node id ---
+  const double* row(std::uint32_t id) const noexcept { return coords_.data() + static_cast<std::size_t>(id) * dim_; }
+  double* row(std::uint32_t id) noexcept { return coords_.data() + static_cast<std::size_t>(id) * dim_; }
+  bool dead(std::uint32_t id) const noexcept { return dead_[id] != 0; }
+  /// The links of `id` on `layer` (at most its level): *count ids from the pointer.
+  const std::uint32_t* links(std::uint32_t id, int layer, std::size_t* count) const noexcept {
+    if (layer != 0) return upper_links(id, layer, count);
+    const std::uint32_t* block = links0_.data() + static_cast<std::size_t>(id) * stride0_;
+    *count = block[0];
+    return block + 1;
+  }
+  const std::uint32_t* upper_links(std::uint32_t id, int layer, std::size_t* count) const noexcept;
+  std::vector<std::uint32_t> links_of(std::uint32_t id, int layer) const;
+  void set_links(std::uint32_t id, int layer, const std::uint32_t* ids, std::size_t count);
+  /// Appends a node and its storage (no links yet); returns its id.
+  std::uint32_t add_node(Label label, const Vec& unit, double omega, int level);
+  /// Omega at the node's point.
+  double omega_at(std::uint32_t id) const;
+  // --- distances ---
+  /// The routing distances from q (with Omega(q) = omega_q) to the points rows[j], whose Omega
+  /// are omegas[j], j < count, into out: the built-in metrics run their batch of kernels on
+  /// the rows themselves; any other metric is handed copies of the points. A distance that is
+  /// surely at least `limit` may come out as +infinity instead (the built-in metrics then skip
+  /// its exact value); every distance under the limit is exact.
+  void route_rows(const double* q, double omega_q, const double* const* rows, const double* omegas, std::size_t count,
+                  double* out, double limit = std::numeric_limits<double>::infinity()) const;
+  double dist_query(const double* q, double omega_q, std::uint32_t id, Counters& c) const;
+  /// The routing distances from q to the nodes ids[0 .. count), into out: one batch (with
+  /// route_rows' `limit`).
+  void dist_batch(const double* q, double omega_q, const std::uint32_t* ids, std::size_t count, double* out,
+                  Counters& c, double limit = std::numeric_limits<double>::infinity()) const;
+  /// The beam search of one layer: the ef nearest live nodes found from `entries`, ascending,
+  /// into out (which may be `entries` itself).
+  void search_layer(const double* q, double omega_q, const std::vector<Cand>& entries, std::size_t ef, int layer,
+                    Counters& c, std::uint32_t exclude, std::vector<Cand>& out) const;
+  std::vector<std::uint32_t> select(std::uint32_t self, const double* q, double omega_q,
                                     const std::vector<Cand>& candidates, int layer) const;
+  /// Writes `selected` as the list of id on `layer`, and links each of them back to id.
   void link(std::uint32_t id, int layer, const std::vector<std::uint32_t>& selected);
+  /// The link back from `other` to `id` on `layer`: appended while other's list has room, else
+  /// that list chosen again with id. Writes only other's list and marks nothing for the next
+  /// save; false when id was in the list already.
+  bool link_back(std::uint32_t other, int layer, std::uint32_t id);
   void connect_from_top(std::uint32_t id);
-  void reselect(std::uint32_t id, int layer, const std::vector<std::uint32_t>& extra);
+  /// The list of id on `layer` chosen again (the rules of select) from itself and `extra`;
+  /// choose_again writes only that list and marks nothing for the next save.
+  void reselect(std::uint32_t id, int layer, const std::uint32_t* extra, std::size_t extra_count);
+  void choose_again(std::uint32_t id, int layer, const std::uint32_t* extra, std::size_t extra_count);
   void pick_new_entry();
   void record_layer(SearchStats* stats, int layer, std::uint32_t entry, const std::vector<Cand>& out,
                     const Counters& before, const Counters& after) const;
-  /// The search state of the calling thread (visit marks and the batch buffers), sized for
+  /// Points the built-in routing metrics at their manifold (route_), after the metric changed.
+  void refresh_route() noexcept;
+  /// The search state of the calling thread (visit marks, heaps and the batch buffers), sized for
   /// this index: searches write nothing of the index, so threads can search it together.
   struct Scratch;
   static Scratch& scratch();
-  std::vector<Cand> search_layer_tagged(const Vec& q, double omega_q, const std::vector<Cand>& entries,
-                                        std::size_t ef, Counters& c, std::uint32_t tag) const;
+  void search_layer_tagged(const double* q, double omega_q, const std::vector<Cand>& entries, std::size_t ef, Counters& c,
+                           std::uint32_t tag, std::vector<Cand>& out) const;
   bool has_tag(std::uint32_t id, std::uint32_t tag) const noexcept;
   std::uint32_t tag_id(const std::string& tag) const noexcept;
   std::uint32_t node_of(Label label) const;  ///< throws std::invalid_argument when unknown
   double clamp_radius(double radius) const;
   CapRelation relation_of(std::uint32_t a, std::uint32_t b, double d) const noexcept;
-  /// d_E from the centre of `from` to each node of ids, into out (batches of kernels).
-  void geodesic_batch(const Vec& from, const std::vector<std::uint32_t>& ids, std::vector<double>& out) const;
+  /// d_E from the point `from` to each node of ids, into out (batches of kernels).
+  void geodesic_batch(const double* from, const std::vector<std::uint32_t>& ids, std::vector<double>& out) const;
   std::vector<std::uint32_t> live_caps() const;
   /// Runs body(i) for i in [0, n) on up to `threads` threads (detached helpers that claim
   /// runs of items by fetch-add; the caller works too and spins until the helpers are out).
@@ -609,7 +668,15 @@ class EcHnsw {
   HnswParams params_;
   PruneParams prune_;
   std::shared_ptr<const IDistanceMetric> metric_;
+  const Manifold* route_ = nullptr;  ///< the manifold of a built-in routing metric, else null
+  bool route_conformal_ = false;     ///< route_ is that of d_EC (else d_E)
+  std::size_t dim_ = 0;
+  std::size_t stride0_ = 0;  ///< words of a node's links on layer 0: the count, then M_max0 ids
   std::vector<Node> nodes_;
+  std::vector<double, LineAllocator<double>> coords_;  ///< dim_ coordinates of each node, one node after another
+  std::vector<double> omegas_;                         ///< Omega at each node's point
+  std::vector<std::uint8_t> dead_;                     ///< 1 for a removed node (a tombstone)
+  std::vector<std::uint32_t> links0_;                  ///< stride0_ words of each node: its links on layer 0
   std::unordered_map<Label, std::uint32_t> by_label_;
   std::uint32_t entry_ = kNone;
   int max_level_ = -1;

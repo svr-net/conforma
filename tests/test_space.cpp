@@ -4,9 +4,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,7 @@
 #include "conforma/bench.hpp"
 #include "conforma/engine.hpp"
 #include "conforma/geometry.hpp"
+#include "conforma/math.hpp"
 #include "conforma/space_file.hpp"
 #include "test_framework.hpp"
 
@@ -580,6 +583,123 @@ TEST(space, records_that_do_not_fit_are_refused) {
   refuse(spacefile::kNode, p);
 }
 
+TEST(space, a_list_longer_than_its_cap_is_refused_on_load) {
+  // An entry whose list on layer 0 is longer than M_max0 does not fit the index's storage.
+  HnswParams params;
+  params.M = 4;
+  params.M_max0 = 4;
+  EcHnsw index(make_space(3), params);
+  CHECK_EQ(index.params().M_max0, 4u);
+  spacefile::Out p;
+  p.u32(0);  // the entry: id, label, level, tombstone, radius, tags, the point
+  p.u64(1);
+  p.i32(0);
+  p.u8(0);
+  p.f64(0.0);
+  p.u32(0);
+  p.u32(3);
+  p.f64(1.0);
+  p.f64(0.0);
+  p.f64(0.0);
+  p.u32(1);  // one layer, five links
+  p.u32(5);
+  for (std::uint32_t i = 0; i < 5; ++i) p.u32(0);
+  spacefile::In in(p.bytes().data(), p.size());
+  CHECK_THROWS(index.load_record(spacefile::kNode, in));
+}
+
+TEST(space, the_vector_of_an_entry_stays_put_while_the_index_grows) {
+  Built b = build(50, 8, 31);
+  const Vec* first = b.index->vector_of(7);
+  CHECK(first != nullptr);
+  CHECK(*first == normalize(b.data[7]));
+  CHECK(b.index->vector_of(7) == first);  // made once
+  std::vector<Vec> more = bench::make_dataset(3000, 8, 12, 0.35, 32);
+  for (std::size_t i = 0; i < more.size(); ++i) b.index->insert(static_cast<Label>(1000 + i), more[i]);
+  CHECK(b.index->vector_of(7) == first);
+  CHECK(*first == normalize(b.data[7]));
+  // A new point: a new copy, of the new point.
+  CHECK(b.index->update_vec(7, more[0]));
+  const Vec* moved = b.index->vector_of(7);
+  CHECK(moved != nullptr);
+  CHECK(*moved == normalize(more[0]));
+  CHECK(b.index->vector_of(8000) == nullptr);
+}
+
+namespace {
+
+/// A backend that runs the kernels of the bound that lets a search skip distances (MAP
+/// kernels with 7 scalars) from their description, and checks each result against the
+/// distance it bounds; it hands every other kernel back.
+std::atomic<std::size_t> bounds_checked{0};
+std::atomic<std::size_t> bounds_over{0};
+int run_bound(void*, const conforma_math_kernel* k, double* out) {
+  if (k->shape != CONFORMA_MATH_MAP || k->n_scalars != 7 || k->n_inputs != 2) return 0;
+  math::run_described(*k, out);
+  const double* omegas = k->inputs[0].data;
+  const double* d = k->inputs[1].data;
+  const double omega_u = k->scalars[1];
+  const double scale = k->scalars[2];
+  for (std::size_t r = 0; r < k->n; ++r) {
+    // The conformal distance on the elliptic model, from the dot product.
+    const double exact = (0.5 * (omega_u + omegas[r])) * (scale * math::acos_clip(std::fabs(d[r])));
+    if (!(out[r] <= exact * exact * (1.0 + 1e-13))) bounds_over.fetch_add(1);
+    bounds_checked.fetch_add(1);
+  }
+  return 1;
+}
+
+}  // namespace
+
+TEST(space, the_bound_that_skips_distances_is_under_each_distance) {
+  const conforma_math_vtable vtable{&run_bound};
+  CHECK(math::register_backend("bound_check", vtable, nullptr));
+  bool known = false;
+  const math::Backend* backend = math::find_backend("bound_check", &known);
+  CHECK(backend != nullptr);
+  Built a = build(1500, 12, 41, {}, false);
+  Built b = build(1500, 12, 41, {}, false);
+  Space space = b.index->space();
+  space.manifold.backend = backend;
+  HnswParams params = b.index->params();
+  b.index = std::make_unique<EcHnsw>(space, params);
+  for (std::size_t i = 0; i < a.data.size(); ++i) {
+    a.index->insert(static_cast<Label>(i), a.data[i]);
+    b.index->insert(static_cast<Label>(i), a.data[i]);
+  }
+  std::printf("    %zu bounds checked\n", bounds_checked.load());
+  CHECK(bounds_checked.load() > 10000);
+  CHECK_EQ(bounds_over.load(), 0u);
+  // The bounds from the description skip what the compiled loop skips: the same graph, the
+  // same hits.
+  CHECK(graph_of(*a.index, a.data.size()) == graph_of(*b.index, a.data.size()));
+  for (const Vec& q : a.queries) CHECK(same_hits(a.index->search(q, 10), b.index->search(q, 10)));
+}
+
+TEST(space, the_described_kernels_build_the_graph_of_the_compiled_loops) {
+  // Every kernel of the index from its description (the backend `shared`): the dot products,
+  // the bounds, the distances and the chords give the digits of the loops the CPU runs.
+  bool known = false;
+  const math::Backend* shared = math::find_backend("shared", &known);
+  CHECK(shared != nullptr);
+  Built a = build(1200, 12, 43, {}, false);
+  Built b = build(1200, 12, 43, {}, false);
+  Space space = b.index->space();
+  space.manifold.backend = shared;
+  b.index = std::make_unique<EcHnsw>(space, b.index->params());
+  std::vector<Label> labels(a.data.size());
+  for (std::size_t i = 0; i < labels.size(); ++i) labels[i] = static_cast<Label>(i);
+  // A few points twice, so that some pairs are near (the chords).
+  for (std::size_t i = 0; i < 20; ++i) a.data[600 + i] = a.data[i];
+  CHECK_EQ(a.index->insert_batch(labels, a.data, 2), labels.size());
+  CHECK_EQ(b.index->insert_batch(labels, a.data, 2), labels.size());
+  CHECK(graph_of(*a.index, labels.size()) == graph_of(*b.index, labels.size()));
+  for (const Vec& q : a.queries) {
+    CHECK(same_hits(a.index->search(q, 10), b.index->search(q, 10)));
+    CHECK(same_hits(a.index->brute_force(q, 10), b.index->brute_force(q, 10)));
+  }
+}
+
 TEST(space, memory_is_counted_per_entry) {
   Built b = build(2000, 32, 91);
   const std::uint64_t bytes = b.index->memory_bytes();
@@ -950,4 +1070,80 @@ BENCH(space_basis_at_1e5_entries) {
   const std::uint64_t appended = save(*serial, path, false);
   std::printf("    1000 more entries appended: %.2f MB in %.3f s\n", static_cast<double>(appended) / (1024 * 1024), seconds_since(t));
   std::remove(path.c_str());
+}
+
+namespace {
+
+/// A digest of the whole graph (every entry's level and links on each layer, by label), so
+/// that two builds can be compared for the same graph.
+std::uint64_t graph_digest(const EcHnsw& index, std::size_t n) {
+  std::uint64_t h = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const Label label = static_cast<Label>(i);
+    const int level = index.level_of(label);
+    h = Rng::mix(h ^ static_cast<std::uint64_t>(level + 1), label);
+    for (int l = 0; l <= level; ++l) {
+      for (const Label other : index.neighbors(label, l)) h = Rng::mix(h, other + 1);
+      h = Rng::mix(h, 0xffffu);
+    }
+  }
+  return h;
+}
+
+/// A digest of hits: their labels and the bits of their distances.
+std::uint64_t hits_digest(const std::vector<std::vector<Hit>>& all) {
+  std::uint64_t h = 0;
+  for (const auto& hits : all) {
+    for (const Hit& hit : hits) {
+      std::uint64_t bits = 0;
+      std::memcpy(&bits, &hit.dist, sizeof bits);
+      h = Rng::mix(h ^ hit.label, bits);
+    }
+    h = Rng::mix(h, 0xffffu);
+  }
+  return h;
+}
+
+}  // namespace
+
+// The shape of space_basis_at_1e5_entries at a size set by CONFORMA_PROFILE_N (20000 by
+// default), with digests of the graph and of the hits, so that two builds can be compared.
+BENCH(space_basis_profile) {
+  const char* env = std::getenv("CONFORMA_PROFILE_N");
+  const std::size_t n = env != nullptr ? static_cast<std::size_t>(std::strtoull(env, nullptr, 10)) : 20000;
+  const std::size_t dim = 32;
+  std::vector<Vec> centres;
+  const std::vector<Vec> data = bench::make_dataset(n, dim, 32, 0.35, 42, &centres);
+  const std::vector<Vec> queries = bench::make_dataset(1000, dim, 32, 0.35, 43);
+  Space space = make_space(dim);
+  for (std::size_t a = 0; a < 4; ++a) space.field.add_anchor(Anchor{centres[a], 1.5, 0.4});
+  HnswParams params;
+  std::vector<Label> labels(n);
+  for (std::size_t i = 0; i < n; ++i) labels[i] = static_cast<Label>(i);
+  EcHnsw serial(space, params);
+  auto t = std::chrono::steady_clock::now();
+  for (std::size_t i = 0; i < n; ++i) serial.insert(labels[i], data[i]);
+  std::printf("    n %zu: one insert after another %.3f s, graph %016llx\n", n, seconds_since(t),
+              static_cast<unsigned long long>(graph_digest(serial, n)));
+  std::vector<std::vector<Hit>> truth(queries.size());
+  for (std::size_t i = 0; i < queries.size(); ++i) truth[i] = serial.brute_force(queries[i], 10);
+  std::vector<std::vector<Hit>> found(queries.size());
+  t = std::chrono::steady_clock::now();
+  for (std::size_t i = 0; i < queries.size(); ++i) found[i] = serial.search(queries[i], 10);
+  const double latency = seconds_since(t) / static_cast<double>(queries.size()) * 1e6;
+  double r = 0.0;
+  for (std::size_t i = 0; i < queries.size(); ++i) r += recall(found[i], truth[i]);
+  std::printf("    recall@10 %.4f, %.1f us a query, hits %016llx, truth %016llx\n", r / static_cast<double>(queries.size()), latency,
+              static_cast<unsigned long long>(hits_digest(found)), static_cast<unsigned long long>(hits_digest(truth)));
+  for (const unsigned threads : {1u, 4u}) {
+    EcHnsw batch(space, params);
+    t = std::chrono::steady_clock::now();
+    batch.insert_batch(labels, data, threads);
+    const double s = seconds_since(t);
+    t = std::chrono::steady_clock::now();
+    const auto hits = batch.search_batch(queries, 10, 0, threads);
+    std::printf("    insert_batch on %u: %.3f s, graph %016llx; search_batch %.3f s, hits %016llx\n", threads, s,
+                static_cast<unsigned long long>(graph_digest(batch, n)), seconds_since(t),
+                static_cast<unsigned long long>(hits_digest(hits)));
+  }
 }

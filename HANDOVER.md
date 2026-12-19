@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 21 (structs and enums as map keys, the trait `Key`, `std:set`). Work that is not
+Last edited on 2026-12-19, in pull request 22 (number functions: Float math, bits, text). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 21 once it is merged. Merged so far:
+`main` is at the merge of pull request 22 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -133,14 +133,15 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 19 | `|` inside the parentheses of a pattern (`Some(1 | 2)`), and a case with `|` that names values in each of its ways (`Circle(r) | Ring(_, r)`) (item 4 below) |
 | 20 | `par_collect(xs, f)` of `std:list`: a compiled program shares the calls out among its threads, on a pool without locks; the checker sees that `f` gives a value and does nothing else (E0327) (item 4 below) |
 | 21 | a map's key may be a struct, an enum, an Option, a Result or a List made of integers, Strings and Bools; the trait `Key`; `std:set` (`Set<T: Key>`, written in Conforma) (item 4 below) |
+| 22 | number functions built into the language: `atan2`, `log2`, `fmod`, `frexp`/`ldexp` (`mantissa`, `exponent`, `ldexp`), the bits of a Float and of an integer, `str(x, digits)`, `fixed`, `parse_float` (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 21;
-`wasm` on the tree of pull request 10 (on 13 to 21 it ran only on GitHub, whose job log
+Measured through `docker build`: `test` and `native` on the tree of pull request 22;
+`wasm` on the tree of pull request 10 (on 13 to 22 it ran only on GitHub, whose job log
 gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 285 of 285 unit tests, 64 of 64 command-line checks.
-- `native`: 105 programs give the same standard output, standard error and exit status
+- `test`: 287 of 287 unit tests, 64 of 64 command-line checks.
+- `native`: 107 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -357,9 +358,9 @@ come before a network transport, in this order:
 2. Containers: structs as keys of a map and a set: **done in pull request 21** (below).
    Still missing: a map sorted by its keys (with range reads: first, last, the keys
    between two), which needs a list insert or a tree in the library.
-3. Numbers: I128 and U128, F32, the bits of a Float as an integer and back,
-   popcount/ctz/clz, atan2/log2/isfinite/fmod/frexp/ldexp, a Float parsed from text,
-   `%g` formatting (about 130 places).
+3. Numbers: the functions are **done in pull request 22** (below). Still missing: the
+   types I128 and U128 (the engine's `__int128`, 75 places) and F32 (`float`, 124
+   places).
 4. The library: SHA-256 and SHA-512, HMAC, Ed25519, CRC-32, DEFLATE, random bytes,
    directories, `stat`, environment variables, JSON (the engine's `crypto.cpp`,
    `progcore.cpp`, `store.cpp`, `cli.cpp`).
@@ -597,6 +598,34 @@ built:
   `Set<Float>` and refused; `let xs: List<Int> = [3, 1, 2];` is the way. A call that
   changes an `inout` argument stands on its own, so `if (!s.add(x))` is E0320; `let fresh
   = s.add(x);` first.
+
+**Number functions: done in pull request 22.** As it was built:
+- Built into the language, beside `sqrt` (`call_type` in `typecheck.cpp`, `builtin` in
+  `engine.cpp`, the plain-C++ part of `codegen.cpp`): `atan2 hypot fmod log2 log10
+  is_finite is_nan mantissa exponent ldexp float_bits float_from_bits count_ones
+  leading_zeros trailing_zeros rotate_left rotate_right parse_float fixed`, and
+  `str(x, digits)` beside `str(x)`. A compiled program calls `<cmath>` and `<bit>`
+  directly (`cf::bits_of`, `cf::rotate`, `cf::parse_float` in `native.hpp`).
+- The bit functions count in the width of the integer's type. The interpreter keeps a
+  `U8` .. `I32` as an `Int` in range and a `U64` as a value of its own, so the IR (`call`
+  in `ir.cpp`) adds the width and sign as a last argument, coded as `Wrap` codes them
+  (`Int` is -64), and the engine masks, counts or turns, then wraps the result back.
+- Text and parts of a Float are shared by both (`float_text`, `fixed_text`,
+  `parse_float_text`, `float_mantissa`, `float_exponent`, `float_scaled` in `common.cpp`).
+  `parse_float` checks the whole text against a decimal number (or `inf`, `infinity`,
+  `nan`) first, then lets `strtod` round it, so a text the language does not write is
+  `None` (`" 1"`, `"0x10"`, `"1,5"`), and the nearest double comes back for the rest.
+  `ldexp` holds the power within -2200 .. 2200 before the C call: past that every double
+  is an infinity or zero already, and the `int` of the C function cannot overflow.
+- Tests: `checker.the_number_functions_take_the_numbers_they_work_on`,
+  `engine.the_number_functions_read_and_write_the_bits_and_the_text_of_numbers`,
+  `tests/native/number_functions.conforma` (every function, its edges: infinities, not a number,
+  subnormals, widths 8 to 64, negative turns, text that is no number), and the program
+  of the new section "Numbers: their bits and their text" of `docs/language.md`. No test
+  was rewritten. Every value of `number_functions.conforma` was checked by hand against IEEE 754
+  and C (`frexp`, `printf`, `strtod`).
+- Also: the row of `Map<K, V>` in the table of types in `docs/language.md` still said a
+  key is an integer, a `Bool` or a `String` (pull request 21 had not changed it).
 
 ### 5. Moving the meaning engine onto Conforma
 

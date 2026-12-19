@@ -809,6 +809,13 @@ class Lowerer {
         args.push_back(space_or_value(a));
       }
     }
+    if (fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros" || fn == "rotate_left" || fn == "rotate_right") {
+      // The bits of an integer: its width and sign travel with the call, as with `Wrap`.
+      const Type t = type_of(*e.args[0]);
+      const int width = t.fixed() ? (t.is_unsigned() ? t.bits() : -t.bits()) : -64;
+      args.push_back(constant(static_cast<std::int64_t>(width), e.span));
+      if (!seen.empty()) seen.push_back(-1);
+    }
     const Reg dst = fresh();
     Op& op = emit(OpCode::Call, e.span);
     op.dst = dst;

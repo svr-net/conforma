@@ -69,6 +69,15 @@ notes of a release are its section here (see `.github/release.sh`).
 - Fixed: in `x.name()`, when `x` itself has an error, that error is reported. Before, the
   call fell back to the language's own function of that name (`size` of a space) and
   reported its errors instead.
+- Numbers, built into the language: `atan2`, `hypot`, `fmod`, `log2`, `log10`,
+  `is_finite`, `is_nan`; `mantissa(x)` and `exponent(x)` (C's `frexp`) and `ldexp(x, e)`;
+  the bits of a Float, `float_bits(x)` (a `U64`) and `float_from_bits(b)`; the bits of an
+  integer in its own width, `count_ones`, `leading_zeros`, `trailing_zeros`,
+  `rotate_left`, `rotate_right`; a number as text, `str(x, digits)` (`%g` with 1 .. 17
+  significant digits) and `fixed(x, decimals)` (`%f`); and back, `parse_float(s)`, an
+  `Option<Float>` that takes only a whole decimal number, `inf` or `nan`. A compiled
+  program calls the C library and `<bit>` directly; the interpreter and WebAssembly give
+  the same.
 
 **Actors**
 

@@ -1277,6 +1277,26 @@ TEST(engine, fixed_width_integers_wrap_in_their_own_width) {
   CHECK_EQ(out.lines[1], std::string("11831194018420276491 -1 1099511627776 1 7 6 -6"));  // FNV-1a of "hello"
 }
 
+TEST(engine, the_number_functions_read_and_write_the_bits_and_the_text_of_numbers) {
+  const Outcome out = run_ok("let b: U8 = 0x16;\n"
+                             "let s: I16 = -1;\n"
+                             "print(count_ones(b), leading_zeros(b), trailing_zeros(b), rotate_left(b, 3), rotate_right(b, 3), count_ones(s), "
+                             "leading_zeros(1), trailing_zeros(0), rotate_right(1, 1));\n"
+                             "print(float_bits(1.0), float_from_bits(0x400921fb54442d18), mantissa(48.0), exponent(48.0), ldexp(0.75, 6), "
+                             "ldexp(1.0, -1075));\n"
+                             "print(atan2(0.0, -1.0), hypot(3, 4), fmod(-7.5, 2.0), log2(1024), log10(0.001), is_nan(fmod(1.0, 0.0)));\n"
+                             "print(str(1234.5678, 3), str(0.1, 17), fixed(1234.5678, 2), fixed(-0.001, 2), fixed(2.5, 0));\n"
+                             "print(parse_float(\"-1e-3\"), parse_float(\"+.5\"), parse_float(\"1e999\"), parse_float(\" 1\"), "
+                             "parse_float(\"0x10\"), parse_float(\".\"));\n");
+  CHECK_EQ(out.lines.size(), 5u);
+  if (out.lines.size() != 5) return;
+  CHECK_EQ(out.lines[0], std::string("3 3 1 176 194 16 63 64 -9223372036854775808"));
+  CHECK_EQ(out.lines[1], std::string("4607182418800017408 3.14159 0.75 6 48 0"));
+  CHECK_EQ(out.lines[2], std::string("3.14159 5 -1.5 10 -3 true"));
+  CHECK_EQ(out.lines[3], std::string("1.23e+03 0.10000000000000001 1234.57 0.00 2"));
+  CHECK_EQ(out.lines[4], std::string("Some(-0.001) Some(0.5) Some(inf) None None None"));
+}
+
 TEST(engine, maps_keep_the_order_of_insertion) {
   const Outcome out = run_ok("var m: Map<String, Int> = map();\n"
                              "for w in [\"b\", \"a\", \"c\", \"a\"] {\n"

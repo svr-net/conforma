@@ -4496,11 +4496,59 @@ struct Checker::Impl {
       return e.args.size() == 2 ? make(K::Float) : make(K::Int);
     }
     static const std::set<std::string> unary_math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan",
-                                                     "exp",  "log", "abs", "floor", "ceil"};
+                                                     "exp",  "log", "log2", "log10", "abs", "floor", "ceil"};
     if (unary_math.count(fn) != 0) {
       if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
       if (fn == "abs" && e.args.size() == 1 && info.expr_types[&arg(0)].kind == K::Int) return make(K::Int);
       return fn == "floor" || fn == "ceil" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "atan2" || fn == "hypot" || fn == "fmod") {
+      if (arity(e, 2, 2)) {
+        numeric_arg(arg(0), "`" + fn + "`");
+        numeric_arg(arg(1), "`" + fn + "`");
+      }
+      return make(K::Float);
+    }
+    if (fn == "is_finite" || fn == "is_nan" || fn == "mantissa" || fn == "exponent") {
+      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
+      return fn == "mantissa" ? make(K::Float) : fn == "exponent" ? make(K::Int) : make(K::Bool);
+    }
+    if (fn == "ldexp") {
+      if (arity(e, 2, 2)) {
+        numeric_arg(arg(0), "`ldexp`");
+        expect_type(arg(1), make(K::Int), "the power of two of `ldexp`");
+      }
+      return make(K::Float);
+    }
+    if (fn == "float_bits") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Float), "`float_bits`");
+      return make(K::U64);
+    }
+    if (fn == "float_from_bits") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::U64), "`float_from_bits`");
+      return make(K::Float);
+    }
+    if (fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros" || fn == "rotate_left" || fn == "rotate_right") {
+      const bool rotate = fn == "rotate_left" || fn == "rotate_right";
+      if (!arity(e, rotate ? 2 : 1, rotate ? 2 : 1)) return rotate ? make(K::Error) : make(K::Int);
+      const Type t = check_expr(arg(0));
+      if (!t.integral() && t.kind != K::Error && t.kind != K::Any) {
+        error(arg(0).span, "E0302", "`" + fn + "` works on the bits of an integer, found " + t.str(),
+              t.kind == K::Float ? "the bits of a Float are `float_bits(x)`" : "");
+      }
+      if (rotate) expect_type(arg(1), make(K::Int), "the number of places of `" + fn + "`");
+      return rotate ? (t.integral() ? t : make(K::Error)) : make(K::Int);
+    }
+    if (fn == "parse_float") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`parse_float`");
+      return option_of(make(K::Float));
+    }
+    if (fn == "fixed") {
+      if (arity(e, 2, 2)) {
+        numeric_arg(arg(0), "`fixed`");
+        expect_type(arg(1), make(K::Int), "the number of decimals of `fixed`");
+      }
+      return make(K::String);
     }
     if (fn == "min" || fn == "max" || fn == "pow") {
       if (!arity(e, 2, 2)) return make(K::Float);
@@ -4535,9 +4583,15 @@ struct Checker::Impl {
       return make(K::Angle);
     }
     if (fn == "str") {
-      if (arity(e, 1, 1)) {
+      if (arity(e, 1, 2)) {
         const Type t = check_expr(arg(0));
         if (affine(t)) error(arg(0).span, "E0506", "a qubit has no text form; measure it first");
+        if (e.args.size() == 2) {  // str(x, digits): a number with that many significant digits
+          if (!t.numeric() && t.kind != K::Error && t.kind != K::Any) {
+            error(arg(0).span, "E0302", "`str(x, digits)` writes a number, found " + t.str());
+          }
+          expect_type(arg(1), make(K::Int), "the number of significant digits of `str`");
+        }
       }
       return make(K::String);
     }

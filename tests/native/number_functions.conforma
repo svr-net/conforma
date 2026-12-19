@@ -1,0 +1,45 @@
+// The number functions of the language: Float math, the bits of numbers, and numbers
+// as text both ways. The interpreter and the compiled program must agree on each line.
+def value(x: Option<Float>) -> Float {
+  match (x) {
+    Some(v) => {
+      return v;
+    }
+    None => {
+      return -1.0;
+    }
+  }
+}
+
+// Float math.
+print(atan2(1.0, 1.0) * 4.0, atan2(-1.0, -1.0), atan2(0.0, -1.0), hypot(3.0, 4.0), hypot(1e200, 1e200));
+print(fmod(7.5, 2.0), fmod(-7.5, 2.0), fmod(7.5, -2.0), log2(8.0), log2(1024), log10(1000.0), log10(0.001));
+let inf = value(parse_float("inf"));
+let nan = value(parse_float("nan"));
+print(inf, -inf, is_finite(inf), is_finite(1e308), is_nan(nan), is_nan(inf), nan == nan, is_finite(nan));
+print(mantissa(48.0), exponent(48.0), mantissa(-0.375), exponent(-0.375), mantissa(0.0), exponent(0.0), exponent(inf));
+print(ldexp(0.75, 6), ldexp(1.0, -1074), ldexp(1.0, -1075), ldexp(1.0, 1024), ldexp(3.0, 0), ldexp(1.0, 9223372036854775807));
+let x = 1234.5678;
+print(ldexp(mantissa(x), exponent(x)) == x, mantissa(5e-324), exponent(5e-324));
+// The bits of a Float.
+print(float_bits(1.0), float_bits(-2.5), float_bits(0.0), float_bits(-0.0), float_bits(inf));
+let one: U64 = 0x3ff0000000000000;
+print(float_from_bits(one), float_from_bits(0x400921fb54442d18), float_from_bits(float_bits(x)) == x, float_from_bits(1));
+// The bits of an integer, in the integer's own width.
+let b: U8 = 0x16;
+let w: U32 = 0x80000001;
+let s: I16 = -1;
+let big: U64 = 0xff00000000000000;
+print(count_ones(b), leading_zeros(b), trailing_zeros(b), count_ones(w), leading_zeros(w), trailing_zeros(w));
+print(count_ones(s), leading_zeros(s), trailing_zeros(s), count_ones(-1), leading_zeros(1), trailing_zeros(0), leading_zeros(0));
+print(count_ones(big), leading_zeros(big), trailing_zeros(big), trailing_zeros(u8(0)), leading_zeros(i8(-128)));
+print(rotate_left(b, 3), rotate_right(b, 3), rotate_left(b, 11), rotate_left(b, -3), rotate_right(w, 1), rotate_left(w, 32));
+print(rotate_left(s, 5), rotate_left(i8(-128), 1), rotate_right(1, 1), rotate_left(big, 8), rotate_right(big, 68));
+// Numbers as text.
+print(str(x, 3), str(x, 10), str(0.1, 17), str(1e21, 4), str(-0.000012345, 2), str(x, 0), str(x, 99));
+print(fixed(x, 2), fixed(x, 0), fixed(-0.001, 2), fixed(2.5, 0), fixed(1e21, 1), fixed(x, -1), fixed(1, 3));
+print(parse_float("3.25"), parse_float("-1e-3"), parse_float("+.5"), parse_float("5."), parse_float("1E2"));
+print(parse_float(""), parse_float("."), parse_float("1e"), parse_float(" 1"), parse_float("1 "), parse_float("0x10"), parse_float("1,5"));
+print(parse_float("INF"), parse_float("-Infinity"), parse_float("1e999"), parse_float("1e-999"), parse_float("nan"));
+let third = 1.0 / 3.0;
+print(value(parse_float(str(third, 17))) == third, value(parse_float(str(third, 16))) == third);

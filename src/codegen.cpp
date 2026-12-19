@@ -1534,10 +1534,62 @@ class Generator {
 
     // --- built-ins on plain numbers, strings and lists: plain C++ ---------------------------
     const bool one_number = n == 1 && numeric(arg_type(0));
-    static const std::set<std::string> math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log"};
+    static const std::set<std::string> math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "log2", "log10"};
     if (math.count(fn) != 0 && one_number) {
       const Code x = as(arg(0), make(K::Float));
       return {"std::" + fn + "(" + x.text + ")", x.effect};
+    }
+    if ((fn == "atan2" || fn == "hypot" || fn == "fmod") && n == 2 && numeric(arg_type(0)) && numeric(arg_type(1))) {
+      const Code x = as(arg(0), make(K::Float));
+      const Code y = as(arg(1), make(K::Float));
+      return {ordered({x, y}, "double", [&](const std::vector<std::string>& o) { return "std::" + fn + "(" + o[0] + ", " + o[1] + ")"; }),
+              x.effect || y.effect};
+    }
+    if ((fn == "is_finite" || fn == "is_nan") && one_number) {
+      const Code x = as(arg(0), make(K::Float));
+      return {std::string("static_cast<bool>(std::") + (fn == "is_nan" ? "isnan(" : "isfinite(") + x.text + "))", x.effect};
+    }
+    if ((fn == "mantissa" || fn == "exponent") && one_number) {
+      const Code x = as(arg(0), make(K::Float));
+      return {std::string("conforma::float_") + fn + "(" + x.text + ")", x.effect};
+    }
+    if (fn == "ldexp" && n == 2 && numeric(arg_type(0)) && arg_type(1).kind == K::Int) {
+      const Code x = as(arg(0), make(K::Float));
+      const Code p = gen(arg(1));
+      return {ordered({x, p}, "double", [](const std::vector<std::string>& o) { return "conforma::float_scaled(" + o[0] + ", " + o[1] + ")"; }),
+              x.effect || p.effect};
+    }
+    if (fn == "float_bits" && n == 1 && arg_type(0).kind == K::Float) {
+      const Code x = gen(arg(0));
+      return {"std::bit_cast<std::uint64_t>(static_cast<double>(" + x.text + "))", x.effect};
+    }
+    if (fn == "float_from_bits" && n == 1 && arg_type(0).kind == K::U64) {
+      const Code x = gen(arg(0));
+      return {"std::bit_cast<double>(static_cast<std::uint64_t>(" + x.text + "))", x.effect};
+    }
+    if ((fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros") && n == 1 && arg_type(0).integral()) {
+      const Code x = gen(arg(0));
+      const std::string op = fn == "count_ones" ? "popcount" : fn == "leading_zeros" ? "countl_zero" : "countr_zero";
+      return {"static_cast<std::int64_t>(std::" + op + "(cf::bits_of(static_cast<" + ctype(arg_type(0)) + ">(" + x.text + "))))", x.effect};
+    }
+    if ((fn == "rotate_left" || fn == "rotate_right") && n == 2 && arg_type(0).integral() && arg_type(1).kind == K::Int) {
+      const Code x = gen(arg(0));
+      const Code by = gen(arg(1));
+      const std::string t = ctype(arg_type(0));
+      const std::string left = fn == "rotate_left" ? "true" : "false";
+      return {ordered({x, by}, t, [&](const std::vector<std::string>& o) { return "cf::rotate<" + t + ">(" + o[0] + ", " + o[1] + ", " + left + ")"; }),
+              x.effect || by.effect};
+    }
+    if (fn == "parse_float" && n == 1 && arg_type(0).kind == K::String) {
+      const Code x = gen(arg(0));
+      return {"cf::parse_float(" + x.text + ")", x.effect};
+    }
+    if ((fn == "fixed" || (fn == "str" && n == 2)) && n == 2 && numeric(arg_type(0)) && arg_type(1).kind == K::Int) {
+      const Code x = as(arg(0), make(K::Float));
+      const Code d = gen(arg(1));
+      const std::string callee = fn == "fixed" ? "conforma::fixed_text" : "conforma::float_text";
+      return {ordered({x, d}, "std::string", [&](const std::vector<std::string>& o) { return callee + "(" + o[0] + ", " + o[1] + ")"; }),
+              x.effect || d.effect};
     }
     if (fn == "abs" && one_number) {
       const Code x = gen(arg(0));

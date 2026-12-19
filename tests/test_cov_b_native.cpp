@@ -161,7 +161,7 @@ TEST(cov_b_native, a_compiled_program_started_with_arguments) {
   add_source(program, "print(0);\n");
   program.main = [](native::Ctx& ctx) {
     runs.fetch_add(1);
-    ctx.tell(RuntimeValue(ActorId{"A", "x"}), "Nope", {}, Span{});
+    ctx.tell(RuntimeValue(ActorId{"W", "w"}), "Boom", {}, Span{});  // a failure that reaches the root, reported
   };
   program = actors_program(program.main);
   const std::string store = (std::filesystem::temp_directory_path() / "cov_b_native_store").string();
@@ -233,13 +233,13 @@ TEST(cov_b_native, exported_calls_in_the_wrong_order) {
     call.failed(native::Failure("placed", Span{2, 1, 0}));
     CHECK(std::string(conforma_error()).find("placed") != std::string::npos);
   }
-  // Another thread waits, spinning, while a call runs; so does conforma_close.
+  // Another thread's conforma_close waits, spinning, while a call runs; then a call of it starts the program again.
   {
     std::atomic<int> stage{0};
     std::thread other([&] {
       while (stage.load() == 0) spin_pause();
+      conforma_close();  // waits for the call that runs, then ends the program
       { native::ExportCall waiting(&build_actors); }
-      conforma_close();
       stage.store(3);
     });
     {
@@ -251,6 +251,7 @@ TEST(cov_b_native, exported_calls_in_the_wrong_order) {
     while (stage.load() != 3) spin_pause();
     other.detach();  // it has stored its last word and returns
   }
+  conforma_close();  // the other thread's call started the program again
   // A program that does not start: every call says why.
   {
     native::ExportCall call(&build_broken);

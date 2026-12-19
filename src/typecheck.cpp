@@ -1078,6 +1078,16 @@ struct Checker::Impl {
           error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `quantum`",
                 "the settings are backend, seed, max_qubits, shots, depolarizing, readout_p01, readout_p10, t1, t2 and dt");
         }
+      } else if (decl.section == "math") {
+        if (kv.key == "backend") {
+          // cpu, shared, or the name of a backend registered through conforma/math.h.
+          if (kv.value->kind != Expr::Kind::Ident) {
+            error(kv.value->span, "E0306", "the setting `backend` needs a name",
+                  "cpu (the default), shared, or the name of a backend registered with conforma_register_math");
+          }
+        } else {
+          error(kv.span, "E0306", "`" + kv.key + "` is not a setting of `math`", "the one setting is backend");
+        }
       } else {
         if (kv.key == "seed") {
           check_number_setting(kv, 0, 9e15, true);
@@ -5027,6 +5037,16 @@ struct Checker::Impl {
     if (fn == "norm" || fn == "normalize") {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::Vec), "`" + fn + "`");
       return fn == "norm" ? make(K::Float) : make(K::Vec);
+    }
+    if (fn == "matvec" || fn == "distances" || fn == "dots") {
+      // A matrix is a list of rows, each a Vec: matvec(m, x) is m times x, distances(m, q)
+      // the distance from each row to q, dots(a, b) each row of a against each row of b.
+      const Type rows = list_of(make(K::Vec));
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), rows, "the matrix of `" + fn + "`");
+        expect_type(arg(1), fn == "dots" ? rows : make(K::Vec), fn == "dots" ? "the second matrix of `dots`" : "`" + fn + "`");
+      }
+      return fn == "dots" ? rows : make(K::Vec);
     }
     if (fn == "push") {
       if (!arity(e, 2, 2)) return make(K::Any);

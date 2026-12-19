@@ -138,7 +138,8 @@ maps entry by entry.
 
 Built-in functions on plain values: `sqrt sin cos tan asin acos atan exp log abs floor
 ceil`, `round(x)` (an Int) and `round(x, decimals)` (a Float), `min max pow`, `int float
-str len`, `deg rad`, `dot norm normalize` on vectors, `push(list, item)` (a new list with
+str len`, `deg rad`, `dot norm normalize` on vectors and `matvec dots distances` on matrices
+(see [math](#math-on-vectors-and-matrices)), `push(list, item)` (a new list with
 the item added), `slice(list or string, from, to)`, `assert(condition, message)` and
 `fail(message)`. More on numbers - `atan2`, `log2`, the bits of a Float or an integer,
 a number as text and back - is in [numbers](#numbers-their-bits-and-their-text).
@@ -2820,6 +2821,100 @@ loads in a browser as well as in Node.js; its program has no pool of threads.
 `tests/native/exported/exported.conforma` is built as a library and called from C,
 natively, and from JavaScript in Node.js and in a page that Chromium shows
 (`tests/browser.sh`), with every type above, an actor, an error and a `close()`.
+
+## Math on vectors and matrices
+
+Arithmetic on vectors is done by fused kernels. An expression of `+ - * /` and unary `-`
+whose value is a `Vec`, with `Vec` and number operands, is one kernel: one pass over the
+items that makes no list in between. `dot(x, y)` and `norm(x)` are kernels that sum, and so
+are three built-ins on matrices, a matrix being a `List<Vec>` of rows:
+
+| Built-in | Gives |
+|---|---|
+| `matvec(m, x)` | a `Vec`: the dot of each row of `m` with `x` |
+| `dots(a, b)` | a `List<Vec>`: row `r` holds the dot of row `r` of `a` with each row of `b` |
+| `distances(m, q)` | a `Vec`: the distance from each row of `m` to the point `q` |
+
+The operands of a kernel may be expressions of any kind (`dot(a + b, a - b)` is one kernel
+over `a` and `b`); they are evaluated once, left to right. Vectors of different sizes are an
+error at the operation that joins them (E0900 "the two vectors have different sizes"), and a
+row of a matrix that is not the size of the vector at the call that takes it. `v / s`
+divides each item by `s`, and `v += w`, `v -= w`, `v *= s` and `v /= s` are kernels that
+write into `v`.
+
+```conforma
+let a = [1.0, 2.0, 3.0];
+let b = [0.5, -1.0, 4.0];
+print(a + b * 2.0, a / 4.0, dot(a, b), norm([3.0, 4.0]));
+let m = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 1.0, 1.0]];
+print(matvec(m, a), distances([[0.0, 0.0], [3.0, 4.0]], [0.0, 0.0]));
+print(dots(m, [a, b]));
+```
+
+prints
+
+```
+[2, 0, 11] [0.25, 0.5, 0.75] 10.5 5
+[1, 4, 6] [0, 5]
+[[1, 0.5], [4, -2], [6, 3.5]]
+```
+
+**The order of a sum is part of the language**, so that every target and every backend
+gives the same digits. The items are taken in blocks of 4096, in order. In a block, item
+`i` goes to lane `i mod 8`; each lane adds its items in order from `+0.0`, and the block's
+sum is `((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7))`. The sum is `+0.0`, plus block 0,
+plus block 1, and so on. Each operation on an item is rounded to a double: there is no fused
+multiply-add. So for 4 items or more, `dot` and `norm` may differ in the last digits from a
+loop that adds the items one after the other, and the interpreter, a native program, a
+WebAssembly program and a program with a pool of threads print the same.
+
+On the CPU a kernel is a compiled loop: the eight lanes of a sum are unrolled, a map takes
+four items a step, a matrix kernel (`matvec`, `dots`, `distances`) is tiled four rows by
+four columns by 256 items, and a kernel of 65,536 items or more (for a matrix kernel,
+rows times columns times items) is shared out among the program's threads
+(`system { threads: N }`) by blocks, the blocks still added in their order.
+
+### Backends
+
+Every kernel has a description that every backend reads in the same way: its inputs, its
+scalars, and what is done to one item, as operations in postfix order on a stack. The C
+header `include/conforma/math.h` gives it (`conforma_math_kernel`), with the order of a sum
+written down as above. A backend is a function that takes a description and either runs it,
+writing the result, or hands it back to the CPU:
+
+```c
+int run(void* user, const conforma_math_kernel* kernel, double* out);
+int conforma_register_math(const char* name, const conforma_math_vtable* vtable, void* user);
+int conforma_math_cpu(const conforma_math_kernel* kernel, double* out);
+```
+
+A backend is registered by name by C or C++ code in the program's process: the host of a
+library (`conforma build --lib`), a C++ function the program calls (`extern`), or a host that
+embeds the engine. A program picks a backend by name in its settings: `backend: gpu` for
+one registered as `gpu`, or here the engine's own `shared`:
+
+```conforma
+math {
+  backend: shared,
+}
+
+print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), [1.0, 2.0] * 3.0);
+```
+
+prints
+
+```
+32 [3, 6]
+```
+
+Then every kernel is offered to that backend first; one it hands back runs on the CPU. A
+backend that is not registered when the program starts is an error (E0900 "no math backend
+named `gpu` is registered"). Two names are the engine's own: `cpu` (the compiled loops,
+the default) and `shared` (the CPU running the description itself, as another backend
+would, with the same digits as `cpu`). `conforma_math_cpu` runs a description on the CPU,
+for a backend that hands a kernel back by doing it itself, or that compares its results. A
+backend is called from several threads at once when several actors compute, so it must be
+re-entrant. The registry takes no lock: a backend is added with a compare-exchange.
 
 ## Spaces
 

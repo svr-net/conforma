@@ -6,8 +6,10 @@
 // items at a time, until none is left. Each call writes the place of its own item, so the
 // result is the same list, in the same order, whichever thread ran which part.
 //
-// No lock: a loop takes the pool by compare-exchange, a part is claimed by fetch-add, and a
-// thread with nothing to do sleeps on a Signal until a loop opens.
+// No lock and no blocking: a loop takes the pool by compare-exchange, a part is claimed by
+// fetch-add, a thread with nothing to do spins on a Signal until a loop opens, the thread
+// that started a loop spins until the pool's threads have left it, and the pool is closed
+// by spinning until its threads have left, not by joining them.
 #pragma once
 
 #include <atomic>
@@ -62,6 +64,7 @@ class KernelPool {
   std::atomic<bool> quit_{false};
   Signal wake_;  ///< raised when a loop opens, and when the pool closes
   Signal left_;  ///< raised when the last of the pool's threads leaves a loop
+  std::atomic<unsigned> running_{0};  ///< the pool's threads that have not ended their loop
 
   // The open loop, written by the thread that holds the pool before it opens the loop.
   const Part* part_ = nullptr;

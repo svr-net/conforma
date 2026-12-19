@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "conforma/quantum.hpp"
+#include "fuse.hpp"
 
 #include "pack.hpp"
 
@@ -953,8 +954,171 @@ class Generator {
     return {type + "([" + held + "](" + params + ") -> " + ctype(sig.ret) + " { return " + fn_name(made.target) + "(" + args + "); })", false};
   }
 
+  // --- fused math kernels -----------------------------------------------------------------
+  /// A call of `e.text` that names a built-in: no function, actor, struct or variant of the program.
+  bool names_builtin(const Expr& e) const {
+    const std::string& fn = e.text;
+    return info_.funcs.count(fn) == 0 && info_.actors.count(fn) == 0 && info_.structs.count(fn) == 0 &&
+           info_.variants.count(fn) == 0 && info_.patterns.count(fn) == 0;
+  }
+
+  /// Arithmetic on vectors, dot, norm, matvec, dots and distances as one kernel (src/fuse.hpp).
+  bool fused(const Expr& e, Code& out) {
+    if (e.kind != Expr::Kind::Binary && e.kind != Expr::Kind::Unary && e.kind != Expr::Kind::Call) return false;
+    fuse::Plan plan;
+    const fuse::TypeOf type_fn = [this](const Expr& x) { return type_of(x); };
+    if (!fuse::plan(e, type_fn, e.kind == Expr::Kind::Call && names_builtin(e), plan)) return false;
+    // The leaves, in the order the program has them, each as the kernel reads it.
+    std::vector<Code> leaves;
+    for (std::size_t j = 0; j < plan.exprs.size(); ++j) {
+      const Expr& leaf = *plan.exprs[j];
+      switch (plan.kernel.leaves[j]) {
+        case fuse::Leaf::Scalar: leaves.push_back(as(leaf, make(K::Float))); break;
+        case fuse::Leaf::Vector: leaves.push_back(as(leaf, make(K::Vec))); break;
+        case fuse::Leaf::Rows:
+        case fuse::Leaf::Cols: {  // a list of rows, each a Vec
+          Type rows = make(K::List);
+          rows.elem = std::make_shared<Type>(make(K::Vec));
+          leaves.push_back(as(leaf, rows));
+          break;
+        }
+      }
+    }
+    out = kernel(plan.kernel, leaves);
+    return true;
+  }
+
+  /// `x op y` on a Vec and a Vec or a number (a compound assignment `v += w`): a kernel of two leaves.
+  Code vector_operate(const std::string& op, const Code& x, const Type& a, const Code& y, const Type& b, Span at) {
+    fuse::Kernel k;
+    k.name = op;
+    k.span = at;
+    k.shape = CONFORMA_MATH_MAP;
+    k.gives = fuse::Gives::Vec;
+    const bool xv = a.kind == K::Vec;
+    const bool yv = b.kind == K::Vec;
+    k.leaves = {xv ? fuse::Leaf::Vector : fuse::Leaf::Scalar, yv ? fuse::Leaf::Vector : fuse::Leaf::Scalar};
+    k.code = {static_cast<std::uint8_t>(xv ? CONFORMA_MATH_INPUT : CONFORMA_MATH_SCALAR), 0,
+              static_cast<std::uint8_t>(yv ? CONFORMA_MATH_INPUT : CONFORMA_MATH_SCALAR), static_cast<std::uint8_t>(xv && yv ? 1 : 0),
+              static_cast<std::uint8_t>(op == "+" ? CONFORMA_MATH_ADD : op == "-" ? CONFORMA_MATH_SUB : op == "*" ? CONFORMA_MATH_MUL : CONFORMA_MATH_DIV)};
+    if (xv && yv) k.joins = {fuse::Join{0, 1, at}};
+    return kernel(k, {convert(x, a, xv ? a : make(K::Float), at), convert(y, b, yv ? b : make(K::Float), at)});
+  }
+
+  /// A kernel over its leaves (written already, in order): the leaves bound to names, the sizes
+  /// checked, the description built, then the item as C++ run by cf::fused_*.
+  Code kernel(const fuse::Kernel& k, const std::vector<Code>& leaves) {
+    const std::string m = temp("m");  // one prefix for this kernel's names
+    const bool grid = k.name == "matvec" || k.name == "distances" || k.name == "dots";
+    const std::string result = k.gives == fuse::Gives::Float ? "double" : k.gives == fuse::Gives::Vec ? "std::vector<double>" : "std::vector<std::vector<double>>";
+    std::string text = "([&]() -> " + result + " { ";
+    std::vector<std::string> input_names;  // each input's container
+    std::vector<fuse::Leaf> input_kinds;
+    std::vector<std::string> scalar_names;
+    bool effect = !k.joins.empty() || grid;
+    for (std::size_t j = 0; j < leaves.size(); ++j) {
+      const Code& c = leaves[j];
+      effect = effect || c.effect;
+      if (k.leaves[j] == fuse::Leaf::Scalar) {
+        const std::string name = m + "s" + std::to_string(scalar_names.size());
+        text += "const double " + name + " = " + c.text + "; ";
+        scalar_names.push_back(name);
+        continue;
+      }
+      const std::string name = m + "v" + std::to_string(input_names.size());
+      // A reference only to what lives in a variable; anything else is held by value.
+      text += std::string(c.stable ? "auto&& " : "auto ") + name + " = " + c.text + "; ";
+      if (k.leaves[j] == fuse::Leaf::Vector) {
+        text += "const double* " + m + "p" + std::to_string(input_names.size()) + " = " + name + ".data(); ";
+      } else {
+        text += "const std::vector<const double*> " + m + "r" + std::to_string(input_names.size()) + " = cf::math_rows(" + name + "); ";
+      }
+      input_names.push_back(name);
+      input_kinds.push_back(k.leaves[j]);
+    }
+    for (const fuse::Join& join : k.joins) {
+      text += "if (" + input_names[join.left] + ".size() != " + input_names[join.right] + ".size()) cf::fail_sizes(" + span(join.span) + "); ";
+    }
+    std::string rows = "1";
+    std::string cols = "1";
+    if (k.name == "dots") {
+      text += "const std::size_t " + m + "n = cf::math_dots_width(" + input_names[0] + ", " + input_names[1] + ", " + span(k.span) + "); ";
+      rows = input_names[0] + ".size()";
+      cols = input_names[1] + ".size()";
+    } else {
+      text += "const std::size_t " + m + "n = " + input_names[k.first] + ".size(); ";
+      if (grid) {
+        text += "cf::math_check_rows(" + input_names[0] + ", " + m + "n, \"" + (k.name == "matvec" ? "vector" : "point") + "\", " + span(k.span) + "); ";
+        rows = input_names[0] + ".size()";
+      }
+    }
+    // The description: the same for every backend.
+    text += "static constexpr std::uint8_t " + m + "code[] = {";
+    for (std::size_t pc = 0; pc < k.code.size(); ++pc) text += (pc == 0 ? "" : ", ") + std::to_string(k.code[pc]);
+    text += "}; const conforma_math_input " + m + "in[] = {";
+    for (std::size_t i = 0; i < input_names.size(); ++i) {
+      const std::string at = std::to_string(i);
+      if (input_kinds[i] == fuse::Leaf::Vector) {
+        text += (i == 0 ? "" : ", ") + std::string("{CONFORMA_MATH_VECTOR, ") + m + "p" + at + ", nullptr}";
+      } else {
+        text += (i == 0 ? "" : ", ") + std::string(input_kinds[i] == fuse::Leaf::Rows ? "{CONFORMA_MATH_BY_ROW" : "{CONFORMA_MATH_BY_COL") +
+                ", nullptr, " + m + "r" + at + ".data()}";
+      }
+    }
+    text += "}; ";
+    if (!scalar_names.empty()) {
+      text += "const double " + m + "sc[] = {";
+      for (std::size_t i = 0; i < scalar_names.size(); ++i) text += (i == 0 ? "" : ", ") + scalar_names[i];
+      text += "}; ";
+    }
+    const char* shape = k.shape == CONFORMA_MATH_MAP ? "CONFORMA_MATH_MAP" : k.shape == CONFORMA_MATH_SUM ? "CONFORMA_MATH_SUM" : "CONFORMA_MATH_SUM_SQRT";
+    text += "const conforma_math_kernel " + m + "k{" + shape + ", " + m + "code, sizeof " + m + "code, " + m + "in, " +
+            std::to_string(input_names.size()) + ", " + (scalar_names.empty() ? std::string("nullptr") : m + "sc") + ", " +
+            std::to_string(scalar_names.size()) + ", " + m + "n, " + rows + ", " + cols + "}; ";
+    // One item, as C++, from the postfix description.
+    std::vector<std::string> stack;
+    bool uses_r = false;
+    bool uses_c = false;
+    for (std::size_t pc = 0; pc < k.code.size(); ++pc) {
+      const std::uint8_t op = k.code[pc];
+      if (op == CONFORMA_MATH_INPUT) {
+        const std::size_t at = k.code[++pc];
+        if (input_kinds[at] == fuse::Leaf::Vector) {
+          stack.push_back(m + "p" + std::to_string(at) + "[i]");
+        } else {
+          const bool by_row = input_kinds[at] == fuse::Leaf::Rows;
+          (by_row ? uses_r : uses_c) = true;
+          stack.push_back(m + "r" + std::to_string(at) + (by_row ? "[r][i]" : "[c][i]"));
+        }
+      } else if (op == CONFORMA_MATH_SCALAR) {
+        stack.push_back(scalar_names[k.code[++pc]]);
+      } else if (op == CONFORMA_MATH_NEG) {
+        stack.back() = "(-" + stack.back() + ")";
+      } else {
+        const std::string b = std::move(stack.back());
+        stack.pop_back();
+        const char* sign = op == CONFORMA_MATH_ADD ? " + " : op == CONFORMA_MATH_SUB ? " - " : op == CONFORMA_MATH_MUL ? " * " : " / ";
+        stack.back() = "(" + stack.back() + sign + b + ")";
+      }
+    }
+    const std::string item = stack.empty() ? "0.0" : stack.back();
+    const std::string call = m + "k, [&](" + (grid ? std::string("std::size_t") + (uses_r ? " r" : "") + ", std::size_t" + (uses_c ? " c" : "") + ", " : "") +
+                             "std::size_t i) { return " + item + "; })";
+    if (k.gives == fuse::Gives::Float) {
+      text += "return cf::fused_sum(ctx, " + call + "; })()";
+    } else if (!grid) {
+      text += "return cf::fused_map(ctx, " + call + "; })()";
+    } else if (k.gives == fuse::Gives::Vec) {
+      text += "return cf::fused_grid(ctx, " + call + "; })()";
+    } else {
+      text += "return cf::fused_rows(cf::fused_grid(ctx, " + call + ", " + rows + ", " + cols + "); })()";
+    }
+    return {text, effect};
+  }
+
   Code gen(const Expr& e) {
     if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) return make_fn(e, made->second);
+    if (Code kernel_code; fused(e, kernel_code)) return kernel_code;
     const Type t = type_of(e);
     const std::string sp = span(e.span);
     switch (e.kind) {
@@ -1351,6 +1515,11 @@ class Generator {
         return "(" + o[0] + " " + op + " " + o[1] + ")";
       });
       return {text, x0.effect || y0.effect};
+    }
+    // A Vec and a Vec, or a Vec and a number: a kernel (a compound assignment `v += w` comes here).
+    if ((op == "+" || op == "-" || op == "*" || op == "/") && t.kind == K::Vec && (a.kind == K::Vec || numeric(a)) &&
+        (b.kind == K::Vec || numeric(b))) {
+      return vector_operate(op, x0, a, y0, b, at);
     }
     // Values of the engine's types, or types not known statically: the interpreter's operator.
     const Code x = convert(x0, a, make(K::Any), at);

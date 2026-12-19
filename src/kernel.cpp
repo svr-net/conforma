@@ -9,7 +9,7 @@
 //      in (inside_), and looks at the epoch again: only if it is still the same does it
 //      claim parts, else it counts itself out without touching the loop;
 //   3. the starting thread claims parts too, and when none is left it closes the loop
-//      (epoch_ even again) and waits until inside_ is 0.
+//      (epoch_ even again) and spins until inside_ is 0.
 //
 // Steps 2 and 3 are sequentially consistent: a thread of the pool counts itself in and
 // then reads the epoch; the starting thread closes the epoch and then reads the count. One
@@ -23,13 +23,22 @@ namespace conforma {
 
 KernelPool::KernelPool(unsigned threads) : threads_(threads == 0 ? 1 : threads), thrown_(threads_) {
   workers_.reserve(threads_ - 1);
-  for (unsigned who = 1; who < threads_; ++who) workers_.emplace_back([this, who] { serve(who); });
+  running_.store(threads_ - 1, std::memory_order_release);
+  for (unsigned who = 1; who < threads_; ++who) {
+    workers_.emplace_back([this, who] {
+      serve(who);
+      running_.fetch_sub(1, std::memory_order_acq_rel);  // the last thing it touches
+    });
+  }
 }
 
 KernelPool::~KernelPool() {
   quit_.store(true, std::memory_order_release);
-  wake_.raise_all();
-  for (std::thread& worker : workers_) worker.join();
+  wake_.raise();
+  // No join: spin until every thread has left its loop, then let them end on their own.
+  Backoff backoff;
+  while (running_.load(std::memory_order_acquire) != 0) backoff.pause();
+  for (std::thread& worker : workers_) worker.detach();
 }
 
 void KernelPool::take_parts(unsigned who) {
@@ -62,7 +71,7 @@ void KernelPool::serve(unsigned who) {
         joined = epoch;
         take_parts(who);
       }
-      if (inside_.fetch_sub(1, std::memory_order_seq_cst) == 1) left_.raise_all();
+      if (inside_.fetch_sub(1, std::memory_order_seq_cst) == 1) left_.raise();
       continue;
     }
     wake_.wait(seen);
@@ -82,7 +91,7 @@ bool KernelPool::run(std::size_t n, std::size_t grain, const Part& part) {
   for (std::pair<std::size_t, std::exception_ptr>& slot : thrown_) slot = {0, nullptr};
 
   epoch_.fetch_add(1, std::memory_order_seq_cst);  // open
-  wake_.raise_all();
+  wake_.raise();
   take_parts(0);
   epoch_.fetch_add(1, std::memory_order_seq_cst);  // closed: no thread joins it any more
   for (int spins = 0; spins < 256 && inside_.load(std::memory_order_seq_cst) != 0; ++spins) spin_pause();

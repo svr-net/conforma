@@ -27,6 +27,7 @@
 #include "conforma/ast.hpp"
 #include "conforma/quantum.hpp"
 #include "conforma/value.hpp"
+#include "fuse.hpp"
 
 namespace conforma::ir {
 
@@ -76,6 +77,7 @@ enum class OpCode {
   Probe,      ///< walk to places[index] and read nothing: a missing item or entry is reported here, in its turn
   MakeFn,     ///< dst = a function value: the function `name` and the values args, which follow the arguments of every call
   CallValue,  ///< dst = the function value a, called with args
+  Fused,      ///< dst = kernels[index] run over args (its leaves, worked out in order): arithmetic on vectors in one pass
 };
 const char* to_string(OpCode code) noexcept;
 
@@ -170,6 +172,8 @@ struct Module {
   std::vector<QTemplate> qops;
   std::vector<RoutePlan> plans;
   std::vector<Place> places;
+  /// The fused kernels of Fused ops (conforma/math.h): vector arithmetic, dot, norm, matvec, dots, distances.
+  std::vector<fuse::Kernel> kernels;
   /// What `print` shows for the values of each struct and enum. 0 is Option, 1 is Result.
   std::vector<std::shared_ptr<const RecordType>> records;
   Function main;

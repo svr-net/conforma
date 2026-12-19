@@ -63,36 +63,36 @@ TEST(common, json_escape_and_format) {
 
 // --- waiting without locks ---------------------------------------------------------
 
-TEST(common, a_parked_thread_sleeps_until_the_word_changes) {
+TEST(common, a_spinning_thread_waits_until_the_word_changes) {
   using namespace std::chrono_literals;
-  // The word no longer holds what was seen: park returns at once.
+  // The word no longer holds what was seen: spin_while returns at once, with true.
   std::atomic<std::uint32_t> word{1};
   const auto t0 = std::chrono::steady_clock::now();
-  conforma::park(word, 0, 10s);
+  CHECK(conforma::spin_while(word, 0, 10s));
   CHECK(std::chrono::steady_clock::now() - t0 < 5s);
-  // Nobody changes the word: park ends when its time is over.
+  // Nobody changes the word: spin_while ends when its time is over, with false.
   const auto t1 = std::chrono::steady_clock::now();
-  conforma::park(word, 1, 30ms);
-  CHECK(std::chrono::steady_clock::now() - t1 >= 20ms);
-  // Another thread changes the word and wakes the sleeper.
-  std::atomic<bool> woke{false};
-  std::thread sleeper([&] {
-    while (word.load() == 1) conforma::park(word, 1);
-    woke.store(true);
+  CHECK(!conforma::spin_while(word, 1, 30ms));
+  CHECK(std::chrono::steady_clock::now() - t1 >= 30ms);
+  // Another thread changes the word: the spinner sees it, with nothing to wake it.
+  std::atomic<bool> saw{false};
+  std::atomic<bool> spinning{false};
+  std::thread spinner([&] {
+    spinning.store(true);
+    if (conforma::spin_while(word, 1)) saw.store(true);
   });
-  std::this_thread::sleep_for(20ms);
-  CHECK(!woke.load());
+  while (!spinning.load()) std::this_thread::yield();
+  CHECK(!saw.load());
   word.store(2);
-  conforma::unpark_all(word);
-  sleeper.join();
-  CHECK(woke.load());
+  spinner.join();
+  CHECK(saw.load());
 }
 
 TEST(common, a_signal_never_loses_a_wake_up) {
   // Producers hand out `total` units of work and raise the signal for each;
-  // consumers sleep on the signal when they find none. Every unit must be
+  // consumers spin on the signal when they find none. Every unit must be
   // taken, and every consumer must come back: a lost wake-up would leave one
-  // asleep for ever, and the join below would not return.
+  // spinning for ever, and the join below would not return.
   conforma::Signal signal;
   std::atomic<int> work{0};
   std::atomic<int> taken{0};
@@ -122,14 +122,14 @@ TEST(common, a_signal_never_loses_a_wake_up) {
     threads.emplace_back([&] {
       for (int i = 0; i < each; ++i) {
         work.fetch_add(1);
-        signal.raise_one();
+        signal.raise();
       }
     });
   }
   for (int p = 0; p < producers; ++p) threads[static_cast<std::size_t>(consumers + p)].join();
   while (taken.load() < total) std::this_thread::yield();
   closed.store(true);
-  signal.raise_all();
+  signal.raise();
   for (int c = 0; c < consumers; ++c) threads[static_cast<std::size_t>(c)].join();
   CHECK_EQ(taken.load(), total);
   CHECK_EQ(work.load(), 0);

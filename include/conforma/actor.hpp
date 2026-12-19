@@ -37,9 +37,11 @@
 //   * the registered actor types, the in-memory write-ahead log and the list
 //     of root failures (lists that only grow, pushed by compare-exchange);
 //   * the reply of an `ask` (a state word; see Reply in value.hpp).
-//  A thread with nothing to do sleeps on a 32-bit word until another thread
-//  changes it (Signal in common.hpp). The one place where a thread spins for
-//  another is the slot of one actor's snapshot, held while a pointer is copied.
+//  No thread blocks: a thread with nothing to do spins on a 32-bit word until
+//  another thread changes it (Signal in common.hpp), a caller waiting for a
+//  reply spins on the reply's word, and shutdown spins until every thread of
+//  the pool has left instead of joining it. The slot of one actor's snapshot
+//  is held by compare-exchange while a pointer is copied.
 #pragma once
 
 #include <chrono>
@@ -302,7 +304,7 @@ class ActorSystem {
   ///
   /// What runs while a caller waits:
   ///  * outside any handler, deterministic mode: any runnable actor, chosen
-  ///    by the seeded generator; threaded mode: the pool runs, the caller sleeps;
+  ///    by the seeded generator; threaded mode: the pool runs, the caller spins;
   ///  * inside a handler: only the actor named by `from` (one message at a
   ///    time, until the reply exists) and, in threaded mode, actors whose type
   ///    promises `never_waits`. Running anything else on top of a waiting

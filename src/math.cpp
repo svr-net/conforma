@@ -1,0 +1,318 @@
+// Conforma - fused math kernels: the description run on the CPU, the registry of backends,
+// and the C ABI of math.h. See conforma/math.hpp.
+#include "conforma/math.hpp"
+
+#include <array>
+#include <atomic>
+#include <cmath>
+
+namespace conforma::math {
+
+namespace {
+
+constexpr std::size_t kMaxDepth = 64;
+
+bool valid_name(const std::string& name) {
+  if (name.empty() || name.size() > 64) return false;
+  for (const char c : name) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    if (!ok) return false;
+  }
+  return !(name[0] >= '0' && name[0] <= '9');
+}
+
+/// Registered backends: a list that only grows at its head, by compare-exchange. An entry
+/// is never removed, so what a lookup finds stays valid for the life of the process.
+struct Entry {
+  Backend backend;
+  Entry* older = nullptr;
+};
+std::atomic<Entry*> newest{nullptr};
+
+const Backend& described_backend() {
+  static const Backend shared{"shared", conforma_math_vtable{nullptr}, nullptr, true};
+  return shared;
+}
+
+/// One value on the stack of a description: kTile items, or one scalar.
+struct Slot {
+  const double* items = nullptr;
+  double scalar = 0.0;
+  bool is_scalar = false;
+};
+
+/// d[j] = op(j) for j < m, four at a time.
+template <class Op>
+inline void each(double* d, std::size_t m, Op&& op) {
+  std::size_t j = 0;
+  for (; j + 4 <= m; j += 4) {
+    d[j] = op(j);
+    d[j + 1] = op(j + 1);
+    d[j + 2] = op(j + 2);
+    d[j + 3] = op(j + 3);
+  }
+  for (; j < m; ++j) d[j] = op(j);
+}
+
+template <class F>
+inline void binary(Slot& a, const Slot& b, double* d, std::size_t m, F&& f) {
+  if (a.is_scalar && b.is_scalar) {
+    a.scalar = f(a.scalar, b.scalar);
+    return;
+  }
+  if (a.is_scalar) {
+    const double x = a.scalar;
+    const double* y = b.items;
+    each(d, m, [&](std::size_t j) { return f(x, y[j]); });
+  } else if (b.is_scalar) {
+    const double* x = a.items;
+    const double y = b.scalar;
+    each(d, m, [&](std::size_t j) { return f(x[j], y); });
+  } else {
+    const double* x = a.items;
+    const double* y = b.items;
+    each(d, m, [&](std::size_t j) { return f(x[j], y[j]); });
+  }
+  a = Slot{d, 0.0, false};
+}
+
+/// Runs a description over the items [i0, i0 + m) at (r, c); m <= kTile. The result is
+/// the items it points to, or a scalar.
+class Machine {
+ public:
+  /// Room for the deepest stack of the description, each place a tile of `tile` items: on
+  /// the stack of the thread when it is small (a few short vectors), else on the heap.
+  Machine(const conforma_math_kernel& k, std::size_t depth, std::size_t tile) : k_(k), tile_(tile) {
+    if (depth * tile > small_.size()) {
+      big_.resize(depth * tile);
+      scratch_ = big_.data();
+    } else {
+      scratch_ = small_.data();
+    }
+  }
+
+  Slot run(std::size_t r, std::size_t c, std::size_t i0, std::size_t m) {
+    std::size_t sp = 0;
+    for (std::size_t pc = 0; pc < k_.code_size; ++pc) {
+      switch (k_.code[pc]) {
+        case CONFORMA_MATH_INPUT: {
+          const conforma_math_input& in = k_.inputs[k_.code[++pc]];
+          const double* base = in.axis == CONFORMA_MATH_VECTOR ? in.data : in.axis == CONFORMA_MATH_BY_ROW ? in.rows[r] : in.rows[c];
+          stack_[sp++] = Slot{base + i0, 0.0, false};
+          break;
+        }
+        case CONFORMA_MATH_SCALAR: stack_[sp++] = Slot{nullptr, k_.scalars[k_.code[++pc]], true}; break;
+        case CONFORMA_MATH_ADD:
+          --sp;
+          binary(stack_[sp - 1], stack_[sp], place(sp - 1), m, [](double x, double y) { return x + y; });
+          break;
+        case CONFORMA_MATH_SUB:
+          --sp;
+          binary(stack_[sp - 1], stack_[sp], place(sp - 1), m, [](double x, double y) { return x - y; });
+          break;
+        case CONFORMA_MATH_MUL:
+          --sp;
+          binary(stack_[sp - 1], stack_[sp], place(sp - 1), m, [](double x, double y) { return x * y; });
+          break;
+        case CONFORMA_MATH_DIV:
+          --sp;
+          binary(stack_[sp - 1], stack_[sp], place(sp - 1), m, [](double x, double y) { return x / y; });
+          break;
+        case CONFORMA_MATH_NEG: {
+          Slot& a = stack_[sp - 1];
+          if (a.is_scalar) {
+            a.scalar = -a.scalar;
+          } else {
+            const double* x = a.items;
+            double* d = place(sp - 1);
+            each(d, m, [&](std::size_t j) { return -x[j]; });
+            a = Slot{d, 0.0, false};
+          }
+          break;
+        }
+        default: break;  // check() has refused anything else
+      }
+    }
+    return stack_[0];
+  }
+
+ private:
+  double* place(std::size_t at) noexcept { return scratch_ + at * tile_; }
+
+  const conforma_math_kernel& k_;
+  std::size_t tile_;
+  std::array<Slot, kMaxDepth> stack_{};
+  std::array<double, 512> small_;  // written before it is read
+  std::vector<double> big_;
+  double* scratch_ = nullptr;
+};
+
+/// The deepest the stack of a well-formed description goes.
+std::size_t depth_of(const conforma_math_kernel& k) {
+  std::size_t depth = 0;
+  std::size_t deepest = 1;
+  for (std::size_t pc = 0; pc < k.code_size; ++pc) {
+    const std::uint8_t op = k.code[pc];
+    if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
+      ++pc;
+      deepest = std::max(deepest, ++depth);
+    } else if (op != CONFORMA_MATH_NEG) {
+      --depth;
+    }
+  }
+  return deepest;
+}
+
+}  // namespace
+
+const Backend* find_backend(const std::string& name, bool* known) {
+  if (known != nullptr) *known = true;
+  if (name == "cpu") return nullptr;
+  if (name == "shared") return &described_backend();
+  const Backend* found = nullptr;
+  for (const Entry* e = newest.load(std::memory_order_acquire); e != nullptr; e = e->older) {
+    if (e->backend.name == name) found = &e->backend;  // the oldest entry of the name
+  }
+  if (found == nullptr && known != nullptr) *known = false;
+  return found;
+}
+
+bool register_backend(const std::string& name, const conforma_math_vtable& vtable, void* user) {
+  if (!valid_name(name) || name == "cpu" || name == "shared" || vtable.run == nullptr) return false;
+  auto* entry = new Entry{Backend{name, vtable, user, false}, nullptr};
+  entry->older = newest.load(std::memory_order_acquire);
+  while (!newest.compare_exchange_weak(entry->older, entry, std::memory_order_release, std::memory_order_relaxed)) {
+  }
+  // Of two entries of one name, the older one is the backend; the newer stays unused.
+  for (const Entry* e = entry->older; e != nullptr; e = e->older) {
+    if (e->backend.name == name) return false;
+  }
+  return true;
+}
+
+std::string check(const conforma_math_kernel& k) {
+  if (k.shape != CONFORMA_MATH_MAP && k.shape != CONFORMA_MATH_SUM && k.shape != CONFORMA_MATH_SUM_SQRT) {
+    return "the shape is not map, sum or sum then square root";
+  }
+  if (k.code == nullptr || k.code_size == 0) return "the description has no operation";
+  if (k.n_inputs > 256 || k.n_scalars > 256) return "more than 256 inputs or scalars";
+  if (k.n_inputs != 0 && k.inputs == nullptr) return "the inputs are missing";
+  if (k.n_scalars != 0 && k.scalars == nullptr) return "the scalars are missing";
+  if (k.shape == CONFORMA_MATH_MAP && (k.rows != 1 || k.cols != 1)) return "a map has one row and one column";
+  for (std::size_t i = 0; i < k.n_inputs; ++i) {
+    const conforma_math_input& in = k.inputs[i];
+    if (in.axis == CONFORMA_MATH_VECTOR) {
+      if (in.data == nullptr && k.n != 0) return "input " + std::to_string(i) + " has no items";
+    } else if (in.axis == CONFORMA_MATH_BY_ROW || in.axis == CONFORMA_MATH_BY_COL) {
+      if (k.shape == CONFORMA_MATH_MAP) return "a map takes no matrix";
+      const std::size_t count = in.axis == CONFORMA_MATH_BY_ROW ? k.rows : k.cols;
+      if (in.rows == nullptr && count != 0) return "input " + std::to_string(i) + " has no rows";
+      for (std::size_t r = 0; r < count; ++r) {
+        if (in.rows[r] == nullptr && k.n != 0) return "row " + std::to_string(r) + " of input " + std::to_string(i) + " has no items";
+      }
+    } else {
+      return "input " + std::to_string(i) + " follows no index";
+    }
+  }
+  std::size_t depth = 0;
+  for (std::size_t pc = 0; pc < k.code_size; ++pc) {
+    const std::uint8_t op = k.code[pc];
+    if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
+      if (pc + 1 >= k.code_size) return "an operation lacks its index";
+      const std::size_t at = k.code[++pc];
+      if (at >= (op == CONFORMA_MATH_INPUT ? k.n_inputs : k.n_scalars)) {
+        return std::string(op == CONFORMA_MATH_INPUT ? "input " : "scalar ") + std::to_string(at) + " is not there";
+      }
+      if (++depth > kMaxDepth) return "the description needs more than 64 places";
+    } else if (op >= CONFORMA_MATH_ADD && op <= CONFORMA_MATH_DIV) {
+      if (depth < 2) return "an operation takes two values where there are fewer";
+      --depth;
+    } else if (op == CONFORMA_MATH_NEG) {
+      if (depth < 1) return "a negation takes a value where there is none";
+    } else {
+      return "operation " + std::to_string(op) + " is not one of math.h";
+    }
+  }
+  if (depth != 1) return "the description leaves " + std::to_string(depth) + " values, not one";
+  return {};
+}
+
+void run_described(const conforma_math_kernel& k, double* out) {
+  // One machine per call, sized for this description: its stack and tiles are this call's own.
+  const std::size_t tile = std::max<std::size_t>(1, std::min(kTile, k.n));
+  Machine machine(k, depth_of(k), tile);
+  if (k.shape == CONFORMA_MATH_MAP) {
+    for (std::size_t i0 = 0; i0 < k.n; i0 += kTile) {
+      const std::size_t m = std::min(kTile, k.n - i0);
+      const Slot result = machine.run(0, 0, i0, m);
+      if (result.is_scalar) {
+        each(out + i0, m, [&](std::size_t) { return result.scalar; });
+      } else {
+        each(out + i0, m, [&](std::size_t j) { return result.items[j]; });
+      }
+    }
+    return;
+  }
+  // A sum over the grid, tiled as math::grid is: the description is run over one tile of
+  // items for each result of a tile of results, and each result keeps its own lanes.
+  const bool root = k.shape == CONFORMA_MATH_SUM_SQRT;
+  const std::size_t blocks = blocks_of(k.n);
+  for (std::size_t r0 = 0; r0 < k.rows; r0 += kGridTile) {
+    for (std::size_t c0 = 0; c0 < k.cols; c0 += kGridTile) {
+      const std::size_t r1 = std::min(k.rows, r0 + kGridTile);
+      const std::size_t c1 = std::min(k.cols, c0 + kGridTile);
+      double total[kGridTile][kGridTile] = {};
+      for (std::size_t b = 0; b < blocks; ++b) {
+        const std::size_t b_end = std::min(k.n, (b + 1) * kBlock);
+        Lanes lanes[kGridTile][kGridTile];
+        for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
+          const std::size_t m = std::min(b_end, i0 + kTile) - i0;
+          for (std::size_t r = r0; r < r1; ++r) {
+            for (std::size_t c = c0; c < c1; ++c) {
+              const Slot result = machine.run(r, c, i0, m);
+              if (result.is_scalar) {
+                const double x = result.scalar;
+                lanes[r - r0][c - c0].add(i0, i0 + m, [&](std::size_t) { return x; });
+              } else {
+                const double* items = result.items - i0;
+                lanes[r - r0][c - c0].add(i0, i0 + m, [&](std::size_t i) { return items[i]; });
+              }
+            }
+          }
+        }
+        for (std::size_t r = r0; r < r1; ++r) {
+          for (std::size_t c = c0; c < c1; ++c) total[r - r0][c - c0] += lanes[r - r0][c - c0].total();
+        }
+      }
+      for (std::size_t r = r0; r < r1; ++r) {
+        for (std::size_t c = c0; c < c1; ++c) {
+          const double t = total[r - r0][c - c0];
+          out[r * k.cols + c] = root ? std::sqrt(t) : t;
+        }
+      }
+    }
+  }
+}
+
+bool offer(const Backend* backend, const conforma_math_kernel& k, double* out) {
+  if (backend == nullptr) return false;
+  if (backend->described) {
+    run_described(k, out);
+    return true;
+  }
+  return backend->vtable.run(backend->user, &k, out) != 0;
+}
+
+}  // namespace conforma::math
+
+extern "C" int conforma_register_math(const char* name, const conforma_math_vtable* vtable, void* user) {
+  if (name == nullptr || vtable == nullptr) return 0;
+  return conforma::math::register_backend(name, *vtable, user) ? 1 : 0;
+}
+
+extern "C" int conforma_math_cpu(const conforma_math_kernel* kernel, double* out) {
+  if (kernel == nullptr || !conforma::math::check(*kernel).empty()) return 0;
+  if (out == nullptr && (kernel->shape == CONFORMA_MATH_MAP ? kernel->n : kernel->rows * kernel->cols) != 0) return 0;
+  conforma::math::run_described(*kernel, out);
+  return 1;
+}

@@ -58,6 +58,7 @@ const char* to_string(OpCode code) noexcept {
     case OpCode::Probe: return "probe";
     case OpCode::MakeFn: return "makefn";
     case OpCode::CallValue: return "callvalue";
+    case OpCode::Fused: return "fused";
   }
   return "?";
 }
@@ -982,6 +983,32 @@ class Lowerer {
     return dst;
   }
 
+  /// A call of `e.text` that names a built-in: no function, actor, struct or variant of the program.
+  bool names_builtin(const Expr& e) const {
+    const std::string& fn = e.text;
+    return info_.funcs.count(fn) == 0 && info_.actors.count(fn) == 0 && info_.structs.count(fn) == 0 &&
+           info_.variants.count(fn) == 0 && info_.patterns.count(fn) == 0;
+  }
+
+  /// Arithmetic on vectors (and dot, norm, matvec, dots, distances) as one fused kernel: its
+  /// leaves worked out first, left to right, then the kernel over them.
+  bool fused(const Expr& e, Reg& dst) {
+    if (e.kind != Expr::Kind::Binary && e.kind != Expr::Kind::Unary && e.kind != Expr::Kind::Call) return false;
+    fuse::Plan plan;
+    const fuse::TypeOf type_fn = [this](const Expr& x) { return type_of(x); };
+    if (!fuse::plan(e, type_fn, e.kind == Expr::Kind::Call && names_builtin(e), plan)) return false;
+    std::vector<Reg> leaves;
+    for (const Expr* leaf : plan.exprs) leaves.push_back(expr(*leaf));
+    dst = fresh();
+    Op& op = emit(OpCode::Fused, e.span);
+    op.dst = dst;
+    op.args = std::move(leaves);
+    op.name = plan.kernel.name;
+    op.index = static_cast<int>(module_.kernels.size());
+    module_.kernels.push_back(std::move(plan.kernel));
+    return true;
+  }
+
   Reg expr_raw(const Expr& e) {
     // The name of a function, or a `fn`, where a value is used: the function with a copy of
     // what it takes along.
@@ -995,6 +1022,7 @@ class Lowerer {
       op.args = std::move(taken);
       return dst;
     }
+    if (Reg dst = kNoReg; fused(e, dst)) return dst;
     switch (e.kind) {
       case Expr::Kind::Int:
         if (type_of(e).wide()) {  // the literal's 128 bits: its high word and its low one
@@ -1626,6 +1654,24 @@ void print_function(const Function& fn, const Module& module, const std::string&
                 (op.args.empty() ? "" : " (" + reg_list(op.args) + ")");
         break;
       case OpCode::Probe: line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]); break;
+      case OpCode::Fused: {
+        // The kernel's shape, then what it does to one item, in postfix order.
+        const fuse::Kernel& k = module.kernels[static_cast<std::size_t>(op.index)];
+        line += std::string(" ") + (k.shape == CONFORMA_MATH_MAP ? "map" : k.shape == CONFORMA_MATH_SUM ? "sum" : "sqrt-sum") + " " +
+                quoted(op.name) + " (" + reg_list(op.args) + "):";
+        for (std::size_t pc = 0; pc < k.code.size(); ++pc) {
+          switch (k.code[pc]) {
+            case CONFORMA_MATH_INPUT: line += " in" + std::to_string(k.code[++pc]); break;
+            case CONFORMA_MATH_SCALAR: line += " s" + std::to_string(k.code[++pc]); break;
+            case CONFORMA_MATH_ADD: line += " +"; break;
+            case CONFORMA_MATH_SUB: line += " -"; break;
+            case CONFORMA_MATH_MUL: line += " *"; break;
+            case CONFORMA_MATH_DIV: line += " /"; break;
+            default: line += " neg"; break;
+          }
+        }
+        break;
+      }
       case OpCode::Call:
       case OpCode::CallFn: {
         if (op.code == OpCode::Call && op.args.empty()) {

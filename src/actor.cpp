@@ -727,8 +727,11 @@ struct ActorSystem::Impl {
   std::unique_ptr<RunQueue> ring;
   std::vector<std::thread> workers;
   std::thread sweeper;
-  Signal wake;  ///< moved when a cell enters the run queue: idle workers sleep on it
-  Signal idle;  ///< moved when the last pending message is done: run_until_idle sleeps on it
+  /// The threads of the pool (workers and the sweeper) that have not left yet: shutdown
+  /// spins until it is 0 instead of joining them.
+  std::atomic<unsigned> running{0};
+  Signal wake;  ///< moved when a cell enters the run queue: idle workers spin on it
+  Signal idle;  ///< moved when the last pending message is done: run_until_idle spins on it
   std::atomic<bool> stopping{false};
   std::atomic<bool> shut{false};
   std::atomic<std::uint64_t> pending{0};
@@ -820,7 +823,7 @@ struct ActorSystem::Impl {
   }
 
   void done_one() {
-    if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) idle.raise_all();
+    if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) idle.raise();
   }
 
   // --- scheduling ----------------------------------------------------------------
@@ -834,7 +837,7 @@ struct ActorSystem::Impl {
       if (stopping.load(std::memory_order_acquire)) return;
       if (tl_pool_of != this || !help_one()) std::this_thread::yield();
     }
-    wake.raise_one();
+    wake.raise();
   }
 
   void schedule(Cell* cell) {
@@ -950,18 +953,21 @@ struct ActorSystem::Impl {
       wake.wait(seen);
     }
     tl_pool_of = nullptr;
+    running.fetch_sub(1, std::memory_order_acq_rel);  // the last thing it touches
   }
 
+  /// Spins until the next sweep is due (or the system stops), then sweeps.
   void sweeper_loop() {
     const auto interval = self->config_.sweep_interval;
-    const auto slice = std::min<std::chrono::nanoseconds>(interval, std::chrono::milliseconds(5));
     auto next = std::chrono::steady_clock::now() + interval;
+    Backoff backoff;
     while (!stopping.load(std::memory_order_acquire)) {
-      std::this_thread::sleep_for(slice);
+      backoff.pause();
       if (std::chrono::steady_clock::now() < next) continue;
       next = std::chrono::steady_clock::now() + interval;
       self->sweep_idle();
     }
+    running.fetch_sub(1, std::memory_order_acq_rel);  // the last thing it touches
   }
 
   // --- sending --------------------------------------------------------------------
@@ -998,7 +1004,7 @@ struct ActorSystem::Impl {
           const std::function<bool()> room = [cell, capacity] {
             return cell->user_count.load(std::memory_order_acquire) < capacity;
           };
-          if (tl_pool_of != this || !help_waiting(cell, room)) std::this_thread::sleep_for(std::chrono::microseconds(50));
+          if (tl_pool_of != this || !help_waiting(cell, room)) spin_pause();
         }
         count = cell->user_count.load(std::memory_order_acquire);
       }
@@ -1270,10 +1276,10 @@ ActorSystem::ActorSystem(SystemConfig config) : config_(std::move(config)), impl
     impl_->ring = std::make_unique<RunQueue>(config_.run_queue_capacity);
     const unsigned threads = config_.threads == 0 ? 1u : config_.threads;
     impl_->workers.reserve(threads);
+    const bool sweeps = config_.sweep_interval.count() > 0;
+    impl_->running.store(threads + (sweeps ? 1u : 0u), std::memory_order_release);
     for (unsigned i = 0; i < threads; ++i) impl_->workers.emplace_back([impl = impl_.get()] { impl->worker_loop(); });
-    if (config_.sweep_interval.count() > 0) {
-      impl_->sweeper = std::thread([impl = impl_.get()] { impl->sweeper_loop(); });
-    }
+    if (sweeps) impl_->sweeper = std::thread([impl = impl_.get()] { impl->sweeper_loop(); });
   }
 }
 
@@ -1359,20 +1365,18 @@ RuntimeValue ActorSystem::await_from(Reply& reply, const ActorId* from, std::chr
   if (tl_pool_of == impl_.get()) {
     // On a pool thread: see Impl::help_waiting for what may run meanwhile.
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    int misses = 0;
+    Backoff backoff;
     while (!ready()) {
       if (std::chrono::steady_clock::now() >= deadline) throw AskTimeout("no reply within the ask timeout");
       if (impl_->help_waiting(target, ready)) {
-        misses = 0;
-      } else if (++misses < 32) {
-        std::this_thread::yield();
+        backoff.reset();
       } else {
-        std::this_thread::sleep_for(std::chrono::microseconds(20));
+        backoff.pause();
       }
     }
     return reply.get();
   }
-  // Outside the pool: this thread sleeps on the reply's own word until it is answered.
+  // Outside the pool: this thread spins on the reply's own word until it is answered.
   if (!reply.wait_for(timeout)) throw AskTimeout("no reply within the ask timeout");
   return reply.get();
 }
@@ -1496,11 +1500,15 @@ std::vector<RootFailure> ActorSystem::shutdown() {
   std::vector<RootFailure> unsaved;
   if (impl_->shut.exchange(true, std::memory_order_acq_rel)) return unsaved;
   impl_->stopping.store(true, std::memory_order_release);
-  impl_->wake.raise_all();
+  impl_->wake.raise();
+  // No join: spin until every thread of the pool has said it left (its last step), then
+  // let the threads end on their own.
+  Backoff backoff;
+  while (impl_->running.load(std::memory_order_acquire) != 0) backoff.pause();
   for (std::thread& worker : impl_->workers) {
-    if (worker.joinable()) worker.join();
+    if (worker.joinable()) worker.detach();
   }
-  if (impl_->sweeper.joinable()) impl_->sweeper.join();
+  if (impl_->sweeper.joinable()) impl_->sweeper.detach();
 
   // Single-threaded from here on.
   const std::exception_ptr down = std::make_exception_ptr(ActorStopped("the actor system was shut down"));
@@ -1533,7 +1541,7 @@ std::vector<RootFailure> ActorSystem::shutdown() {
   }
   impl_->runnable.clear();
   impl_->pending.store(0, std::memory_order_release);
-  impl_->idle.raise_all();
+  impl_->idle.raise();
   return unsaved;
 }
 

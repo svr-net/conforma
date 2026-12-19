@@ -6,10 +6,7 @@
 #include <queue>
 #include <stdexcept>
 
-#if defined(CONFORMA_SIMD_AVX2) && defined(__AVX2__) && defined(__FMA__)
-#include <immintrin.h>
-#define CONFORMA_USE_AVX2 1
-#endif
+#include "conforma/math.hpp"
 
 namespace conforma {
 
@@ -24,32 +21,16 @@ const char* model_name(Model model) noexcept { return model == Model::Elliptic ?
 // ---------------------------------------------------------------------------
 namespace kernels {
 
-#ifdef CONFORMA_USE_AVX2
+// The sum in the order of conforma/math.h: eight lanes, then blocks. The eight lanes do not
+// depend on each other, so the compiler keeps them in vector registers; the digits are those
+// of a `dot` in a program and of every math backend that keeps that order.
 double dot(const double* a, const double* b, std::size_t n) noexcept {
-  __m256d acc0 = _mm256_setzero_pd();
-  __m256d acc1 = _mm256_setzero_pd();
-  std::size_t i = 0;
-  for (; i + 8 <= n; i += 8) {
-    acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i), acc0);
-    acc1 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i + 4), _mm256_loadu_pd(b + i + 4), acc1);
-  }
-  for (; i + 4 <= n; i += 4) {
-    acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i), acc0);
-  }
-  double lanes[4];
-  _mm256_storeu_pd(lanes, _mm256_add_pd(acc0, acc1));
-  double sum = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
-  for (; i < n; ++i) sum += a[i] * b[i];
-  return sum;
+  return math::sum(n, [a, b](std::size_t i) { return a[i] * b[i]; }, math::OneThread{});
 }
-const char* backend_name() noexcept { return "avx2-fma"; }
+#if defined(CONFORMA_SIMD_AVX2) && defined(__AVX2__)
+const char* backend_name() noexcept { return "lanes-avx2"; }
 #else
-double dot(const double* a, const double* b, std::size_t n) noexcept {
-  double sum = 0.0;
-  for (std::size_t i = 0; i < n; ++i) sum += a[i] * b[i];
-  return sum;
-}
-const char* backend_name() noexcept { return "scalar"; }
+const char* backend_name() noexcept { return "lanes"; }
 #endif
 
 }  // namespace kernels

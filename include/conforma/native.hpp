@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "conforma/ast.hpp"
+#include "conforma/math.hpp"
 #include "conforma/quantum.hpp"
 #include "conforma/value.hpp"
 
@@ -125,6 +126,10 @@ class Ctx {
   /// thrown here; of several, that of the range that comes first. Without a pool of threads,
   /// or while the pool runs another loop: body(*this, 0, n), on this thread.
   virtual void parallel(std::size_t n, const std::function<void(Ctx&, std::size_t, std::size_t)>& body) { body(*this, 0, n); }
+
+  /// The backend `math { backend: ... }` names, offered every fused kernel first; null for
+  /// `cpu`: the compiled loops.
+  virtual const math::Backend* math_backend() const { return nullptr; }
 };
 
 [[noreturn]] void fail_stack(Span where);
@@ -1165,6 +1170,99 @@ std::vector<T> slice(const std::array<T, N>& xs, std::int64_t from, std::int64_t
 
 double dot(const std::vector<double>& a, const std::vector<double>& b, Span where);
 double norm(const std::vector<double>& a);
+
+// --- fused math kernels (conforma/math.h) -------------------------------------------------------
+// A compiled program's arithmetic on vectors and matrices: the code generator writes each
+// kernel's description (offered to the program's math backend first) and, beside it, one item
+// as a C++ expression, which these run over the items in the order math.h fixes.
+
+/// Shares a kernel's blocks among the threads of the program's pool.
+struct MathSplit {
+  Ctx& ctx;
+  template <class Body>
+  void operator()(std::size_t count, Body&& body) const {
+    ctx.parallel(count, [&](Ctx&, std::size_t begin, std::size_t end) { body(begin, end); });
+  }
+};
+
+/// out[i] = item(i), i < k.n.
+template <class Item>
+std::vector<double> fused_map(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {
+  std::vector<double> out(k.n);
+  if (const math::Backend* backend = ctx.math_backend(); backend != nullptr && math::offer(backend, k, out.data())) return out;
+  math::map(k.n, out.data(), item, MathSplit{ctx});
+  return out;
+}
+
+/// The sum of item(i), i < k.n (its square root for a SUM_SQRT kernel): dot and norm.
+template <class Item>
+double fused_sum(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {
+  double out = 0.0;
+  if (const math::Backend* backend = ctx.math_backend(); backend != nullptr && math::offer(backend, k, &out)) return out;
+  const double total = math::sum(k.n, item, MathSplit{ctx});
+  return k.shape == CONFORMA_MATH_SUM_SQRT ? std::sqrt(total) : total;
+}
+
+/// out[r * k.cols + c] = the sum of item(r, c, i), i < k.n: matvec, distances, dots.
+template <class Item>
+std::vector<double> fused_grid(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {
+  std::vector<double> out(k.rows * k.cols);
+  if (const math::Backend* backend = ctx.math_backend(); backend != nullptr && math::offer(backend, k, out.data())) return out;
+  const bool root = k.shape == CONFORMA_MATH_SUM_SQRT;
+  math::grid(k.rows, k.cols, k.n, out.data(), item, [root](double t) { return root ? std::sqrt(t) : t; }, MathSplit{ctx});
+  return out;
+}
+
+/// The items of a grid as its rows: what `dots` gives.
+inline std::vector<std::vector<double>> fused_rows(const std::vector<double>& flat, std::size_t rows, std::size_t cols) {
+  std::vector<std::vector<double>> out;
+  out.reserve(rows);
+  for (std::size_t r = 0; r < rows; ++r) {
+    out.emplace_back(flat.begin() + static_cast<std::ptrdiff_t>(r * cols), flat.begin() + static_cast<std::ptrdiff_t>((r + 1) * cols));
+  }
+  return out;
+}
+
+/// The rows of a matrix (a list of vectors), as the pointers a description holds.
+template <class M>
+std::vector<const double*> math_rows(const M& m) {
+  std::vector<const double*> out;
+  out.reserve(m.size());
+  for (const auto& row : m) out.push_back(row.data());
+  return out;
+}
+
+/// Each row of m has n items, or the call at `where` fails: `what` is "vector" or "point".
+template <class M>
+void math_check_rows(const M& m, std::size_t n, const char* what, Span where) {
+  for (std::size_t r = 0; r < m.size(); ++r) {
+    if (m[r].size() != n) {
+      throw Failure("row " + std::to_string(r) + " of the matrix has " + std::to_string(m[r].size()) + " items, the " + what + " " +
+                        std::to_string(n),
+                    where);
+    }
+  }
+}
+
+/// The items of each row of a and b, which must all have as many: `dots`.
+template <class A, class B>
+std::size_t math_dots_width(const A& a, const B& b, Span where) {
+  const std::size_t n = !a.empty() ? a[0].size() : !b.empty() ? b[0].size() : 0;
+  const auto check = [&](const auto& m, const char* which) {
+    for (std::size_t r = 0; r < m.size(); ++r) {
+      if (m[r].size() != n) {
+        throw Failure("row " + std::to_string(r) + " of the " + which + " matrix has " + std::to_string(m[r].size()) + " items, not " +
+                          std::to_string(n),
+                      where);
+      }
+    }
+  };
+  check(a, "first");
+  check(b, "second");
+  return n;
+}
+
+[[noreturn]] inline void fail_sizes(Span where) { throw Failure("the two vectors have different sizes", where); }
 
 // --- the clocks ------------------------------------------------------------------------------------
 // Read here by the interpreter and by compiled programs alike.

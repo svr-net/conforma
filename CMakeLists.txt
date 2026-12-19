@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD ${CONFORMA_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(CONFORMA_SIMD "Use the AVX2/FMA dot-product kernel (x86-64 only)" OFF)
+option(CONFORMA_SIMD "Let the compiler use AVX2 for the lanes of the math kernels (x86-64 only; the same digits)" OFF)
 option(CONFORMA_WASM "Apply Emscripten/WebAssembly flags (extension seam, not verified)" OFF)
 option(CONFORMA_WERROR "Treat warnings as errors" OFF)
 
@@ -44,6 +44,7 @@ find_package(Threads REQUIRED)
 set(CONFORMA_SOURCES
   src/common.cpp
   src/geometry.cpp
+  src/math.cpp
   src/quantum.cpp
   src/value.cpp
   src/actor.cpp
@@ -70,6 +71,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_language.cpp
   tests/test_engine.cpp
   tests/test_library.cpp
+  tests/test_math.cpp
   tests/test_wasm.cpp
 )
 
@@ -82,7 +84,7 @@ function(conforma_configure target)
     target_compile_options(${target} PRIVATE -Werror)
   endif()
   if(CONFORMA_SIMD)
-    target_compile_options(${target} PRIVATE -mavx2 -mfma)
+    target_compile_options(${target} PRIVATE -mavx2)
     target_compile_definitions(${target} PRIVATE CONFORMA_SIMD_AVX2=1)
   endif()
   if(CONFORMA_WASM)

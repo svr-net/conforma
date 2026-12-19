@@ -7,7 +7,7 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## 0.3.0
 
-The changes of pull requests 13 to 37. In the language: traits checked where a generic
+The changes of pull requests 13 to 38. In the language: traits checked where a generic
 body is written; conditions, nested patterns and `|` in `match` cases; private fields;
 packages; the types `F32`, `I128` and `U128`; constant lists, map literals and constant
 maps; arrays of a fixed length; calling C++ (`extern`); and functions that C and
@@ -15,8 +15,11 @@ JavaScript call (`export def`, `conforma build --lib`). For actors: state kept i
 between runs. In the library: `par_collect` on a pool of threads without locks; maps and
 sets keyed by structs; number functions; `std:hash`, `std:sign` (Ed25519),
 `std:deflate` and `std:json`, written in Conforma; directories and environment variables.
-Compiled programs now move values at their last use. The checks now include a
-WebAssembly library called from a page in Chromium.
+Compiled programs now move values at their last use. Arithmetic on vectors and matrices
+is done by fused kernels, which a backend registered by name may run (a GPU, a QPU or
+another CPU), in a summing order the language defines. Nothing in the runtime blocks any
+more: its threads spin and compare-exchange. The checks now include a WebAssembly library
+called from a page in Chromium.
 
 **Language**
 
@@ -147,8 +150,46 @@ WebAssembly library called from a page in Chromium.
   enum may name a constant declared after it as the length (`Array<Float, DIM>`); a
   constant may be an array.
 
+**Math**
+
+- Arithmetic on vectors is done by fused kernels: an expression of `+ - * /` and unary `-`
+  whose value is a `Vec` is one pass over the items that makes no list in between, in the
+  interpreter, in native programs and in WebAssembly. So are `dot`, `norm`, `v += w`,
+  `v -= w`, `v *= s` and `v /= s`.
+- Three built-ins on matrices (a `List<Vec>` of rows): `matvec(m, x)`, `dots(a, b)` (a
+  `List<Vec>`) and `distances(m, q)`.
+- The order of a sum is part of the language: blocks of 4096 items in order, eight lanes
+  in a block (item `i` to lane `i mod 8`), the lanes added in pairs, no fused
+  multiply-add. **`dot` and `norm` of 4 items or more may print other last digits than
+  before**, which added the items one after the other; so may a space's distances, which
+  use the same `dot`. The interpreter, native programs, WebAssembly and a program with a
+  pool of threads print the same digits.
+- **`v / s` divides each item by `s`.** Before, it multiplied by `1 / s`, which can differ
+  in the last digit.
+- On the CPU: the eight lanes of a sum unrolled, a map four items a step, a matrix kernel
+  tiled 4 by 4 by 256 items, and a kernel of 65,536 items or more shared out among the
+  program's threads.
+- Backends: every kernel has one description (`include/conforma/math.h`: its inputs,
+  scalars and the operations on one item in postfix order) that every backend reads. A
+  backend is registered by name through C (`conforma_register_math`) and picked with
+  `math { backend: name }`; each kernel is offered to it, and one it hands back runs on
+  the CPU (`conforma_math_cpu`). Built in: `cpu` and `shared` (the CPU running the
+  description). An unknown name is an error when the program starts (E0900); a `math`
+  setting other than `backend`, or one that is not a name, is refused (E0306). No GPU or
+  QPU backend is in this release.
+- Size errors are reported at the operation that joins two vectors of different sizes
+  (E0900 "the two vectors have different sizes"), and at a row of a matrix that is not
+  the size of the vector.
+- `-DCONFORMA_SIMD=ON` now only adds `-mavx2`; the hand-written AVX2 `dot` with fused
+  multiply-add is gone, as it summed in another order.
+
 **Actors**
 
+- Nothing in the runtime blocks: a thread that waits spins (64 pauses, then gives up its
+  turn and looks again) and the words it waits on change by compare-exchange; no futex,
+  no timed sleep, no `join`. A signal is a counter that only grows. The pools count their
+  running threads down when they stop. An idle thread of a pool spins and gives up its
+  turn, so it keeps asking for a core while it waits.
 - The state of the actors outlasts the program: with `system { store: "state" }`, or
   `conforma run --store DIR` and `--store DIR` on a compiled program, each actor's
   fields are kept in a file of the directory (`Ledger@main.snap`), written when the

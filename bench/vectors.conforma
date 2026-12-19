@@ -1,0 +1,20 @@
+// Arithmetic on vectors of a million items: a map of four operations and a dot, a hundred
+// times, then a norm. Each line of the loop is one fused kernel.
+def run(n: Int, reps: Int) -> Float {
+  var a: Vec = [];
+  var b: Vec = [];
+  for i in 0 .. n {
+    let t = float(i);
+    a = push(a, t * 0.000001);
+    b = push(b, 1.0 / (1.0 + t));
+  }
+  var c = a * 0.0;
+  var total = 0.0;
+  for r in 0 .. reps {
+    c = a * 0.5 + b - c * 0.25;
+    total = total + dot(c, b);
+  }
+  return total + norm(c);
+}
+
+print(run(1000000, 100));

@@ -1,7 +1,8 @@
 # The least coverage of src/ and include/ the CI job `coverage` accepts: the percent of the
 # lines and of the functions that run, as the docker target `coverage` measures them
 # (tests/coverage_floor.sh compares). Each is what was last measured, rounded down to a tenth;
-# raise it as tests are added, up to 100.0. Measured on main 726b47a with the coverage
-# target added: lines 27116 of 28115 (96.44%), functions 5440 of 5983 (90.92%).
-lines 96.4
+# raise it as tests are added, up to 100.0. Last measured by the CI job `coverage` on main
+# 091fdd6 (coverage groups A, B's first part and D merged): lines 27539 of 28159 (97.80%),
+# functions 5486 of 6032 (90.95%), branches 43658 of 51193 (85.28%).
+lines 97.7
 functions 90.9

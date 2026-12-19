@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 25 (SHA-256, SHA-512, HMAC and CRC-32). Work
-that is not on `main` is listed under "Work that is not on `main`".
+Last edited on 2026-12-19, in pull request 26 (directories, the environment and random
+bytes). Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
 "Where the work stands" and "What comes next" in the same pull request.
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 25 once it is merged. Merged so far:
+`main` is at the merge of pull request 26 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -137,13 +137,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 23 | the type `F32`, the 32-bit float (C++'s `float` in a compiled program), `f32(x)`, `f32_bits`, `f32_from_bits`; `F64` is another name of `Float` (item 4 below) |
 | 24 | the types `I128` and `U128` (`__int128` in a compiled program), literals of up to 128 bits, `i128(x)`, `u128(x)` (item 4 below) |
 | 25 | `std:hash`: `sha256`, `sha512`, `Sha256`, `Sha512`, `hmac_sha256`, `hmac_sha512`, `crc32`, `crc32_more`, written in Conforma (item 4 below) |
+| 26 | built-ins with `io`: `list_dir`, `make_dir`, `remove_dir`, `is_dir`, `modified_ms`, `env`, `random_bytes`; a WebAssembly program has the process's environment (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-25 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+26 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 296 of 296 unit tests, 64 of 64 command-line checks.
-- `native`: 112 programs give the same standard output, standard error and exit status
+- `test`: 297 of 297 unit tests, 64 of 64 command-line checks.
+- `native`: 115 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -372,10 +373,10 @@ come before a network transport, in this order:
    between two), which needs a list insert or a tree in the library.
 3. Numbers: the functions are **done in pull request 22**, the type F32 **in pull request
    23**, the types I128 and U128 **in pull request 24** (below). Nothing is missing here.
-4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**
-   (below). Still missing: Ed25519, DEFLATE, random bytes, directories, `stat`,
-   environment variables, JSON (the engine's `crypto.cpp`, `progcore.cpp`, `store.cpp`,
-   `cli.cpp`).
+4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**;
+   directories, `stat` (`is_dir`, `modified_ms`, `file_size`), environment variables and
+   random bytes **in pull request 26** (below). Still missing: Ed25519, DEFLATE, JSON (the
+   engine's `crypto.cpp`, `progcore.cpp`, `store.cpp`, `cli.cpp`).
 5. Constant lists and maps; arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
@@ -730,6 +731,30 @@ built:
   10,000 bytes in pieces of 1 to 10,000, and 100,000 times "a"), and three more lines in
   the program of the `std:hash` section of `docs/language.md`. No test was rewritten. The
   values were worked out separately with Python's `hashlib`, `hmac` and `zlib`.
+
+**Directories, the environment and random bytes: done in pull request 26.** As it was
+built:
+- Seven built-ins, each needing `io`: the checker's cases sit before "the clocks" in
+  `typecheck.cpp`, the interpreter's after `file_exists` in `engine.cpp`. A compiled
+  program reaches them through `ctx.builtin`, as it reaches the file built-ins, so
+  `codegen.cpp` and `native.hpp` did not change.
+- `list_dir`: `opendir`/`readdir`, without `.` and `..`, sorted by the bytes of the names.
+  `make_dir`: `mkdir` on each prefix of the path that ends before a `/`, then the whole
+  path; `EEXIST` is kept when `stat` says it is a directory (else `ENOTDIR`). `remove_dir`:
+  `rmdir`. `is_dir` and `modified_ms`: `stat` (`st_mtim` in milliseconds).
+- `env`: `getenv`; a name with `=` in it is never set. `random_bytes(n)`: read from
+  `/dev/urandom`; `n` from 0 to 2^30, else a run-time error.
+- WebAssembly: Emscripten gives a module a made-up environment (USER, LOGNAME, PATH, PWD,
+  HOME, LANG, `_`). The loader's `preRun` (`wasm.cpp`) takes those away and copies
+  `process.env` into `ENV`, which `-sEXPORTED_RUNTIME_METHODS=ENV` makes reachable.
+  `/dev/urandom` is the machine's under `NODERAWFS`.
+- Tests: `engine.directories_the_environment_and_random_bytes` (a variable set by the test
+  with `setenv`), more lines in `checker.files_need_the_io_effect_and_stay_where_they_are_opened`,
+  `tests/native/system.conforma` (a walk and a removal
+  of a tree, written in Conforma, with `@WORK@`), `tests/native/environment.conforma`
+  (HOME and PATH; no `.expected`, because the values are the machine's: the three runs are
+  compared with each other), and the program after the new table in "Files and streams"
+  of `docs/language.md`. No test was rewritten.
 
 ### 5. Moving the meaning engine onto Conforma
 

@@ -32,8 +32,9 @@ Three things are built in beyond that:
 
 The checker knows which of these a function touches. A function's signature says whether
 its answer is exact, approximate (`approx_route`), a random draw (`quantum_stochastic`),
-involves messages (`actor_io`), or files or a clock (`io`); points of different spaces cannot be
-mixed; a measured qubit cannot be used again until it is reset.
+involves messages (`actor_io`), or the operating system - files, directories, a clock, the
+environment, random bytes - (`io`); points of different spaces cannot be mixed; a measured
+qubit cannot be used again until it is reset.
 
 It is written in C++20 with no dependency beyond the standard library. The
 specification the first prototype was built from is in
@@ -289,10 +290,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 296 of 296 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 297 of 297 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 64 of 64 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 112 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 111 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| compiled programs against the interpreter (`tests/native.sh`) | 115 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 114 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 

@@ -67,9 +67,10 @@ std::string_view link_options() {
   // WASM_ASYNC_COMPILATION=0: the module is read and started in one step, from its file.
   // MODULARIZE: the module starts when the loader (the end of program.js) says so.
   // TOTAL_STACK: the stack of a native program's main thread, 8 MiB (native::enter measures it).
+  // EXPORTED_RUNTIME_METHODS=ENV: the loader gives the module the process's environment.
   return "-O1 -fwasm-exceptions "
          "-sENVIRONMENT=node -sNODERAWFS=1 -sWASM_ASYNC_COMPILATION=0 "
-         "-sMODULARIZE=1 -sEXPORT_NAME=conformaProgram "
+         "-sMODULARIZE=1 -sEXPORT_NAME=conformaProgram -sEXPORTED_RUNTIME_METHODS=ENV "
          "-sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=8388608";
 }
 
@@ -100,6 +101,12 @@ std::string_view loader() {
     return;
   }
   var program = {
+    // The environment the process was started with, as a native program has it, in place of
+    // Emscripten's own (USER, LOGNAME, PATH, PWD, HOME, LANG and _ hold made-up values there).
+    preRun: function () {
+      ['USER', 'LOGNAME', 'PATH', 'PWD', 'HOME', 'LANG', '_'].forEach(function (name) { program.ENV[name] = undefined; });
+      Object.keys(process.env).forEach(function (name) { program.ENV[name] = process.env[name]; });
+    },
     print: function (text) { fs.writeSync(1, text + '\n'); },
     printErr: function (text) { fs.writeSync(2, text + '\n'); },
     // The end of the program: its exit status, or what stopped it.

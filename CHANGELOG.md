@@ -126,6 +126,12 @@ notes of a release are its section here (see `.github/release.sh`).
   it gives a value and does nothing else: a function with an effect, one that prints or
   uses qubits (also through a function it calls), one that changes a `var` around it,
   and a function kept as a value are refused (E0327), with the reason.
+- Directories, the environment and random bytes, built in and with the `io` effect:
+  `list_dir(path)` (the names, in the order of their bytes), `make_dir(path)` (each
+  directory of the path that is not there yet), `remove_dir(path)` (an empty one),
+  `is_dir(path)`, `modified_ms(path)`, `env(name)` (an `Option<String>`) and
+  `random_bytes(n)` (from `/dev/urandom`). A WebAssembly program now has the environment
+  the process was started with, no longer Emscripten's made-up one.
 - `std:hash`: `sha256` and `sha512`, with `Sha256` and `Sha512` that take their data a
   piece at a time as `Sha1` does; `hmac_sha256(key, data)` and `hmac_sha512(key, data)`
   (RFC 2104); `crc32(data)` and `crc32_more(crc, data)`, the CRC-32 of zip, gzip and PNG.

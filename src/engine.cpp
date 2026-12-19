@@ -37,6 +37,7 @@
 #include <set>
 #include <stdexcept>
 
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -2133,6 +2134,102 @@ class Vm {
       if (fn == "file_exists") return found;
       if (!found) return result_err(os_error("cannot look at " + path));
       return result_ok(RuntimeValue(static_cast<std::int64_t>(info.st_size)));
+    }
+
+    // directories: what is in one, in the order of the bytes of the names, so that every
+    // machine lists it alike
+    if (fn == "list_dir") {
+      const std::string path = to_text(a.at(0));
+      errno = 0;
+      DIR* const dir = ::opendir(path.c_str());
+      if (dir == nullptr) return result_err(os_error("cannot read the directory " + path));
+      std::vector<std::string> names;
+      int failed = 0;
+      while (true) {
+        errno = 0;
+        const dirent* const entry = ::readdir(dir);
+        if (entry == nullptr) {
+          failed = errno;
+          break;
+        }
+        const std::string_view name = entry->d_name;
+        if (name != "." && name != "..") names.emplace_back(name);
+      }
+      ::closedir(dir);
+      if (failed != 0) {
+        errno = failed;
+        return result_err(os_error("cannot read the directory " + path));
+      }
+      std::sort(names.begin(), names.end());
+      ValueList out;
+      out.reserve(names.size());
+      for (std::string& name : names) out.emplace_back(std::move(name));
+      return result_ok(RuntimeValue(std::move(out)));
+    }
+    if (fn == "make_dir") {  // each directory on the way that is not there yet, then the last; one that is there is kept
+      const std::string path = to_text(a.at(0));
+      if (path.empty()) return result_err("cannot make a directory with an empty path");
+      for (std::size_t end = path.find('/', 1);; end = path.find('/', end + 1)) {
+        const std::string part = path.substr(0, end);
+        if (!part.empty() && part.back() != '/') {
+          errno = 0;
+          if (::mkdir(part.c_str(), 0777) != 0) {
+            const int code = errno;
+            struct stat info {};
+            if (code != EEXIST || ::stat(part.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+              errno = code == EEXIST ? ENOTDIR : code;
+              return result_err(os_error("cannot make the directory " + part));
+            }
+          }
+        }
+        if (end == std::string::npos) break;
+      }
+      return result_ok();
+    }
+    if (fn == "remove_dir") {  // only an empty directory: what is in one is removed first, by name
+      const std::string path = to_text(a.at(0));
+      errno = 0;
+      return ::rmdir(path.c_str()) == 0 ? result_ok() : result_err(os_error("cannot remove the directory " + path));
+    }
+    if (fn == "is_dir" || fn == "modified_ms") {
+      const std::string path = to_text(a.at(0));
+      struct stat info {};
+      errno = 0;
+      const bool found = ::stat(path.c_str(), &info) == 0;
+      if (fn == "is_dir") return found && S_ISDIR(info.st_mode);
+      if (!found) return result_err(os_error("cannot look at " + path));
+      const std::int64_t ms = static_cast<std::int64_t>(info.st_mtim.tv_sec) * 1000 + static_cast<std::int64_t>(info.st_mtim.tv_nsec) / 1000000;
+      return result_ok(RuntimeValue(ms));
+    }
+
+    // the environment the program was started with
+    if (fn == "env") {
+      const std::string name = to_text(a.at(0));
+      RecordV option;
+      option.type = option_type();
+      if (const char* value = name.find('=') == std::string::npos ? std::getenv(name.c_str()) : nullptr; value != nullptr) {
+        option.tag = 1;
+        option.fields.push_back(RuntimeValue(std::string(value)));
+      }
+      return option;
+    }
+    // bytes the operating system gives for keys and nonces: /dev/urandom, which never blocks
+    // once the system has started
+    if (fn == "random_bytes") {
+      const std::int64_t n = to_int(a.at(0));
+      if (n < 0 || n > (std::int64_t{1} << 30)) {
+        throw RuntimeError("`random_bytes` gives between 0 and 1073741824 bytes at a time, not " + std::to_string(n), span);
+      }
+      std::vector<std::uint8_t> out(static_cast<std::size_t>(n));
+      if (n > 0) {
+        errno = 0;
+        std::FILE* const source = std::fopen("/dev/urandom", "rb");
+        const std::size_t got = source != nullptr ? std::fread(out.data(), 1, out.size(), source) : 0;
+        const std::string why = got == out.size() ? std::string() : os_error("cannot read random bytes from /dev/urandom");
+        if (source != nullptr) std::fclose(source);
+        if (!why.empty()) throw RuntimeError(why, span);
+      }
+      return BytesV{std::move(out)};
     }
 
     // the clocks: the same two readings a compiled program takes

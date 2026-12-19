@@ -204,7 +204,7 @@ A function's effects are part of its signature. There are four:
 | `approx_route` | anything that reads the conformal field or routes through the index: `~`, `cdist`, `pathdist`, `omega`, `hop`, `refine`, `take`, `nearest`, `within`, `arc` |
 | `quantum_stochastic` | a random draw: `measure`, `reset`, `expect`, `prob`, `channel`, `q_angle_sim`, `q_swap_kernel` |
 | `actor_io` | messages (`!`, `?`, `await`) and everything owned by an actor: `insert`, `update`, `remove`, `lookup`, `exact`, `embed`, `anchor`, `zoom`, `adapt`, `size`, ... |
-| `io` | files, the standard streams and the clocks: `open`, `create`, `read`, `write`, `stdin`, `file_size`, ..., `clock_ns`, `unix_ms` |
+| `io` | files, directories, the standard streams, the clocks, the environment and random bytes: `open`, `create`, `read`, `write`, `stdin`, `file_size`, `list_dir`, ..., `clock_ns`, `unix_ms`, `env`, `random_bytes` |
 
 A `def` without `with` is pure. A function may only do what its effects allow, including
 through the functions it calls; the checker reports the first thing that goes beyond
@@ -2106,6 +2106,51 @@ prints
 device, then given its name. A reader sees the old file or the new one, never half of
 one. A `File` stays in the function or handler that opened it, or goes to a function as
 an argument; it is not a field, not an item of a map and not part of a message.
+
+Directories, the environment and the operating system's random bytes need `io` too:
+
+| Call | Gives |
+|---|---|
+| `list_dir(path)` | `Result<List<String>, String>`: the names in a directory, without `.` and `..`, in the order of their bytes, so that every machine lists a directory alike |
+| `make_dir(path)` | `Result<Unit, String>`: makes each directory of the path that is not there yet; one that is there is kept, a file in the way is an error |
+| `remove_dir(path)` | `Result<Unit, String>`: removes an empty directory |
+| `is_dir(path)` | a `Bool`: there is a directory at `path` |
+| `modified_ms(path)` | `Result<Int, String>`: when the file or directory was last changed, in milliseconds since 1970-01-01T00:00:00Z, as `unix_ms()` counts |
+| `env(name)` | `Option<String>`: the variable of the environment the program was started with; a WebAssembly program has the same as a native one |
+| `random_bytes(n)` | `Bytes`: `n` bytes from the operating system's source of randomness (`/dev/urandom`), for keys and nonces; at most 1073741824 at a time |
+
+```conforma
+// A directory and everything in it, or a file.
+def remove_all(path: String) -> Result<Unit, String> with io {
+  if (!is_dir(path)) {
+    return remove_file(path);
+  }
+  let names = try list_dir(path);
+  for name in names {
+    try remove_all(path + "/" + name);
+  }
+  return remove_dir(path);
+}
+
+def main() -> Result<Unit, String> with io {
+  let root = "dir_example";
+  try make_dir(root + "/objects/ab");
+  for name in ["HEAD", "objects/ab/12", "objects/ab/03"] {
+    let f = try create(root + "/" + name);
+    try close(f);
+  }
+  print(try list_dir(root), try list_dir(root + "/objects/ab"), is_dir(root + "/HEAD"));
+  print(len(random_bytes(32)), env("DIR_EXAMPLE_UNSET"));
+  return remove_all(root);
+}
+```
+
+prints
+
+```
+[HEAD, objects] [03, 12] false
+32 None
+```
 
 ## Packed records
 

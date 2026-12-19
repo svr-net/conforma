@@ -246,3 +246,51 @@ TEST(cov_b_engine, files_the_operating_system_refuses) {
       "}\n",
       "true true\ntrue true\ntrue\ntrue\n");
 }
+
+TEST(cov_b_engine, calls_through_a_function_value_nested_too_deep) {
+  const std::string down = "def down(n: Int) -> Int {\n  let g: Fn(Int) -> Int = down;\n  if (n == 0) {\n    return 0;\n  }\n  return g(n - 1) + 1;\n}\n";
+  expect_out(down + "print(down(150));\n", "150\n");
+  expect_error(down + "print(down(400));\n", "E0900", 6, "calls are nested more than 200 deep");
+}
+
+TEST(cov_b_engine, a_restart_without_the_snapshot_forgets_the_stored_state) {
+  // With a store, `restore: false` makes a restart begin from the initial state: the
+  // stored snapshot is erased.
+  const std::string dir = (std::filesystem::temp_directory_path() / "cov_b_erase_store").string();
+  std::filesystem::remove_all(dir);
+  expect_out("system { store: \"" + dir + "\" }\n"
+             "actor C [restore: false] {\n  state n: Int = 0;\n"
+             "  on Work(k: Int) -> Int {\n    assert(k >= 0, \"negative\");\n    n = n + k;\n    checkpoint();\n    return n;\n  }\n}\n"
+             "let c = C(\"c\");\nprint(await c ? Work(5));\nc ! Work(-1);\nsettle();\nprint(await c ? Work(1));\n",
+             "5\n1\n");
+  std::filesystem::remove_all(dir);
+}
+
+TEST(cov_b_engine, a_stopped_actor_refuses_a_message) {
+  expect_error("actor A [on_failure: stop] {\n  on Boom() {\n    fail(\"no\");\n  }\n  on M() { }\n}\n"
+               "let a = A(\"a\");\na ! Boom();\nsettle();\na ! M();\n",
+               "E0900", 10, "was not accepted");
+}
+
+TEST(cov_b_engine, declarations_the_runtime_refuses) {
+  // An embedding nobody registered; a gate defined again in a later chunk; a log of
+  // messages that cannot be written.
+  const Outcome embedding = run("space S { dim: 2, embedding: nobody }\nprint(1);\n");
+  CHECK_MSG(embedding.errors().find("no embedding named `nobody` is registered") != std::string::npos, embedding.errors());
+  const Outcome gate = run_chunks({"gate g(a) {\n  h a;\n}\n", "gate g(a) {\n  x a;\n}\n"});
+  CHECK_MSG(gate.errors().find("already defined") != std::string::npos, gate.errors());
+  EngineOptions wal;
+  wal.wal_path = "/dev/null/cov_b.wal";
+  const Outcome log = run("print(1);\n", wal);
+  CHECK_MSG(!log.ok, log.errors());
+}
+
+TEST(cov_b_engine, a_space_of_many_names_saves_them_in_parts) {
+  // More than 4096 names: the record of names is written in more than one part.
+  const std::string path = (std::filesystem::temp_directory_path() / "cov_b_many.space").string();
+  expect_out("space S { dim: 2 }\nspace T { dim: 2 }\ndef main() with io, actor_io, approx_route {\n"
+             "  for i in 0 .. 4100 {\n    insert(S, \"e\" + str(i), [1.0, float(i)]);\n  }\n"
+             "  print(is_ok(save(S, \"" + path + "\")));\n  print(load(T, \"" + path + "\"), size(T));\n}\n",
+             "true\nOk(4100) 4100\n");
+  std::filesystem::remove(path);
+}

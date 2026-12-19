@@ -1,6 +1,8 @@
 // The library side of compiled programs (conforma/native.hpp), driven by programs written
 // here by hand as `conforma build` would generate them: a program's files, its actors and
 // its first statements. What a compiled program reaches only when something fails.
+#include <pthread.h>
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -200,6 +202,67 @@ TEST(cov_b_native, compiled_code_writes_a_list_of_numbers_as_bytes) {
   Engine engine;
   std::vector<Diagnostic> diagnostics;
   CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+}
+
+TEST(cov_b_native, compiled_code_hands_vectors_and_lists_to_the_runtime) {
+  static std::string seen;
+  seen.clear();
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx& ctx) {
+    const RuntimeValue v(std::vector<double>{4.0, 9.0});
+    const auto text = [](const RuntimeValue& x) { return x.to_string(); };
+    seen += text(ctx.binary("*", v, RuntimeValue(2.0), Span{})) + " ";
+    seen += text(ctx.binary("*", RuntimeValue(2.0), v, Span{})) + " ";
+    seen += text(ctx.unary("-", v, Span{})) + " ";
+    seen += text(ctx.builtin("sqrt", {v}, Span{})) + " ";
+    seen += text(ctx.builtin("dot", {v, v}, Span{})) + " ";
+    try {
+      (void)ctx.builtin("dot", {v}, Span{});
+    } catch (const std::exception& e) {
+      seen += std::string(e.what()) + " ";
+    }
+    // unpack takes the bytes as a list of numbers too
+    ValueList bytes{RuntimeValue(std::int64_t{7})};
+    seen += text(ctx.builtin("unpack", {RuntimeValue(std::move(bytes)), native::layout("B")}, Span{}));
+  };
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+  CHECK_EQ(seen, std::string("[8, 18] [8, 18] [-4, -9] [2, 3] 97 `dot` was called with the wrong number of arguments Ok(7)"));
+}
+
+namespace {
+std::atomic<int> g_small_stack{0};
+void build_actors_for_stack(native::Program& program) {
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx&) {};
+}
+void* call_on_a_small_stack(void*) {
+  {
+    native::ExportCall call(&build_actors_for_stack);
+    g_small_stack.store(call.ctx() != nullptr ? 1 : 2);
+  }
+  g_small_stack.store(g_small_stack.load() + 10);
+  return nullptr;
+}
+}  // namespace
+
+TEST(cov_b_native, an_exported_call_from_a_thread_with_a_small_stack) {
+  // A stack too small to keep the usual reserve below: the limit is set one megabyte
+  // below the frame instead... (the call itself needs little)
+  { native::ExportCall opening(&build_actors_for_stack); CHECK(opening.ctx() != nullptr); }
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 320 * 1024);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  g_small_stack.store(0);
+  CHECK_EQ(pthread_create(&thread, &attr, &call_on_a_small_stack, nullptr), 0);
+  pthread_attr_destroy(&attr);
+  while (g_small_stack.load() < 10) spin_pause();
+  CHECK_EQ(g_small_stack.load(), 11);
+  conforma_close();
 }
 
 namespace {

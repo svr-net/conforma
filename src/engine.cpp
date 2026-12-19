@@ -537,8 +537,6 @@ template <class Fn>
 RuntimeValue guarded(Fn&& fn) {
   try {
     return fn();
-  } catch (const BlockError& e) {
-    return error_reply(e.what(), e.index);
   } catch (const std::exception& e) {
     return error_reply(e.what());
   }
@@ -1678,10 +1676,7 @@ class Vm {
     } catch (const RuntimeError&) {
       leave_failed();
       throw;
-    } catch (const BlockError& e) {
-      leave_failed();
-      throw RuntimeError(e.what(), current != nullptr ? current->span : Span{});
-    } catch (const std::exception& e) {
+    } catch (const std::exception& e) {  // exec() has turned a failed block into a RuntimeError already
       leave_failed();
       throw RuntimeError(e.what(), current != nullptr ? current->span : Span{});
     }
@@ -1718,7 +1713,7 @@ class Vm {
     live_.clear();
     try {
       (void)request(sys_, executor_id(), "Release", {RuntimeValue(std::move(list))});
-    } catch (...) {
+    } catch (...) {  // GCOVR_EXCL_LINE: the executor fails to release its own qubits only when memory runs out
       // The error that ended the run is the one to report.
     }
   }
@@ -2340,7 +2335,7 @@ class Vm {
       std::vector<Vec> out;
       for (const RuntimeValue& item : a.at(i).as<ValueList>()) out.push_back(to_vec(item));
       return out;
-    };
+    };  // GCOVR_EXCL_LINE: the clean-up here runs only when an allocation fails (the checker gives a List<Vec>)
     // objects and relations
     if (fn == "ga_cap") return ecga::cap(v(0), num(1), backend);
     if (fn == "ga_cap_center") return ecga::cap_center(v(0), backend);
@@ -2470,7 +2465,7 @@ class Vm {
         par::order_key(out, k);
       }
       return out;
-    };
+    };  // GCOVR_EXCL_LINE: the clean-up here runs only when an allocation fails
     const auto visit_with = [&](const RuntimeValue& f) {
       return [this, f, mapish](const Entry& e) {
         const RuntimeValue go = mapish ? call_value(f, {e.id, e.val}) : call_value(f, {e.id});
@@ -2649,10 +2644,10 @@ class Vm {
       const RuntimeValue id = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
       try {
         return request(sys_, router, "InsertWith", {id, RuntimeValue(v), RuntimeValue(radius), RuntimeValue(std::move(tags))});
-      } catch (...) {
+      } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
         (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
         throw;
-      }
+      }  // GCOVR_EXCL_STOP
     }
     if (fn == "insert_all") {
       const ValueList& names = std::get<ValueList>(a.at(1).v);
@@ -2685,8 +2680,8 @@ class Vm {
       out.reserve(batch.size());
       std::size_t at = 0;
       for (const auto& hits : batch) {
-        ValueList one(std::make_move_iterator(named.begin() + static_cast<std::ptrdiff_t>(at)),
-                      std::make_move_iterator(named.begin() + static_cast<std::ptrdiff_t>(at + hits.size())));
+        const auto first = std::make_move_iterator(named.begin() + static_cast<std::ptrdiff_t>(at));
+        ValueList one(first, first + static_cast<std::ptrdiff_t>(hits.size()));
         at += hits.size();
         out.emplace_back(std::move(one));
       }
@@ -3180,10 +3175,10 @@ class Vm {
         if (name != "." && name != "..") names.emplace_back(name);
       }
       ::closedir(dir);
-      if (failed != 0) {
+      if (failed != 0) {  // GCOVR_EXCL_START: readdir failing part-way (an I/O error of the device) cannot be made in a test
         errno = failed;
         return result_err(os_error("cannot read the directory " + path));
-      }
+      }  // GCOVR_EXCL_STOP
       std::sort(names.begin(), names.end());
       ValueList out;
       out.reserve(names.size());
@@ -3330,10 +3325,10 @@ class Vm {
         const RuntimeValue label = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
         try {
           return request(sys_, router, "Insert", {label, RuntimeValue(v)});
-        } catch (...) {
+        } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
           (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
           throw;
-        }
+        }  // GCOVR_EXCL_STOP
       }
       if (fn == "update") {
         const Vec v = position(space, a.at(2));
@@ -4697,9 +4692,9 @@ bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>&
     if (impl_->system) {
       try {
         impl_->system->run_until_idle();
-      } catch (const std::exception& e) {
+      } catch (const std::exception& e) {  // GCOVR_EXCL_START: run_until_idle throws only when memory runs out
         runtime_error(std::string("while the actors finished: ") + e.what(), Span{});
-      }
+      }  // GCOVR_EXCL_STOP
     }
   }
   const bool ok = !has_errors(found);
@@ -4780,10 +4775,10 @@ bool Engine::settle_native(std::vector<Diagnostic>& diagnostics) {
   if (!impl_->system) return true;
   try {
     impl_->system->run_until_idle();
-  } catch (const std::exception& e) {
+  } catch (const std::exception& e) {  // GCOVR_EXCL_START: run_until_idle throws only when memory runs out
     diagnostics.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", std::string("while the actors worked: ") + e.what(), Span{}, {}});
     return false;
-  }
+  }  // GCOVR_EXCL_STOP
   return true;
 }
 
@@ -4810,9 +4805,9 @@ bool Engine::run_native(const native::Program& program, std::vector<Diagnostic>&
     if (impl_->system) {
       try {
         impl_->system->run_until_idle();
-      } catch (const std::exception& e) {
+      } catch (const std::exception& e) {  // GCOVR_EXCL_START: run_until_idle throws only when memory runs out
         runtime_error(std::string("while the actors finished: ") + e.what(), Span{});
-      }
+      }  // GCOVR_EXCL_STOP
     }
   }
   const bool ok = !has_errors(found);

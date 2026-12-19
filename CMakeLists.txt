@@ -96,6 +96,9 @@ set(CONFORMA_TEST_SOURCES
   tests/test_par.cpp
   tests/test_cov_a1.cpp
   tests/test_cov_a2.cpp
+  tests/test_cov_c_front.cpp
+  tests/test_cov_c_codegen.cpp
+  tests/test_cov_c_native.cpp
   tests/test_cov_d_quantum.cpp
   tests/test_cov_d_geometry.cpp
   tests/test_cov_d_pack.cpp

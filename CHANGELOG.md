@@ -111,6 +111,9 @@ notes of a release are its section here (see `.github/release.sh`).
 - `conforma build` that stops before the compiler runs (an archive, a header or a loader it
   cannot write) removes the C++ it wrote (unless `--keep-cpp`) and the header; it left them
   behind.
+- Coverage of the parser, the IR, the C++ back end and the WebAssembly output to every line
+  and function; `conforma explain --ir` printed the fused kernels `abs`, `sqrt`, `exp`, `acos`
+  and `asin` as `neg`, and now prints their names.
 
 ## 0.8.0
 

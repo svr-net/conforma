@@ -126,11 +126,11 @@ class Ctx {
   /// thread that runs it, and this returns once all have run. An error a range throws is
   /// thrown here; of several, that of the range that comes first. Without a pool of threads,
   /// or while the pool runs another loop: body(*this, 0, n), on this thread.
-  virtual void parallel(std::size_t n, const std::function<void(Ctx&, std::size_t, std::size_t)>& body) { body(*this, 0, n); }
+  virtual void parallel(std::size_t n, const std::function<void(Ctx&, std::size_t, std::size_t)>& body) = 0;
 
   /// The backend `math { backend: ... }` names, offered every fused kernel first; null for
   /// `cpu`: the compiled loops.
-  virtual const math::Backend* math_backend() const { return nullptr; }
+  virtual const math::Backend* math_backend() const = 0;
 };
 
 [[noreturn]] void fail_stack(Span where);

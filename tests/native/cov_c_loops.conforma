@@ -1,0 +1,18 @@
+// What only some programs reach in the C++ back end: a loop over a value the checker knows only
+// as Any (an item of an untyped list), and the length of a block whose gate has a power.
+defcal h [duration: 30ns];
+defcal x [duration: 20ns];
+
+def timed(k: Int) -> Duration with quantum_stochastic {
+  let q = qubit();
+  let d = durationof({ pow(k) @ x q; h q; });
+  return d;
+}
+
+var held = [];
+append(held, [2.5, 4.0]);
+var total = 0.0;
+for y in held[0] {
+  total = total + y;
+}
+print(total, timed(1));

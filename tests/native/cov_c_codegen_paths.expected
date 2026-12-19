@@ -1,0 +1,5 @@
+{Ok(1): 2} [Err(b), Ok(3)] 1 2
+6
+{Held(r: Ok(1), n: 2): 3}
+1 false [true]
+exit 0

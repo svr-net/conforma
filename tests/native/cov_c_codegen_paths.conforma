@@ -1,0 +1,51 @@
+// What only some programs reach in the C++ back end: a part of a variable that becomes the
+// variable, a map keyed by Results, float of a Bool, par_for over a list, a box and gates with
+// modifiers inside a function, a qubit moved to another name, pop of a List<Bool>, assert.
+import "std:list";
+struct Tree {
+  v: Int,
+  kids: List<Tree>,
+}
+def walk_down(t0: Tree) -> Int {
+  var t = t0;
+  t = t.kids[0];
+  return t.v;
+}
+def show(x: Int) with io {
+  print(x);
+}
+def turn() with quantum_stochastic {
+  let r = qreg(2);
+  box [duration: 400ns] {
+    h r[0];
+  }
+  pow(2) @ x r[0];
+  ctrl(1) @ x r[0], r[1];
+  reset r;
+}
+var m: Map<Result<Int, String>, Int> = map();
+m[Ok(1)] = 2;
+var rs: List<Result<Int, String>> = [Err("b"), Ok(3)];
+
+print(m, rs, float(true), walk_down(Tree(1, [Tree(2, [])])));
+let ns: List<Int> = [1, 2, 3];
+let hits = atomic(0);
+par_for(ns, fn(i: Int) {
+  hits.fetch_add(i);
+});
+print(hits.load());
+turn();
+struct Held {
+  r: Result<Int, String>,
+  n: Int,
+}
+var hs: Map<Held, Int> = map();
+hs[Held(Ok(1), 2)] = 3;
+print(hs);
+let q = qubit();
+let q2 = q;
+x q2;
+var bits: List<Bool> = [true, false];
+let b0 = pop(bits);
+assert(len(bits) == 1);
+print(measure q2, b0, bits);

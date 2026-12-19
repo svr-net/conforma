@@ -33,14 +33,17 @@
 #include "codegen.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
+#include <string_view>
 #include <vector>
 
 #include "conforma/quantum.hpp"
@@ -273,8 +276,8 @@ bool has_boxed(const Type& t) {
 
 Type elem_of(const Type& t) {
   if (t.kind == K::Vec) return make(K::Float);
-  if (t.kind == K::List && t.elem) return *t.elem;
-  return make(K::Any);
+  assert(t.kind == K::List);  // every caller holds a list or a vector (the checker sees to it)
+  return t.elem ? *t.elem : make(K::Any);
 }
 
 /// A C++ expression, and whether evaluating it can fail or have an effect
@@ -287,6 +290,13 @@ struct Code {
   bool effect = false;
   bool stable = false;
 };
+
+/// The texts of `codes`, in order.
+std::vector<std::string> texts_of(const std::vector<Code>& codes) {
+  std::vector<std::string> out;
+  for (const Code& c : codes) out.push_back(c.text);
+  return out;
+}
 
 bool is_mutator(const std::string& fn) { return fn == "append" || fn == "pop" || fn == "clear" || fn == "erase"; }
 
@@ -480,12 +490,12 @@ class Generator {
   /// another names first) and built once, when the program starts (see build_constant_lists).
   void constant_lists() {
     std::set<std::string> started;
-    std::function<void(const std::string&)> write = [&](const std::string& name) {
+    const auto write = [&](const auto& self, const std::string& name) -> void {
       if (!started.insert(name).second) return;
       std::set<std::string> named;
       names_in(*info_.consts.at(name).init, named);
       for (const std::string& other : named) {
-        if (list_constant(other)) write(other);
+        if (list_constant(other)) self(self, other);
       }
       const std::string cpp = "k" + std::to_string(constant_lists_.size()) + "_" + cpp_safe(name);
       line(ctype(info_.consts.at(name).type) + " " + cpp + ";");
@@ -493,7 +503,7 @@ class Generator {
       constant_order_.push_back(name);
     };
     for (const auto& entry : info_.consts) {
-      if (list_constant(entry.first)) write(entry.first);
+      if (list_constant(entry.first)) write(write, entry.first);
     }
     if (!constant_lists_.empty()) out_ += "\n";
   }
@@ -675,10 +685,8 @@ class Generator {
   bool field_boxed(const std::string& owner, const std::string& field) const {
     const auto* fields = struct_fields(owner);
     if (fields == nullptr) return false;
-    for (std::size_t i = 0; i < fields->size(); ++i) {
-      if ((*fields)[i].first == field) return boxed_.count(owner + "." + std::to_string(i)) != 0;
-    }
-    return false;
+    const auto at = std::find_if(fields->begin(), fields->end(), [&field](const auto& f) { return f.first == field; });
+    return at != fields->end() && boxed_.count(owner + "." + std::to_string(at - fields->begin())) != 0;
   }
 
   std::string member_type(const Type& t, const std::string& key) const {
@@ -717,7 +725,7 @@ class Generator {
     // Definition order: what a type holds directly comes before it.
     std::vector<std::string> order;
     std::set<std::string> done;
-    const std::function<void(const std::string&)> visit = [&](const std::string& name) {
+    const auto visit = [&](const auto& self, const std::string& name) -> void {
       if (!done.insert(name).second) return;
       std::vector<std::string> needs;
       if (const auto* fields = struct_fields(name)) {
@@ -731,10 +739,10 @@ class Generator {
           }
         }
       }
-      for (const std::string& other : needs) visit(other);
+      for (const std::string& other : needs) self(self, other);
       order.push_back(name);
     };
-    for (const std::string& name : names) visit(name);
+    for (const std::string& name : names) visit(visit, name);
 
     out_ += "namespace {\n\n";
     for (const std::string& name : order) line("struct " + type_name(name) + ";");
@@ -1226,6 +1234,9 @@ class Generator {
   }
 
   Code gen(const Expr& e) {
+    // `inout` stands only in front of an argument of a call (see call()), and the checker turns
+    // each `fn` into a function of its own (make_fn, here).
+    assert(e.kind != Expr::Kind::InOut && (e.kind != Expr::Kind::Lambda || info_.fn_values.count(&e) != 0));
     if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) return make_fn(e, made->second);
     if (Code kernel_code; fused(e, kernel_code)) return kernel_code;
     const Type t = type_of(e);
@@ -1262,10 +1273,10 @@ class Generator {
           return {"(" + value.text + ")", value.effect};
         }
         if (e.text == "None" && t.kind == K::Option) return {ctype(t) + "()", false};
-        if (t.kind == K::Enum && info_.variants.count(e.text) != 0) {  // `t`: also the enum made for this use, if from a pattern
-          return {type_name(t.name) + "{" + variant_name(t.name, e.text) + "{}}", false};
-        }
-        return {"Value()", false};
+        // What is left is a variant without fields (the checker lets no other name through); `t`
+        // is also the enum made for this use, if from a pattern.
+        assert(t.kind == K::Enum && info_.variants.count(e.text) != 0);
+        return {type_name(t.name) + "{" + variant_name(t.name, e.text) + "{}}", false};
       }
       case Expr::Kind::List: {
         const Type item = elem_of(t);
@@ -1358,15 +1369,15 @@ class Generator {
         const Code base = boxed(*e.args[0]);
         return convert({"ctx.field(" + base.text + ", " + quote(e.text) + ", " + sp + ")", true}, make(K::Any), t, e.span);
       }
-      case Expr::Kind::InOut: return gen(*e.args[0]);  // only as an argument of a call: see call()
       case Expr::Kind::Try: {
         // Inside a larger expression: the None or the Err is carried out of it to the function's end.
         const Code x = gen(*e.args[0]);
         needs_leave_ = true;
-        const std::string before = capture([&] {
+        const auto leave = [&] {
           release_all();
           settle();
-        });
+        };
+        const std::string before = capture(leave);
         return {"cf::pass<" + ctype(ret_) + ">(" + x.text + ", [&] {\n" + before + "})", true};
       }
       case Expr::Kind::Ask: {
@@ -1383,7 +1394,6 @@ class Generator {
         const Code target = boxed(*e.args[0]);
         return {"ctx.qmeasure(" + target.text + ", " + sp + ")", true};
       }
-      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own: see make_fn
       case Expr::Kind::Apply: {
         // The value in front is read first, then the arguments, left to right.
         const Type callee = type_of(*e.args[0]);
@@ -1393,12 +1403,11 @@ class Generator {
           parts.push_back(i - 1 < callee.params.size() ? as(*e.args[i], callee.params[i - 1]) : gen(*e.args[i]));
         }
         const bool quiet = quiet_;
-        return {ordered(parts, callee.elem ? ctype(*callee.elem) : "cf::Unit",
-                        [quiet](const std::vector<std::string>& o) {
-                          const std::string call = o[0] + "(ctx" + (o.size() > 1 ? ", " + join(o, 1) : std::string()) + ")";
-                          return quiet ? call : "(ctx.settle_pending(), " + call + ")";
-                        }),
-                true};
+        const auto apply = [quiet](const std::vector<std::string>& o) {
+          const std::string call = o[0] + "(ctx" + (o.size() > 1 ? ", " + join(o, 1) : std::string()) + ")";
+          return quiet ? call : "(ctx.settle_pending(), " + call + ")";
+        };
+        return {ordered(parts, callee.elem ? ctype(*callee.elem) : "cf::Unit", apply), true};
       }
       case Expr::Kind::Match: {
         // An expression of its own in C++: a function written in place and called there,
@@ -1408,7 +1417,7 @@ class Generator {
         const std::string root = root_name(*e.args[0]);
         const bool in_place = x.stable && !root.empty() && lookup(root) != nullptr;
         const std::string m = temp("m");
-        const std::string body = capture([&] {
+        const auto cases = [&] {
           ++indent_;
           line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
           if (has_guard(e.arms)) {
@@ -1450,24 +1459,26 @@ class Generator {
           }
           line("}");
           --indent_;
-        });
+        };
+        const std::string body = capture(cases);
         return {"[&]() -> " + ctype(t) + " {\n" + body + std::string(static_cast<std::size_t>(indent_) * 2, ' ') + "}()", true};
       }
-      case Expr::Kind::DurationOf: {
-        std::string saved = std::move(out_);
-        out_.clear();
-        const int saved_indent = indent_;
-        indent_ = 0;
-        scopes_.emplace_back();
-        for (const auto& s : e.block->stmts) stmt(*s);
-        scopes_.pop_back();
-        const std::string body = std::move(out_);
-        out_ = std::move(saved);
-        indent_ = saved_indent;
-        return {"([&]() -> Value { ctx.dur_begin();\n" + body + "return ctx.dur_end(" + sp + "); })()", true};
-      }
+      case Expr::Kind::InOut:   // never here (asserted above)
+      case Expr::Kind::Lambda:  // never here (asserted above)
+      case Expr::Kind::DurationOf: break;
     }
-    return {"Value()", false};
+    // What is left is a `durationof`: the time its block takes.
+    std::string saved = std::move(out_);
+    out_.clear();
+    const int saved_indent = indent_;
+    indent_ = 0;
+    scopes_.emplace_back();
+    for (const auto& s : e.block->stmts) stmt(*s);
+    scopes_.pop_back();
+    const std::string body = std::move(out_);
+    out_ = std::move(saved);
+    indent_ = saved_indent;
+    return {"([&]() -> Value { ctx.dur_begin();\n" + body + "return ctx.dur_end(" + sp + "); })()", true};
   }
 
   /// A name a case gives a value: how the value is read, in C++, and its type.
@@ -1816,14 +1827,13 @@ class Generator {
       parts.push_back(w ? as(*e.args[i], *w) : gen(*e.args[i]));
     }
     const bool with_ctx = op == "put" || op == "put_new" || op == "add" || op == "within" || op.rfind("walk", 0) == 0;
-    return {ordered(parts, ctype(type_of(e)),
-                    [&](const std::vector<std::string>& o) {
-                      std::string text = "(" + o[0] + ")." + op + "(" + (with_ctx ? "ctx" : "");
-                      for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 && !with_ctx ? "" : ", ") + o[i];
-                      if (op == "index" || op == "index_z") text += ", " + span(e.span);  // made too late: a run-time error here
-                      return text + ")";
-                    }),
-            true};
+    const auto method = [&](const std::vector<std::string>& o) {
+      std::string text = "(" + o[0] + ")." + op + "(" + (with_ctx ? "ctx" : "");
+      for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 && !with_ctx ? "" : ", ") + o[i];
+      if (op == "index" || op == "index_z") text += ", " + span(e.span);  // made too late: a run-time error here
+      return text + ")";
+    };
+    return {ordered(parts, ctype(type_of(e)), method), true};
   }
 
   Code call(const Expr& e) {
@@ -1891,11 +1901,6 @@ class Generator {
 
     // --- structs, enums, Option and Result: plain C++ values ----------------------------------
     const std::size_t n = e.args.size();
-    const auto texts_of = [](const std::vector<Code>& codes) {
-      std::vector<std::string> out;
-      for (const Code& c : codes) out.push_back(c.text);
-      return out;
-    };
     // What is built from a struct or an enum with type parameters is the struct or enum made
     // for this use: the type of the expression names it.
     const std::string built = info_.patterns.count(fn) != 0 ? t.name : fn;
@@ -1995,20 +2000,20 @@ class Generator {
       const Type item = arg_type(0).elem ? *arg_type(0).elem : make(K::Int);
       std::vector<Code> parts{gen(arg(0))};
       for (std::size_t i = 1; i < n; ++i) parts.push_back(as(arg(i), item));
-      return {ordered(parts, fn == "store" ? "cf::Unit" : ctype(item),
-                      [&](const std::vector<std::string>& o) {
-                        std::string text = "(" + o[0] + ")." + fn + "(";
-                        for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 ? "" : ", ") + o[i];
-                        return text + ")";
-                      }),
-              true};
+      const auto method = [&](const std::vector<std::string>& o) {
+        std::string text = "(" + o[0] + ")." + fn + "(";
+        for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 ? "" : ", ") + o[i];
+        return text + ")";
+      };
+      return {ordered(parts, fn == "store" ? "cf::Unit" : ctype(item), method), true};
     }
 
     // --- integers of a fixed width: a conversion keeps the low bits ---------------------------
-    static const std::map<std::string, K> casts = {{"u8", K::U8},  {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
-                                                   {"i8", K::I8},  {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
-                                                   {"i128", K::I128}};
-    if (const auto cast = casts.find(fn); cast != casts.end() && n == 1) {
+    static constexpr std::pair<std::string_view, K> casts[] = {{"u8", K::U8}, {"u16", K::U16}, {"u32", K::U32},
+                                                               {"u64", K::U64}, {"i8", K::I8}, {"i16", K::I16},
+                                                               {"i32", K::I32}, {"u128", K::U128}, {"i128", K::I128}};
+    if (const auto cast = std::find_if(std::begin(casts), std::end(casts), [&fn](const auto& c) { return c.first == fn; });
+        cast != std::end(casts) && n == 1) {
       const Type have = arg_type(0);
       Code x = gen(arg(0));
       if (!have.integral() && have.kind != K::Bool) x = convert(x, have, make(K::Int), e.span);
@@ -2212,16 +2217,7 @@ class Generator {
       const Code x = gen(arg(0));
       return {"cf::len(" + x.text + ")", x.effect};
     }
-    const auto numbers = [&](std::size_t i) { return ctype(arg_type(i)) == "std::vector<double>"; };
-    if (fn == "dot" && n == 2 && numbers(0) && numbers(1)) {
-      const Code x = gen(arg(0));
-      const Code y = gen(arg(1));
-      return {ordered({x, y}, "double", [&](const std::vector<std::string>& o) { return "cf::dot(" + o[0] + ", " + o[1] + ", " + sp + ")"; }), true};
-    }
-    if (fn == "norm" && n == 1 && numbers(0)) {
-      const Code x = gen(arg(0));
-      return {"cf::norm(" + x.text + ")", x.effect};
-    }
+    // dot and norm are fused kernels always (see fused): they never come here.
     if (fn == "push" && n == 2 && is_vector(ctype(arg_type(0)))) {
       const Code list = gen(arg(0));
       const Code item = as(arg(1), elem_of(arg_type(0)));
@@ -2341,15 +2337,10 @@ class Generator {
       type = local->type;
       return local->cpp;
     }
-    if (actor_ != nullptr) {
-      const auto it = actor_->state.find(name);
-      if (it != actor_->state.end()) {
-        type = it->second;
-        return "s_" + name;
-      }
-    }
-    type = make(K::Any);
-    return "v_" + name;
+    // Else actor state: the checker lets nothing else be assigned.
+    assert(actor_ != nullptr && actor_->state.count(name) != 0);
+    type = actor_->state.at(name);
+    return "s_" + name;
   }
 
   /// Sends the waiting quantum instructions, where this body can have left any.
@@ -2608,8 +2599,10 @@ class Generator {
       }
       case Stmt::Kind::ForIn: {
         const Type list_type = type_of(*s.value);
-        const auto found = info_.var_types.find(&s);
-        const Type item = found != info_.var_types.end() ? found->second : elem_of(list_type);
+        // The checker gives the loop's name the type of the list's items (or Any, for a value whose
+        // type is known only as the program runs).
+        const Type item = info_.var_types.at(&s);
+        assert(!is_vector(ctype(list_type)) || ctype(item) == ctype(elem_of(list_type)));
         const std::string list = temp("list");
         const std::string at = temp("i");
         const std::string count = temp("n");
@@ -2635,13 +2628,12 @@ class Generator {
           line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".size(); " + at + " < " + count + "; ++" + at + ") {");
           ++indent_;
           const std::string read = "static_cast<std::uint8_t>(" + list + "[" + at + "])";
-          const std::string c = ctype(elem_of(list_type));
-          line("const " + ctype(item) + " " + name + " = " + (c == ctype(item) ? read : convert({read, false}, elem_of(list_type), item, s.span).text) + ";");
+          line("const " + ctype(item) + " " + name + " = " + read + ";");
         } else if (built_in && (over.text == "keys" || over.text == "values") && first.kind == K::Map && ctype(first).rfind("cf::Map<", 0) == 0) {
           const Code walked = gen(*over.args[0]);
           const bool in_place = unchanged(*over.args[0], walked);
           const bool keys = over.text == "keys";
-          const std::string c = ctype(elem_of(list_type));
+          const std::string c = ctype(item);
           std::string read;
           if (walked.stable && !in_place) {  // the body changes the map: the loop walks a copy of its keys or values, as it is now
             line("const auto " + list + " = (" + walked.text + ")." + over.text + "();");
@@ -2655,13 +2647,9 @@ class Generator {
             line("if (" + list + ".gone(" + at + ")) continue;");
             read = list + (keys ? ".key_at(" : ".value_at(") + at + ")";
           }
-          if (c == ctype(item)) {
-            line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + read + ";");
-          } else {
-            line("const " + ctype(item) + " " + name + " = " + convert({read, false}, elem_of(list_type), item, s.span).text + ";");
-          }
+          line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + read + ";");
           // `m[k]` in the body, with `k` this key and `m` this map, is the entry the walk is at.
-          if (keys && in_place && c == ctype(item)) entries_at_.push_back({walked.text, name, list + ".value_at(" + at + ")"});
+          if (keys && in_place) entries_at_.push_back({walked.text, name, list + ".value_at(" + at + ")"});
         } else if (is_vector(ctype(list_type))) {
           // The loop walks the list as it is now. A list in a variable the body never changes is walked in place.
           const Code walked = gen(*s.value);
@@ -2669,13 +2657,9 @@ class Generator {
           line(std::string(in_place ? "const auto& " : "const auto ") + list + " = " + walked.text + ";");
           line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".size(); " + at + " < " + count + "; ++" + at + ") {");
           ++indent_;
-          const std::string c = ctype(elem_of(list_type));
+          const std::string c = ctype(item);
           const std::string read = list + "[" + at + "]";
-          if (c == ctype(item)) {
-            line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + read + ";");
-          } else {
-            line("const " + ctype(item) + " " + name + " = " + convert({read, false}, elem_of(list_type), item, s.span).text + ";");
-          }
+          line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + read + ";");
         } else {
           line("const Value " + list + " = " + boxed(*s.value).text + ";");
           line("const std::int64_t " + count + " = cf::from<std::int64_t>(ctx.builtin(\"len\", {" + list + "}, " + sp + "), " + sp + ");");
@@ -2811,8 +2795,8 @@ class Generator {
     const std::string pattern = fn.name.substr(0, fn.name.find('<'));
     if (pattern == "par_collect" || pattern == "par_collect_range") return collect_body(fn, sig, pattern == "par_collect_range");
     if (pattern == "par_fold" || pattern == "par_fold_range") return fold_body(fn, sig, pattern == "par_fold_range");
-    if (pattern == "par_for" || pattern == "par_for_range") return for_body(fn, pattern == "par_for_range");
-    return false;
+    assert(pattern == "par_for" || pattern == "par_for_range");  // the kernels of std:list are these six (is_kernel_name)
+    return for_body(fn, pattern == "par_for_range");
   }
 
   /// Does a value of type `t` hold an Atomic somewhere inside (in a list, a field, a variant)?
@@ -2854,10 +2838,7 @@ class Generator {
     const Stmt& loop = *fn.body.stmts[1];
     if (loop.kind != (over_range ? Stmt::Kind::ForRange : Stmt::Kind::ForIn) || !loop.value || !loop.body || loop.body->stmts.size() != 1) return false;
     const Stmt& add = *loop.body->stmts[0];
-    if (add.kind != Stmt::Kind::ExprStmt || !add.value || add.value->kind != Expr::Kind::Call || add.value->text != "append" ||
-        add.value->args.size() != 2) {
-      return false;
-    }
+    if (add.kind != Stmt::Kind::ExprStmt || !add.value || add.value->kind != Expr::Kind::Call || add.value->text != "append" || add.value->args.size() != 2) return false;
     const Type gives = *sig.ret.elem;
     if (over_range) {
       if (!loop.value2) return false;
@@ -3119,12 +3100,7 @@ class Generator {
           plan_.names.emplace_back();
           case_names(arm, root);
           if (arm.guard) read(*arm.guard, unit, moves);
-          if (arm.value) read(*arm.value, unit, moves);
-          if (arm.body) {
-            std::set<std::string> names;
-            names_in(*arm.body, names);
-            read_names(names, unit);
-          }
+          read(*arm.value, unit, moves);  // a case of a `match` that gives a value holds a value, never a block
           plan_.names.pop_back();
         }
         return;
@@ -3232,11 +3208,7 @@ class Generator {
     for (const Modifier& m : s.mods) {
       if (m.arg) read(*m.arg, unit);
     }
-    if (s.body) {
-      std::set<std::string> names;
-      names_in(*s.body, names);
-      read_names(names, unit);
-    }
+    // None of these has a body: the statements with one (if, while, for, box) are above.
   }
 
   /// The reads of one statement, with `after` read after it: each that is the last read of
@@ -3379,7 +3351,7 @@ class Generator {
     needs_leave_ = false;
     loop_depths_.clear();
     plan_moves(fn);
-    const std::string text = capture([&] {
+    const auto statements = [&] {
       scopes_.emplace_back();
       for (const auto& s : fn.body.stmts) stmt(*s);
       release_all();
@@ -3389,7 +3361,8 @@ class Generator {
       } else {
         line("cf::fail(" + quote("`" + plain_name(fn.name) + "` ended without a result") + ", " + span(fn.span) + ");");
       }
-    });
+    };
+    const std::string text = capture(statements);
     if (needs_leave_) {
       // A `try` in the middle of an expression leaves through here with the None or the Err.
       line("try {");

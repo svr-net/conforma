@@ -173,6 +173,15 @@ struct Module {
   /// What `print` shows for the values of each struct and enum. 0 is Option, 1 is Result.
   std::vector<std::shared_ptr<const RecordType>> records;
   Function main;
+  /// Builds the list constants once, before anything else runs, and gives them back as one
+  /// list; the engine puts each in its slot of `consts` (constant_slots, in the same order),
+  /// where a function that names it reads it.
+  Function constants;
+  struct ConstantSlot {
+    int index = 0;     ///< in consts
+    std::string name;  ///< the constant's name
+  };
+  std::vector<ConstantSlot> constant_slots;
   std::map<std::string, Function> funcs;
   std::map<std::string, ActorCode> actors;
 };

@@ -636,6 +636,32 @@ TEST(ir, a_value_that_sits_in_a_variable_is_read_there) {
   CHECK_MSG(listing.find("callfn \"total\" (at r0)") != std::string::npos, listing);
 }
 
+TEST(ir, a_constant_list_is_built_once_before_the_program_and_read_where_it_is) {
+  const auto lowered = lower_source("const K = 2;\nconst A: List<List<Int>> = [B, [K]];\nconst B: List<Int> = [1, K];\n"
+                                    "def scan(n: Int) -> Int {\n  var t = 0;\n  for i in 0 .. n {\n    t += B[i % 2] + len(A);\n  }\n"
+                                    "  return t;\n}\nprint(scan(4));\n");
+  const ir::Module& module = lowered->module;
+  // One function builds them, B first since A names it, before the program starts.
+  CHECK_EQ(module.constant_slots.size(), 2u);
+  if (module.constant_slots.size() == 2) {
+    CHECK_EQ(module.constant_slots[0].name, std::string("B"));
+    CHECK_EQ(module.constant_slots[1].name, std::string("A"));
+  }
+  const std::string listing = ir::print(module);
+  CHECK_MSG(listing.find("constants()") != std::string::npos, listing);
+  // The function reads each from its slot once, at its start, and builds no list.
+  const std::size_t at = listing.find("def scan(");
+  CHECK_MSG(at != std::string::npos, listing);
+  if (at == std::string::npos) return;
+  std::size_t end = at;
+  while ((end = listing.find('\n', end + 1)) != std::string::npos && end + 1 < listing.size() && listing[end + 1] == ' ') {
+  }
+  const std::string scan = listing.substr(at, end - at);
+  CHECK_MSG(scan.find("const A") != std::string::npos, scan);
+  CHECK_MSG(scan.find("const B") != std::string::npos, scan);
+  CHECK_MSG(scan.find(" = list") == std::string::npos, scan);
+}
+
 TEST(ir, functions_actors_and_quantum_templates) {
   const auto lowered = lower_source("def twice(n: Int) -> Int { return n * 2; }\n"
                                     "actor A { state total: Int = 1; on Add(n: Int) -> Int { total = total + n; return total; } }\n"
@@ -1112,7 +1138,7 @@ TEST(checker, constants_are_known_everywhere_and_never_change) {
   CHECK_ACCEPTS("const K: U64 = 0xcbf29ce484222325;\ndef f(x: U64) -> U64 { return x ^ K; }");
   CHECK_REJECTS("const A = B;\nconst B = A;", "E0317");
   CHECK_REJECTS("def f() -> Int { return 1; }\nconst A = f();", "E0318");
-  CHECK_REJECTS("const A = [1, 2];", "E0318");
+  CHECK_REJECTS("const A: Map<String, Int> = map();", "E0318");
   CHECK_REJECTS("let x = 1;\nconst A = x;", "E0318");
   CHECK_REJECTS("const A: U8 = \"x\";", "E0302");
   CHECK_REJECTS("const A: U8 = 300;", "E0102");
@@ -1128,6 +1154,25 @@ TEST(checker, constants_are_known_everywhere_and_never_change) {
   CHECK_REJECTS("const A: Int = 1.5;", "E0302");
   // A constant has one type: it does not become another one where it is used.
   CHECK_REJECTS("const A = 1;\nlet b: U8 = A;", "E0302");
+}
+
+TEST(checker, a_constant_list_is_built_from_constants_and_never_changes) {
+  CHECK_ACCEPTS("const K = 4;\nconst W: U32 = 7;\nconst A: List<U32> = [1, W, 0xffffffff];\nconst R: List<List<Int>> = [[1], [], [K]];\n"
+                "const E: List<String> = [];\nconst V = [1, 2.5];\nconst B: List<List<List<Int>>> = [R, [[K * 2]]];\n"
+                "def f(i: Int) -> U32 { return A[i]; }\nprint(f(1), R, len(E), V, B);");
+  CHECK_ACCEPTS("const A: List<Int> = [1, 2];\nvar xs = A;\nxs[0] = 3;\nxs.append(4);\nfor x in A { print(x); }");
+  const std::string decl = "const A: List<Int> = [1, 2];\n";
+  CHECK_REJECTS(decl + "A.append(3);", "E0307");
+  CHECK_REJECTS(decl + "A[0] = 3;", "E0307");
+  CHECK_REJECTS(decl + "A = [3];", "E0307");
+  CHECK_REJECTS(decl + "def g(inout xs: List<Int>) { xs.append(1); }\ng(inout A);", "E0307");
+  CHECK_REJECTS("def f() -> Int { return 1; }\nconst A = [f()];", "E0318");
+  CHECK_REJECTS(decl + "const B = A[0];", "E0318");
+  CHECK_REJECTS("const A = [];", "E0318");
+  CHECK_REJECTS("const A = [1, \"x\"];", "E0318");
+  CHECK_REJECTS("const A: List<U8> = [300];", "E0102");
+  // An item that is a constant keeps its type, as a constant does wherever it is used.
+  CHECK_REJECTS("const K = 4;\nconst A: List<U8> = [K];", "E0302");
 }
 
 TEST(checker, a_program_with_main_starts_there) {
@@ -2176,6 +2221,19 @@ TEST(format, a_private_field_is_printed_as_it_is_written) {
   CHECK_EQ(formatted("struct S { private  a: Int; b: Int }\n"), std::string("struct S {\n  private a: Int,\n  b: Int,\n}\n"));
 }
 
+TEST(format, a_long_constant_list_is_written_as_many_items_to_a_line_as_fit) {
+  const std::string items =
+      "0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, "
+      "0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174";
+  const std::string text =
+      "const SHORT: List<Int> = [1, 2, 3];\nprivate const ROUND: List<U32> = [\n"
+      "  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n"
+      "  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174\n"
+      "];\n";
+  CHECK_EQ(formatted(text), text);
+  CHECK_EQ(formatted("const SHORT: List<Int> = [1,2,3];\nprivate const ROUND: List<U32> = [" + items + "];\n"), text);
+}
+
 TEST(format, imports_of_packages_and_names_through_modules_are_printed_as_they_are_written) {
   const std::string text =
       "import \"geometry:lib\" as geo;\nprivate import \"text:words\" as words;\n\n"
@@ -2468,4 +2526,33 @@ def grows(m: Map<String, Int>) -> Map<String, Int> {
   // A body that changes the map walks a copy of its keys, as before.
   CHECK(has("grows", "(v_g).keys()"));
   CHECK(has("grows", "cf::map_at("));
+}
+
+TEST(codegen, a_constant_list_is_one_vector_built_when_the_program_starts) {
+  // tests/native/consts.conforma runs these and more, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(const K = 2;
+const A: List<List<Int>> = [B, [K]];
+const B: List<Int> = [1, K];
+def pick(i: Int) -> Int {
+  return B[i] + len(A);
+}
+print(pick(1));
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // Each is one vector, declared before the functions, B first since A names it...
+  const std::size_t b = cpp.find("std::vector<std::int64_t> k0_B;");
+  const std::size_t a = cpp.find("std::vector<std::vector<std::int64_t>> k1_A;");
+  CHECK(b != std::string::npos);
+  CHECK(a != std::string::npos);
+  CHECK(b < a);
+  CHECK(a < cpp.find(" fn_pick("));
+  // ...built when the program starts, before its first statement...
+  const std::size_t start = cpp.find("void program_main(cf::Ctx& ctx) {");
+  CHECK(start != std::string::npos);
+  CHECK(cpp.find("k0_B = ", start) < cpp.find("k1_A = ", start));
+  CHECK(cpp.find("k1_A = ", start) < cpp.find("fn_pick(ctx", start));
+  // ...and read where it is: the function builds no list of its own.
+  CHECK(has("pick", "cf::at(k0_B, "));
+  CHECK(has("pick", "cf::len(k1_A)"));
+  CHECK(!has("pick", "std::vector<"));
 }

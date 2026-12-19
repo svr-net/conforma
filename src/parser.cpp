@@ -1560,7 +1560,29 @@ class Formatter {
           break;
         case Item::Kind::Const: {
           const ConstDecl& c = *item.constant;
-          line(std::string(c.is_private ? "private " : "") + "const " + plain_name(c.name) + (c.type.empty() ? std::string() : ": " + plain_name(c.type.str())) + " = " + expr(*c.init) + ";");
+          const std::string head = std::string(c.is_private ? "private " : "") + "const " + plain_name(c.name) +
+                                   (c.type.empty() ? std::string() : ": " + plain_name(c.type.str())) + " = ";
+          const std::string whole = head + expr(*c.init) + ";";
+          // A list too long for one line: its items, as many to a line as fit in 100 columns.
+          if (whole.size() <= 100 || c.init->kind != Expr::Kind::List || c.init->args.empty()) {
+            line(whole);
+            break;
+          }
+          line(head + "[");
+          ++indent_;
+          const std::size_t room = 100 - static_cast<std::size_t>(indent_) * 2;
+          std::string row;
+          for (std::size_t i = 0; i < c.init->args.size(); ++i) {
+            const std::string piece = expr(*c.init->args[i]) + (i + 1 < c.init->args.size() ? "," : "");
+            if (!row.empty() && row.size() + 1 + piece.size() > room) {
+              line(row);
+              row.clear();
+            }
+            row += (row.empty() ? "" : " ") + piece;
+          }
+          line(row);
+          --indent_;
+          line("];");
           break;
         }
         case Item::Kind::Struct:

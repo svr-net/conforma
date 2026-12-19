@@ -6163,7 +6163,8 @@ struct Checker::Impl {
       case Expr::Kind::Angle: return true;
       case Expr::Kind::Ident: return e.text == "pi" || const_decls.count(e.text) != 0;
       case Expr::Kind::Unary:
-      case Expr::Kind::Binary: break;
+      case Expr::Kind::Binary:
+      case Expr::Kind::List: break;  // a list of constant values
       case Expr::Kind::Call:
         if (conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return false;
         break;
@@ -6173,6 +6174,16 @@ struct Checker::Impl {
       if (a && !constant_value(*a)) return false;
     }
     return true;
+  }
+
+  /// What a constant may be: a number, a Bool, a String, an angle, a duration, or a list of
+  /// them (a list of lists too).
+  static bool constant_type(const Type& type) {
+    if (type.integral() || type.floating() || type.kind == K::Bool || type.kind == K::String || type.kind == K::Angle ||
+        type.kind == K::Duration || type.kind == K::Error || type.kind == K::Vec) {
+      return true;
+    }
+    return type.kind == K::List && type.elem && constant_type(*type.elem);
   }
 
   /// The type of a constant; checks its value the first time it is asked for, so
@@ -6199,7 +6210,7 @@ struct Checker::Impl {
     Type type = make(K::Error);
     if (!constant_value(*decl.init)) {
       error(decl.init->span, "E0318",
-            "the value of the constant `" + name + "` is built from literals, other constants, operators and number conversions",
+            "the value of the constant `" + name + "` is built from literals, lists, other constants, operators and number conversions",
             "anything else is computed when the program runs: use a function");
     } else {
       const Type want = decl.type.empty() ? make(K::Error) : resolve(decl.type);
@@ -6208,10 +6219,8 @@ struct Checker::Impl {
         error(decl.init->span, "E0302", "the constant `" + name + "` is " + want.str() + ", but its value is " + got.str());
       }
       type = decl.type.empty() ? got : want;
-      const bool plain = type.integral() || type.floating() || type.kind == K::Bool || type.kind == K::String ||
-                         type.kind == K::Angle || type.kind == K::Duration || type.kind == K::Error;
-      if (!plain) {
-        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle or a duration, not " + type.str());
+      if (!constant_type(type)) {
+        error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle, a duration or a list of them, not " + type.str());
         type = make(K::Error);
       }
     }

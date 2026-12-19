@@ -33,6 +33,7 @@
 #include "codegen.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -343,6 +344,7 @@ class Generator {
     out_ += "namespace cf = conforma::native;\nusing conforma::Span;\nusing Value = conforma::RuntimeValue;\n\n";
     types();
     out_ += "namespace {\n\n";
+    constant_lists();
 
     for (const Item& item : program_.items) {
       if (item.kind == Item::Kind::Func) line(signature(*item.func, info_.funcs.at(item.func->name), fn_name(item.func->name), true) + ";");
@@ -415,6 +417,51 @@ class Generator {
   };
 
   void line(const std::string& text) { out_ += std::string(static_cast<std::size_t>(indent_) * 2, ' ') + text + "\n"; }
+
+  /// The list constants, each a vector of its own, declared before the functions (one that
+  /// another names first) and built once, when the program starts (see build_constant_lists).
+  void constant_lists() {
+    std::set<std::string> started;
+    std::function<void(const std::string&)> write = [&](const std::string& name) {
+      if (!started.insert(name).second) return;
+      std::set<std::string> named;
+      names_in(*info_.consts.at(name).init, named);
+      for (const std::string& other : named) {
+        if (list_constant(other)) write(other);
+      }
+      const std::string cpp = "k" + std::to_string(constant_lists_.size()) + "_" + cpp_safe(name);
+      line(ctype(info_.consts.at(name).type) + " " + cpp + ";");
+      constant_lists_[name] = cpp;
+      constant_order_.push_back(name);
+    };
+    for (const auto& entry : info_.consts) {
+      if (list_constant(entry.first)) write(entry.first);
+    }
+    if (!constant_lists_.empty()) out_ += "\n";
+  }
+
+  /// The start of the program builds each list constant, before the first statement: an
+  /// error in one (a division by zero) is reported there, as the interpreter reports it.
+  void build_constant_lists() {
+    for (const std::string& name : constant_order_) {
+      const ProgramInfo::ConstInfo& c = info_.consts.at(name);
+      line(constant_lists_.at(name) + " = " + as(*c.init, c.type).text + ";");
+    }
+  }
+
+  /// A constant that is a list (or a Vec): built once, not written out where it is named.
+  bool list_constant(const std::string& name) const {
+    const auto found = info_.consts.find(name);
+    return found != info_.consts.end() && found->second.init != nullptr &&
+           (found->second.type.kind == K::List || found->second.type.kind == K::Vec);
+  }
+
+  /// A name as a C++ identifier: letters, digits and `_`, every other byte `_`.
+  static std::string cpp_safe(const std::string& name) {
+    std::string out;
+    for (const char c : name) out += std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_';
+    return out;
+  }
 
   Type type_of(const Expr& e) const {
     const auto it = info_.expr_types.find(&e);
@@ -882,6 +929,8 @@ class Generator {
         if (e.text == "self" && body_ == Body::Handler) return {"ctx.self(" + sp + ")", false};
         if (t.kind == K::Space) return {"Value(" + text_literal(e.text) + ")", false};
         if (actor_ != nullptr && actor_->state.count(e.text) != 0) return {"s_" + e.text, false, true};
+        // A list constant is built once, before the program starts: its name reads it where it is.
+        if (const auto list = constant_lists_.find(e.text); list != constant_lists_.end()) return {list->second, false, true};
         // A constant is its value, written out where the name stands (the C++ compiler folds it).
         if (const auto found = info_.consts.find(e.text); found != info_.consts.end() && found->second.init != nullptr) {
           const Code value = as(*found->second.init, found->second.type);
@@ -2852,6 +2901,7 @@ class Generator {
     line("void program_main(cf::Ctx& ctx) {");
     ++indent_;
     line("(void)ctx;");
+    build_constant_lists();
     for (const Item& item : program_.items) {
       if (item.kind == Item::Kind::Stmt) stmt(*item.stmt);
     }
@@ -2891,6 +2941,8 @@ class Generator {
     std::string value;  // the entry's value
   };
   std::vector<EntryAt> entries_at_;   ///< the reads where a value moves: the `let` or `var` it moves out of
+  std::map<std::string, std::string> constant_lists_;  ///< the C++ name of each list constant (see constant_lists)
+  std::vector<std::string> constant_order_;            ///< the list constants, in the order they are built
   std::map<std::string, int> used_;
   int temps_ = 0;
   Body body_ = Body::Main;

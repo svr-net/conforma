@@ -3410,12 +3410,12 @@ struct Engine::Impl {
   }
 
   /// Applies the settings and declarations of a chunk and lowers its code.
-  const ir::Module* load(const ast::Program& program) {
+  ir::Module* load(const ast::Program& program) {
     declare(program);
     ir::LowerOptions lower_options;
     lower_options.dt = shared.dt;
     shared.modules.push_back(std::make_unique<ir::Module>(ir::lower(program, checker.info(), lower_options)));
-    const ir::Module* module = shared.modules.back().get();
+    ir::Module* module = shared.modules.back().get();
     for (const auto& [name, fn] : module->funcs) shared.funcs[name] = Shared::Code{module, &fn};
     for (const auto& [name, code] : module->actors) register_actor(*code.decl, module, &code);
     return module;
@@ -3494,7 +3494,7 @@ struct Engine::Impl {
   void load_and_run(std::unique_ptr<ast::Program> owned) {
     const ast::Program& program = *owned;
     shared.programs.push_back(std::move(owned));
-    const ir::Module* module = nullptr;
+    ir::Module* module = nullptr;
     try {
       validate(program);
       module = load(program);
@@ -3506,6 +3506,14 @@ struct Engine::Impl {
 
     Vm vm(shared, *system, globals, "main", nullptr);
     try {
+      // The list constants are built once, before the first statement, each into its slot.
+      if (!module->constant_slots.empty()) {
+        RuntimeValue built = vm.run(*module, module->constants, {});
+        ValueList& lists = std::get<ValueList>(built.v);
+        for (std::size_t i = 0; i < module->constant_slots.size(); ++i) {
+          module->consts[static_cast<std::size_t>(module->constant_slots[i].index)] = std::move(lists[i]);
+        }
+      }
       (void)vm.run(*module, module->main, {});
     } catch (...) {
       // A chunk that fails while running declares no variables: the interpreter has

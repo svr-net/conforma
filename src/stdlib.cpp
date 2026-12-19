@@ -1429,25 +1429,16 @@ struct Sha256 {
 }
 
 // The 64 round constants of SHA-256.
-private def sha256_k() -> List<U32> {
-  var k: List<U32> = [];
-  put32(inout k, [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5]);
-  put32(inout k, [0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174]);
-  put32(inout k, [0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da]);
-  put32(inout k, [0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967]);
-  put32(inout k, [0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85]);
-  put32(inout k, [0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070]);
-  put32(inout k, [0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3]);
-  put32(inout k, [0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
-  return k;
-}
-
-// Puts `words` at the end of `k`.
-private def put32(inout k: List<U32>, words: List<U32>) {
-  for w in words {
-    k.append(w);
-  }
-}
+private const K256: List<U32> = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
 
 // Works the 64 bytes of `data` that start at `at` into the state.
 private def sha256_block(inout s: Sha256, k: List<U32>, data: Bytes, at: Int) {
@@ -1501,18 +1492,17 @@ def Sha256.add(inout s: Sha256, data: Bytes) {
     }
     return;
   }
-  let k = sha256_k();
   if (len(s.rest) > 0) {
     while (len(s.rest) < 64) {
       s.rest.append(data[at]);
       at += 1;
     }
     let block = s.rest;
-    sha256_block(inout s, k, block, 0);
+    sha256_block(inout s, K256, block, 0);
     s.rest = [];
   }
   while (at + 64 <= len(data)) {
-    sha256_block(inout s, k, data, at);
+    sha256_block(inout s, K256, data, at);
     at += 64;
   }
   while (at < len(data)) {
@@ -1535,10 +1525,9 @@ def Sha256.finish(s: Sha256) -> Bytes {
   for i in 0 .. 8 {
     tail.append(u8(bits >> 56 - 8 * i));
   }
-  let k = sha256_k();
   var at = 0;
   while (at < len(tail)) {
-    sha256_block(inout last, k, tail, at);
+    sha256_block(inout last, K256, tail, at);
     at += 64;
   }
   var out: Bytes = [];
@@ -1567,37 +1556,28 @@ struct Sha512 {
 }
 
 // The 80 round constants of SHA-512.
-private def sha512_k() -> List<U64> {
-  var k: List<U64> = [];
-  put64(inout k, [0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc]);
-  put64(inout k, [0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118]);
-  put64(inout k, [0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2]);
-  put64(inout k, [0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694]);
-  put64(inout k, [0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65]);
-  put64(inout k, [0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5]);
-  put64(inout k, [0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4]);
-  put64(inout k, [0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70]);
-  put64(inout k, [0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df]);
-  put64(inout k, [0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b]);
-  put64(inout k, [0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30]);
-  put64(inout k, [0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8]);
-  put64(inout k, [0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8]);
-  put64(inout k, [0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3]);
-  put64(inout k, [0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec]);
-  put64(inout k, [0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b]);
-  put64(inout k, [0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178]);
-  put64(inout k, [0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b]);
-  put64(inout k, [0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c]);
-  put64(inout k, [0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]);
-  return k;
-}
-
-// Puts `words` at the end of `k`.
-private def put64(inout k: List<U64>, words: List<U64>) {
-  for w in words {
-    k.append(w);
-  }
-}
+private const K512: List<U64> = [
+  0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+  0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+  0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+  0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+  0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+  0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+  0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+  0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+  0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+  0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+  0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+  0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+  0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+  0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+  0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+  0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+  0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+  0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
+];
 
 // Works the 128 bytes of `data` that start at `at` into the state.
 private def sha512_block(inout s: Sha512, k: List<U64>, data: Bytes, at: Int) {
@@ -1655,18 +1635,17 @@ def Sha512.add(inout s: Sha512, data: Bytes) {
     }
     return;
   }
-  let k = sha512_k();
   if (len(s.rest) > 0) {
     while (len(s.rest) < 128) {
       s.rest.append(data[at]);
       at += 1;
     }
     let block = s.rest;
-    sha512_block(inout s, k, block, 0);
+    sha512_block(inout s, K512, block, 0);
     s.rest = [];
   }
   while (at + 128 <= len(data)) {
-    sha512_block(inout s, k, data, at);
+    sha512_block(inout s, K512, data, at);
     at += 128;
   }
   while (at < len(data)) {
@@ -1690,10 +1669,9 @@ def Sha512.finish(s: Sha512) -> Bytes {
   for i in 0 .. 16 {
     tail.append(u8(bits >> 120 - 8 * i));
   }
-  let k = sha512_k();
   var at = 0;
   while (at < len(tail)) {
-    sha512_block(inout last, k, tail, at);
+    sha512_block(inout last, K512, tail, at);
     at += 128;
   }
   var out: Bytes = [];
@@ -2104,10 +2082,15 @@ private def words_bytes(w: List<U32>) -> Bytes {
   return out;
 }
 
-// The number of `b` (bytes, the lowest first) modulo L = 2^252 + 27742317777372353535851937790883648493,
-// the order of the base point: 32 bytes. A bit at a time, the same steps for every number.
+// L = 2^252 + 27742317777372353535851937790883648493, the order of the base point, as 32-bit
+// words, the lowest first.
+private const ORDER: List<U32> = [
+  0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0, 0, 0, 0x10000000
+];
+
+// The number of `b` (bytes, the lowest first) modulo L: 32 bytes. A bit at a time, the same
+// steps for every number.
 private def sc_reduce(b: Bytes) -> Bytes {
-  let order: List<U32> = [0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0, 0, 0, 0x10000000];
   var r: List<U32> = [0, 0, 0, 0, 0, 0, 0, 0];
   var i = len(b) * 8 - 1;
   while (i >= 0) {
@@ -2120,7 +2103,7 @@ private def sc_reduce(b: Bytes) -> Bytes {
     var borrow: U64 = 0;
     var less: List<U32> = [];
     for j in 0 .. 8 {
-      let x = u64(r[j]) - u64(order[j]) - borrow;
+      let x = u64(r[j]) - u64(ORDER[j]) - borrow;
       less.append(u32(x));
       borrow = x >> 63;
     }
@@ -2326,9 +2309,9 @@ private def distance_base(code: Int) -> Int {
 }
 
 // The order in which a block's header gives the lengths of the code of code lengths.
-private def length_order() -> List<Int> {
-  return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-}
+private const LENGTH_ORDER: List<Int> = [
+  16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+];
 
 // The lengths of the fixed codes: 288 literals and lengths, 30 distances.
 private def fixed_literal_lengths() -> List<Int> {
@@ -2730,9 +2713,8 @@ private def put_block(inout w: BitWriter, s: Bytes, at: Int, toks: List<Int>, fr
       cl[0] = 1;
     }
   }
-  let order = length_order();
   var hclen = 19;
-  while (hclen > 4 && cl[order[hclen - 1]] == 0) {
+  while (hclen > 4 && cl[LENGTH_ORDER[hclen - 1]] == 0) {
     hclen -= 1;
   }
   var dynamic = 17 + 3 * hclen + data_bits(toks, from, to, ll, dl);
@@ -2767,7 +2749,7 @@ private def put_block(inout w: BitWriter, s: Bytes, at: Int, toks: List<Int>, fr
     put_bits(inout w, hdist - 1, 5);
     put_bits(inout w, hclen - 4, 4);
     for k in 0 .. hclen {
-      put_bits(inout w, cl[order[k]], 3);
+      put_bits(inout w, cl[LENGTH_ORDER[k]], 3);
     }
     let cc = codes_of(cl);
     for x in rle {
@@ -3051,10 +3033,9 @@ private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: I
   if (nlen > 286 || ndist > 30) {
     return Err("a deflate header with more codes than there are");
   }
-  let order = length_order();
   var lengths = zeros(19);
   for k in 0 .. ncode {
-    lengths[order[k]] = take_bits(inout r, data, 3);
+    lengths[LENGTH_ORDER[k]] = take_bits(inout r, data, 3);
   }
   if (r.short) {
     return Ok(SHORT);

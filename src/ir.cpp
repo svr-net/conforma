@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <set>
 #include <stdexcept>
 
 namespace conforma::ir {
@@ -82,6 +84,54 @@ namespace {
 
 bool affine(const Type& t) noexcept { return t.kind == Type::Kind::Qubit || t.kind == Type::Kind::QReg; }
 
+/// The names an expression, a statement or a block reads (a `fn` written inside is a
+/// function of its own, and left out).
+void names_in(const Block& block, std::set<std::string>& out);
+
+void names_in(const Expr& e, std::set<std::string>& out) {
+  if (e.kind == Expr::Kind::Ident) out.insert(e.text);
+  if (e.kind == Expr::Kind::Lambda) return;
+  for (const ExprPtr& a : e.args) {
+    if (a) names_in(*a, out);
+  }
+  if (e.written) names_in(*e.written, out);
+  if (e.block) names_in(*e.block, out);
+  for (const MatchArm& arm : e.arms) {
+    if (arm.guard) names_in(*arm.guard, out);
+    if (arm.value) names_in(*arm.value, out);
+    if (arm.body) names_in(*arm.body, out);
+  }
+}
+
+void names_in(const Stmt& s, std::set<std::string>& out) {
+  for (const ExprPtr* e : {&s.value, &s.value2, &s.target}) {
+    if (*e) names_in(**e, out);
+  }
+  for (const ExprPtr& a : s.args) {
+    if (a) names_in(*a, out);
+  }
+  for (const ExprPtr& a : s.operands) {
+    if (a) names_in(*a, out);
+  }
+  for (const MatchArm& arm : s.arms) {
+    if (arm.guard) names_in(*arm.guard, out);
+    if (arm.value) names_in(*arm.value, out);
+    if (arm.body) names_in(*arm.body, out);
+  }
+  if (s.body) names_in(*s.body, out);
+  if (s.orelse) names_in(*s.orelse, out);
+}
+
+void names_in(const Block& block, std::set<std::string>& out) {
+  for (const auto& s : block.stmts) names_in(*s, out);
+}
+
+std::vector<const Stmt*> statements(const Block& block) {
+  std::vector<const Stmt*> out;
+  for (const auto& s : block.stmts) out.push_back(s.get());
+  return out;
+}
+
 class Lowerer {
  public:
   enum class Kind { Main, Def, Handler };
@@ -95,6 +145,69 @@ class Lowerer {
     scopes_.clear();
     scopes_.emplace_back();
     loops_.clear();
+    constant_lists_.clear();
+  }
+
+  /// The list constants, each given a slot of the module's constants, and the function that
+  /// builds them all, once, before the program starts (one that another names first).
+  void constants(Function& fn) {
+    std::vector<std::string> order;
+    std::set<std::string> started;
+    const std::function<void(const std::string&)> visit = [&](const std::string& name) {
+      if (!started.insert(name).second) return;
+      std::set<std::string> named;
+      names_in(*info_.consts.at(name).init, named);
+      for (const std::string& other : named) {
+        if (list_constant(other)) visit(other);
+      }
+      order.push_back(name);
+    };
+    for (const auto& entry : info_.consts) {
+      if (list_constant(entry.first)) visit(entry.first);
+    }
+    if (order.empty()) return;
+    fn.name = "constants";
+    begin(fn, Kind::Def);
+    std::vector<Reg> built;
+    for (const std::string& name : order) {
+      const Reg value = expr(*info_.consts.at(name).init);
+      constant_lists_[name] = value;
+      built.push_back(value);
+      constant_slots_[name] = static_cast<int>(module_.consts.size());
+      module_.constant_slots.push_back(Module::ConstantSlot{static_cast<int>(module_.consts.size()), name});
+      module_.consts.emplace_back();
+    }
+    const Reg all = fresh();
+    Op& list = emit(OpCode::List, Span{});
+    list.dst = all;
+    list.args = std::move(built);
+    list.index = 0;
+    ret(all, Span{});
+    finish(Span{});
+  }
+
+  /// The list constants these statements name, each read from its slot once, here at the
+  /// start: a read of one reads its register where it is (`K[i]` copies nothing), as a
+  /// variable's.
+  void constant_lists(const std::vector<const Stmt*>& stmts) {
+    std::set<std::string> named;
+    for (const Stmt* s : stmts) names_in(*s, named);
+    for (const std::string& name : named) {
+      const auto slot = constant_slots_.find(name);
+      if (slot == constant_slots_.end()) continue;
+      const Reg value = fresh();
+      Op& op = emit(OpCode::Const, info_.consts.at(name).init->span);
+      op.dst = value;
+      op.index = slot->second;
+      constant_lists_[name] = value;
+    }
+  }
+
+  /// A constant that is a list (or a Vec): built once, not written out where it is named.
+  bool list_constant(const std::string& name) const {
+    const auto found = info_.consts.find(name);
+    return found != info_.consts.end() && found->second.init != nullptr &&
+           (found->second.type.kind == Type::Kind::List || found->second.type.kind == Type::Kind::Vec);
   }
 
   void params(const FuncDecl& decl, const FuncSig& sig) {
@@ -900,6 +1013,7 @@ class Lowerer {
       case Expr::Kind::Angle: return constant(AngleV{e.number}, e.span);
       case Expr::Kind::Ident: {
         if (const Slot* slot = lookup(e.text)) return slot->reg;
+        if (const auto list = constant_lists_.find(e.text); list != constant_lists_.end()) return list->second;
         // A constant is its value, written out where the name stands.
         if (const auto found = info_.consts.find(e.text); found != info_.consts.end() && found->second.init != nullptr) {
           return expr(*found->second.init);
@@ -1365,6 +1479,8 @@ class Lowerer {
   Kind kind_ = Kind::Main;
   std::vector<std::map<std::string, Slot>> scopes_;
   std::vector<Loop> loops_;
+  std::map<std::string, Reg> constant_lists_;   ///< see constant_lists
+  std::map<std::string, int> constant_slots_;   ///< see constants
   std::map<std::string, int> record_index_;
 };
 
@@ -1441,7 +1557,13 @@ void print_function(const Function& fn, const Module& module, const std::string&
     if (op.dst != kNoReg) line += reg_name(op.dst) + " = ";
     line += to_string(op.code);
     switch (op.code) {
-      case OpCode::Const: line += " " + module.consts[static_cast<std::size_t>(op.index)].to_string(); break;
+      case OpCode::Const: {
+        // A list constant's slot is filled when the program starts: its name stands for it.
+        const auto slot = std::find_if(module.constant_slots.begin(), module.constant_slots.end(),
+                                       [&](const Module::ConstantSlot& c) { return c.index == op.index; });
+        line += " " + (slot != module.constant_slots.end() ? slot->name : module.consts[static_cast<std::size_t>(op.index)].to_string());
+        break;
+      }
       case OpCode::Jump: line += " -> " + std::to_string(op.index); break;
       case OpCode::JumpIfNot: line += " " + reg_name(op.a) + " -> " + std::to_string(op.index); break;
       case OpCode::Route:
@@ -1511,6 +1633,7 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
   Module module;
   module.records = {option_type(), result_type()};
   Lowerer lowerer(info, options, module);
+  lowerer.constants(module.constants);
 
   for (const Item& item : program.items) {
     if (item.kind == Item::Kind::Func) {
@@ -1521,6 +1644,7 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
       fn.effects = sig.effects;
       lowerer.begin(fn, Lowerer::Kind::Def);
       lowerer.params(decl, sig);
+      lowerer.constant_lists(statements(decl.body));
       for (const auto& s : decl.body.stmts) lowerer.statement(*s);
       lowerer.finish(decl.span);
       module.funcs[decl.name] = std::move(fn);
@@ -1546,6 +1670,7 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
         fn.effects = sig.effects;
         lowerer.begin(fn, Lowerer::Kind::Handler);
         lowerer.params(handler, sig);
+        lowerer.constant_lists(statements(handler.body));
         for (const auto& s : handler.body.stmts) lowerer.statement(*s);
         lowerer.finish(handler.span);
         code.handlers[handler.name] = std::move(fn);
@@ -1557,9 +1682,12 @@ Module lower(const ast::Program& program, const ProgramInfo& info, const LowerOp
   module.main.name = "main";
   module.main.effects = kAllEffects;
   lowerer.begin(module.main, Lowerer::Kind::Main);
+  std::vector<const Stmt*> top;
   for (const Item& item : program.items) {
-    if (item.kind == Item::Kind::Stmt) lowerer.statement(*item.stmt);
+    if (item.kind == Item::Kind::Stmt) top.push_back(item.stmt.get());
   }
+  lowerer.constant_lists(top);
+  for (const Stmt* s : top) lowerer.statement(*s);
   for (const Item& item : program.items) {
     if (item.kind == Item::Kind::Func && item.func->name == "main") lowerer.start_main(*item.func, info.funcs.at("main"));
   }
@@ -1574,6 +1702,7 @@ std::string print(const Module& module) {
     for (const auto& [state, init] : actor.state) print_function(init, module, "state " + init.name, out);
     for (const auto& [message, fn] : actor.handlers) print_function(fn, module, "on " + fn.name, out);
   }
+  if (!module.constant_slots.empty()) print_function(module.constants, module, "constants", out);
   print_function(module.main, module, "main", out);
   if (!module.plans.empty()) out += "route plans\n";
   for (std::size_t i = 0; i < module.plans.size(); ++i) {

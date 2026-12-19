@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 31 (a compiled loop walks a string or a map
-where it is; `shortest(x)`, the fewest digits that give a Float back).
+Last edited on 2026-12-19, in pull request 32 (constant lists, built once when the program
+starts and read where they are).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -144,13 +144,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 29 | `std:json`: `Json`, `parse_json`, `json_text`, `json_pretty`, `json_quote`, `field`, `item`, `as_text` and the others, written in Conforma; a variant named as a type no longer hides the type; `conforma fmt` writes bytes that only look like UTF-8 as `\xHH` (item 4 below) |
 | 30 | the C++ back end moves a value where a variable is read for the last time (item 8 below); reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms |
 | 31 | a compiled loop over `bytes(s)`, `keys(m)` or `values(m)` walks the string or the map where it is; `shortest(x)`; `std:json` writes numbers with it (item 9 below); writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms |
+| 32 | constant lists (`const K: List<U32> = [...]`), built once when the program starts and read where they are, in both back ends; `conforma fmt` wraps a long one; `std:hash`, `std:sign` and `std:deflate` keep their tables as constants (item 5 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-31 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+32 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 312 of 312 unit tests, 67 of 67 command-line checks.
-- `native`: 123 programs give the same standard output, standard error and exit status
+- `test`: 317 of 317 unit tests, 67 of 67 command-line checks.
+- `native`: 126 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -384,7 +385,11 @@ come before a network transport, in this order:
    random bytes **in pull request 26**; Ed25519 **in pull request 27**; DEFLATE, zlib and
    gzip **in pull request 28**; JSON **in pull request 29** (below). Nothing is missing
    here for the engine's own needs.
-5. Constant lists and maps; arrays of a fixed length.
+5. Constant lists and maps; arrays of a fixed length. Constant lists are **done in pull
+   request 32** (below). **Take the rest of 5 next**: a map has no literal yet (only
+   `map()` and `m[k] = v`), so write the literal first (`{"a": 1, "b": 2}`, checked and
+   formatted like a list, built by both back ends), then allow it in a constant the way
+   pull request 32 allows a list; then arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
@@ -393,7 +398,7 @@ come before a network transport, in this order:
 9. Copies left in the compiled program: **done in pull request 31** for loops over
    `bytes(s)`, `keys(m)` and `values(m)`, and for the digits of a Float (`shortest`,
    below). Writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms (Python's C writer:
-   68 ms). **Take 5 next.** Still open, found by reading what `conforma emit-cpp` writes:
+   68 ms). Still open, found by reading what `conforma emit-cpp` writes:
    there is no built-in that adds a string's bytes to a `Bytes` (`out.append` takes one
    byte, so `std:json`'s `put` appends byte by byte); a part of a variable read for the
    last time is not moved (`node = node.next` copies `next` out first), nor the value a
@@ -958,6 +963,47 @@ was built:
   `tests/native/walks.conforma` (a body that changes the string or the map, `break`,
   `continue`, a removed entry, a key declared again in a block, nested walks). No test was
   rewritten.
+
+**Constant lists: done in pull request 32.** As it was built:
+
+- `src/typecheck.cpp`: `constant_value` takes a list literal, item by item; `constant_type`
+  allows a list (or a `Vec`) of what a constant may be, lists of lists too. A constant is
+  already never changed (E0307 for `=`, `append`, an index and `inout`, as for a `let`);
+  a non-constant item or `map()` is E0318; `[]` without a type and a list of mixed items
+  are E0318 too (their type is `List<Any>`).
+- `src/ir.cpp`: `Lowerer::constants` lowers `Module::constants`, a function that builds
+  every list constant once, one another names first, and gives them back as one list;
+  each has a slot in `Module::consts` (`constant_slots`, with the name, which the listing
+  prints). `Lowerer::constant_lists` reads, at the start of each function, handler and
+  `main`, the slot of each list constant the body names into a register (`names_in`
+  leaves out a `fn` written inside: the checker makes it a function of its own), and an
+  `Ident` reads that register. An actor's state initializer, which reads no slots, builds
+  a list constant it names where it names it, as a scalar constant is written out.
+- `src/engine.cpp`: `load_and_run` runs `Module::constants` before `main` and puts each
+  list in its slot (`load` gives a `Module*` now). An error there is a run-time error of
+  the chunk, reported at the item, before the first statement.
+- `src/codegen.cpp`: `constant_lists` declares one vector per list constant at namespace
+  scope, before the functions (`k<N>_<name>`, `cpp_safe`), and `build_constant_lists`
+  fills them at the start of `program_main`, so the error of an item is reported as the
+  interpreter reports it (a `const` vector built during static initialisation would
+  end the process without the message). An `Ident` that names one is that vector.
+- `src/parser.cpp`, the formatter: a constant whose one line is over 100 columns and
+  whose value is a list is written one `[` line, rows of items that fit in 100 columns,
+  and `];`.
+- `src/stdlib.cpp`: `K256`, `K512` (`std:hash`), `ORDER` (`std:sign`) and `LENGTH_ORDER`
+  (`std:deflate`) replace the functions that built them. A function that runs once per
+  block still takes `K256` as a parameter, so the interpreter reads it from the caller's
+  register instead of the slot each call.
+- Tests: `checker.a_constant_list_is_built_from_constants_and_never_changes`,
+  `format.a_long_constant_list_is_written_as_many_items_to_a_line_as_fit`,
+  `ir.a_constant_list_is_built_once_before_the_program_and_read_where_it_is`,
+  `codegen.a_constant_list_is_one_vector_built_when_the_program_starts`,
+  `engine.a_constant_list_is_built_once_when_the_program_starts`,
+  `tests/native/const_lists.conforma` and `tests/native/const_list_error.conforma`.
+  Rewritten: in `checker.constants_are_known_everywhere_and_never_change`,
+  `CHECK_REJECTS("const A = [1, 2];", "E0318")` became
+  `CHECK_REJECTS("const A: Map<String, Int> = map();", "E0318")`, since a list is now a
+  constant and a map is still not one.
 
 ### 5. Moving the meaning engine onto Conforma
 

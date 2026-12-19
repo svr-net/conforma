@@ -1,0 +1,4 @@
+const_list_error.conforma:4:19: error[E0900]: division by zero
+ 4 | const PARTS = [1, 2 / NONE];
+   |                   ^^^^^^^^
+exit 1

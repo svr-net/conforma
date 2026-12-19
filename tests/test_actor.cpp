@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -14,6 +15,7 @@
 #include <unistd.h>
 
 #include "conforma/actor.hpp"
+#include "conforma/space_file.hpp"
 #include "test_framework.hpp"
 
 using namespace conforma;
@@ -1136,5 +1138,308 @@ TEST(actor, root_failures_are_listed_in_the_order_they_happened) {
     CHECK_EQ(failures[0].actor.key, std::string("c"));
     CHECK_EQ(failures[1].actor.key, std::string("a"));
     CHECK_EQ(failures[2].actor.key, std::string("b"));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The log of actor state (StateLog): records with a CRC-32, a torn last record, replay,
+// checkpoints and group commit. A killed process is played by copying the store's
+// directory as it is before the store is closed, and opening the copy.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::filesystem::path wal_dir(const std::string& name) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("conforma-wal-" + name + "-" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  return dir;
+}
+
+/// What a process killed now would leave: the directory as it is.
+std::filesystem::path killed_copy(const std::filesystem::path& dir, const std::string& name) {
+  const std::filesystem::path copy = wal_dir(name);
+  std::filesystem::copy(dir, copy, std::filesystem::copy_options::recursive);
+  return copy;
+}
+
+const std::vector<StateField>& two_fields() {
+  static const std::vector<StateField> fields{{"count", "Int", 11}, {"name", "String", 22}};
+  return fields;
+}
+
+std::shared_ptr<const std::vector<std::string>> entries_of(std::int64_t count, const std::string& name) {
+  const RuntimeValue c(count);
+  const RuntimeValue n(name);
+  return std::make_shared<const std::vector<std::string>>(state_entries(two_fields(), {&c, &n}));
+}
+
+/// count and name of a stored state; (-1, "") when there is none.
+std::pair<std::int64_t, std::string> read_back(StateLog& log, const ActorId& id) {
+  const std::optional<std::string> bytes = log.load(id);
+  if (!bytes) return {-1, ""};
+  const std::vector<std::optional<RuntimeValue>> values = load_state(*bytes, two_fields(), id.type);
+  return {values[0] ? values[0]->as<std::int64_t>() : -1, values[1] ? values[1]->as<std::string>() : ""};
+}
+
+std::vector<std::string> logs_in(const std::filesystem::path& dir) {
+  std::vector<std::string> out;
+  for (const auto& item : std::filesystem::directory_iterator(dir)) {
+    const std::string name = item.path().filename().string();
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".wal") == 0) out.push_back(name);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+/// The records of a log file: their types, read with the checksums checked.
+std::vector<int> record_types(const std::string& path, spacefile::Reader::Next& end) {
+  static const char magic[8] = {'C', 'F', 'S', 'T', 'L', 'O', 'G', '\0'};
+  spacefile::Reader reader;
+  std::string why;
+  std::vector<int> types;
+  end = spacefile::Reader::Next::Damaged;
+  if (!reader.open(path, why, magic, 1, "a log of actor state")) return types;
+  std::uint8_t type = 0;
+  std::vector<std::uint8_t> payload;
+  for (;;) {
+    end = reader.next(type, payload);
+    if (end != spacefile::Reader::Next::Record) return types;
+    types.push_back(type);
+  }
+}
+
+/// An actor of the language's kind: its state is fields in the stored-state form.
+class Fields final : public Actor {
+ public:
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+    if (m.type == "add") {
+      count_ += m.args.at(0).as<std::int64_t>();
+      if (m.args.size() > 1) (void)ctx.tell(m.args.at(1).as<ActorId>(), msg("add", {RuntimeValue(std::int64_t{1})}));
+      return count_;
+    }
+    if (m.type == "name") {
+      name_ = m.args.at(0).as<std::string>();
+      return UnitV{};
+    }
+    if (m.type == "get") return count_;
+    if (m.type == "boom") {
+      count_ += 1000;
+      throw std::runtime_error("boom");
+    }
+    throw std::runtime_error("unknown message " + m.type);
+  }
+  std::string snapshot() const override { return save_state(two_fields(), values()); }
+  void restore(std::string_view bytes) override {
+    const auto values = load_state(bytes, two_fields(), "Fields");
+    if (values[0]) count_ = values[0]->as<std::int64_t>();
+    if (values[1]) name_ = values[1]->as<std::string>();
+  }
+  bool state_entries(std::vector<std::string>& out) const override {
+    out = conforma::state_entries(two_fields(), values());
+    return true;
+  }
+
+ private:
+  std::vector<const RuntimeValue*> values() const {
+    c_ = RuntimeValue(count_);
+    n_ = RuntimeValue(name_);
+    return {&c_, &n_};
+  }
+  std::int64_t count_ = 0;
+  std::string name_;
+  mutable RuntimeValue c_, n_;
+};
+
+}  // namespace
+
+TEST(state_log, records_have_checksums_and_replay_over_the_snapshot) {
+  const std::filesystem::path dir = wal_dir("replay");
+  const ActorId a{"A", "one"};
+  const ActorId b{"B", "two"};
+  {
+    StateLog log(dir.string());
+    log.append_fields(a, entries_of(1, "x"), {0, 1});  // every field: a WHOLE record
+    log.append_fields(a, entries_of(2, "x"), {0});     // one field: FIELDS
+    log.append_fields(b, entries_of(7, "b"), {0, 1});
+    log.erase(b);                                      // EMPTIED
+    log.append_fields(a, entries_of(2, "y"), {1});     // only the name changed in this record
+    const std::vector<std::string> logs = logs_in(dir);
+    CHECK_EQ(logs.size(), 1u);
+    if (!logs.empty()) {
+      spacefile::Reader::Next end{};
+      const std::vector<int> types = record_types((dir / logs[0]).string(), end);
+      CHECK(end == spacefile::Reader::Next::End);
+      CHECK_EQ(types.size(), 5u);
+      if (types.size() == 5) {
+        CHECK_EQ(types[0], 2);
+        CHECK_EQ(types[1], 1);
+        CHECK_EQ(types[3], 3);
+      }
+    }
+    const std::filesystem::path copy = killed_copy(dir, "replay-killed");
+    StateLog recovered(copy.string());
+    // The last record held only the name: the count comes from the record before it.
+    CHECK(read_back(recovered, a) == std::make_pair(std::int64_t{2}, std::string("y")));
+    CHECK(read_back(recovered, b) == std::make_pair(std::int64_t{-1}, std::string()));
+    CHECK_EQ(recovered.stats().recovered_records, 5u);
+    CHECK_EQ(recovered.stats().recovered_actors, 2u);
+    // Recovery wrote the snapshots and removed the log.
+    CHECK(std::filesystem::exists(recovered.snapshot_path(a)));
+    CHECK_EQ(logs_in(copy).size(), 1u);  // the new, empty log
+    std::filesystem::remove_all(copy);
+  }
+  // Closed: the snapshots alone, and they read back.
+  CHECK_EQ(logs_in(dir).size(), 0u);
+  StateLog again(dir.string());
+  CHECK(read_back(again, a) == std::make_pair(std::int64_t{2}, std::string("y")));
+  CHECK_EQ(again.stats().recovered_records, 0u);
+  again.close();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(state_log, a_torn_last_record_is_dropped_and_damage_before_it_is_refused) {
+  const std::filesystem::path dir = wal_dir("torn");
+  const ActorId a{"A", "one"};
+  StateLog log(dir.string());
+  log.append_fields(a, entries_of(1, "x"), {0, 1});
+  log.append_fields(a, entries_of(2, "x"), {0});
+  const std::string name = logs_in(dir).at(0);
+  const auto size = std::filesystem::file_size(dir / name);
+  {
+    // Cut in the middle of the last record.
+    const std::filesystem::path copy = killed_copy(dir, "torn-cut");
+    std::filesystem::resize_file(copy / name, size - 5);
+    StateLog recovered(copy.string());
+    CHECK(read_back(recovered, a) == std::make_pair(std::int64_t{1}, std::string("x")));
+    CHECK_EQ(recovered.stats().recovered_records, 1u);
+    recovered.close();
+    std::filesystem::remove_all(copy);
+  }
+  const auto flip = [&](const std::filesystem::path& file, std::uintmax_t at) {
+    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+    f.seekg(static_cast<std::streamoff>(at));
+    char c = 0;
+    f.read(&c, 1);
+    c = static_cast<char>(c ^ 0x5A);
+    f.seekp(static_cast<std::streamoff>(at));
+    f.write(&c, 1);
+  };
+  {
+    // A wrong checksum in the last record: a write cut short, dropped.
+    const std::filesystem::path copy = killed_copy(dir, "torn-crc");
+    flip(copy / name, size - 6);
+    StateLog recovered(copy.string());
+    CHECK(read_back(recovered, a) == std::make_pair(std::int64_t{1}, std::string("x")));
+    recovered.close();
+    std::filesystem::remove_all(copy);
+  }
+  {
+    // A wrong checksum before the last record is damage: the store is not opened.
+    const std::filesystem::path copy = killed_copy(dir, "torn-damage");
+    flip(copy / name, spacefile::kHeaderBytes + 12);
+    CHECK_THROWS(StateLog(copy.string()));
+    std::filesystem::remove_all(copy);
+  }
+  log.close();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(state_log, a_long_log_is_checkpointed_into_snapshots_and_a_new_log) {
+  const std::filesystem::path dir = wal_dir("checkpoint");
+  StateLogOptions options;
+  options.log_bytes = 4096;
+  StateLog log(dir.string(), options);
+  const std::string padding(100, 'p');
+  for (std::int64_t i = 1; i <= 500; ++i) {
+    log.append_fields(ActorId{"A", std::to_string(i % 7)}, entries_of(i, padding), {0, 1});
+    CHECK(logs_in(dir).size() <= 2u);  // the disk the log takes stays bounded
+  }
+  const StateLogStats stats = log.stats();
+  CHECK(stats.checkpoints >= 10u);
+  CHECK(stats.snapshots >= 7u);
+  CHECK_EQ(stats.records, 500u);
+  const std::filesystem::path copy = killed_copy(dir, "checkpoint-killed");
+  {
+    StateLog recovered(copy.string());
+    for (std::int64_t k = 0; k < 7; ++k) {
+      const std::int64_t last = 500 - ((500 - k) % 7);  // the last i with i % 7 == k
+      CHECK(read_back(recovered, ActorId{"A", std::to_string(k)}) == std::make_pair(last, padding));
+    }
+    // What recovery replays is at most the records since the last checkpoint.
+    CHECK(recovered.stats().recovered_records < 100u);
+  }
+  std::filesystem::remove_all(copy);
+  log.close();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(state_log, group_commit_writes_the_records_of_many_threads_together) {
+  const std::filesystem::path dir = wal_dir("group");
+  StateLogOptions options;
+  options.durability = Durability::Sync;
+  StateLog log(dir.string(), options);
+  constexpr int kThreads = 8;
+  constexpr std::int64_t kEach = 150;
+  std::atomic<int> done{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&log, &done, t] {
+      const ActorId id{"G", std::to_string(t)};
+      for (std::int64_t i = 1; i <= kEach; ++i) log.append_fields(id, entries_of(i, "g"), {0});
+      done.fetch_add(1, std::memory_order_release);
+    });
+  }
+  Backoff backoff;
+  while (done.load(std::memory_order_acquire) != kThreads) backoff.pause();
+  for (std::thread& t : threads) t.detach();
+  const StateLogStats stats = log.stats();
+  CHECK_EQ(stats.records, static_cast<std::uint64_t>(kThreads * kEach));
+  // Each append waited for an fdatasync, and they shared them.
+  CHECK_MSG(stats.writes < stats.records, std::to_string(stats.writes) + " writes for " + std::to_string(stats.records));
+  CHECK_EQ(stats.syncs, stats.writes);
+  const std::filesystem::path copy = killed_copy(dir, "group-killed");
+  {
+    StateLog recovered(copy.string());
+    for (int t = 0; t < kThreads; ++t) CHECK_EQ(read_back(recovered, ActorId{"G", std::to_string(t)}).first, kEach);
+  }
+  std::filesystem::remove_all(copy);
+  log.close();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(state_log, a_reply_comes_after_the_log_holds_the_change) {
+  for (const bool threaded : {false, true}) {
+    const std::filesystem::path dir = wal_dir(threaded ? "reply-pool" : "reply");
+    auto store = std::make_shared<StateLog>(dir.string());
+    SystemConfig config = threaded ? pool(2) : det();
+    config.snapshots = store;
+    ActorSystem system(config);
+    system.register_virtual_actor("F", [](const ActorId&) { return std::make_unique<Fields>(); });
+    const ActorId a{"F", "a"};
+    const ActorId b{"F", "b"};
+    CHECK_EQ(system.ask_sync(a, msg("add", {RuntimeValue(std::int64_t{5}), RuntimeValue(b)})).as<std::int64_t>(), 5);
+    // Killed right after the reply: the change is in the log.
+    {
+      const std::filesystem::path copy = killed_copy(dir, threaded ? "reply-pool-killed" : "reply-killed");
+      StateLog recovered(copy.string());
+      CHECK_EQ(read_back(recovered, a).first, 5);
+      std::filesystem::remove_all(copy);
+    }
+    // A message that changes nothing writes nothing; one that fails is not logged, and the
+    // restart starts from what the log holds.
+    system.run_until_idle();  // b handles what a told it
+    const std::uint64_t before = store->stats().records;
+    (void)system.ask_sync(a, msg("get"));
+    CHECK_THROWS(system.ask_sync(a, msg("boom")));
+    CHECK_EQ(store->stats().records, before);
+    CHECK_EQ(system.ask_sync(a, msg("get")).as<std::int64_t>(), 5);
+    system.run_until_idle();
+    CHECK_EQ(system.ask_sync(b, msg("get")).as<std::int64_t>(), 1);  // the told message went out
+    CHECK(system.shutdown().empty());
+    StateLog again(dir.string());
+    CHECK_EQ(read_back(again, a).first, 5);
+    CHECK_EQ(read_back(again, b).first, 1);
+    again.close();
+    std::filesystem::remove_all(dir);
   }
 }

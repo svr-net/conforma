@@ -177,6 +177,93 @@ has "holds \`count\` as \`Int\`, and the program declares it as \`Float\`" "$tmp
 (cd "$tmp/store" && "$bin" run tally.conforma > "$tmp/store/run5.txt" 2>&1)
 has "^5 6$" "$tmp/store/run5.txt" "run: the refused run left the stored state as it was"
 
+# The log of the store: a process killed with SIGKILL at a random point loses nothing it
+# acknowledged. The program asks Add(i) again and again and prints each answer (the
+# acknowledgement); after the kill, a second program reads the count and the sum back: the
+# count is at least the last answer printed, and the sum is that of every count up to it
+# (each Add adds the count it makes, so a lost or doubled change shows). The interpreter on
+# one thread and on two, and the program compiled ahead of time, ten times each.
+mkdir -p "$tmp/kill"
+cat > "$tmp/kill/counter.conforma" <<'END'
+system {
+  store: "kill.state",
+}
+
+actor Counter {
+  state count: Int = 0;
+  state sum: Int = 0;
+
+  on Add(i: Int) -> Int {
+    count += 1;
+    sum += i;
+    return count;
+  }
+
+  on Count() -> Int {
+    return count;
+  }
+
+  on Sum() -> Int {
+    return sum;
+  }
+}
+END
+cp "$tmp/kill/counter.conforma" "$tmp/kill/acks.conforma"
+cat >> "$tmp/kill/acks.conforma" <<'END'
+
+let c = Counter("main");
+let start = await c ? Count();
+var i = 0;
+while (i < 100000000) {
+  i += 1;
+  print("ack", await c ? Add(start + i));
+}
+END
+cp "$tmp/kill/counter.conforma" "$tmp/kill/read.conforma"
+cat >> "$tmp/kill/read.conforma" <<'END'
+
+let c = Counter("main");
+print(await c ? Count(), await c ? Sum());
+END
+line_buffered=""
+command -v stdbuf > /dev/null 2>&1 && line_buffered="stdbuf -oL"
+kill_runs() {  # <label> <command that runs acks.conforma ...>
+  label=$1
+  shift
+  rm -rf "$tmp/kill/kill.state"
+  lost=0
+  most=0
+  for r in 1 2 3 4 5 6 7 8 9 10; do
+    (cd "$tmp/kill" && exec $line_buffered "$@" > "$tmp/kill/acks.txt" 2>&1) &
+    pid=$!
+    sleep "0.$(( $(od -An -N2 -tu2 /dev/urandom) % 8 + 2 ))"
+    kill -9 "$pid" 2> /dev/null
+    wait "$pid" 2> /dev/null
+    acked=$(grep '^ack ' "$tmp/kill/acks.txt" | tail -n 1 | cut -d' ' -f2)
+    acked=${acked:-0}
+    (cd "$tmp/kill" && "$bin" run read.conforma > "$tmp/kill/read.txt" 2>&1)
+    got=$(cut -d' ' -f1 "$tmp/kill/read.txt")
+    sum=$(cut -d' ' -f2 "$tmp/kill/read.txt")
+    if [ -z "$got" ] || [ "$got" -lt "$acked" ] || [ "$sum" != "$(( got * (got + 1) / 2 ))" ]; then
+      lost=$((lost + 1))
+      echo "      run $r: acknowledged $acked, read back $(cat "$tmp/kill/read.txt")"
+    fi
+    most=$acked
+  done
+  if [ "$lost" -eq 0 ] && [ "$most" -gt 0 ]; then
+    echo "ok    $label: killed ten times, every acknowledged change was there ($most acknowledged by the last run)"
+  else
+    fail "$label: $lost of ten kills lost an acknowledged change (or nothing was acknowledged: $most)"
+  fi
+}
+kill_runs "run: the log of the store" "$bin" run acks.conforma
+kill_runs "run --threads 2: the log of the store" "$bin" run --threads 2 acks.conforma
+if "$bin" build "$tmp/kill/acks.conforma" -o "$tmp/kill/acks" > "$tmp/kill/build.txt" 2>&1; then
+  kill_runs "build: the log of the store in a compiled program" "$tmp/kill/acks"
+else
+  fail "build of the kill test: $(head -n 3 "$tmp/kill/build.txt")"
+fi
+
 # A package: the program's directory holds conforma.package, the packages it needs are in
 # packages/<name>; a version its manifest does not take is refused before anything runs.
 mkdir -p "$tmp/pkg/packages/geometry" "$tmp/pkg/tools"

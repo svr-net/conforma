@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "conforma/common.hpp"
@@ -39,6 +40,11 @@ struct Span {
 struct SourceFile {
   std::string name;
   std::string text;
+  /// The imports of the file that name a package (`import "geometry:shapes";`), each with
+  /// the index of the file it was found as: a package's place is read from its
+  /// `conforma.package` when the program is loaded, and these keep it for a program that
+  /// is parsed again later (a compiled one), where no manifest is read.
+  std::vector<std::pair<std::string, int>> packages;
 };
 /// The files of one program. `files[0]` is the file it starts in; every file it
 /// imports, directly or through another, follows once.
@@ -64,6 +70,9 @@ struct ModuleNames {
   std::map<int, std::map<std::string, std::string>> own;
   /// file -> the name after `as` in an import -> the file imported
   std::map<int, std::map<std::string, int>> aliases;
+  /// file -> the names of its `private import ... as name;`: they are not reached through it
+  /// (`geo.shapes` where `geo` names the file).
+  std::map<int, std::set<std::string>> hidden;
   /// file -> what it offers a file that imports it: the name as written -> the name in the program
   std::map<int, std::map<std::string, std::string>> offers;
   /// The files reached by name only: their declarations are not known by the plain name elsewhere.
@@ -442,6 +451,7 @@ struct TraitDecl {
 struct ImportDecl {
   std::string path;
   std::string alias;  ///< the name after `as`; empty: the declarations join the program's names
+  bool is_private = false;  ///< `private import "x" as y;`: `y` is not reached through this file
   Span span;
 };
 

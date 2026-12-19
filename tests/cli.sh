@@ -170,6 +170,21 @@ has "holds \`count\` as \`Int\`, and the program declares it as \`Float\`" "$tmp
 (cd "$tmp/store" && "$bin" run tally.conforma > "$tmp/store/run5.txt" 2>&1)
 has "^5 6$" "$tmp/store/run5.txt" "run: the refused run left the stored state as it was"
 
+# A package: the program's directory holds conforma.package, the packages it needs are in
+# packages/<name>; a version its manifest does not take is refused before anything runs.
+mkdir -p "$tmp/pkg/packages/geometry" "$tmp/pkg/tools"
+printf 'name app\nversion 0.1.0\nneeds geometry 1.0\n' > "$tmp/pkg/conforma.package"
+printf 'name geometry\nversion 1.3.0\n' > "$tmp/pkg/packages/geometry/conforma.package"
+printf 'def area(side: Float) -> Float {\n  return side * side;\n}\n' > "$tmp/pkg/packages/geometry/shapes.conforma"
+printf 'import "geometry:shapes" as shapes;\n\nprint(shapes.area(2.0));\n' > "$tmp/pkg/tools/main.conforma"
+(cd "$tmp/pkg/tools" && "$bin" run main.conforma > "$tmp/out.txt" 2>&1)
+has "^4$" "$tmp/out.txt" "run: a program of a package uses the package it needs"
+printf 'name app\nversion 0.1.0\nneeds geometry 2.0\n' > "$tmp/pkg/conforma.package"
+(cd "$tmp/pkg/tools" && "$bin" check main.conforma > "$tmp/out.txt" 2>&1)
+status=$?
+has "error\[E0215\]: \`app\` needs \`geometry\` 2.0 (../conforma.package:3), and ../packages/geometry holds geometry 1.3.0" "$tmp/out.txt" "check: a version the program does not take is refused"
+[ "$status" -eq 1 ] && echo "ok    check: and exits with 1" || fail "check: a refused package version exited with $status"
+
 # `build --target wasm` refuses what a WebAssembly program does not have before it looks for
 # Emscripten or the runtime (neither is here); a target that does not exist is a wrong command line.
 printf 'system {\n  threads: 3,\n}\n\nprint("one");\n' > "$tmp/pool.conforma"

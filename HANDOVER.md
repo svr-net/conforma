@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-18, in pull request 17 (actor state in a store). Work that is not
+Last edited on 2026-12-19, in pull request 18 (packages and nested modules). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 17 once it is merged. Merged so far:
+`main` is at the merge of pull request 18 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -129,16 +129,17 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 15 | patterns inside patterns in `match`: `Some(Circle(r))`, `Add(Num(0), x)`, `Ok(1 .. 10)`; coverage read from a table of the cases (item 4 below) |
 | 16 | private fields: `private` in front of a field of a struct keeps it to the struct's file (E0326) (item 4 below) |
 | 17 | actor state that outlasts the process: `system { store: "dir" }` and `--store DIR` keep each actor's fields in a file (item 4 below) |
+| 18 | packages (`conforma.package`, `import "geometry:shapes";`, versions checked) and nested module names (`geo.shapes.area(c)`, `private import`) (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 17;
-`wasm` on the tree of pull request 10 (on 13 to 17 it ran only on GitHub, whose job log
+Measured through `docker build`: `test` and `native` on the tree of pull request 18;
+`wasm` on the tree of pull request 10 (on 13 to 18 it ran only on GitHub, whose job log
 gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 271 of 271 unit tests, 60 of 60 command-line checks.
-- `native`: 97 programs give the same standard output, standard error and exit status
+- `test`: 275 of 275 unit tests, 63 of 63 command-line checks.
+- `native`: 98 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- `wasm`: the same 97 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
+- `wasm`: the same 98 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
   Node.js 18.19.1, give the same as in the interpreter; none is left out.
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
@@ -326,13 +327,13 @@ call (not measured).
 **Done in pull requests 11 and 12** (put before item 1 step B by the session that wrote
 this: eight pull requests of features waited unreleased since 0.1.0). 0.2.0 was published
 without its build; 0.2.1, the same language, carries it. What is left is the check under
-"Where the work stands". Item 1 step B followed in pull request 13, and the first pieces of item 4 in pull requests 14 (a condition on a case), 15 (patterns inside patterns), 16 (private fields) and 17 (actor state in a store). **Next is the rest of item 4.**
+"Where the work stands". Item 1 step B followed in pull request 13, and the first pieces of item 4 in pull requests 14 (a condition on a case), 15 (patterns inside patterns), 16 (private fields), 17 (actor state in a store) and 18 (packages and nested modules). **Next is the rest of item 4.**
 
 ### 4. After that
 
-Smaller limits from the README list, in this order: nested modules and packages; a
-network transport for actors; the library's gaps (a module for the network); `|` inside
-the parentheses of a pattern (`Some(1 | 2)`). The write-ahead log of the runtime is
+Smaller limits from the README list, in this order: a network transport for actors; the
+library's gaps (a module for the network); `|` inside the parentheses of a pattern
+(`Some(1 | 2)`). The write-ahead log of the runtime is
 still not exposed: a process that is killed loses the state changed since the last
 write (see "Actor state in a store" below).
 
@@ -413,6 +414,47 @@ interpreter and in C++. `print`, `==` and `pack` show and compare every field.
 - Not done: messages are not logged, so a process that is killed loses what changed
   since an actor was last written; one process at a time uses a store (nothing stops a
   second one); there is no way to name the file of one actor or to list a store.
+
+**Packages and nested modules: done in pull request 18.** As it was built:
+- `src/parser.cpp`, "packages":
+  - `read_manifest` reads `conforma.package` line by line (`name`, `version`,
+    `needs NAME VERSIONS`, `#` notes): no JSON and no TOML.
+  - `takes(wanted, version)` is the version rule: caret as in Cargo, `=` exact.
+  - `Packages` finds the program's package the first time an import names one, from the
+    starting file's directory upwards (`std::filesystem::absolute` gives how far up it
+    may go). It then reads every package needed, transitively, from `packages/NAME`
+    beside the root manifest, and checks every `needs` line against the version found.
+    So a manifest above a program that names no package is never read.
+  - Each problem is E0215 at the import that first named a package; the message names
+    the manifest and its line.
+- `load_program`:
+  - each pending file carries its package (-1 for the program's own);
+  - `name:path` resolves against that package's own name or its needs;
+  - the resolved imports go into `SourceFile::packages` (wanted text and file index).
+  `parse_sources`, which a compiled program runs at start-up, reads that table first,
+  so no manifest is needed then. `codegen.cpp` writes the table into the generated
+  `SourceFile{name, text, {{"geometry:lib", 2}}}`.
+- Nested names, in the Namer:
+  - `module_in_front` follows a chain of `.`s through `ModuleNames::aliases` of each
+    file; `nested()` refuses an alias in `ModuleNames::hidden` (a `private import`).
+  - Types and trait bounds with dots (`geo.shapes.Circle`) go through `module_path`;
+    the parser takes any number of dots in a type or a bound.
+  - `ImportDecl::is_private` is parsed and printed; `private import "x";` without `as`
+    is E0214.
+- Tests:
+  - `engine.a_program_reaches_the_files_of_the_packages_it_needs` and
+    `engine.the_packages_of_a_program_are_checked_against_what_it_needs` (an in-memory
+    disk under `/w/app`);
+  - `format.imports_of_packages_and_names_through_modules_are_printed_as_they_are_written`;
+  - `checker.a_private_import_names_the_file_it_imports`;
+  - `tests/native/packages.conforma`: `tests/native` is a package with
+    `packages/geometry` and `packages/text` beside it, so it is compiled, run and run
+    as WebAssembly like the others;
+  - `tests/cli.sh` adds 3 checks.
+- Not done:
+  - nothing fetches packages (no registry, no network);
+  - a program holds one version of each package (no two versions side by side);
+  - there is no lock file: the versions in `packages/` are the ones used.
 
 ### 5. Moving the meaning engine onto Conforma
 

@@ -1,0 +1,5 @@
+# The programs of tests/native are one package, so that one of them can use the
+# packages beside it (packages.conforma); the others name none.
+name native_checks
+version 0.1.0
+needs geometry 1.2

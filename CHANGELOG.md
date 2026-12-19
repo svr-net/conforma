@@ -40,6 +40,19 @@ notes of a release are its section here (see `.github/release.sh`).
   with `f` a parameter or a variable of a function type) takes a copy of it. Before, the
   checker said "there is no function named `f`" (since 0.2.0).
 
+- A package is a directory with a file `conforma.package`: lines `name`, `version` and
+  `needs NAME VERSIONS` (`needs geometry 1.2` takes 1.2.0 up to before 2.0.0, `0.3`
+  takes 0.3.x, `=1.2.3` that version only). `import "geometry:shapes" as shapes;`
+  imports the file `shapes.conforma` of the package `geometry`. The program's package is
+  the nearest directory with a manifest from its first file upwards, and the packages it
+  needs are in `packages/NAME` beside it. Every `needs` line of every package is checked
+  against the version found, and an import of a package that the file's own package does
+  not need is refused (E0215). Compiled programs keep the files they were built from,
+  and read no manifest when they run.
+- A file offers the files it imports by name: `geo.shapes.area(c)`, `geo.shapes.SIDES`,
+  the type `geo.shapes.Circle`. `private import "x.conforma" as x;` keeps the name to its
+  file.
+
 **Actors**
 
 - The state of the actors outlasts the program: with `system { store: "state" }`, or

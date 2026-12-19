@@ -12,6 +12,7 @@ The language is built around what a data engine keeps running into:
 | a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)) |
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
 | untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; `pack` and `unpack` store a record as bytes with no names and no text to parse |
+| a large program in one heap of names | a module is a file that keeps what it marks `private`, offers the files it imports by name (`geo.shapes.area(c)`), and belongs to a package that names its version and the versions of the packages it needs (`conforma.package`, `import "geometry:shapes";`) |
 | the same loops written again in every program | functions with type parameters, functions handed to functions, and a library written in Conforma itself (`import "std:list";`): sorting, searching, folding, splitting. All of it is settled before the program runs, into direct calls of typed functions |
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
@@ -286,10 +287,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 271 of 271 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 60 of 60 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 97 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 97 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 275 of 275 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 63 of 63 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 98 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 98 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
@@ -354,7 +355,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - A module is a file. Its declarations join the program's names, or - imported by name,
   `import "shapes.conforma" as shapes;` - are reached as `shapes.area(c)`; a `private`
   declaration is known in its own file only, and so is a `private` field of a struct.
-  There are no nested modules and no packages with versions. The library is six modules:
+  A file offers the files it imports by name (`geo.shapes.area(c)`), unless it imports
+  them with `private import`. A package is a directory with a `conforma.package` (its
+  name, its version, the versions of the packages it needs). The packages a program needs
+  are directories `packages/NAME` beside its manifest: nothing fetches them from a
+  network, and a program holds one version of each. The library is six modules:
   lists, strings, maps, numbers, time (UTC only: no time zones and no leap seconds) and
   hashes (FNV-1a and SHA-1); there is no module yet for the network.
 - `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a

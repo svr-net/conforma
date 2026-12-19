@@ -1,0 +1,11 @@
+// The module the package offers: its shapes are reached through it (`geo.shapes`), the
+// text package it uses is its own (`private import`).
+import "shapes.conforma" as shapes;
+private import "text:words" as words;
+
+def label(s: shapes.Shape) -> String {
+  return match (s) {
+    Round(c) => words.shout("circle of " + str(c.r)),
+    Square(side) => words.shout("square of " + str(side)),
+  };
+}

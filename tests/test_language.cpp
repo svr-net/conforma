@@ -1955,6 +1955,18 @@ TEST(format, a_private_field_is_printed_as_it_is_written) {
   CHECK_EQ(formatted("struct S { private  a: Int; b: Int }\n"), std::string("struct S {\n  private a: Int,\n  b: Int,\n}\n"));
 }
 
+TEST(format, imports_of_packages_and_names_through_modules_are_printed_as_they_are_written) {
+  const std::string text =
+      "import \"geometry:lib\" as geo;\nprivate import \"text:words\" as words;\n\n"
+      "def area<S: geo.shapes.Shape>(c: geo.shapes.Circle, s: S) -> Float {\n  return geo.shapes.area(c) + geo.shapes.SIDES;\n}\n";
+  CHECK_EQ(formatted(text), text);
+}
+
+TEST(checker, a_private_import_names_the_file_it_imports) {
+  CHECK_REJECTS("private import \"geometry:lib\";\n", "E0214");
+  CHECK_REJECTS("private actor A {\n}\n", "E0214");
+}
+
 TEST(format, a_case_that_looks_inside_a_variant_is_printed_as_it_is_written) {
   const std::string text =
       "def simplify(e: Expr) -> Expr {\n  return match (e) {\n    Add(Num(0), x) => x,\n    Mul(_, Num(0)) => Num(0),\n"

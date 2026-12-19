@@ -52,7 +52,10 @@
 // NAME NAME, or with NAME "(" ... ")" NAME: none of these can start an
 // expression, so gate names need not be reserved words.
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 #include "conforma/ast.hpp"
 #include "conforma/common.hpp"
@@ -236,8 +239,10 @@ class Parser {
         (is_word("def", 1) || is_word("const", 1) || is_word("struct", 1) || is_word("enum", 1) || (is_word("trait", 1) && is_name(2)))) {
       (void)take();
       is_private = true;
-    } else if (is_word("private") && (is_word("actor", 1) || is_word("space", 1) || is_word("gate", 1) || is_word("defcal", 1) ||
-                                      is_word("import", 1))) {
+    } else if (is_word("private") && is_word("import", 1) && peek(2).kind == Token::Kind::String) {
+      (void)take();  // `private import "x" as y;`: `y` is not reached through this file
+      is_private = true;
+    } else if (is_word("private") && (is_word("actor", 1) || is_word("space", 1) || is_word("gate", 1) || is_word("defcal", 1))) {
       fail(peek(), "E0214", "`private` stands in front of a `def`, a `const`, a `struct` or an `enum`",
            "an actor, a space and a gate are the program's: they have one name in every file");
     }
@@ -250,9 +255,16 @@ class Parser {
     } else if (is_word("import") && peek(1).kind == Token::Kind::String) {
       item.kind = Item::Kind::Import;
       item.import = std::make_unique<ImportDecl>();
-      item.import->span = take().span;
+      const Token import_word = take();
+      item.import->span = import_word.span;
       item.import->path = take().text;
-      if (accept_word("as")) item.import->alias = expect_name("the name the imported file is reached by").text;
+      item.import->is_private = is_private;
+      if (accept_word("as")) {
+        item.import->alias = expect_name("the name the imported file is reached by").text;
+      } else if (is_private) {
+        fail(import_word, "E0214", "a `private import` names the file it imports: `private import \"x\" as x;`",
+             "a plain import joins the file's declarations to every file; `private` keeps a name to this one");
+      }
       expect(";", "after the import");
     } else if (is_word("const") && is_name(1) && (is_punct(":", 2) || is_punct("=", 2))) {
       item.kind = Item::Kind::Const;
@@ -354,8 +366,8 @@ class Parser {
     const Token name = expect_name("a type");
     type.name = name.text;
     type.span = name.span;
-    // `shapes.Circle`: a type of a file imported by name.
-    if (is_punct(".") && is_name(1)) {
+    // `shapes.Circle`, `geo.shapes.Circle`: a type of a file imported by name.
+    while (is_punct(".") && is_name(1)) {
       (void)take();
       const Token inner = take();
       type.name += "." + inner.text;
@@ -424,7 +436,7 @@ class Parser {
       if (accept(":")) {
         do {
           Token trait = expect_name("the name of a trait");
-          if (is_punct(".") && is_name(1)) {  // shapes.Shape: a trait of a file imported by name
+          while (is_punct(".") && is_name(1)) {  // shapes.Shape, geo.shapes.Shape: a trait of a file imported by name
             (void)take();
             trait.text += "." + take().text;
           }
@@ -1449,7 +1461,8 @@ class Formatter {
         }
         case Item::Kind::Stmt: stmt(*item.stmt); break;
         case Item::Kind::Import:
-          line("import " + quote(item.import->path) + (item.import->alias.empty() ? "" : " as " + item.import->alias) + ";");
+          line(std::string(item.import->is_private ? "private " : "") + "import " + quote(item.import->path) +
+               (item.import->alias.empty() ? "" : " as " + item.import->alias) + ";");
           break;
         case Item::Kind::Const: {
           const ConstDecl& c = *item.constant;
@@ -1957,6 +1970,7 @@ struct ImportUse {
   int from = 0;       ///< the file that holds the import
   int target = -1;    ///< the file imported (a module of the library: kLibraryFile + k); -1: none
   std::string alias;  ///< the name after `as`; empty: the declarations join the program's names
+  bool is_private = false;  ///< `private import`: the name is not reached through the file
   Span span;
 };
 
@@ -1967,6 +1981,7 @@ void imports_of(const ast::Program& file, int from, const std::function<int(cons
     ImportUse use;
     use.from = from;
     use.alias = item.import->alias;
+    use.is_private = item.import->is_private;
     use.span = item.import->span;
     if (names_library(item.import->path)) {
       const int k = library_index(item.import->path);
@@ -2015,6 +2030,7 @@ class Namer {
           error(use.span, "`" + use.alias + "` is already declared in this file", "give the imported file another name");
         } else {
           known[use.alias] = use.target;
+          if (use.is_private) names_.hidden[use.from].insert(use.alias);
         }
       } else if (names_.by_name.count(use.target) != 0) {
         // A file a session reached by name before, imported plainly now: this file knows its names.
@@ -2124,6 +2140,28 @@ class Namer {
     const auto found = mine->second.find(alias);
     return found == mine->second.end() ? -1 : found->second;
   }
+  /// The file that `file` imports as `alias`, where it offers it (not a `private import`): what
+  /// `geo.shapes` names when `geo` names `file`. -1 when it offers none by that name.
+  int nested(int file, const std::string& alias) const {
+    const auto theirs = names_.aliases.find(file);
+    if (theirs == names_.aliases.end()) return -1;
+    const auto found = theirs->second.find(alias);
+    if (found == theirs->second.end()) return -1;
+    const auto hidden = names_.hidden.find(file);
+    if (hidden != names_.hidden.end() && hidden->second.count(alias) != 0) return -1;
+    return found->second;
+  }
+  /// `geo.shapes`, as written in front of a type's or a trait's name: the file it names, or -1.
+  int module_path(const std::string& dotted) const {
+    std::size_t at = dotted.find('.');
+    int file = module(dotted.substr(0, at));
+    while (file >= 0 && at != std::string::npos) {
+      const std::size_t next = dotted.find('.', at + 1);
+      file = nested(file, dotted.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1));
+      at = next;
+    }
+    return file;
+  }
   /// `alias.written`: its name in the program. What the file does not offer stays as it is
   /// written, and the checker says that there is no such name.
   std::string offered(int target, const std::string& alias, const std::string& written) const {
@@ -2159,9 +2197,20 @@ class Namer {
     scopes_.back().insert(name);
     if (is_fn) fn_scopes_.back().insert(name);
   }
-  /// A module's name in front of a `.`: a plain name that is no variable here.
+  /// A module's name in front of a `.`: a plain name that is no variable here, or a module
+  /// reached through one (`geo.shapes`).
   int module_in_front(const Expr& e) const {
-    return e.kind == Expr::Kind::Ident && !local(e.text) ? module(e.text) : -1;
+    if (e.kind == Expr::Kind::Ident) return local(e.text) ? -1 : module(e.text);
+    if (e.kind == Expr::Kind::Field && e.args.size() == 1 && e.args[0]) {
+      const int outer = module_in_front(*e.args[0]);
+      return outer < 0 ? -1 : nested(outer, e.text);
+    }
+    return -1;
+  }
+  /// The modules in front of a `.` as they are written: `geo.shapes`.
+  static std::string written_path(const Expr& e) {
+    if (e.kind == Expr::Kind::Field && e.args.size() == 1 && e.args[0]) return written_path(*e.args[0]) + "." + e.text;
+    return e.text;
   }
 
   void type(TypeRef& ref) {
@@ -2171,10 +2220,10 @@ class Namer {
     if (ref.elem) type(*ref.elem);
     if (ref.elem2) type(*ref.elem2);
     if (ref.is_fn) return;
-    if (const std::size_t dot = ref.name.find('.'); dot != std::string::npos) {
-      const std::string alias = ref.name.substr(0, dot);
-      const int target = module(alias);
-      if (target >= 0) ref.name = offered(target, alias, ref.name.substr(dot + 1));
+    if (const std::size_t dot = ref.name.rfind('.'); dot != std::string::npos) {
+      const std::string path = ref.name.substr(0, dot);
+      const int target = module_path(path);
+      if (target >= 0) ref.name = offered(target, path, ref.name.substr(dot + 1));
       return;
     }
     if (type_params_ != nullptr && std::find(type_params_->begin(), type_params_->end(), ref.name) != type_params_->end()) return;
@@ -2185,10 +2234,10 @@ class Namer {
   void bounds(std::vector<std::vector<std::string>>& asked) {
     for (std::vector<std::string>& traits : asked) {
       for (std::string& trait : traits) {
-        if (const std::size_t dot = trait.find('.'); dot != std::string::npos) {
-          const std::string alias = trait.substr(0, dot);
-          const int target = module(alias);
-          if (target >= 0) trait = offered(target, alias, trait.substr(dot + 1));
+        if (const std::size_t dot = trait.rfind('.'); dot != std::string::npos) {
+          const std::string path = trait.substr(0, dot);
+          const int target = module_path(path);
+          if (target >= 0) trait = offered(target, path, trait.substr(dot + 1));
         } else if (const std::string* mine = own(trait)) {
           trait = *mine;
         }
@@ -2220,8 +2269,8 @@ class Namer {
         }
         return;
       case Expr::Kind::Field:
-        if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.LIMIT, shapes.Empty
-          e.text = offered(target, e.args[0]->text, e.text);
+        if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.LIMIT, geo.shapes.Empty
+          e.text = offered(target, written_path(*e.args[0]), e.text);
           e.kind = Expr::Kind::Ident;
           e.args.clear();
           return;
@@ -2229,8 +2278,8 @@ class Namer {
         break;
       case Expr::Kind::Call:
         if (e.method == 1 && !e.args.empty()) {
-          if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.area(c), shapes.Circle(2.0)
-            e.text = offered(target, e.args[0]->text, e.text);
+          if (const int target = module_in_front(*e.args[0]); target >= 0) {  // shapes.area(c), geo.shapes.Circle(2.0)
+            e.text = offered(target, written_path(*e.args[0]), e.text);
             e.args.erase(e.args.begin());
             if (!e.names.empty()) e.names.erase(e.names.begin());
             e.method = 0;
@@ -2469,13 +2518,330 @@ void join_library(ast::Program& program, std::vector<Diagnostic>& diagnostics, c
   name_program(program, uses, fresh, before, diagnostics);
 }
 
+namespace {
+
+// --- packages ------------------------------------------------------------------
+// A package is a directory with a file `conforma.package`: its name, its version, and
+// the packages it needs, each with the versions it takes. The package of a program is
+// the nearest such directory from the file it starts in upwards; the packages it needs
+// are the directories `packages/<name>` beside its manifest. `import "geometry:shapes";`
+// names the file shapes.conforma of the package `geometry`. Nothing is read until an
+// import names a package, so a manifest above a program that uses none changes nothing.
+
+constexpr const char* kManifest = "conforma.package";
+
+/// `dir` and a path in it, as one path ("" is the current directory).
+std::string within(const std::string& dir, const std::string& path) {
+  return dir.empty() ? tidy_path(path) : tidy_path(dir + "/" + path);
+}
+
+/// A directory as a message shows it.
+std::string shown_dir(const std::string& dir) { return dir.empty() ? std::string(".") : dir; }
+
+bool is_package_name(std::string_view s) {
+  if (s.empty() || !(std::isalpha(static_cast<unsigned char>(s[0])) != 0 || s[0] == '_')) return false;
+  return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; });
+}
+
+/// `geometry:shapes`: a file of a package. False for the library (`std:`) and for paths.
+bool names_package(std::string_view path, std::string& package, std::string& inside) {
+  const std::size_t colon = path.find(':');
+  if (colon == std::string_view::npos) return false;
+  const std::string_view name = path.substr(0, colon);
+  if (name == "std" || !is_package_name(name)) return false;
+  package = std::string(name);
+  inside = std::string(path.substr(colon + 1));
+  return true;
+}
+
+/// "1", "1.2" or "1.2.3": one to three whole numbers. False for anything else.
+bool version_numbers(std::string_view text, std::vector<std::uint64_t>& out) {
+  out.clear();
+  std::size_t at = 0;
+  while (true) {
+    const std::size_t dot = std::min(text.find('.', at), text.size());
+    const std::string_view part = text.substr(at, dot - at);
+    if (part.empty() || part.size() > 9) return false;
+    std::uint64_t n = 0;
+    for (const char c : part) {
+      if (c < '0' || c > '9') return false;
+      n = n * 10 + static_cast<std::uint64_t>(c - '0');
+    }
+    out.push_back(n);
+    if (dot == text.size()) break;
+    at = dot + 1;
+  }
+  return out.size() <= 3;
+}
+
+bool is_version(std::string_view text) {
+  std::vector<std::uint64_t> parts;
+  return version_numbers(text, parts) && parts.size() == 3;
+}
+
+bool is_requirement(std::string_view text) {
+  std::vector<std::uint64_t> parts;
+  if (!text.empty() && text[0] == '=') return version_numbers(text.substr(1), parts) && parts.size() == 3;
+  return version_numbers(text, parts);
+}
+
+/// Whether `version` (1.4.0) is one that `wanted` takes. `=1.4.0` takes that version only;
+/// otherwise the version given, or a later one that keeps what it offers: `1.2` takes 1.2.0
+/// up to before 2.0.0, `0.3` takes 0.3.0 up to before 0.4.0, `0.0.3` takes 0.0.3 only.
+bool takes(std::string_view wanted, std::string_view version) {
+  std::vector<std::uint64_t> have;
+  std::vector<std::uint64_t> want;
+  if (!version_numbers(version, have) || have.size() != 3) return false;
+  if (!wanted.empty() && wanted[0] == '=') return version_numbers(wanted.substr(1), want) && want == have;
+  if (!version_numbers(wanted, want)) return false;
+  const std::size_t given = want.size();
+  want.resize(3, 0);
+  std::vector<std::uint64_t> below = {want[0] + 1, 0, 0};
+  if (want[0] == 0) {
+    if (given >= 2 && want[1] > 0) {
+      below = {0, want[1] + 1, 0};
+    } else if (given == 3) {
+      below = {0, 0, want[2] + 1};
+    } else if (given == 2) {
+      below = {0, 1, 0};
+    }
+  }
+  return have >= want && have < below;
+}
+
+struct Package {
+  std::string name;
+  std::string version;
+  std::string dir;       ///< its directory, as the program's files are named
+  std::string manifest;  ///< the path of its conforma.package
+  struct Need {
+    std::string name;
+    std::string wanted;
+    int line = 0;
+  };
+  std::vector<Need> needs;
+  bool ok = false;  ///< read, and its manifest says what a package must say
+};
+
+/// The lines of a manifest, read into `package`; each problem as "path:line: what".
+void read_manifest(const std::string& text, Package& package, std::vector<std::string>& problems) {
+  bool named = false;
+  bool versioned = false;
+  int number = 0;
+  std::size_t at = 0;
+  const std::size_t before = problems.size();
+  while (at <= text.size()) {
+    const std::size_t end = std::min(text.find('\n', at), text.size());
+    std::string_view line(text.data() + at, end - at);
+    at = end + 1;
+    ++number;
+    if (const std::size_t hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
+    std::vector<std::string> words;
+    std::size_t i = 0;
+    while (i < line.size()) {
+      while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i])) != 0) ++i;
+      std::size_t j = i;
+      while (j < line.size() && std::isspace(static_cast<unsigned char>(line[j])) == 0) ++j;
+      if (j > i) words.emplace_back(line.substr(i, j - i));
+      i = j;
+    }
+    if (words.empty()) continue;
+    const std::string where = package.manifest + ":" + std::to_string(number) + ": ";
+    if (words[0] == "name") {
+      if (named) {
+        problems.push_back(where + "the package is named twice");
+      } else if (words.size() != 2 || !is_package_name(words[1]) || words[1] == "std") {
+        problems.push_back(where + "`name` takes one name of letters, digits and `_` (not `std`): `name geometry`");
+      } else {
+        package.name = words[1];
+      }
+      named = true;
+    } else if (words[0] == "version") {
+      if (versioned) {
+        problems.push_back(where + "the version is given twice");
+      } else if (words.size() != 2 || !is_version(words[1])) {
+        problems.push_back(where + "`version` takes three whole numbers: `version 1.4.0`");
+      } else {
+        package.version = words[1];
+      }
+      versioned = true;
+    } else if (words[0] == "needs") {
+      if (words.size() != 3 || !is_package_name(words[1]) || words[1] == "std" || !is_requirement(words[2])) {
+        problems.push_back(where + "`needs` takes a package's name and the versions it takes: `needs text 0.3`, `needs text =0.3.1`");
+      } else if (std::any_of(package.needs.begin(), package.needs.end(), [&](const Package::Need& n) { return n.name == words[1]; })) {
+        problems.push_back(where + "`" + words[1] + "` is needed twice");
+      } else {
+        package.needs.push_back({words[1], words[2], number});
+      }
+    } else {
+      problems.push_back(where + "`" + words[0] + "` is not a line of a package: the lines are `name`, `version` and `needs`");
+    }
+  }
+  if (!named) problems.push_back(package.manifest + ": the package has no name: a line `name geometry`");
+  if (!versioned) problems.push_back(package.manifest + ": the package has no version: a line `version 0.1.0`");
+  package.ok = problems.size() == before;
+}
+
+/// The packages of one program, read when an import first names one.
+class Packages {
+ public:
+  Packages(const FileReader& read, std::vector<Diagnostic>& diagnostics, std::string start)
+      : read_(read), diags_(diagnostics), start_(std::move(start)) {}
+
+  /// The file `wanted` names (`geometry:shapes` from a file of package `from`, -1 for the
+  /// program's own files), with the package it belongs to. False, reported, when there is none.
+  bool find(const std::string& package_name, const std::string& inside, const std::string& wanted, int from, Span at,
+            std::string& target, int& package) {
+    if (!searched_) search(at);
+    if (list_.empty()) {
+      error(at, "`" + package_name + ":` names a package, and there is no " + kManifest + " in the directory of `" + start_ +
+                    "` or above it",
+            "a package is a directory with a file conforma.package: the lines `name app`, `version 0.1.0`, and `needs " +
+                package_name + " 1.0` for each package it uses, which is found in packages/" + package_name);
+      return false;
+    }
+    const int owner = from < 0 ? 0 : from;
+    if (!list_[static_cast<std::size_t>(owner)].ok) return false;  // its manifest is reported
+    const Package& me = list_[static_cast<std::size_t>(owner)];
+    int found = -1;
+    if (package_name == me.name) {
+      found = owner;
+    } else {
+      for (const Package::Need& need : me.needs) {
+        if (need.name == package_name) found = index(package_name);
+      }
+      if (found < 0) {
+        error(at, "`" + package_name + "` is not among the packages `" + me.name + "` needs",
+              "add the line `needs " + package_name + " <version>` to " + me.manifest);
+        return false;
+      }
+    }
+    if (found < 0 || !list_[static_cast<std::size_t>(found)].ok) return false;  // reported where it was read
+    std::string path = inside;
+    const std::string tidy = tidy_path(path);
+    if (path.empty() || path[0] == '/' || tidy == ".." || tidy.rfind("../", 0) == 0) {
+      error(at, "`" + wanted + "` names no file inside the package",
+            "after `" + package_name + ":` comes a path inside the package's directory: `" + package_name + ":shapes` is its shapes.conforma");
+      return false;
+    }
+    if (path.size() < 9 || path.compare(path.size() - 9, 9, ".conforma") != 0) path += ".conforma";
+    target = within(list_[static_cast<std::size_t>(found)].dir, path);
+    package = found;
+    return true;
+  }
+
+  /// The directory of package `k`, as a message shows it.
+  std::string dir(int k) const { return shown_dir(list_[static_cast<std::size_t>(k < 0 ? 0 : k)].dir); }
+  std::string name(int k) const { return list_[static_cast<std::size_t>(k < 0 ? 0 : k)].name; }
+
+ private:
+  void error(Span at, std::string message, std::string hint = {}) {
+    Diagnostic d;
+    d.code = "E0215";
+    d.message = std::move(message);
+    d.span = at;
+    d.hint = std::move(hint);
+    diags_.push_back(std::move(d));
+  }
+
+  int index(const std::string& name) const {
+    for (std::size_t k = 0; k < list_.size(); ++k) {
+      if (list_[k].name == name) return static_cast<int>(k);
+    }
+    return -1;
+  }
+
+  /// The program's own package: the nearest directory with a manifest, from the file it
+  /// starts in upwards; then every package it needs, and those they need.
+  void search(Span at) {
+    searched_ = true;
+    std::string dir = tidy_path(directory_of(start_));
+    std::error_code ec;
+    const std::filesystem::path absolute =
+        std::filesystem::absolute(dir.empty() ? std::filesystem::path(".") : std::filesystem::path(dir), ec).lexically_normal();
+    std::size_t depth = 0;
+    for (const auto& part : absolute.relative_path()) depth += part.empty() ? 0 : 1;
+    for (std::size_t up = 0; up <= depth; ++up) {
+      Package root;
+      root.dir = dir;
+      root.manifest = within(dir, kManifest);
+      std::string text;
+      if (read_(root.manifest, text)) {
+        load(std::move(root), text, at);
+        return;
+      }
+      const std::string above = tidy_path(dir.empty() ? std::string("..") : dir + "/..");
+      if (above == dir) break;
+      dir = above;
+    }
+  }
+
+  void load(Package package, const std::string& text, Span at) {
+    std::vector<std::string> problems;
+    read_manifest(text, package, problems);
+    for (const std::string& problem : problems) {
+      error(at, problem, "a package's manifest has the lines `name`, `version` and `needs`, one on each line; `#` starts a note");
+    }
+    list_.push_back(std::move(package));
+    const std::size_t me = list_.size() - 1;
+    if (!list_[me].ok) return;
+    const std::vector<Package::Need> needs = list_[me].needs;
+    for (const Package::Need& need : needs) {
+      int k = index(need.name);
+      if (k < 0) {
+        Package dep;
+        dep.dir = within(list_[0].dir, "packages/" + need.name);
+        dep.manifest = within(dep.dir, kManifest);
+        std::string dep_text;
+        if (!read_(dep.manifest, dep_text)) {
+          error(at, "`" + list_[me].name + "` needs the package `" + need.name + "`, and there is no " + dep.manifest,
+                "the packages a program needs are the directories packages/<name> beside its own conforma.package (" +
+                    list_[0].manifest + ")");
+          dep.name = need.name;  // reported once
+          list_.push_back(std::move(dep));
+          continue;
+        }
+        const std::size_t before = list_.size();
+        load(std::move(dep), dep_text, at);
+        Package& loaded = list_[before];
+        if (loaded.ok && loaded.name != need.name) {
+          error(at, loaded.manifest + " names the package `" + loaded.name + "`, and it stands where `" + need.name + "` is looked for",
+                "packages/<name> holds the package of that name");
+          loaded.ok = false;
+        }
+        if (loaded.name.empty() || loaded.name != need.name) loaded.name = need.name;
+        k = static_cast<int>(before);
+      }
+      const Package& dep = list_[static_cast<std::size_t>(k)];
+      if (dep.ok && !takes(need.wanted, dep.version)) {
+        error(at, "`" + list_[me].name + "` needs `" + need.name + "` " + need.wanted + " (" + list_[me].manifest + ":" +
+                      std::to_string(need.line) + "), and " + shown_dir(dep.dir) + " holds " + need.name + " " + dep.version,
+              "`" + need.wanted + "` takes " + (need.wanted[0] == '=' ? "that version only" : "that version and the later ones before the next that may change what it offers") +
+                  ": put a version that fits in " + shown_dir(dep.dir) + ", or change the line in " + list_[me].manifest);
+      }
+    }
+  }
+
+  const FileReader& read_;
+  std::vector<Diagnostic>& diags_;
+  std::string start_;
+  bool searched_ = false;
+  std::vector<Package> list_;  ///< [0]: the program's own package
+};
+
+}  // namespace
+
 std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
                                            std::vector<Diagnostic>& diagnostics, const std::string& name) {
   struct Pending {
     std::string path;  ///< where the file is read from
     Span from;         ///< the import that asked for it
+    int package = -1;  ///< the package it belongs to; -1: the program's own
+    std::string named; ///< the import's text, when it named a package
   };
   std::vector<Pending> pending;
+  Packages packages(read, diagnostics, path);
+  std::vector<std::map<std::string, std::string>> by_package;  ///< by file: an import of a package -> the file it names
   std::vector<std::string> paths;  ///< by file index
   std::vector<std::unique_ptr<ast::Program>> parsed;
   const auto failed = [&diagnostics](Span at, std::string message, std::string hint = {}) {
@@ -2486,7 +2852,7 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
     d.hint = std::move(hint);
     diagnostics.push_back(std::move(d));
   };
-  pending.push_back({path, Span{}});
+  pending.push_back({path, Span{}, -1, std::string()});
   for (std::size_t next = 0; next < pending.size(); ++next) {
     const Pending now = pending[next];
     SourceFile file;
@@ -2495,9 +2861,13 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
     const int index = static_cast<int>(sources.files.size());
     sources.files.push_back(std::move(file));
     paths.push_back(now.path);
+    by_package.emplace_back();
     if (!ok) {
       failed(now.from, "the file `" + now.path + "` cannot be read",
-             next == 0 ? "" : "an import's path is taken from the directory of the file that holds it");
+             next == 0              ? ""
+             : now.named.empty()    ? "an import's path is taken from the directory of the file that holds it"
+                                    : "`" + now.named + "` is taken from the directory of the package `" + packages.name(now.package) +
+                                       "`: " + packages.dir(now.package));
       parsed.push_back(std::make_unique<ast::Program>());
       continue;
     }
@@ -2510,10 +2880,20 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
         continue;
       }
       if (names_library(wanted)) continue;  // a module of the library: see library_for
-      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(now.path) + wanted);
+      std::string target;
+      int package = now.package;
+      std::string package_name;
+      std::string inside;
+      const bool of_package = names_package(wanted, package_name, inside);
+      if (of_package) {
+        if (!packages.find(package_name, inside, wanted, now.package, item.import->span, target, package)) continue;
+        by_package.back()[wanted] = target;
+      } else {
+        target = tidy_path(wanted[0] == '/' ? wanted : directory_of(now.path) + wanted);
+      }
       bool known = false;
       for (const Pending& p : pending) known = known || tidy_path(p.path) == target;
-      if (!known) pending.push_back({target, item.import->span});
+      if (!known) pending.push_back({target, item.import->span, package, of_package ? wanted : std::string()});
     }
   }
   // The library's modules and the imported files first, the starting file last: its
@@ -2524,14 +2904,30 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
   std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics, fresh);
   std::vector<ImportUse> uses;
   for (std::size_t i = 0; i < parsed.size(); ++i) {
-    const auto place = [&pending, i](const std::string& wanted) {
-      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(pending[i].path) + wanted);
+    const auto place = [&pending, &by_package, i](const std::string& wanted) {
+      const auto named = by_package[i].find(wanted);
+      std::string target;
+      if (named != by_package[i].end()) {
+        target = named->second;
+      } else {
+        std::string package_name;
+        std::string inside;
+        if (names_package(wanted, package_name, inside)) return -1;  // reported
+        target = tidy_path(wanted[0] == '/' ? wanted : directory_of(pending[i].path) + wanted);
+      }
       for (std::size_t k = 0; k < pending.size(); ++k) {
         if (tidy_path(pending[k].path) == target) return static_cast<int>(k);
       }
       return -1;
     };
     imports_of(*parsed[i], static_cast<int>(i), place, uses);
+    // A compiled program parses its files again, with no manifest to read: each import of a
+    // package keeps the file it names.
+    for (const auto& [wanted, target] : by_package[i]) {
+      for (std::size_t k = 0; k < pending.size(); ++k) {
+        if (tidy_path(pending[k].path) == target) sources.files[i].packages.emplace_back(wanted, static_cast<int>(k));
+      }
+    }
   }
   for (std::size_t k = 0; k < library.size(); ++k) {
     imports_of(*library[k], fresh[k], [](const std::string&) { return -1; }, uses);
@@ -2560,6 +2956,12 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
   std::vector<ImportUse> uses;
   for (std::size_t i = 0; i < parsed.size(); ++i) {
     const auto place = [&sources, i](const std::string& wanted) {
+      for (const auto& [named, file] : sources.files[i].packages) {
+        if (named == wanted) return file;
+      }
+      std::string package_name;
+      std::string inside;
+      if (names_package(wanted, package_name, inside)) return -1;
       const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(sources.files[i].name) + wanted);
       for (std::size_t k = 0; k < sources.files.size(); ++k) {
         if (tidy_path(sources.files[k].name) == target) return static_cast<int>(k);

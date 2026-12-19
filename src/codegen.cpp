@@ -362,7 +362,12 @@ class Generator {
         any = true;
       }
       if (!any) out_ += "      \"\"\n";
-      out_ += "      });\n";
+      // The package imports of the file, with the file each names: no manifest is read at run time.
+      std::string packages;
+      for (const auto& [wanted, index] : file.packages) {
+        packages += std::string(packages.empty() ? "" : ", ") + "{" + quote(wanted) + ", " + std::to_string(index) + "}";
+      }
+      out_ += "      , {" + packages + "}});\n";
     }
     for (const ActorDecl* decl : actors) {
       const std::string& name = decl->name;

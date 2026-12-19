@@ -1,0 +1,10 @@
+    2  actor    QuantumExecutor/main         activated
+    5  actor    SpaceCoordinator/Words       activated
+    7  actor    LayerRouter/Words            activated
+    9  actor    Query/main                   activated
+   10  route    Query/main                   nearest in Words: descend -> beam -> take   [approximate: the index may miss true neighbours; the distance is not a metric]
+   11  route    Query/main                     descend layer 0: entry #1, exit #1, hops 1, distance evaluations 1, best 0.243521
+   12  route    Query/main                     beam layer 0: entry #1, exit #1, hops 2, distance evaluations 1, best 0.243521
+   13  route    Query/main                     result: north 0.243521; east 1.35342;
+   14  print    main                         north 0.244
+   15  print    main                         east 1.353

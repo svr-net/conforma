@@ -1,0 +1,24 @@
+// A function may only do what its signature says.
+space Map {
+  dim: 3,
+}
+
+// Declared pure, but the conformal distance reads the field.
+def closeness(a: Point<Map>, b: Point<Map>) -> Float {
+  return a ~ b;
+}
+
+// Declared approx_route, but it also measures.
+def noisy(q: Point<Map>) -> Int with approx_route {
+  let hits = nearest(Map, q, 1);
+  let bit = qubit();
+  h bit;
+  return int(measure bit);
+}
+
+// A handler that narrows its effects cannot send messages.
+actor Quiet {
+  on Ping(other: Actor<Quiet>) with approx_route {
+    other ! Ping(self);
+  }
+}

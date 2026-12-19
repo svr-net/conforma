@@ -1,0 +1,26 @@
+space Kinds { dim: 3, seed: 1 }
+
+def names(hits: List<Hit<Kinds>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Kinds, "animal", [1.0, 0.0, 0.0], 0.8);
+insert_cap(Kinds, "mammal", [1.0, 0.2, 0.0], 0.4);
+insert_cap(Kinds, "dog", [1.0, 0.25, 0.05], 0.1, ["species"]);
+insert_cap(Kinds, "pet", [1.0, 0.6, 0.3], 0.3);
+insert_cap(Kinds, "plant", [0.0, 0.0, 1.0], 0.5);
+insert(Kinds, "rex", [1.0, 0.26, 0.05]);
+
+print(cap_relation(Kinds, "animal", "dog"), cap_relation(Kinds, "dog", "mammal"),
+      cap_relation(Kinds, "mammal", "pet"), cap_relation(Kinds, "animal", "plant"));
+print(names(caps_over(Kinds, "rex")));           // what rex is, the most specific first
+print(names(caps_under(Kinds, "mammal")));       // what is inside mammal, the nearest first
+print(names(caps_overlapping(Kinds, "mammal")), names(caps_disjoint(Kinds, "dog", 1)));
+print(names(caps_containing(Kinds, [1.0, 0.25, 0.05])));
+print(str(cap_depth(Kinds, "animal", "dog"), 6), str(cap_lens(Kinds, "mammal", "pet"), 6),
+      str(cap_gap(Kinds, "dog", "plant"), 6));
+print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kinds, "mammal", "pet"));

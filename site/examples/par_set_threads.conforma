@@ -1,0 +1,28 @@
+import "std:list";
+
+struct At {
+  x: Float,
+  y: Float,
+}
+
+struct Place {
+  name: String,
+  at: At,
+}
+
+let places: ParSet<Place> = par_set();
+let grid = places.index_z(fn(p) => p.at);
+let by_name = places.index(fn(p) => p.name);
+par_for(range(0, 100), fn(i) => places.add(Place("p" + str(i), At(float(i % 10), float(i / 10)))));
+grid.within(At(2.0, 3.0), At(3.0, 4.0), fn(p) {
+  print(p.name, p.at.x, p.at.y);
+  return true;
+});
+let one: ParMap<Int, Int> = par_map();
+let found_none = atomic(0);
+par_for(range(0, 1000), fn(i) {
+  if (is_none(one.put(0, i))) {
+    found_none.fetch_add(1);
+  }
+});
+print(places.size(), by_name.first_key(), by_name.last_key(), grid.pop_last(), places.size(), found_none.load(), one.size());

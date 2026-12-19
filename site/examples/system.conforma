@@ -1,0 +1,8 @@
+system {
+  seed: 42,          // seed of the schedule, the index seeds and the measurements
+  threads: 0,        // 0: one thread, replayed exactly by seed; N: a pool of N threads
+  ask_timeout: 5s,   // how long an await waits
+  entity_idle: 30s,  // idle time after which an entity is passivated
+}
+
+print("configured");

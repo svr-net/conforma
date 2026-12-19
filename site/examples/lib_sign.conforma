@@ -1,0 +1,13 @@
+import "std:hash";
+import "std:sign";
+
+def main() -> Int {
+  let seed = sha256(bytes("a seed"));
+  let key = ed25519_public_key(seed);
+  let message = bytes("The quick brown fox jumps over the lazy dog");
+  let signature = ed25519_sign(seed, message);
+  print(hex(key));
+  print(hex(slice(signature, 0, 16)), len(signature));
+  print(ed25519_verify(key, message, signature), ed25519_verify(key, bytes("The quick brown fox jumps over the lazy dog."), signature));
+  return 0;
+}

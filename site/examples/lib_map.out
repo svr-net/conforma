@@ -1,0 +1,3 @@
+{dam: 71, weir: 18, lock: 44} {dam: 71, lock: 44} {true: 3, false: 1}
+50 {dam: 80, weir: 18, lock: 44, sluice: 30} Some(weir)
+{a: dam, b: weir} 133

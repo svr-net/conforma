@@ -1,0 +1,57 @@
+struct Pair<A, B> {
+  first: A,
+  second: B
+}
+
+enum Tree<T> {
+  Leaf,
+  Node(Tree<T>, T, Tree<T>)
+}
+
+def Tree.insert<T: Ordered>(tree: Tree<T>, value: T) -> Tree<T> {
+  match (tree) {
+    Leaf => {
+      return Node(Leaf, value, Leaf);
+    }
+    Node(left, here, right) => {
+      if (value < here) {
+        return Node(left.insert(value), here, right);
+      }
+      return Node(left, here, right.insert(value));
+    }
+  }
+}
+
+def Tree.walk<T>(tree: Tree<T>, inout out: List<T>) {
+  match (tree) {
+    Leaf => {
+    }
+    Node(left, here, right) => {
+      left.walk(inout out);
+      out.append(here);
+      right.walk(inout out);
+    }
+  }
+}
+
+def zip<A, B>(xs: List<A>, ys: List<B>) -> List<Pair<A, B>> {
+  var out: List<Pair<A, B>> = [];
+  var i = 0;
+  while (i < xs.len() && i < ys.len()) {
+    out.append(Pair(xs[i], ys[i]));
+    i += 1;
+  }
+  return out;
+}
+
+var words: Tree<String> = Leaf;
+for w in ["pear", "apple", "fig"] {
+  words = words.insert(w);
+}
+var sorted: List<String> = [];
+words.walk(inout sorted);
+let depths: List<Int> = [3, 7, 12];
+let table = zip(sorted, depths);
+let half: Pair<Float, Tree<Int>> = Pair(1, Leaf);
+print(sorted, words);
+print(table[1], table[1].second + 1, half, half.second == Leaf);

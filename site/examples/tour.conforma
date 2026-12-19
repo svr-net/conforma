@@ -1,0 +1,26 @@
+space Notes {
+  dim: 32,
+  model: elliptic,
+  embedding: hash,
+  seed: 7,
+}
+
+actor Reader {
+  state seen: Int = 0;
+
+  on Look(title: String) -> Int {
+    seen = seen + 1;
+    return seen;
+  }
+}
+
+for title in ["curved space", "actor mailbox", "qubit register", "conformal map"] {
+  insert(Notes, title, embed(Notes, title));
+}
+let q = embed(Notes, "conformal maps");
+let hits = nearest(Notes, q, 2);
+for hit in hits {
+  let kernel = q_swap_kernel(q, lookup(Notes, hit.name), Notes);
+  print(hit.name, "- distance", round(hit.dist, 3), "- quantum kernel", round(kernel, 3));
+}
+print("looked", await Reader("me") ? Look(hits[0].name), "time(s)");

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <optional>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "conforma/bench.hpp"
 #include "conforma/common.hpp"
@@ -197,13 +199,22 @@ Args parse_args(int argc, char** argv) {
   return args;
 }
 
+/// True when the file opens for reading and is not a directory, which opens too and reads as
+/// an empty program.
+bool readable(const std::string& file) {
+  std::error_code ec;
+  if (std::filesystem::is_directory(file, ec)) return false;
+  const std::ifstream in(file, std::ios::binary);
+  return static_cast<bool>(in);
+}
+
 bool read_source(const std::string& file, std::string& source) {
   if (file == "-") {
     source.assign(std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>());
     return true;
   }
+  if (!readable(file)) return false;
   std::ifstream in(file, std::ios::binary);
-  if (!in) return false;
   source.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return true;
 }
@@ -212,12 +223,9 @@ bool read_source(const std::string& file, std::string& source) {
 /// when the file itself cannot be read; other problems are in `diagnostics`.
 std::unique_ptr<conforma::ast::Program> load(const Args& args, conforma::SourceSet& sources,
                                              std::vector<Diagnostic>& diagnostics) {
-  if (args.file != "-") {
-    std::ifstream in(args.file, std::ios::binary);
-    if (!in) {
-      std::fprintf(stderr, "conforma: cannot read %s\n", args.file.c_str());
-      return nullptr;
-    }
+  if (args.file != "-" && !readable(args.file)) {
+    std::fprintf(stderr, "conforma: cannot read %s\n", args.file.c_str());
+    return nullptr;
   }
   return conforma::load_program(args.file, read_source, sources, diagnostics);
 }
@@ -283,6 +291,44 @@ int cmd_check(const Args& args) {
   return ok ? 0 : 1;
 }
 
+/// Writes the file; false, after saying so unless `quiet`, when it cannot be written. The
+/// stream is flushed before it is asked: a write that fails (no room, a file too large) is
+/// often seen only then.
+bool write_file(const std::string& path, const std::string& text, bool quiet = false) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+  out.flush();
+  if (!out && !quiet) std::fprintf(stderr, "conforma: cannot write %s\n", path.c_str());
+  return static_cast<bool>(out);
+}
+
+/// Gives the file new text without ever leaving it half written: the text goes into a new file
+/// beside it, which takes the file's permissions and then its place. A file that cannot be
+/// written is left as it was, and nothing is left beside it. Through a symbolic link, the file
+/// it names is the one replaced.
+bool replace_file(const std::string& path, const std::string& text) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path target = fs::canonical(path, ec);
+  if (ec) target = path;
+  std::string fresh = target.string() + ".fmt-XXXXXX";
+  const int fd = mkstemp(fresh.data());
+  bool ok = fd != -1;
+  if (ok) {
+    close(fd);
+    ok = write_file(fresh, text, true);
+    if (ok) {
+      const fs::file_status status = fs::status(target, ec);
+      if (!ec) fs::permissions(fresh, status.permissions(), ec);
+      fs::rename(fresh, target, ec);
+      ok = !ec;
+    }
+    if (!ok) fs::remove(fresh, ec);
+  }
+  if (!ok) std::fprintf(stderr, "conforma: cannot write %s\n", path.c_str());
+  return ok;
+}
+
 int cmd_fmt(const Args& args) {
   std::string source;
   if (!read_source(args.file, source)) {
@@ -301,16 +347,7 @@ int cmd_fmt(const Args& args) {
     std::fprintf(stderr, "%s is not in canonical form (run `conforma fmt --write`)\n", args.file.c_str());
     return 1;
   }
-  if (args.write && args.file != "-") {
-    if (formatted == source) return 0;
-    std::ofstream out(args.file, std::ios::binary | std::ios::trunc);
-    out << formatted;
-    if (!out) {
-      std::fprintf(stderr, "conforma: cannot write %s\n", args.file.c_str());
-      return 2;
-    }
-    return 0;
-  }
+  if (args.write && args.file != "-") return formatted == source || replace_file(args.file, formatted) ? 0 : 2;
   std::fwrite(formatted.data(), 1, formatted.size(), stdout);
   return 0;
 }
@@ -359,13 +396,7 @@ int cmd_export_qasm(const Args& args) {
     std::fwrite(qasm.data(), 1, qasm.size(), stdout);
     return 0;
   }
-  std::ofstream out(args.output, std::ios::binary | std::ios::trunc);
-  out << qasm;
-  if (!out) {
-    std::fprintf(stderr, "conforma: cannot write %s\n", args.output.c_str());
-    return 2;
-  }
-  return 0;
+  return write_file(args.output, qasm) ? 0 : 2;
 }
 
 /// Checks the program and gives its C++ translation unit; false after reporting its errors.
@@ -408,14 +439,6 @@ bool translate(const Args& args, std::string& cpp, bool wasm = false, std::vecto
   cpp = conforma::codegen::emit_cpp(*program, checker.info(), sources, parts != nullptr);
   if (cpp_files != nullptr) *cpp_files = conforma::codegen::cpp_sources(*program, sources);
   return true;
-}
-
-bool write_file(const std::string& path, const std::string& text) {
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  out << text;
-  out.flush();
-  if (!out) std::fprintf(stderr, "conforma: cannot write %s\n", path.c_str());
-  return static_cast<bool>(out);
 }
 
 int cmd_emit_cpp(const Args& args) {
@@ -505,7 +528,17 @@ int cmd_build(const Args& args) {
   }
   if (!wasm && !translate(args, cpp, false, &cpp_files, lib)) return 1;
   const std::string cpp_path = output + ".cpp";
-  if (!write_file(cpp_path, cpp)) return 2;
+  // A build that stops before the compiler runs leaves nothing it wrote: not the C++ (unless
+  // --keep-cpp), not the files written so far. Only regular files are removed, so that a
+  // directory standing where a file was to be written is left where it is.
+  const auto give_up = [&](std::initializer_list<std::string> written) {
+    std::error_code ec;
+    for (const std::string& file : written) {
+      if ((file != cpp_path || !args.keep_cpp) && fs::is_regular_file(file, ec)) fs::remove(file, ec);
+    }
+    return 2;
+  };
+  if (!write_file(cpp_path, cpp)) return give_up({cpp_path});
   std::string cxx = args.cxx;
   if (cxx.empty()) {
     const char* env = std::getenv(wasm ? "EMXX" : "CXX");
@@ -525,7 +558,7 @@ int cmd_build(const Args& args) {
   if (wasm) {
     // Two steps: the program (and each C++ file it names) is compiled with all optimisations,
     // then linked with the runtime.
-    if (!write_file(loader_path, args.lib ? parts.js : std::string(conforma::wasm::loader()))) return 2;
+    if (!write_file(loader_path, args.lib ? parts.js : std::string(conforma::wasm::loader()))) return give_up({cpp_path, loader_path});
     const std::string compile = std::string(conforma::wasm::compile_options());
     command = shell_quote(cxx) + flags + shell_quote(cpp_path) + " " + compile + " -c -o " + shell_quote(object_path);
     for (std::size_t k = 0; k < cpp_files.size(); ++k) {
@@ -540,11 +573,11 @@ int cmd_build(const Args& args) {
   } else if (args.lib) {
     // A library: the program and the C++ files it names, compiled, join a copy of the runtime
     // library, so that a program in C or C++ links one archive (and -pthread).
-    if (!write_file(output + ".h", parts.header)) return 2;
+    if (!write_file(output + ".h", parts.header)) return give_up({cpp_path, output + ".h"});
     fs::copy_file(library, output + ".a", fs::copy_options::overwrite_existing, ec_copy);
     if (ec_copy) {
       std::fprintf(stderr, "conforma: cannot write %s.a: %s\n", output.c_str(), ec_copy.message().c_str());
-      return 2;
+      return give_up({cpp_path, output + ".h"});
     }
     objects.push_back(output + ".program.o");
     command = shell_quote(cxx) + flags + shell_quote(cpp_path) + " -c -o " + shell_quote(objects.back());

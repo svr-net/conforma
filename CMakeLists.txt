@@ -47,6 +47,7 @@ set(CONFORMA_SOURCES
   src/quantum.cpp
   src/value.cpp
   src/actor.cpp
+  src/kernel.cpp
   src/lexer.cpp
   src/parser.cpp
   src/typecheck.cpp

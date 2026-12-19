@@ -378,6 +378,10 @@ struct FuncDecl {
   bool instance = false;
   bool arrow = false;  ///< a `fn(...) => value`: the body is the one `return`
   bool is_private = false;  ///< `private def`: known in its own file only
+  /// A kernel of the library (`par_collect` of std:list): a compiled program shares the calls
+  /// of the function it is handed out among its threads, so the checker asks of that function
+  /// that it gives a value and does nothing else. Only the library has one; its instances do too.
+  bool kernel = false;
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;

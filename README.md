@@ -13,7 +13,7 @@ The language is built around what a data engine keeps running into:
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
 | untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; `pack` and `unpack` store a record as bytes with no names and no text to parse |
 | a large program in one heap of names | a module is a file that keeps what it marks `private`, offers the files it imports by name (`geo.shapes.area(c)`), and belongs to a package that names its version and the versions of the packages it needs (`conforma.package`, `import "geometry:shapes";`) |
-| the same loops written again in every program | functions with type parameters, functions handed to functions, and a library written in Conforma itself (`import "std:list";`): sorting, searching, folding, splitting. All of it is settled before the program runs, into direct calls of typed functions |
+| the same loops written again in every program | functions with type parameters, functions handed to functions, and a library written in Conforma itself (`import "std:list";`): sorting, searching, folding, splitting. All of it is settled before the program runs, into direct calls of typed functions. `par_collect(xs, f)` shares a loop out among the threads of a compiled program, with no lock, and gives the results in list order |
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
 | speed | ahead-of-time compilation to native code: 19x to 338x the interpreter on eight programs of `bench/`, between 0.73x and 1.65x the time of the same program written by hand in C++ ([measured](#measured)) |
@@ -263,6 +263,7 @@ interpreter and no program text.
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
 | the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:num`, `std:time`, `std:hash` | `src/stdlib.cpp` |
 | spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
+| the pool of threads that runs a loop shared out (`par_collect`) | `include/conforma/kernel.hpp`, `src/kernel.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
 
@@ -287,10 +288,11 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 277 of 277 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 282 of 282 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 63 of 63 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 100 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 100 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; none left out |
+| compiled programs against the interpreter (`tests/native.sh`) | 102 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 101 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
 `docker build --target native-bench`: each program of `bench/` run by the interpreter, as
@@ -336,6 +338,10 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   that builds (Emscripten's for `--target wasm`). It does not emit machine code or
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
   of threads (`threads: N`) is refused, and there is no loader for a browser.
+- One loop is shared out among threads: `par_collect` (`import "std:list";`), and only in
+  a compiled program with `threads` above 1; the interpreter runs it in order. There is
+  no parallel fold yet, no loop over a range without making its list, and no atomic
+  values in the language.
 - A type parameter asks for traits (`def total<T: Shape>(...)`, `<T: Ordered>`): the
   body is checked once, where it is written, against what they ask for, and a use with a
   type that lacks one is an error at the call. A value is not kept "as a `Shape`" (no

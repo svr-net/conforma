@@ -1,0 +1,110 @@
+// par_collect on a pool of four threads: the compiled program shares the calls out among
+// them, the interpreter makes them one after another, and both print the same.
+import "std:list";
+
+system {
+  threads: 4,
+}
+
+struct Step {
+  n: Int,
+  steps: Int,
+  peak: Int,
+}
+
+enum Tree {
+  Leaf(Int),
+  Node(Tree, Tree),
+}
+
+def collatz(n: Int) -> Step {
+  var x = n;
+  var steps = 0;
+  var peak = n;
+  while (x != 1) {
+    if (x % 2 == 0) {
+      x = x / 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    if (x > peak) {
+      peak = x;
+    }
+    steps += 1;
+  }
+  return Step(n, steps, peak);
+}
+
+def grow(depth: Int, at: Int) -> Tree {
+  if (depth == 0) {
+    return Leaf(at);
+  }
+  return Node(grow(depth - 1, at * 2), grow(depth - 1, at * 2 + 1));
+}
+
+def total(t: Tree) -> Int {
+  return match (t) {
+    Leaf(v) => v,
+    Node(a, b) => total(a) + total(b),
+  };
+}
+
+def longer(best: Step, s: Step) -> Step {
+  if (s.steps > best.steps) {
+    return s;
+  }
+  return best;
+}
+
+def sevens(i: Int) -> Option<Int> {
+  if (i % 7 == 0) {
+    return Some(i);
+  }
+  return None;
+}
+
+// Where `table` is read: two items read past its end.
+def place(i: Int) -> Int {
+  if (i == 1500) {
+    return 9;
+  }
+  if (i == 2500) {
+    return 7;
+  }
+  return i % 3;
+}
+
+def digits(n: Int) -> String {
+  return n.str();
+}
+
+actor Worker {
+  on SumOfSquares(upto: Int) -> Int {
+    return fold(par_collect(range(0, upto), fn(x) => x * x), 0, fn(a, b) => a + b);
+  }
+}
+
+let ns = range(1, 20001);
+let steps = par_collect(ns, collatz);
+let longest = fold(steps, steps[0], longer);
+print(len(steps), longest.n, longest.steps, longest.peak);
+print(fold(par_collect(steps, fn(s) => s.steps), 0, fn(a, b) => a + b));
+let odd = par_collect(ns, fn(n) => n % 2 == 1);
+print(count(odd, fn(b) => b), odd[0], odd[1], odd[19999]);
+let words = par_collect(range(0, 2000), digits);
+print(len(words), words[0], words[1999], fold(words, 0, fn(a, w) => a + len(w)));
+let shared = grow(10, 1);
+let reads = par_collect(range(0, 64), fn(i) => total(shared) + i);
+print(reads[0], reads[63], total(shared));
+let trees = par_collect(range(0, 300), fn(d) => grow(d % 6, d));
+print(fold(par_collect(trees, total), 0, fn(a, b) => a + b));
+let rows = par_collect(range(0, 200), fn(r) => par_collect(range(0, r), fn(c) => r * c));
+print(len(rows), fold(par_collect(rows, fn(row) => fold(row, 0, fn(a, b) => a + b)), 0, fn(a, b) => a + b));
+let some = par_collect(range(0, 1000), sevens);
+print(count(some, fn(o) => is_some(o)));
+let w = Worker("w");
+print(await w ? SumOfSquares(3000));
+// The calls for 1500 and 2500 both fail; the error is that of the first, as on one thread.
+let table = [10, 20, 30];
+let at = par_collect(range(0, 3000), place);
+print(len(par_collect(at, fn(i) => table[i])));

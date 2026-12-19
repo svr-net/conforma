@@ -33,6 +33,18 @@ def collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
   return out;
 }
 
+// What `f` gives for each item, in order, as `collect` gives it. A compiled program with a
+// pool of threads (`system { threads: 4 }`) shares the calls out among them, so `f` gives a
+// value and does nothing else: it has no effect, does not print, uses no qubit, changes no
+// variable around it and calls no function kept as a value (E0327).
+def par_collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
+  var out: List<U> = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
 // The items `test` holds for, in order.
 def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
   var out: List<T> = [];

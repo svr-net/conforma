@@ -23,8 +23,10 @@
 // is shown with its source line.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -105,6 +107,13 @@ class Ctx {
   virtual void box_end(Span where) = 0;
   virtual void dur_begin() = 0;
   virtual RuntimeValue dur_end(Span where) = 0;
+
+  /// The calls of a loop whose items do not depend on each other (`par_collect`): `body`
+  /// runs over ranges that together cover the items [0, n), each range with the Ctx of the
+  /// thread that runs it, and this returns once all have run. An error a range throws is
+  /// thrown here; of several, that of the range that comes first. Without a pool of threads,
+  /// or while the pool runs another loop: body(*this, 0, n), on this thread.
+  virtual void parallel(std::size_t n, const std::function<void(Ctx&, std::size_t, std::size_t)>& body) { body(*this, 0, n); }
 };
 
 [[noreturn]] void fail_stack(Span where);
@@ -405,26 +414,62 @@ template <class T>
 class Box {
  public:
   Box() = default;
-  Box(const T& value) : p_(std::make_unique<T>(value)) {}        // NOLINT: implicit by design
-  Box(T&& value) : p_(std::make_unique<T>(std::move(value))) {}  // NOLINT: implicit by design
-  Box(const Box& other) : p_(other.p_ ? std::make_unique<T>(*other.p_) : nullptr) {}
-  Box(Box&&) noexcept = default;
+  Box(const T& value) : p_(new T(value)) {}             // NOLINT: implicit by design
+  Box(T&& value) : p_(new T(std::move(value))) {}       // NOLINT: implicit by design
+  Box(const Box& other) : p_(other.peek() ? new T(*other.peek()) : nullptr) {}
+  Box(Box&& other) noexcept : p_(other.p_.exchange(nullptr, std::memory_order_relaxed)) {}
+  ~Box() { delete p_.load(std::memory_order_relaxed); }
   Box& operator=(const Box& other) {
-    if (this != &other) p_ = other.p_ ? std::make_unique<T>(*other.p_) : nullptr;
+    if (this != &other) {
+      T* copy = other.peek() ? new T(*other.peek()) : nullptr;  // before the old one goes: `other` may be inside it
+      delete p_.exchange(copy, std::memory_order_acq_rel);
+    }
     return *this;
   }
-  Box& operator=(Box&&) noexcept = default;
+  Box& operator=(Box&& other) noexcept {
+    if (this != &other) delete p_.exchange(other.p_.exchange(nullptr, std::memory_order_acq_rel), std::memory_order_acq_rel);
+    return *this;
+  }
   T& operator*() { return *ensure(); }
   const T& operator*() const { return *ensure(); }
-  friend bool operator==(const Box& a, const Box& b) { return (!a.p_ && !b.p_) || *a == *b; }
+  friend bool operator==(const Box& a, const Box& b) { return (!a.peek() && !b.peek()) || *a == *b; }
 
  private:
+  T* peek() const noexcept { return p_.load(std::memory_order_acquire); }
+  /// The value, made on first use. Several threads may read one value at once (the calls of
+  /// `par_collect`): the one that makes it puts it in by compare-exchange, and a thread that
+  /// comes second takes the one already there.
   T* ensure() const {
-    if (!p_) p_ = std::make_unique<T>();
-    return p_.get();
+    if (T* p = peek()) return p;
+    T* made = new T();
+    T* none = nullptr;
+    if (p_.compare_exchange_strong(none, made, std::memory_order_acq_rel, std::memory_order_acquire)) return made;
+    delete made;
+    return none;
   }
-  mutable std::unique_ptr<T> p_;
+  mutable std::atomic<T*> p_{nullptr};
 };
+
+/// `par_collect` of std:list in a compiled program: f(ctx, xs[i]) for each item, the calls
+/// shared out among the program's threads (Ctx::parallel), each result written to the place
+/// of its own item. A Bool is kept in a byte of its own until the end, so that no two
+/// threads write one word.
+template <class U, class T, class F>
+std::vector<U> par_collect(Ctx& ctx, const std::vector<T>& xs, const F& f) {
+  if constexpr (std::is_same_v<U, bool>) {
+    std::vector<unsigned char> got(xs.size());
+    ctx.parallel(xs.size(), [&](Ctx& on, std::size_t begin, std::size_t end) {
+      for (std::size_t i = begin; i < end; ++i) got[i] = f(on, xs[i]) ? 1 : 0;
+    });
+    return std::vector<bool>(got.begin(), got.end());
+  } else {
+    std::vector<U> out(xs.size());
+    ctx.parallel(xs.size(), [&](Ctx& on, std::size_t begin, std::size_t end) {
+      for (std::size_t i = begin; i < end; ++i) out[i] = f(on, xs[i]);
+    });
+    return out;
+  }
+}
 
 template <class T>
 struct IsVector : std::false_type {};

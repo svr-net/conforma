@@ -42,6 +42,7 @@
 #include "conforma/common.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
+#include "conforma/kernel.hpp"
 #include "conforma/native.hpp"
 
 #if defined(__GLIBC__)
@@ -340,6 +341,9 @@ struct Shared {
   std::map<std::string, Code> funcs;
   std::map<std::string, Manifold> manifolds;
   bool trace = false;
+  /// The threads a compiled program shares a kernel's loop out among (`par_collect`); none
+  /// without a pool of threads, and in the interpreter, which runs each loop on one thread.
+  KernelPool* kernels = nullptr;
   double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
   std::vector<std::string> args;  ///< the program's own arguments (`args()`)
   // What `main` returned. Written by the top level only, read when the run is over.
@@ -2672,9 +2676,30 @@ const char* stack_floor() {
 class NativeCtx final : public native::Ctx {
  public:
   NativeCtx(const Shared& shared, ActorSystem& sys, std::string client, ActorContext* actor)
-      : vm_(shared, sys, no_vars_, std::move(client), actor) {
+      : shared_(shared), sys_(sys), client_(client), actor_(actor), vm_(shared, sys, no_vars_, std::move(client), actor) {
     dt = shared.dt;
     stack_limit = stack_floor();
+  }
+
+  /// Each thread of the pool runs its ranges with a NativeCtx of its own, made on that thread
+  /// (its stack is the one `stack_limit` guards) the first time it gets a range of this loop.
+  void parallel(std::size_t n, const std::function<void(native::Ctx&, std::size_t, std::size_t)>& body) override {
+    KernelPool* pool = shared_.kernels;
+    if (pool == nullptr || n < 2) {
+      body(*this, 0, n);
+      return;
+    }
+    std::vector<std::unique_ptr<NativeCtx>> own(pool->threads());
+    const bool shared_out = pool->run(n, 0, [&](unsigned who, std::size_t begin, std::size_t end) {
+      if (who == 0) {
+        body(*this, begin, end);
+        return;
+      }
+      std::unique_ptr<NativeCtx>& ctx = own[who];
+      if (!ctx) ctx = std::make_unique<NativeCtx>(shared_, sys_, client_, actor_);
+      body(*ctx, begin, end);
+    });
+    if (!shared_out) body(*this, 0, n);
   }
 
   void flush() override {
@@ -2779,6 +2804,10 @@ class NativeCtx final : public native::Ctx {
     }
   }
 
+  const Shared& shared_;
+  ActorSystem& sys_;
+  std::string client_;
+  ActorContext* actor_;
   std::map<std::string, RuntimeValue> no_vars_;
   Vm vm_;
 };
@@ -2919,6 +2948,7 @@ struct Engine::Impl {
   EngineOptions options;
   Checker checker;
   Shared shared;
+  std::unique_ptr<KernelPool> kernels;  ///< see Shared::kernels; it outlives the actors, which may use it
   std::map<std::string, RuntimeValue> globals;
   std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
   std::shared_ptr<const ModuleNames> names;  ///< and the names of the session that not every file knows
@@ -3356,6 +3386,11 @@ bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>&
 void Engine::Impl::run_native(const native::Program& program, const ast::Program& declarations) {
   validate(declarations);
   declare(declarations);
+  // The program's threads also share out the loops of its kernels (`par_collect`).
+  if (threads > 1 && !kernels) {
+    kernels = std::make_unique<KernelPool>(threads);
+    shared.kernels = kernels.get();
+  }
   for (const ast::Item& item : declarations.items) {
     if (item.kind != ast::Item::Kind::Actor) continue;
     const std::string& name = item.actor->name;

@@ -1489,6 +1489,7 @@ written by hand costs.
 |---|---|
 | `each(xs, f)` | nothing: calls `f` with each item, first to last |
 | `collect(xs, f)` | a list of what `f` gives for each item |
+| `par_collect(xs, f)` | the list `collect` gives; a compiled program shares the calls out among its threads (below) |
 | `keep(xs, test)` | a list of the items `test` holds for |
 | `fold(xs, start, step)` | one value: `step(step(start, xs[0]), xs[1])` and so on |
 | `any(xs, test)`, `all(xs, test)`, `count(xs, test)` | whether `test` holds for one item, for every item; for how many |
@@ -1502,6 +1503,51 @@ written by hand costs.
 | `is_sorted(xs)` | whether no item is smaller than the one before |
 | `lower_bound(xs, item)`, `binary_search(xs, item)` | in a sorted list, by halving: where the first item not smaller than `item` stands; where an equal one stands, as an `Option` |
 | `dedup(xs)` | the list without items that repeat the one before: of a sorted list, each value once |
+
+`par_collect(xs, f)` gives what `collect(xs, f)` gives, and a compiled program with a pool
+of threads (`system { threads: 4 }`, or `--threads 4`) shares the calls out among them: the
+thread that comes to the call and the three of the pool take a few items at a time until
+none is left, and each result goes to the place of its own item, so the list is the same,
+in the same order, whichever thread ran which call. The interpreter, a program with
+`threads: 0` and a WebAssembly program make the calls one after another. Of calls that
+fail, the one reported is that of the first item, as on one thread. A `par_collect` that
+comes while the threads are at work on another - inside `f`, or in an actor on another
+thread - makes its calls on the thread it came on.
+
+So `f` gives a value and does nothing else, and the checker sees to it (E0327): `f` is pure
+(no `with`); neither `f` nor a function it calls prints, uses qubits or calls a function
+kept as a value; and a `fn` reads the variables around it but changes none. The items, and
+whatever `f` reads, are only read while the calls run.
+
+```conforma
+import "std:list";
+
+def steps(n: Int) -> Int {
+  var x = n;
+  var count = 0;
+  while (x != 1) {
+    if (x % 2 == 0) {
+      x = x / 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+let counts = par_collect(range(1, 10001), steps);
+let limit = 100;
+print(largest(counts), count(counts, fn(c) => c > limit));
+print(par_collect(range(1, 6), fn(n) => steps(n) * limit), par_collect(["a", "bb"], fn(s) => len(s) + limit));
+```
+
+prints
+
+```
+Some(261) 3748
+[0, 100, 700, 200, 500] [101, 102]
+```
 
 `std:text` works on strings. Positions and lengths count bytes, as `len` and `slice` do;
 `upper`, `lower` and `trim` know the ASCII letters and spaces and leave other bytes alone.
@@ -2329,6 +2375,8 @@ print("configured");
 
 With `threads: 0` the same seed gives the same run: the same order of messages, the
 same index, the same measurement results. See [concurrency](concurrency.md).
+A compiled program also shares the calls of `par_collect` out among the threads of the
+pool (see [the library](#the-library)).
 `store: "dir"` keeps the state of the actors in files: see
 [State that outlasts the program](#state-that-outlasts-the-program).
 
@@ -2521,6 +2569,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait. (A body that does more with a `T` than its traits give is E0302, or E0300 for a function its type does not have.) |
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
+| E0327 | a function handed to `par_collect` that does more than give a value: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |

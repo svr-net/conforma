@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 19 (`|` inside a pattern; names in a case with `|`). Work that is not
+Last edited on 2026-12-19, in pull request 20 (`par_collect`: a loop shared out among threads). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 19 once it is merged. Merged so far:
+`main` is at the merge of pull request 20 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -131,17 +131,23 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 17 | actor state that outlasts the process: `system { store: "dir" }` and `--store DIR` keep each actor's fields in a file (item 4 below) |
 | 18 | packages (`conforma.package`, `import "geometry:shapes";`, versions checked) and nested module names (`geo.shapes.area(c)`, `private import`) (item 4 below) |
 | 19 | `|` inside the parentheses of a pattern (`Some(1 | 2)`), and a case with `|` that names values in each of its ways (`Circle(r) | Ring(_, r)`) (item 4 below) |
+| 20 | `par_collect(xs, f)` of `std:list`: a compiled program shares the calls out among its threads, on a pool without locks; the checker sees that `f` gives a value and does nothing else (E0327) (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 19;
-`wasm` on the tree of pull request 10 (on 13 to 19 it ran only on GitHub, whose job log
+Measured through `docker build`: `test` and `native` on the tree of pull request 20;
+`wasm` on the tree of pull request 10 (on 13 to 20 it ran only on GitHub, whose job log
 gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 277 of 277 unit tests, 63 of 63 command-line checks.
-- `native`: 100 programs give the same standard output, standard error and exit status
+- `test`: 282 of 282 unit tests, 63 of 63 command-line checks.
+- `native`: 102 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
-- `wasm`: the same 100 programs, compiled to WebAssembly with Emscripten 3.1.6 and run by
-  Node.js 18.19.1, give the same as in the interpreter; none is left out.
+- `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
+  by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
+  is left out (it sets `threads: 4`, and a WebAssembly program has no pool of threads).
+- `par_collect`, compiled, in docker on 4 cores: the Collatz steps of 1 to 3,000,000 took
+  665 ms with `threads: 1` and 203 ms with `threads: 4` (3.3x), best of three, the same
+  output (`counts = par_collect(range(1, 3000001), steps)`, then its length, `largest` and
+  `sum`; the program is not kept in the repository).
 - `dist`: the tarball is made (3.7 MB; `bin/conforma` 4.9 MB, statically linked), then on
   Debian 13: 35 checks with no compiler on the system, 7 examples built with its g++
   14.2.0 and compared, 29 checks of the release script against a stand-in for `gh`.
@@ -337,9 +343,31 @@ without its build; 0.2.1, the same language, carries it. What is left is the che
 
 ### 4. After that
 
-Smaller limits from the README list, in this order: a network transport for actors; the
-library's gaps (a module for the network). The write-ahead log of the runtime is
-still not exposed: a process that is killed loses the state changed since the last
+The owner's instruction of 2026-12-19: "Conforma should address the issues the meaning
+engine facing now not to enforce them." A survey of the meaning engine (`svr-net/meaning`,
+`src/`: 43,378 lines in 24 files; read only, nothing changed there) against Conforma
+ranked what the engine uses that Conforma lacks. The engine uses no networking, so these
+come before a network transport, in this order:
+
+1. A parallel kernel: **done in pull request 20** (`par_collect`, below). Still missing for
+   the engine's `parallel_for`, `fused_for` and `ordered_for` (about 100 places in 11
+   files): a loop that folds as it goes (a parallel `fold` with an associative step),
+   loops over an index range without making a list, and atomics.
+2. Containers: a set, a map sorted by its keys, structs as keys of a map (about 400
+   places).
+3. Numbers: I128 and U128, F32, the bits of a Float as an integer and back,
+   popcount/ctz/clz, atan2/log2/isfinite/fmod/frexp/ldexp, a Float parsed from text,
+   `%g` formatting (about 130 places).
+4. The library: SHA-256 and SHA-512, HMAC, Ed25519, CRC-32, DEFLATE, random bytes,
+   directories, `stat`, environment variables, JSON (the engine's `crypto.cpp`,
+   `progcore.cpp`, `store.cpp`, `cli.cpp`).
+5. Constant lists and maps; arrays of a fixed length.
+6. Calling C++ (`extern`).
+7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
+   engine has about 45 C exports, `meaning.js` and `qpu.js`).
+
+After them: a network transport for actors and a module for the network. The
+write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
 write (see "Actor state in a store" below).
 
 **A condition on a case: done in pull request 14** (`Circle(r) if r > 2.0 => ...`). As it
@@ -487,9 +515,53 @@ interpreter and in C++. `print`, `==` and `pack` show and compare every field.
 - Not done: a way is a whole copy of the pattern, so a case of many ways repeats its
   tests (at most 256); the tests are not merged into a decision tree.
 
+**`par_collect`: done in pull request 20** (`par_collect(xs, f)` of `std:list`). As it was
+built:
+- The library writes it in Conforma with `collect`'s loop, so the interpreter, the types
+  of a `fn` handed to it and the instances are those of any function of the library.
+  `FuncDecl::kernel` marks it; `library_for` (`parser.cpp`) sets the mark when it parses
+  `std:list`, so no program declares a kernel; `copy` keeps it in the instances.
+- The checker (`check_kernel`, run once every instance has been checked) looks at the
+  function each kernel instance was handed (`fn_bindings`): its effects must be none, it
+  lends no variable (a `fn` that changes a `var` around it), and `KernelLook` walks it and
+  every function it calls for `print`, qubits and gates, and calls through a function
+  value (`Apply`). A function kept as a value (`call#...`) is refused outright. E0327,
+  told at the call that made the instance.
+- The C++ back end (`kernel_body`) compiles the instance as one call of
+  `cf::par_collect<U>(ctx, xs, [&](cf::Ctx& ctx, const T& x) { return f(x); })`; the
+  expression `f(x)` is compiled as in the loop. `cf::par_collect` (`native.hpp`) writes
+  each result to its item's place (a Bool to a byte of its own) through
+  `Ctx::parallel`, which runs on one thread unless the engine overrides it.
+- `KernelPool` (`kernel.hpp`, `kernel.cpp`): `threads - 1` threads of its own and the
+  caller; a loop takes the pool by compare-exchange, parts are claimed by fetch-add,
+  idle threads sleep on a `Signal`; a loop that finds the pool taken (from inside a part,
+  or from another actor's thread) is left to its caller. Of parts that throw, the one
+  that starts first is rethrown, after every thread has left. The engine makes the pool
+  in `run_native` when `threads` is above 1; `NativeCtx::parallel` gives each thread of
+  the pool a `NativeCtx` of its own (its own stack limit).
+- `cf::Box` makes its value on first use by compare-exchange, so threads that read one
+  value at once do not race.
+- Tests: `library.par_collect_gives_what_collect_gives_in_the_order_of_the_items`,
+  `library.par_collect_takes_a_function_that_gives_a_value_and_does_nothing_else`,
+  `kernel.a_loop_is_shared_out_and_each_item_runs_once`,
+  `kernel.the_error_told_is_that_of_the_first_part_that_throws`,
+  `kernel.a_loop_started_while_the_pool_is_busy_runs_on_its_caller` (these three also
+  under ThreadSanitizer in `tsan`), `tests/native/par_collect.conforma` (`threads: 4`;
+  native against the interpreter; left out of the WebAssembly comparison, which refuses
+  a pool of threads), and a program in `docs/language.md` (no pool: every target).
+- Not done: a parallel fold; loops over a range without a list; a function kept as a
+  value handed to `par_collect` (refused, as what it does is not known before the run).
+
 ### 5. Moving the meaning engine onto Conforma
 
-A separate project in `svr-net/meaning`; not started. Its state and rules are in that
+A separate project in `svr-net/meaning`; not started. What the engine needs from the
+language is item 4's list above. Besides it, the survey found: Conforma already covers
+error values, function values, streaming files, arguments and standard input, sorting
+(no priority queue), UTF-8 at the byte level, Bytes, U8 .. U64 and bit operations;
+`pack` cannot write the engine's `.synprog` (its layout is fixed); parts of the engine
+are graphs of pointers and globals that would become values (about 22,000 lines); and
+two smaller needs, complex amplitudes for the quantum parts and control of the heap, are
+not on the list yet. Its state and rules are in that
 repository's `CLAUDE.md` and `HANDOVER.md`. Start with a list of what the engine needs
 from the language (reading and writing its binary program format in bounded memory,
 actors on fused kernels without locks, the geometric-algebra kernels) against what

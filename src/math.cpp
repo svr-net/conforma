@@ -140,8 +140,8 @@ class Machine {
         case CONFORMA_MATH_SQRT: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return std::sqrt(x); }); break;
         case CONFORMA_MATH_EXP: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return std::exp(x); }); break;
         case CONFORMA_MATH_ACOS: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return acos_clip(x); }); break;
-        case CONFORMA_MATH_ASIN: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return asin_clip(x); }); break;
-        default: break;  // check() has refused anything else
+        // CONFORMA_MATH_ASIN: check() has refused anything else.
+        default: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return asin_clip(x); }); break;
       }
     }
     return stack_[0];

@@ -138,28 +138,34 @@ bool ready = false;  // written once, by vulkan_start, before math.cpp lets any 
 
 int rank_of(VkPhysicalDeviceType type) {
   switch (type) {
+    // GCOVR_EXCL_START: a device of real hardware; docker has only lavapipe, a CPU device
     case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 0;
     case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 1;
     case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 2;
+    // GCOVR_EXCL_STOP
     case VK_PHYSICAL_DEVICE_TYPE_CPU: return 3;
-    default: return 4;
+    default: return 4;  // GCOVR_EXCL_LINE: a device of no known type, only on real hardware
   }
 }
 
 const char* kind_of(VkPhysicalDeviceType type) {
   switch (type) {
+    // GCOVR_EXCL_START: a device of real hardware; docker has only lavapipe, a CPU device
     case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete GPU";
     case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated GPU";
     case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual GPU";
+    // GCOVR_EXCL_STOP
     case VK_PHYSICAL_DEVICE_TYPE_CPU: return "a software Vulkan device on the CPU";
-    default: return "a Vulkan device";
+    default: return "a Vulkan device";  // GCOVR_EXCL_LINE: a device of no known type, only on real hardware
   }
 }
 
+// GCOVR_EXCL_START: reached only when Vulkan or its device refuses (lavapipe in docker does not)
 bool fail(std::string* why, const std::string& text) {
   if (why != nullptr) *why = text;
   return false;
 }
+// GCOVR_EXCL_STOP
 
 bool open_vulkan(std::string* why) {
   void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -208,7 +214,7 @@ bool open_vulkan(std::string* why) {
     }
   }
   if (gpu.physical == VK_NULL_HANDLE) {
-    return fail(why, count == 0 ? "Vulkan finds no device" : "no Vulkan device does 64-bit floats in its shaders");
+    return fail(why, count == 0 ? "Vulkan finds no device" : "no Vulkan device does 64-bit floats in its shaders");  // GCOVR_EXCL_LINE: no device (docker has lavapipe)
   }
   VkPhysicalDeviceProperties props{};
   gpu.vkGetPhysicalDeviceProperties(gpu.physical, &props);
@@ -241,7 +247,7 @@ bool open_vulkan(std::string* why) {
   device_info.pQueueCreateInfos = &queue_info;
   device_info.pEnabledFeatures = &enabled;
   if (gpu.vkCreateDevice(gpu.physical, &device_info, nullptr, &gpu.device) != VK_SUCCESS) {
-    return fail(why, "the Vulkan device could not be opened");
+    return fail(why, "the Vulkan device could not be opened");  // GCOVR_EXCL_LINE: the driver refuses (lavapipe does not)
   }
 #define CONFORMA_VK_LOAD_DEVICE(name)                                                   \
   gpu.name = reinterpret_cast<PFN_##name>(gpu.vkGetDeviceProcAddr(gpu.device, #name)); \
@@ -255,7 +261,7 @@ bool open_vulkan(std::string* why) {
   module_info.pCode = conforma_gpu_spirv;
   VkShaderModule module = VK_NULL_HANDLE;
   if (gpu.vkCreateShaderModule(gpu.device, &module_info, nullptr, &module) != VK_SUCCESS) {
-    return fail(why, "the Vulkan device refused the shader");
+    return fail(why, "the Vulkan device refused the shader");  // GCOVR_EXCL_LINE: the driver refuses (lavapipe does not)
   }
   VkDescriptorSetLayoutBinding bindings[kBindings]{};
   for (std::uint32_t b = 0; b < kBindings; ++b) {
@@ -334,8 +340,8 @@ class Call {
     if (gpu.vkAllocateMemory(gpu.device, &alloc, nullptr, &b.memory) != VK_SUCCESS) return nullptr;
     if (gpu.vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0) != VK_SUCCESS) return nullptr;
     if (gpu.vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS) {
-      b.mapped = nullptr;
-      return nullptr;
+      b.mapped = nullptr;  // GCOVR_EXCL_LINE: the driver refuses to map (lavapipe does not)
+      return nullptr;      // GCOVR_EXCL_LINE
     }
     return b.mapped;
   }
@@ -423,11 +429,13 @@ class Call {
       if (status != VK_NOT_READY) {
         // A lost device: the fence will not signal. What the call made is left to the process
         // rather than freed under work that may still run.
+        // GCOVR_EXCL_START: a lost device, only on real hardware
         fence_ = VK_NULL_HANDLE;
         pool_ = VK_NULL_HANDLE;
         descriptors_ = VK_NULL_HANDLE;
         buffers_.clear();
         return false;
+        // GCOVR_EXCL_STOP
       }
       backoff.pause();
     }

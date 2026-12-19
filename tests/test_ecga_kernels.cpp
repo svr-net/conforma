@@ -328,9 +328,14 @@ TEST(ecga_kernels, every_cpu_path_gives_the_digits_of_the_accurate_sum) {
       const double* const* r = k.inputs[0].rows;
       const double* const* c = k.inputs[1].rows;
       std::vector<double> compiled(21, 0.0);
-      math::accurate_grid(7, 3, k.n, compiled.data(), [r, c](std::size_t i, std::size_t j, std::size_t t) { return math::Two{r[i][t], c[j][t]}; },
-                          [](double v) { return v; }, Backwards{});
+      const auto pair = [r, c](std::size_t i, std::size_t j, std::size_t t) { return math::Two{r[i][t], c[j][t]}; };
+      const auto keep = [](double v) { return v; };
+      math::accurate_grid(7, 3, k.n, compiled.data(), pair, keep, Backwards{});
       for (std::size_t i = 0; i < compiled.size(); ++i) CHECK(same_bits(compiled[i], described[i]));
+      // The first column alone, by the loop of one column: the same digits.
+      std::vector<double> column(7, 0.0);
+      math::accurate_grid(7, 1, k.n, column.data(), pair, keep, Backwards{});
+      for (std::size_t i = 0; i < column.size(); ++i) CHECK(same_bits(column[i], described[i * 3]));
     }
   }
 }

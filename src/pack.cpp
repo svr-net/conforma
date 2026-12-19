@@ -488,7 +488,7 @@ struct Unpacker {
   bool varint(std::uint64_t& x) {
     x = 0;
     const std::string start = here();
-    for (int shift = 0; shift < 64; shift += 7) {
+    for (int shift = 0;; shift += 7) {  // ends by the last byte that fits: a byte that says more follow does not
       if (at == end) return ended("a number");
       const std::uint8_t byte = *at++;
       if (shift == 63 && byte > 1) return fail("the number at " + start + " does not fit in 64 bits");
@@ -498,12 +498,11 @@ struct Unpacker {
         return true;
       }
     }
-    return fail("the number at " + start + " does not fit in 64 bits");
   }
   bool varint128(uint128& x) {
     x = 0;
     const std::string start = here();
-    for (int shift = 0; shift < 128; shift += 7) {
+    for (int shift = 0;; shift += 7) {  // ends by the last byte that fits: a byte that says more follow does not
       if (at == end) return ended("a number");
       const std::uint8_t byte = *at++;
       if (shift == 126 && byte > 3) return fail("the number at " + start + " does not fit in 128 bits");
@@ -513,7 +512,6 @@ struct Unpacker {
         return true;
       }
     }
-    return fail("the number at " + start + " does not fit in 128 bits");
   }
   /// A count of things that take at least `least` bytes each: more than fit in what is left is an error.
   bool count(std::uint64_t& n, std::size_t least) {
@@ -730,26 +728,24 @@ struct Unpacker {
         out = std::move(r);
         return true;
       }
-      case Kind::Record: {
-        const Layout::Record& shape = layout.records[static_cast<std::size_t>(n.a)];
-        RecordV r;
-        r.type = shape.type;
-        std::uint64_t which = 0;
-        if (shape.type->is_enum) {
-          const std::string start = here();
-          if (!varint(which)) return false;
-          if (which >= shape.parts.size()) {
-            return fail("the variant " + std::to_string(which) + " at " + start + " is not one of " + shape.type->name + ": it has " +
-                        std::to_string(shape.parts.size()));
-          }
-          r.tag = static_cast<std::uint32_t>(which);
-        }
-        if (!parts(shape.parts[static_cast<std::size_t>(which)], depth, r.fields)) return false;
-        out = std::move(r);
-        return true;
-      }
+      case Kind::Record: break;  // below
     }
-    return fail("the layout is broken");
+    const Layout::Record& shape = layout.records[static_cast<std::size_t>(n.a)];
+    RecordV r;
+    r.type = shape.type;
+    std::uint64_t which = 0;
+    if (shape.type->is_enum) {
+      const std::string start = here();
+      if (!varint(which)) return false;
+      if (which >= shape.parts.size()) {
+        return fail("the variant " + std::to_string(which) + " at " + start + " is not one of " + shape.type->name + ": it has " +
+                    std::to_string(shape.parts.size()));
+      }
+      r.tag = static_cast<std::uint32_t>(which);
+    }
+    if (!parts(shape.parts[static_cast<std::size_t>(which)], depth, r.fields)) return false;
+    out = std::move(r);
+    return true;
   }
 };
 

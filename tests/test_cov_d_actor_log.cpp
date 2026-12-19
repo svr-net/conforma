@@ -335,7 +335,7 @@ TEST(cov_d_actor_log, many_threads_append_snapshot_and_flush_at_once) {
           const ActorId own{"T", std::to_string(t)};
           const ActorId shared{"T", "shared"};
           for (int i = 0; i < kEach; ++i) {
-            log.append_fields(own, both(i, std::string(static_cast<std::size_t>(50 + i % 200), 'p')), {0, 1});
+            log.append_fields(own, both(i, std::string(static_cast<std::size_t>(900 + (i * 37) % 500), 'p')), {0, 1});  // a few fill a buffer
             if (i % 10 == 0) log.snapshot(shared, false);
             if (i % 50 == 0) log.append_fields(shared, both(i, "s"), {0, 1});
             if (i % 97 == 0) log.append_fields(own, both(i, std::string(5000, 'L')), {1});

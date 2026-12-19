@@ -644,3 +644,31 @@ TEST(cov_d_actor, many_threads_tell_one_bounded_mailbox_at_once) {
   CHECK_EQ(system.stats(b).handled, std::uint64_t{kThreads * kEach});
   CHECK(system.shutdown().empty());
 }
+
+TEST(cov_d_actor, a_handler_waiting_for_room_runs_the_full_actor_itself) {
+  SystemConfig config;
+  config.threads = 1;
+  ActorSystem system(config);
+  ActorOptions bounded;
+  bounded.mailbox_capacity = 1;
+  system.register_virtual_actor("B", worker(), bounded);
+  system.register_virtual_actor("W", worker());
+  system.register_virtual_actor("S", [](const ActorId&) {
+    struct Sender final : Actor {
+      RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
+        return std::string(to_string(ctx.tell(m.args.at(0).as<ActorId>(), message("count"))));
+      }
+    };
+    return std::make_unique<Sender>();
+  });
+  const ActorId b{"B", "b"};
+  // The one worker is busy; meanwhile the sender is queued, then B with its one message.
+  CHECK(system.tell(ActorId{"W", "busy"}, message("spin")) == SendStatus::Accepted);
+  Reply sent = system.ask(ActorId{"S", "s"}, message("send", {RuntimeValue(b)}));
+  CHECK(system.tell(b, message("count")) == SendStatus::Accepted);
+  // The sender finds B full, takes B off the queue and runs it until there is room.
+  CHECK_EQ(system.await(sent).as<std::string>(), std::string("accepted"));
+  system.run_until_idle();
+  CHECK_EQ(system.stats(b).handled, std::uint64_t{2});
+  CHECK(system.shutdown().empty());
+}

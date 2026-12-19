@@ -5,6 +5,11 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.7.0
+
+Parallel folds and loops over ranges without a list, atomics shared by threads and actors,
+and an EC-HNSW index three to eight times faster with the same graph and the same digits.
+
 ### A parallel fold, loops over a range that make no list, and atomics
 
 - `par_fold(xs, init, step, combine)` (`std:list`): the items folded in parts by `step` from

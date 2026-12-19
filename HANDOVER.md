@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, after release 0.6.0: the owner's corrections to the plan (a parallel multidirectional map and set; no `.synprog`, Conforma's own binary format).
+Last edited on 2026-12-19, at release 0.7.0 (pull request 47); the owner's corrections after 0.6.0 (a parallel multidirectional map and set; no `.synprog`, Conforma's own binary format) stand.
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -129,8 +129,9 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0 and 0.6.0 are released (0.6.0 by pull request
-  44: the geometric algebra in full and spaces as the basis of a meaning engine; 0.5.0 by pull request
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0 and 0.7.0 are released (0.7.0 by pull request
+  47: the parallel fold, range loops and atomics of pull request 46 and the faster EC-HNSW index;
+  0.6.0 by pull request 44: the geometric algebra in full and spaces as the basis of a meaning engine; 0.5.0 by pull request
   41: elliptic conformal geometry on the fused kernels; 0.4.0 by pull request 40: the math
   backends `gpu` and `qpu`; 0.3.0 by pull request 38: pull
   requests 13 to 37; 0.3.1 by pull request 39, which made CI faster); everything since is
@@ -165,7 +166,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 46 once it is merged. Merged so far:
+`main` is at the merge of pull request 47 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -207,6 +208,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 47 | release 0.7.0 and a faster EC-HNSW index with the same graph and the same digits (item (2) of "Next, after release 0.6.0"): the points side by side in one cache-aligned block, Omega, tombstones and the links of layer 0 in flat arrays; `math::dot_rows` keeps the eight lanes of a sum in registers (the same order of sums) and asks rows into the cache ahead; per-thread buffers, heaps and 16-bit visit stamps; a squared lower bound of `acos` as a fused kernel lets a full beam and the diversity rule skip distances that cannot count (margin 1e-12); `insert_all` chooses links on the threads and links back one task a list in the order of the entries; `exact` sorts only the k nearest; `point_of` copies a point and keeps nothing; a saved list on layer 0 longer than `M_max0` is refused on load. Measured at 100000 entries of 32 coordinates on 4 shared cores, 0.6.0 and this build one after the other: inserts one after another 207.3 s to 61.6 s, a query 484.3 us to 114.9 us, `insert_batch` on 4 threads 131.0 s to 16.7 s, 1000 queries on 4 threads 0.095 s to 0.029 s, resident bytes an entry 616 to 539; recall@10 0.8510 both; digests of the graphs (serial, batch on 1 and 4 threads), the hits and the exact answers equal at 20000 and 100000 entries |
 | 46 | a parallel fold, loops over a range without a list, and atomics (item (1) of "Next, after release 0.6.0"): `par_fold(xs, init, step, combine)` and `par_fold(range(a, b), ...)` (parts of `max(1024, ceil(n/1024))` items, decided by the count alone, folded in order and combined in order on the caller, so a result is the same bit for bit on any number of threads, Floats included); `par_for(xs, f)` and `par_for(range(a, b), f)`; `par_collect`, `par_fold` and `par_for` over `range(a, b)` written in the call make no list (the checker rewrites them to `*_range` forms); `Atomic<Int>` and `Atomic<U64>` (`atomic(x)`, `load`, `store`, `exchange`, `fetch_add`, `fetch_sub`, `compare_exchange` returning the value it saw; seq_cst, wrapping; a lock-free `std::atomic<uint64_t>` in a compiled program), shared by copies and by messages between actors; E0704 (an Atomic in an actor's state) and E0302 for its misuses. Measured compiled on 4 shared cores: the sum of i*i to 10^9 took 327-368 ms as a plain loop, 395-401 ms as `par_fold` on one thread and 152-154 ms on four; peak memory 6.7-6.9 MiB over a range at 10^7 to 10^9, against 1,031 MiB for a made list of 10^8 |
 | 45 | this file: the owner's corrections after 0.6.0 (a parallel multidirectional map and set; no `.synprog`, the meaning engine stores in Conforma's own binary format) and the order of the work after 0.6.0 |
 | 44 | release 0.6.0: spaces as the basis of a meaning engine (part C after 0.5.0, `src/geometry.cpp`, `include/conforma/space_file.hpp`, `src/space_file.cpp`): tags at insert or later and `nearest_where` (a scan of the tag's entries when that costs fewer distances, otherwise the filter inside the beam on layer 0), `exact_where`; concepts as caps (`insert_cap`, `set_radius`, `cap_relation`: equal, contains, inside, overlaps, touches, disjoint; gap, depth, lens; `caps_containing`, `caps_over`, `caps_under`, `caps_overlapping`, `caps_disjoint`); the graph (`neighbors`, `expand`, `graph_path`); `insert_all` and `nearest_all` on the program's threads (thread-local search state, fetch-add claims, a spin until done); `save` and `load` of a binary file of CRC-32 records with a commit record per save, a save appending what changed; `space_bytes` |
@@ -347,7 +349,11 @@ order:** (1) a parallel fold, loops over a range without a list, and atomics (do
 request 46; left: `for x in range(a, b)` still makes a list where `a .. b` does not, the
 method form `range(a, b).par_fold(...)` is not read, only Int and U64 atomics, and an
 Atomic in a message to an actor whose state is kept in a store is not verified);
-(2) the speed of the EC-HNSW index, about 2.7 ms an insert at 100000 entries (in progress);
+(2) the speed of the EC-HNSW index (done in pull request 47: an insert from about 2.1 ms to
+0.62 ms and a query from 484 to 115 us at 100000 entries, same graph and digits; left:
+storing rows in chunks to bound the doubling slack, an AVX2 path, the `search_layer_tagged`
+change, the speed of custom route metrics, and the README's bench table at 20000 points);
+released as 0.7.0 with pull request 47;
 (3) the write-ahead log of actor state, so a killed process loses nothing it acknowledged;
 (4) a parallel multidirectional map and set (the owner's correction above, which replaces
 "a map sorted by its keys" in item 2 below), and a priority queue; (5) WebAssembly threads,

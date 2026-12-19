@@ -1790,6 +1790,442 @@ def hex(data: Bytes) -> String {
 }
 )conforma";
 
+const char kSign[] = R"conforma(// std:sign - signatures with Ed25519 (RFC 8032).
+//
+// A seed is 32 secret bytes (`random_bytes(32)` makes one); its public key is 32 bytes and
+// a signature 64. `ed25519_verify` says whether a signature was made with the seed of a
+// public key over exactly that message. Written in Conforma: a number of the curve's field
+// is five limbs of 51 bits, multiplied in 128 bits, and a multiple of a point takes the
+// same steps whatever the bits of the number are.
+private import "std:hash" as hash;
+
+// A number modulo p = 2^255 - 19: l0 + l1 * 2^51 + l2 * 2^102 + l3 * 2^153 + l4 * 2^204.
+// Between steps a limb may hold a few bits more than 51.
+private struct Fe25519 {
+  l0: U64,
+  l1: U64,
+  l2: U64,
+  l3: U64,
+  l4: U64,
+}
+
+// A point of the curve in extended coordinates: x = X / Z, y = Y / Z, x * y = T / Z.
+private struct EdPoint {
+  x: Fe25519,
+  y: Fe25519,
+  z: Fe25519,
+  t: Fe25519,
+}
+
+private const MASK51: U64 = 0x7ffffffffffff;
+
+private def fe(n: U64) -> Fe25519 {
+  return Fe25519(n, 0, 0, 0, 0);
+}
+
+// d of the curve, -121665 / 121666; 2 d; and a square root of -1.
+private def fe_d() -> Fe25519 {
+  return Fe25519(929955233495203, 466365720129213, 1662059464998953, 2033849074728123, 1442794654840575);
+}
+
+private def fe_d2() -> Fe25519 {
+  return Fe25519(1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903);
+}
+
+private def fe_sqrtm1() -> Fe25519 {
+  return Fe25519(1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133);
+}
+
+// The limbs brought back to 51 bits; what is carried out of the top comes back in at the
+// bottom times 19, because 2^255 is 19 modulo p.
+private def fe_carry(a: Fe25519) -> Fe25519 {
+  var l0 = a.l0;
+  var l1 = a.l1 + (l0 >> 51);
+  l0 &= MASK51;
+  var l2 = a.l2 + (l1 >> 51);
+  l1 &= MASK51;
+  var l3 = a.l3 + (l2 >> 51);
+  l2 &= MASK51;
+  var l4 = a.l4 + (l3 >> 51);
+  l3 &= MASK51;
+  l0 += (l4 >> 51) * 19;
+  l4 &= MASK51;
+  l1 += l0 >> 51;
+  l0 &= MASK51;
+  return Fe25519(l0, l1, l2, l3, l4);
+}
+
+private def fe_add(a: Fe25519, b: Fe25519) -> Fe25519 {
+  return fe_carry(Fe25519(a.l0 + b.l0, a.l1 + b.l1, a.l2 + b.l2, a.l3 + b.l3, a.l4 + b.l4));
+}
+
+// a - b, with 4 p added first so that no limb goes below 0.
+private def fe_sub(a: Fe25519, b: Fe25519) -> Fe25519 {
+  let l0 = a.l0 + 0x1fffffffffffb4 - b.l0;
+  let l1 = a.l1 + 0x1ffffffffffffc - b.l1;
+  let l2 = a.l2 + 0x1ffffffffffffc - b.l2;
+  let l3 = a.l3 + 0x1ffffffffffffc - b.l3;
+  let l4 = a.l4 + 0x1ffffffffffffc - b.l4;
+  return fe_carry(Fe25519(l0, l1, l2, l3, l4));
+}
+
+private def fe_neg(a: Fe25519) -> Fe25519 {
+  return fe_sub(fe(0), a);
+}
+
+private def fe_mul(a: Fe25519, b: Fe25519) -> Fe25519 {
+  let a0 = u128(a.l0);
+  let a1 = u128(a.l1);
+  let a2 = u128(a.l2);
+  let a3 = u128(a.l3);
+  let a4 = u128(a.l4);
+  let b0 = u128(b.l0);
+  let b1 = u128(b.l1);
+  let b2 = u128(b.l2);
+  let b3 = u128(b.l3);
+  let b4 = u128(b.l4);
+  // A limb beyond the top comes back in at the bottom times 19.
+  let c1 = b1 * 19;
+  let c2 = b2 * 19;
+  let c3 = b3 * 19;
+  let c4 = b4 * 19;
+  let t0 = a0 * b0 + a1 * c4 + a2 * c3 + a3 * c2 + a4 * c1;
+  let t1 = a0 * b1 + a1 * b0 + a2 * c4 + a3 * c3 + a4 * c2;
+  let t2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * c4 + a4 * c3;
+  let t3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * c4;
+  let t4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
+  let s1 = t1 + (t0 >> 51);
+  let s2 = t2 + (s1 >> 51);
+  let s3 = t3 + (s2 >> 51);
+  let s4 = t4 + (s3 >> 51);
+  let r0 = (t0 & 0x7ffffffffffff) + (s4 >> 51) * 19;
+  let l1 = u64(s1 & 0x7ffffffffffff) + u64(r0 >> 51);
+  return Fe25519(u64(r0 & 0x7ffffffffffff), l1, u64(s2 & 0x7ffffffffffff), u64(s3 & 0x7ffffffffffff), u64(s4 & 0x7ffffffffffff));
+}
+
+// a to the power e, e as 32 bytes with the lowest first.
+private def fe_pow(a: Fe25519, e: Bytes) -> Fe25519 {
+  var r = fe(1);
+  var i = 255;
+  while (i >= 0) {
+    r = fe_mul(r, r);
+    if (e[i / 8] >> i % 8 & 1 == 1) {
+      r = fe_mul(r, a);
+    }
+    i -= 1;
+  }
+  return r;
+}
+
+// 32 bytes: `low`, then 30 times 0xff, then `high`.
+private def exponent(low: U8, high: U8) -> Bytes {
+  var e: Bytes = [low];
+  for i in 0 .. 30 {
+    e.append(0xff);
+  }
+  e.append(high);
+  return e;
+}
+
+// 1 / a, as a^(p - 2).
+private def fe_invert(a: Fe25519) -> Fe25519 {
+  return fe_pow(a, exponent(0xeb, 0x7f));
+}
+
+// The number below p, as 32 bytes with the lowest first.
+private def fe_bytes(a: Fe25519) -> Bytes {
+  let c = fe_carry(fe_carry(a));
+  // c is below 2^255; it is p or more when c + 19 reaches 2^255, and then c - p is t.
+  var t0 = c.l0 + 19;
+  var t1 = c.l1 + (t0 >> 51);
+  t0 &= MASK51;
+  var t2 = c.l2 + (t1 >> 51);
+  t1 &= MASK51;
+  var t3 = c.l3 + (t2 >> 51);
+  t2 &= MASK51;
+  var t4 = c.l4 + (t3 >> 51);
+  t3 &= MASK51;
+  let take: U64 = 0 - (t4 >> 51);
+  t4 &= MASK51;
+  let limbs: List<U64> = [c.l0 ^ take & (c.l0 ^ t0), c.l1 ^ take & (c.l1 ^ t1), c.l2 ^ take & (c.l2 ^ t2), c.l3 ^ take & (c.l3 ^ t3), c.l4 ^ take & (c.l4 ^ t4)];
+  var out: Bytes = [];
+  var held: U128 = 0;
+  var bits = 0;
+  for limb in limbs {
+    held |= u128(limb) << bits;
+    bits += 51;
+    while (bits >= 8) {
+      out.append(u8(held));
+      held >>= 8;
+      bits -= 8;
+    }
+  }
+  out.append(u8(held));
+  return out;
+}
+
+// The number of 32 bytes with the lowest first, but for the top bit (the sign of x).
+private def fe_from(b: Bytes) -> Fe25519 {
+  var limbs: List<U64> = [];
+  var held: U128 = 0;
+  var bits = 0;
+  for i in 0 .. 32 {
+    held |= u128(b[i]) << bits;
+    bits += 8;
+    if (bits >= 51 && len(limbs) < 4) {
+      limbs.append(u64(held) & MASK51);
+      held >>= 51;
+      bits -= 51;
+    }
+  }
+  limbs.append(u64(held) & MASK51);
+  return Fe25519(limbs[0], limbs[1], limbs[2], limbs[3], limbs[4]);
+}
+
+// a when `mask` is 0, b when it is all ones: the same steps either way.
+private def fe_pick(a: Fe25519, b: Fe25519, mask: U64) -> Fe25519 {
+  return Fe25519(a.l0 ^ mask & (a.l0 ^ b.l0), a.l1 ^ mask & (a.l1 ^ b.l1), a.l2 ^ mask & (a.l2 ^ b.l2), a.l3 ^ mask & (a.l3 ^ b.l3), a.l4 ^ mask & (a.l4 ^ b.l4));
+}
+
+private def ed_pick(a: EdPoint, b: EdPoint, mask: U64) -> EdPoint {
+  return EdPoint(fe_pick(a.x, b.x, mask), fe_pick(a.y, b.y, mask), fe_pick(a.z, b.z, mask), fe_pick(a.t, b.t, mask));
+}
+
+private def ed_zero() -> EdPoint {
+  return EdPoint(fe(0), fe(1), fe(1), fe(0));
+}
+
+// The base point B of Ed25519: y = 4 / 5, x even.
+private def ed_base() -> EdPoint {
+  let x = Fe25519(1738742601995546, 1146398526822698, 2070867633025821, 562264141797630, 587772402128613);
+  let y = Fe25519(1801439850948184, 1351079888211148, 450359962737049, 900719925474099, 1801439850948198);
+  let t = Fe25519(1841354044333475, 16398895984059, 755974180946558, 900171276175154, 1821297809914039);
+  return EdPoint(x, y, fe(1), t);
+}
+
+// p + q; the formula holds for every two points, p = q among them.
+private def ed_add(p: EdPoint, q: EdPoint) -> EdPoint {
+  let a = fe_mul(fe_sub(p.y, p.x), fe_sub(q.y, q.x));
+  let b = fe_mul(fe_add(p.y, p.x), fe_add(q.y, q.x));
+  let c = fe_mul(fe_mul(p.t, q.t), fe_d2());
+  let d = fe_mul(fe_add(p.z, p.z), q.z);
+  let e = fe_sub(b, a);
+  let f = fe_sub(d, c);
+  let g = fe_add(d, c);
+  let h = fe_add(b, a);
+  return EdPoint(fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h));
+}
+
+private def ed_neg(p: EdPoint) -> EdPoint {
+  return EdPoint(fe_neg(p.x), p.y, p.z, fe_neg(p.t));
+}
+
+// n times p, n as 32 bytes with the lowest first. Each bit of n takes the same steps: the
+// two running points are swapped by a mask, not by a branch.
+private def ed_times(n: Bytes, p: EdPoint) -> EdPoint {
+  var r0 = ed_zero();
+  var r1 = p;
+  var i = 255;
+  while (i >= 0) {
+    let mask: U64 = 0 - u64(n[i / 8] >> i % 8 & 1);
+    let s0 = ed_pick(r0, r1, mask);
+    let s1 = ed_pick(r1, r0, mask);
+    let sum = ed_add(s0, s1);
+    let twice = ed_add(s0, s0);
+    r0 = ed_pick(twice, sum, mask);
+    r1 = ed_pick(sum, twice, mask);
+    i -= 1;
+  }
+  return r0;
+}
+
+// The 32 bytes of a point: y, and the lowest bit of x in the top bit.
+private def ed_bytes(p: EdPoint) -> Bytes {
+  let zi = fe_invert(p.z);
+  let x = fe_bytes(fe_mul(p.x, zi));
+  var out = fe_bytes(fe_mul(p.y, zi));
+  out[31] = out[31] | (x[0] & 1) << 7;
+  return out;
+}
+
+// The point of 32 bytes, or None when they name none: y is p or more, or no x has it.
+private def ed_from(b: Bytes) -> Option<EdPoint> {
+  if (len(b) != 32) {
+    return None;
+  }
+  let y = fe_from(b);
+  var plain = b;
+  plain[31] = plain[31] & 0x7f;
+  if (fe_bytes(y) != plain) {
+    return None;
+  }
+  // x^2 = u / v; x = u v^3 (u v^7)^((p - 5) / 8), times the root of -1 if that squares to -u / v.
+  let yy = fe_mul(y, y);
+  let u = fe_sub(yy, fe(1));
+  let v = fe_add(fe_mul(yy, fe_d()), fe(1));
+  let v3 = fe_mul(fe_mul(v, v), v);
+  let v7 = fe_mul(fe_mul(v3, v3), v);
+  var x = fe_mul(fe_mul(u, v3), fe_pow(fe_mul(u, v7), exponent(0xfd, 0x0f)));
+  let vxx = fe_bytes(fe_mul(v, fe_mul(x, x)));
+  if (vxx != fe_bytes(u)) {
+    if (vxx != fe_bytes(fe_neg(u))) {
+      return None;
+    }
+    x = fe_mul(x, fe_sqrtm1());
+  }
+  let sign = b[31] >> 7;
+  let xb = fe_bytes(x);
+  if (xb == fe_bytes(fe(0)) && sign == 1) {
+    return None;
+  }
+  if (xb[0] & 1 != sign) {
+    x = fe_neg(x);
+  }
+  return Some(EdPoint(x, y, fe(1), fe_mul(x, y)));
+}
+
+// The 8 words of 32 bytes, the lowest first; and back.
+private def words(b: Bytes) -> List<U32> {
+  var out: List<U32> = [];
+  for i in 0 .. len(b) / 4 {
+    out.append(u32(b[4 * i]) | u32(b[4 * i + 1]) << 8 | u32(b[4 * i + 2]) << 16 | u32(b[4 * i + 3]) << 24);
+  }
+  return out;
+}
+
+private def words_bytes(w: List<U32>) -> Bytes {
+  var out: Bytes = [];
+  for x in w {
+    out.append(u8(x));
+    out.append(u8(x >> 8));
+    out.append(u8(x >> 16));
+    out.append(u8(x >> 24));
+  }
+  return out;
+}
+
+// The number of `b` (bytes, the lowest first) modulo L = 2^252 + 27742317777372353535851937790883648493,
+// the order of the base point: 32 bytes. A bit at a time, the same steps for every number.
+private def sc_reduce(b: Bytes) -> Bytes {
+  let order: List<U32> = [0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0, 0, 0, 0x10000000];
+  var r: List<U32> = [0, 0, 0, 0, 0, 0, 0, 0];
+  var i = len(b) * 8 - 1;
+  while (i >= 0) {
+    var carry = u32(b[i / 8] >> i % 8 & 1);
+    for j in 0 .. 8 {
+      let w = r[j];
+      r[j] = w << 1 | carry;
+      carry = w >> 31;
+    }
+    var borrow: U64 = 0;
+    var less: List<U32> = [];
+    for j in 0 .. 8 {
+      let x = u64(r[j]) - u64(order[j]) - borrow;
+      less.append(u32(x));
+      borrow = x >> 63;
+    }
+    let take = u32(borrow) - 1;
+    for j in 0 .. 8 {
+      r[j] = r[j] ^ take & (r[j] ^ less[j]);
+    }
+    i -= 1;
+  }
+  return words_bytes(r);
+}
+
+// (r + k a) modulo L; k, a and r are 32 bytes each.
+private def sc_muladd(k: Bytes, a: Bytes, r: Bytes) -> Bytes {
+  let x = words(k);
+  let y = words(a);
+  var t: List<U64> = [];
+  for w in words(r) {
+    t.append(u64(w));
+  }
+  for i in 0 .. 8 {
+    t.append(0);
+  }
+  for i in 0 .. 8 {
+    var carry: U64 = 0;
+    for j in 0 .. 8 {
+      let v = t[i + j] + u64(x[i]) * u64(y[j]) + carry;
+      t[i + j] = v & 0xffffffff;
+      carry = v >> 32;
+    }
+    t[i + 8] += carry;
+  }
+  var w: List<U32> = [];
+  for v in t {
+    w.append(u32(v));
+  }
+  return sc_reduce(words_bytes(w));
+}
+
+// The secret number of a seed: the first half of its SHA-512 hash, with the bits of RFC 8032
+// set and cleared.
+private def secret_number(h: Bytes) -> Bytes {
+  var a = slice(h, 0, 32);
+  a[0] = a[0] & 248;
+  a[31] = a[31] & 127 | 64;
+  return a;
+}
+
+private def hash_of(parts: List<Bytes>) -> Bytes {
+  var s = hash.Sha512.start();
+  for part in parts {
+    s.add(part);
+  }
+  return s.finish();
+}
+
+// The public key of a seed of 32 bytes: 32 bytes, which others use to check what the seed
+// signs.
+def ed25519_public_key(seed: Bytes) -> Bytes {
+  if (len(seed) != 32) {
+    fail("an Ed25519 seed is 32 bytes, not " + str(len(seed)));
+  }
+  return ed_bytes(ed_times(secret_number(hash.sha512(seed)), ed_base()));
+}
+
+// The signature of `message` with a seed of 32 bytes: 64 bytes.
+def ed25519_sign(seed: Bytes, message: Bytes) -> Bytes {
+  if (len(seed) != 32) {
+    fail("an Ed25519 seed is 32 bytes, not " + str(len(seed)));
+  }
+  let h = hash.sha512(seed);
+  let a = secret_number(h);
+  let own = ed_bytes(ed_times(a, ed_base()));
+  let r = sc_reduce(hash_of([slice(h, 32, 64), message]));
+  var out = ed_bytes(ed_times(r, ed_base()));
+  let k = sc_reduce(hash_of([out, own, message]));
+  for b in sc_muladd(k, a, r) {
+    out.append(b);
+  }
+  return out;
+}
+
+// Whether `signature` was made over `message` with the seed of `public_key`.
+def ed25519_verify(public_key: Bytes, message: Bytes, signature: Bytes) -> Bool {
+  if (len(public_key) != 32 || len(signature) != 64) {
+    return false;
+  }
+  let first = slice(signature, 0, 32);
+  let s = slice(signature, 32, 64);
+  if (sc_reduce(s) != s) {
+    return false;
+  }
+  match (ed_from(public_key)) {
+    Some(a) => {
+      let k = sc_reduce(hash_of([first, public_key, message]));
+      let back = ed_add(ed_times(s, ed_base()), ed_times(k, ed_neg(a)));
+      return ed_bytes(back) == first;
+    }
+    None => {
+      return false;
+    }
+  }
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
@@ -1801,6 +2237,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:time", kTime},
       {"std:hash", kHash},
       {"std:set", kSet},
+      {"std:sign", kSign},
   };
   return modules;
 }

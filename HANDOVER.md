@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 26 (directories, the environment and random
-bytes). Work that is not on `main` is listed under "Work that is not on `main`".
+Last edited on 2026-12-19, in pull request 27 (Ed25519 in the new module `std:sign`).
+Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
 "Where the work stands" and "What comes next" in the same pull request.
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 26 once it is merged. Merged so far:
+`main` is at the merge of pull request 27 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -138,13 +138,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 24 | the types `I128` and `U128` (`__int128` in a compiled program), literals of up to 128 bits, `i128(x)`, `u128(x)` (item 4 below) |
 | 25 | `std:hash`: `sha256`, `sha512`, `Sha256`, `Sha512`, `hmac_sha256`, `hmac_sha512`, `crc32`, `crc32_more`, written in Conforma (item 4 below) |
 | 26 | built-ins with `io`: `list_dir`, `make_dir`, `remove_dir`, `is_dir`, `modified_ms`, `env`, `random_bytes`; a WebAssembly program has the process's environment (item 4 below) |
+| 27 | `std:sign`: `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (RFC 8032), written in Conforma (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-26 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+27 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 297 of 297 unit tests, 64 of 64 command-line checks.
-- `native`: 115 programs give the same standard output, standard error and exit status
+- `test`: 300 of 300 unit tests, 64 of 64 command-line checks.
+- `native`: 117 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -375,8 +376,8 @@ come before a network transport, in this order:
    23**, the types I128 and U128 **in pull request 24** (below). Nothing is missing here.
 4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**;
    directories, `stat` (`is_dir`, `modified_ms`, `file_size`), environment variables and
-   random bytes **in pull request 26** (below). Still missing: Ed25519, DEFLATE, JSON (the
-   engine's `crypto.cpp`, `progcore.cpp`, `store.cpp`, `cli.cpp`).
+   random bytes **in pull request 26**; Ed25519 **in pull request 27** (below). Still
+   missing: DEFLATE, JSON (the engine's `progcore.cpp`, `store.cpp`, `cli.cpp`).
 5. Constant lists and maps; arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
@@ -755,6 +756,35 @@ built:
   (HOME and PATH; no `.expected`, because the values are the machine's: the three runs are
   compared with each other), and the program after the new table in "Files and streams"
   of `docs/language.md`. No test was rewritten.
+
+**Ed25519: done in pull request 27.** As it was built:
+- A new module `std:sign` (`kSign` in `src/stdlib.cpp`), written in Conforma; nothing
+  changed in the compiler. It is the first module that imports another: `private import
+  "std:hash" as hash;` for `hash.sha512` and `hash.Sha512` (a plain `private import`
+  without `as` is refused, E0214). The "modules go together" test imports every module
+  at once, `std:hash` twice over.
+- Field numbers modulo 2^255 - 19: `Fe25519`, five `U64` limbs of 51 bits; `fe_mul`
+  multiplies in `U128` and folds the top back times 19; `fe_sub` adds 4p first; `fe_bytes`
+  brings a number below p with the "+19" step and a mask; the inverse is a^(p-2) and the
+  square root of the decoding a^((p-5)/8), both by `fe_pow` over the bytes of the exponent.
+- Points: extended coordinates (`EdPoint`, X, Y, Z, T) and one addition formula for every
+  pair (add-2008-hwcd-3 with 2d), doubling included. `ed_times` is a ladder over all 256
+  bits that swaps its two points with masks (`ed_pick`), not with a branch.
+- Scalars modulo L: `sc_reduce`, a bit at a time over eight `U32` words (also the check
+  S < L of `ed25519_verify`: `sc_reduce(s) == s`); `sc_muladd` gives (r + k a) mod L.
+- `ed25519_verify` decodes the key (refusing y >= p and x = 0 with the sign bit set),
+  works out [S]B + [k](-A) and compares its 32 bytes with the first half of the signature.
+- The limb constants (d, 2d, the root of -1, the base point) and the extra test values
+  came from a Python reference written from RFC 8032 that reproduced tests 1 to 3 of the
+  RFC; the reference is not kept in the repository.
+- Measured in docker (`conforma run` and `conforma build` of a program that makes the
+  keys and signatures of RFC 8032 tests 1 to 3 and checks each twice): 1063 ms in the
+  interpreter, 13 ms compiled, the same output. Timing side channels: not measured.
+- Tests: `library.ed25519_gives_the_keys_and_signatures_of_rfc_8032`,
+  `library.ed25519_verify_turns_down_what_was_not_signed` (a changed message, signature
+  and key; S + L; wrong lengths; a key with y = p; a random seed),
+  `library.an_ed25519_seed_is_32_bytes`, `tests/native/library_sign.conforma`, and the
+  program of the `std:sign` section of `docs/language.md`. No test was rewritten.
 
 ### 5. Moving the meaning engine onto Conforma
 

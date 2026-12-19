@@ -2031,6 +2031,50 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
 f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
 ```
 
+`std:sign` signs data with Ed25519 (RFC 8032). A seed is 32 secret bytes -
+`random_bytes(32)` makes one - and gives a public key of 32 bytes that can be handed to
+anyone. A signature over a message is 64 bytes: only the holder of the seed makes it, and
+anyone with the public key checks that it was made with that seed over exactly that
+message. With `hmac_sha256` whoever checks must hold the secret too; a signature is
+checked with the public key alone. The module is written in Conforma on `sha512`: a number
+of the curve's field is five limbs of 51 bits, multiplied in 128 bits, and a multiple of a
+point is worked out with the same steps for every value of the secret number. Whether
+compiled code takes the same time for every seed has not been measured.
+
+| Function | Gives |
+|---|---|
+| `ed25519_public_key(seed)` | the public key of a seed of 32 bytes: 32 bytes |
+| `ed25519_sign(seed, message)` | the signature of `message` with the seed: 64 bytes, the same each time for the same seed and message |
+| `ed25519_verify(public_key, message, signature)` | whether `signature` was made over `message` with the seed of `public_key`; `false` also for a key or a signature of the wrong length, a key that names no point of the curve, and a signature whose second half is not below the order of the base point |
+
+A seed of any other length than 32 bytes stops the program with an error. In this example
+the seed is the hash of a phrase, so that the example prints the same lines on every run;
+a real seed comes from `random_bytes(32)` and is kept secret.
+
+```conforma
+import "std:hash";
+import "std:sign";
+
+def main() -> Int {
+  let seed = sha256(bytes("a seed"));
+  let key = ed25519_public_key(seed);
+  let message = bytes("The quick brown fox jumps over the lazy dog");
+  let signature = ed25519_sign(seed, message);
+  print(hex(key));
+  print(hex(slice(signature, 0, 16)), len(signature));
+  print(ed25519_verify(key, message, signature), ed25519_verify(key, bytes("The quick brown fox jumps over the lazy dog."), signature));
+  return 0;
+}
+```
+
+prints
+
+```
+6ee961ff5bf2b5d1e867b93c7fa50a6e634053e9a95b77294580bafa10b3abb2
+3a0ab663fb90951ef49ff7c7f8a7e79b 64
+true false
+```
+
 The names of a module are the program's names once it is imported with a plain
 `import "std:list";`: such a program does not declare a `sort` of its own (E0305) unless
 that one is `private`. Imported by name - `import "std:list" as list;` - the module

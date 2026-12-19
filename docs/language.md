@@ -2554,10 +2554,15 @@ entries in their order, as they are when the line is printed, after every argume
 and has no packed form (E0302). A map travels in a message, and the actor that gets it
 shares it. It is not kept in an actor's state (E0704): a snapshot holds values. An entry
 taken out is freed once no thread can still be reading it (epoch-based reclamation). Each
-order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a change
-to a chunk installs a copy of it by one compare-exchange, a full chunk is split in two by
-steps that any thread can finish, and a walk reads a chunk as an array. A new key, its
-entry and its places in the indexes are one allocation. A compiled program and a
+order keeps its keys in sorted chunks of up to 64 under a lock-free skip list. The word
+of a chunk's header holds the chunk and how many of its cells are in use: a new key at the
+end of a chunk with room is written in the next cell and counted in by one
+compare-exchange of that word, so keys that come in rising order, from one thread or from
+several, fill chunks without copying them; any other change installs a copy of the chunk
+by one compare-exchange. A full chunk is split in two by steps that any thread can finish,
+and a walk reads a chunk as an array. Each cell keeps the first 8 bytes of its key (in Z
+order the first 64 bits of the interleaved coordinates), so most comparisons in a search
+load no key. A new key, its entry and its places in the indexes are one allocation. A compiled program and a
 WebAssembly one keep the same store as the interpreter.
 
 ```conforma

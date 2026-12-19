@@ -245,9 +245,10 @@ docker (a real GPU or QPU device) is marked in the source with `GCOVR_EXCL_LINE`
 counted without the edges an exception takes, and are measured, not held to a floor. The CI
 job `coverage` fails when the lines or the functions covered, in percent, fall below
 `tests/coverage-floor.txt` (`tests/coverage_floor.sh`): the floor is what was last measured,
-rounded down to a tenth, and is raised as tests are added, up to 100. The target takes
-about @MINUTES@ minutes on 4 processors; `--build-arg CONFORMA_TIMEOUT=<seconds>` sets how
-long one program may run there (3600 s by default).
+rounded down to a tenth, and is raised as tests are added, up to 100. The target took 37
+minutes on 4 processors that other builds shared (the unit tests, the longest run, 31; the
+other runs beside them); `--build-arg CONFORMA_TIMEOUT=<seconds>` sets how long one program
+may run there (3600 s by default).
 
 Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct`, `dist`
 and `wasm` as its checks (`.github/workflows/ci.yml`). A version is released when its

@@ -165,7 +165,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 44 once it is merged. Merged so far:
+`main` is at the merge of pull request 46 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -207,6 +207,8 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 46 | a parallel fold, loops over a range without a list, and atomics (item (1) of "Next, after release 0.6.0"): `par_fold(xs, init, step, combine)` and `par_fold(range(a, b), ...)` (parts of `max(1024, ceil(n/1024))` items, decided by the count alone, folded in order and combined in order on the caller, so a result is the same bit for bit on any number of threads, Floats included); `par_for(xs, f)` and `par_for(range(a, b), f)`; `par_collect`, `par_fold` and `par_for` over `range(a, b)` written in the call make no list (the checker rewrites them to `*_range` forms); `Atomic<Int>` and `Atomic<U64>` (`atomic(x)`, `load`, `store`, `exchange`, `fetch_add`, `fetch_sub`, `compare_exchange` returning the value it saw; seq_cst, wrapping; a lock-free `std::atomic<uint64_t>` in a compiled program), shared by copies and by messages between actors; E0704 (an Atomic in an actor's state) and E0302 for its misuses. Measured compiled on 4 shared cores: the sum of i*i to 10^9 took 327-368 ms as a plain loop, 395-401 ms as `par_fold` on one thread and 152-154 ms on four; peak memory 6.7-6.9 MiB over a range at 10^7 to 10^9, against 1,031 MiB for a made list of 10^8 |
+| 45 | this file: the owner's corrections after 0.6.0 (a parallel multidirectional map and set; no `.synprog`, the meaning engine stores in Conforma's own binary format) and the order of the work after 0.6.0 |
 | 44 | release 0.6.0: spaces as the basis of a meaning engine (part C after 0.5.0, `src/geometry.cpp`, `include/conforma/space_file.hpp`, `src/space_file.cpp`): tags at insert or later and `nearest_where` (a scan of the tag's entries when that costs fewer distances, otherwise the filter inside the beam on layer 0), `exact_where`; concepts as caps (`insert_cap`, `set_radius`, `cap_relation`: equal, contains, inside, overlaps, touches, disjoint; gap, depth, lens; `caps_containing`, `caps_over`, `caps_under`, `caps_overlapping`, `caps_disjoint`); the graph (`neighbors`, `expand`, `graph_path`); `insert_all` and `nearest_all` on the program's threads (thread-local search state, fetch-add claims, a spin until done); `save` and `load` of a binary file of CRC-32 records with a commit record per save, a save appending what changed; `space_bytes` |
 | 43 | the rest of elliptic conformal geometric algebra in the language (part B after 0.5.0, `include/conforma/ecga_ops.hpp`, `src/ecga_ops.cpp`): objects and relations a meaning engine reads (caps of the unit sphere, rounds and flats with their centre, radius, direction and location, `ga_relation` of two regions: equal, inside, contains, overlap, cover, disjoint, touching; lens, radical plane, signed distance, gap, angle); the conformal maps (sandwich, dilation about a centre, inversion, reflection, transversion, motors, rotors and boosts of the unit sphere); every grade and involution, right contraction, scalar, commutator and regressive products; inverses (of versors, and of any multivector by LU on its product matrix); exp, log, sqrt and interpolation of versors; projection and rejection. 48 `ga_` built-ins, each in the docs' table |
 | 42 | the geometric algebra's kernels: sparse products (only nonzero coordinates and the result blades that can be nonzero), the compensated sums `CONFORMA_MATH_SUM_ACCURATE` / `_ACCURATE_SQRT` in `math.h` (`dot_accurate`, `norm_accurate`), base dimensions up to 10, batches `ga_apply_all` and `ga_gp_all` (part A of the geometric algebra after 0.5.0) |
@@ -341,7 +343,10 @@ Each item removes a limit listed in `README.md` under "What it is not yet"; when
 merges, that list is edited in the same pull request.
 
 **Next, after release 0.6.0 (the geometric algebra and the EC-HNSW basis are done), in
-order:** (1) a parallel fold, loops over a range without a list, and atomics (in progress);
+order:** (1) a parallel fold, loops over a range without a list, and atomics (done in pull
+request 46; left: `for x in range(a, b)` still makes a list where `a .. b` does not, the
+method form `range(a, b).par_fold(...)` is not read, only Int and U64 atomics, and an
+Atomic in a message to an actor whose state is kept in a store is not verified);
 (2) the speed of the EC-HNSW index, about 2.7 ms an insert at 100000 entries (in progress);
 (3) the write-ahead log of actor state, so a killed process loses nothing it acknowledged;
 (4) a parallel multidirectional map and set (the owner's correction above, which replaces

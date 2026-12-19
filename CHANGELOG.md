@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.8.0
+
+Ordered maps, sets and indexes shared by threads and actors without a lock (ParMap, ParSet,
+ParIndex), kept in chunks of 64 keys; and a write-ahead log of actor state, so a process
+killed at any point loses nothing it acknowledged.
+
 ### Ordered maps and sets shared by threads: ParMap, ParSet and ParIndex
 
 - `ParMap<K, V>` and `ParSet<T>`, made by `par_map()` and `par_set()`: entries kept in the

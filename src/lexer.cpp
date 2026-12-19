@@ -21,9 +21,9 @@ const char* severity_name(Diagnostic::Severity severity) noexcept {
   switch (severity) {
     case Diagnostic::Severity::Error: return "error";
     case Diagnostic::Severity::Warning: return "warning";
-    case Diagnostic::Severity::Note: return "note";
+    case Diagnostic::Severity::Note: break;  // below: the other two return above
   }
-  return "error";
+  return "note";
 }
 
 std::string_view line_of(std::string_view source, int line) {

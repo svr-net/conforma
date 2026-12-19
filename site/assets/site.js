@@ -101,7 +101,8 @@
         j = Math.min(j + 1, text.length);
         emit('string', text.slice(i, j));
         i = j;
-      } else if (isDigit(c) && (i === 0 || !isWord(text[i - 1]))) {
+      } else if (isDigit(c) && (i === 0 || !isWord(text[i - 1])) &&
+                 !(lang === languages.sh && i > 0 && /[^\s=(,:]/.test(text[i - 1]))) {
         j = i;
         if (text.substr(i, 2) === '0x') {
           j += 2;
@@ -122,7 +123,11 @@
           }
           if (lang === languages.js && text[j] === 'n') j++;
         }
-        emit('number', text.slice(i, j));
+        if (lang === languages.sh && /[A-Za-z0-9_.\/-]/.test(text[j] || ' ')) {
+          plain += text.slice(i, j);  // part of a file name or a version, as conforma-0.8.0-linux
+        } else {
+          emit('number', text.slice(i, j));
+        }
         i = j;
       } else if (isWordStart(c) && (i === 0 || !isWord(text[i - 1]))) {
         j = i + 1;

@@ -78,6 +78,7 @@
 <ul>
 <li><a href="#supervision">Failure and supervision</a></li>
 <li><a href="#two-ways">Two ways to run</a></li>
+<li><a href="#ordering">Ordering and lifecycle</a></li>
 </ul></li>
 <li><a href="#store">State that outlasts the program</a>
 <ul>
@@ -343,6 +344,15 @@ print("configured");
 </code></pre>
 </figure>
 <p><strong>Replay (<code>threads: 0</code>, the default).</strong> There are no threads. Messages are handled by whoever waits - <code>await</code>, <code>settle()</code>, the end of the program - one message per step, and the actor that runs next is chosen by a generator seeded from <code>system { seed }</code>. The same seed gives the same interleaving, the same index and the same measurement results. <strong>Pool (<code>threads: N</code>).</strong> N worker threads run actors; an actor with waiting messages is scheduled at most once (an atomic flag), so it runs on one thread at a time. Which of two independent senders is served first is not reproducible; messages from one sender to one receiver are handled in the order they were sent.</p>
+
+<h3 id="ordering">Ordering and lifecycle</h3>
+<ul>
+<li>Messages from one sender to one receiver are handled in the order they were sent. Nothing is promised about messages from different senders.</li>
+<li>A <code>tell</code> (<code>!</code>) returns as soon as the message is queued; <code>settle()</code> at the top level runs until no message is left.</li>
+<li>A change to a space's field (<code>anchor</code>, <code>set_anchor</code>, <code>zoom</code>, <code>adapt</code>) is seen by the client that made it in its next search; another actor searching at the same moment sees the field from before or after the change, never a mixture.</li>
+<li><strong>Activation</strong> happens when the first message is handled: the object is built, restored from its snapshot if one exists, and <code>on activate</code> runs. <strong>Passivation</strong> stores a snapshot and destroys the object; it is requested by <code>passivate(a)</code>, by <code>sweep()</code> for actors idle longer than their <code>idle</code> time, or by the background sweeper of a pool (<code>system { sweep: 1s }</code>). The request is a message like any other: an actor that has received something newer in the meantime stays active.</li>
+<li>Errors a program causes inside an engine actor - a duplicate name, a qubit used after measurement, a box that is too short - are sent back as replies: the engine actor keeps its state, and the caller gets an E0900 with the line.</li>
+</ul>
 
 <h2 id="store">State that outlasts the program</h2>
 <p>With <code>system { store: "dir" }</code> (or <code>--store DIR</code>), the state of each declared actor is kept in a file of its own in the directory, <code>Tally@main.snap</code> for <code>Tally("main")</code>, and the next run starts where the last ended:</p>

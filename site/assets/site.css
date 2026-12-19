@@ -270,8 +270,13 @@ article,
   max-width: 50rem;
 }
 
+/* the lead and the table of contents already set the page off from its first heading */
+article > :first-child {
+  margin-top: 0.75rem;
+}
+
 .toc {
-  margin: 0 0 2rem;
+  margin: 0 0 1.25rem;
   padding: 0.9rem 1.1rem;
   border: 1px solid var(--border);
   border-radius: 8px;

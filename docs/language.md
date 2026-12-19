@@ -595,7 +595,10 @@ prints
 
 ## Maps, and changing a value where it is
 
-`Map<K, V>` maps keys (an integer type, `Bool` or `String`) to values. `m[k] = v` sets an
+`Map<K, V>` maps keys to values. A key is an integer, a `String` or a `Bool`, or a struct,
+an enum, an `Option`, a `Result` or a `List` made of them all the way down (`Bytes` is a
+`List<U8>`): it is hashed and compared part by part. A `Float` is not a key, nor is anything
+that holds one, a function or a map (E0302, which names the part). `m[k] = v` sets an
 entry, `m[k]` reads one that is there (a missing key stops the program; ask first with
 `has(m, k)`, or use `get(m, k)`, which gives an `Option`), `erase(m, k)` removes one and
 says whether it was there, `keys(m)` and `values(m)` are lists, `len(m)` the number of
@@ -929,7 +932,7 @@ a struct and an enum can ask. A use with a type that does not have the trait is 
 at that use - the call, or the type as it is written - and says which function is
 missing or differs (E0324).
 
-Three traits belong to the language, for the operators: a type is `Ordered` when two of
+Three traits belong to the language for the operators: a type is `Ordered` when two of
 its values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`,
 `String`, `Duration`, `Angle`); a `Number` when `+`, `-`, `*` and `/` on two of its values
 give one more and `-x` is its negative (the whole numbers and `Float`); and an `Integer`
@@ -939,6 +942,11 @@ when `%`, the bit operators `&`, `|`, `^`, `~` and the shifts `<<`, `>>` work on
 of the one type: a `T` does not mix with an `Int`. A whole number from 0 to 127 written
 where a `T: Number` goes is a `T` (`var total: T = 0;`), since it fits every such type,
 an `I8` and a `U8` too; a number with a decimal point is not.
+
+A fourth is for maps: a type is a `Key` when it can be a map's key - an integer, a
+`String`, a `Bool`, or a struct, an enum, an `Option`, a `Result` or a `List` made of
+them (every `Integer` is one). `struct Set<T: Key>` of `std:set` asks for it, so
+`Set<Float>` is refused where it is written.
 
 ```conforma
 trait Shape {
@@ -1659,6 +1667,49 @@ prints
 {dam: 71, weir: 18, lock: 44} {dam: 71, lock: 44} {true: 3, false: 1}
 50 {dam: 80, weir: 18, lock: 44, sluice: 30} Some(weir)
 {a: dam, b: weir} 133
+```
+
+`std:set` holds values, each once, in the order they were first added. A value is what a
+map's key may be, and a map holds them, so adding one, looking one up and taking one out
+take about the same time whatever the size. `Set` (as a type, `Set<T>`) is a struct of
+the module whose field is private: a program makes one with `empty_set()` or `set_of(xs)`
+and works on it with the functions below. Two sets are equal (`==`) when they hold the same values;
+`print` shows the map inside (`Set(held: {3: true})`), and `s.values()` the values.
+
+| Function | Gives |
+|---|---|
+| `empty_set()`, `set_of(xs)` | a set with no values; with the items of a list, each once |
+| `s.add(x)`, `s.add_all(xs)` | puts in `x`, true when it was not there; puts in each item, how many were new |
+| `s.remove(x)`, `s.clear()` | takes out `x`, true when it was there; takes out every value |
+| `s.has(x)`, `s.size()`, `s.is_empty()` | whether `x` is there; how many values; whether there are none |
+| `s.values()` | the values, as a list, in the order they were first added |
+| `a.union(b)`, `a.intersection(b)`, `a.difference(b)` | a new set: the values of either; of both; of `a` and not `b`. In the order of `a`, then of `b` |
+| `a.is_subset(b)`, `a.is_disjoint(b)` | whether `b` holds every value of `a`; whether they share none |
+
+```conforma
+import "std:set";
+
+struct Cell {
+  row: Int,
+  col: Int,
+}
+
+var visited: Set<Cell> = empty_set();
+for step in [Cell(0, 0), Cell(0, 1), Cell(0, 0), Cell(1, 1)] {
+  let fresh = visited.add(step);
+  if (!fresh) {
+    print("back at", step);
+  }
+}
+let walls = set_of([Cell(1, 1), Cell(2, 2)]);
+print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(walls));
+```
+
+prints
+
+```
+back at Cell(row: 0, col: 0)
+3 [Cell(row: 1, col: 1)] false
 ```
 
 `std:num` works on numbers. `Int` wraps when a result does not fit, as the integers of a

@@ -904,11 +904,44 @@ TEST(checker, integers_of_different_widths_never_mix_by_themselves) {
   CHECK_REJECTS("let x = 0xZZ;", "E0103");
 }
 
+TEST(checker, a_key_is_made_of_integers_strings_and_bools_all_the_way_down) {
+  const std::string decls =
+      "struct Cell {\n  row: Int,\n  col: Int,\n}\n"
+      "struct Reading {\n  name: String,\n  level: Float,\n}\n"
+      "enum Shape {\n  Dot,\n  Square(U8),\n  At(Cell, Bool),\n}\n"
+      "enum Event {\n  Seen(Reading),\n  Lost,\n}\n"
+      "enum Tree {\n  Leaf(Int),\n  Node(Tree, Tree),\n}\n"
+      "struct Pair<A, B> {\n  a: A,\n  b: B,\n}\n";
+  CHECK_ACCEPTS(decls + "var a: Map<Cell, Int> = map();\na[Cell(1, 2)] = 3;\nvar b: Map<Shape, String> = map();\nb[At(Cell(0, 0), true)] = \"x\";\n"
+                        "var c: Map<Tree, Int> = map();\nvar d: Map<List<String>, Int> = map();\nvar e: Map<Option<Cell>, Int> = map();\n"
+                        "var f: Map<Result<Int, String>, Int> = map();\nvar g: Map<Pair<Cell, List<Shape>>, Int> = map();\nvar h: Map<Bytes, Int> = map();\n"
+                        "print(a, b, c, d, e, f, g, h);");
+  // A struct used as a key before it is declared, and a struct that holds a map keyed by itself.
+  CHECK_ACCEPTS("struct Index {\n  by: Map<Spot, Int>,\n}\nstruct Spot {\n  x: Int,\n}\nlet i = Index(map());\nprint(i);");
+  CHECK_REJECTS(decls + "var m: Map<Reading, Int> = map();", "E0302");
+  CHECK_REJECTS(decls + "var m: Map<Event, Int> = map();", "E0302");
+  CHECK_REJECTS(decls + "var m: Map<Pair<Int, Float>, Int> = map();", "E0302");
+  CHECK_REJECTS(decls + "var m: Map<Option<Map<Int, Int>>, Int> = map();", "E0302");
+  CHECK_REJECTS(decls + "struct Holder {\n  m: Map<Event, Int>,\n}\nlet h = Holder(map());", "E0302");
+  // The error names the part that keeps the type from being a key.
+  std::vector<Diagnostic> found;
+  (void)Engine::check(decls + "var m: Map<Event, Int> = map();\nvar n: Map<List<Float>, Int> = map();\n", found);
+  std::string messages;
+  std::size_t errors = 0;
+  for (const Diagnostic& d : found) {
+    messages += d.message + "\n";
+    if (d.severity == Diagnostic::Severity::Error) ++errors;
+  }
+  CHECK_MSG(messages.find("`Event` holds a Float: the field `level` of `Reading`") != std::string::npos, messages);
+  CHECK_MSG(messages.find("`List<Float>` holds a Float") != std::string::npos, messages);
+  CHECK_MSG(errors == 2, messages);
+}
+
 TEST(checker, maps_have_typed_keys_and_values) {
   CHECK_ACCEPTS("var m: Map<String, Int> = map();\nm[\"a\"] = 1;\nm[\"a\"] += 2;\nprint(m[\"a\"], has(m, \"b\"), get(m, \"a\"), keys(m), values(m), len(m));");
   CHECK_ACCEPTS("var m: Map<U32, List<String>> = map();\nm[7] = [];\nappend(m[7], \"x\");\nlet gone = erase(m, 7);\nclear(m);\nprint(gone, m);");
   CHECK_REJECTS("var m: Map<Float, Int> = map();", "E0302");
-  CHECK_REJECTS("var m: Map<List<Int>, Int> = map();", "E0302");
+  CHECK_REJECTS("var m: Map<List<Float>, Int> = map();", "E0302");
   CHECK_REJECTS("var m: Map<String> = map();", "E0201");
   CHECK_REJECTS("var m: Map<String, Int> = map();\nm[1] = 1;", "E0302");
   CHECK_REJECTS("var m: Map<String, Int> = map();\nm[\"a\"] = \"b\";", "E0302");

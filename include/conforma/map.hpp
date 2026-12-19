@@ -154,4 +154,9 @@ constexpr std::uint64_t mix_key(std::uint64_t x) noexcept {
   return x;
 }
 
+/// Joins the hash of one more part of a key to the hash of the parts before it.
+constexpr std::size_t hash_join(std::size_t seed, std::size_t part) noexcept {
+  return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(seed) * 0x9e3779b97f4a7c15ULL + static_cast<std::uint64_t>(part)));
+}
+
 }  // namespace conforma

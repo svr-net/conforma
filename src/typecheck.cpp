@@ -247,6 +247,12 @@ struct Checker::Impl {
   std::map<std::string, const EnumDecl*> generic_enums;
   /// The program's traits: what a name that stands for a type may ask of its type.
   std::map<std::string, const TraitDecl*> traits;
+  /// The keys of maps that are structs, enums, Options, Results or Lists, with where each is
+  /// written: looked at once every type of the program is declared.
+  std::vector<std::pair<Type, Span>> pending_keys;
+  // Method calls whose receiver has no type: what the receiver's own error says is what is
+  // reported, not a function of the same name that some other type has.
+  std::set<const Expr*> lost_receivers;
   /// While the body of a pattern is checked where it is written (see check_pattern): each name
   /// that stands for a type, with the traits it asks for. In that check's own copy of the
   /// checker each is a struct with no fields, so a value of it is copied, compared with `==`,
@@ -494,9 +500,12 @@ struct Checker::Impl {
       }
       Type key = resolve(*ref.elem);
       // A name that stands for a type may be a key: a use with a type that is not one is told where
-      // the map's type is made for it.
-      if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error && standin_of(key) == nullptr) {
-        error(ref.elem->span, "E0302", "a map's key is an integer, a String or a Bool, not " + key.str());
+      // the map's type is made for it. What a struct or an enum holds is known once every type is
+      // declared, so such a key is looked at then (see key_parts).
+      if (composite_key(key)) {
+        pending_keys.emplace_back(key, ref.elem->span);
+      } else if (!key.integral() && key.kind != K::String && key.kind != K::Bool && key.kind != K::Error && standin_of(key) == nullptr) {
+        error(ref.elem->span, "E0302", "a map's key is " + std::string(kKeyKinds) + ", not " + key.str());
       }
       Type held = resolve(*ref.elem2);
       if (!data(held)) error(ref.elem2->span, "E0302", "a map cannot hold a " + held.str());
@@ -644,6 +653,50 @@ struct Checker::Impl {
 
   /// May a struct field, a variant, an Option, a Result or a Map hold a value of this type?
   /// Plain data only: what a snapshot can keep and a message can carry.
+  /// What a map's key may be, in the words of an error.
+  static constexpr const char* kKeyKinds =
+      "an integer, a String or a Bool, or a struct, an enum, an Option, a Result or a List made of them";
+  static bool composite_key(const Type& t) {
+    return t.kind == K::Struct || t.kind == K::Enum || t.kind == K::Option || t.kind == K::Result || t.kind == K::List;
+  }
+  /// Can `t` be a map's key? A key is hashed and compared part by part, so it is made of
+  /// integers, Strings and Bools, all the way down. When it cannot, `why` says which part
+  /// keeps it from being one ("a Float: the field `level` of `Reading`").
+  bool key_parts(const Type& t, std::set<std::string>& seen, std::string& why, const std::string& where) const {
+    const auto refuse = [&why, &where](const Type& part) {
+      why = (part.kind == K::Fn ? std::string("a function") : "a " + part.str()) + where;
+      return false;
+    };
+    if (t.integral() || t.kind == K::String || t.kind == K::Bool || t.kind == K::Error) return true;
+    switch (t.kind) {
+      case K::List:
+      case K::Option:
+        return !t.elem || key_parts(*t.elem, seen, why, where);
+      case K::Result: return (!t.elem || key_parts(*t.elem, seen, why, where)) && (!t.elem2 || key_parts(*t.elem2, seen, why, where));
+      case K::Struct: {
+        if (standin_of(t) != nullptr || !seen.insert(t.name).second) return true;
+        const auto found = info.structs.find(t.name);
+        if (found == info.structs.end()) return true;
+        for (const auto& [field, type] : found->second.fields) {
+          if (!key_parts(type, seen, why, ": the field `" + field + "` of `" + t.name + "`")) return false;
+        }
+        return true;
+      }
+      case K::Enum: {
+        if (!seen.insert(t.name).second) return true;
+        const auto found = info.enums.find(t.name);
+        if (found == info.enums.end()) return true;
+        for (const VariantInfo& v : found->second.variants) {
+          for (const Type& type : v.fields) {
+            if (!key_parts(type, seen, why, ": what `" + v.name + "` of `" + t.name + "` holds")) return false;
+          }
+        }
+        return true;
+      }
+      default: return refuse(t);
+    }
+  }
+
   static bool data(const Type& t) {
     switch (t.kind) {
       case K::Qubit:
@@ -1195,8 +1248,9 @@ struct Checker::Impl {
   }
   // --- traits -------------------------------------------------------------------------
   /// The traits of the language itself: `Ordered` (two values are compared with `<`, `<=`,
-  /// `>`, `>=`) and `Number` (`+`, `-`, `*`, `/` on two values give one more).
-  static bool builtin_trait(const std::string& name) { return name == "Ordered" || name == "Number" || name == "Integer"; }
+  /// `>`, `>=`), `Number` (`+`, `-`, `*`, `/` on two values give one more), `Integer`, and
+  /// `Key` (a value is a map's key: made of integers, Strings and Bools all the way down).
+  static bool builtin_trait(const std::string& name) { return name == "Ordered" || name == "Number" || name == "Integer" || name == "Key"; }
   /// The traits a name that stands for a type asks for, when the type is such a name.
   const std::vector<std::string>* standin_of(const Type& t) const {
     if (t.kind != K::Struct) return nullptr;
@@ -1209,7 +1263,9 @@ struct Checker::Impl {
     const std::vector<std::string>* asked = standin_of(t);
     if (asked == nullptr) return false;
     for (const std::string& a : *asked) {
-      if (a == trait || (a == "Integer" && (trait == "Number" || trait == "Ordered")) || (a == "Number" && trait == "Ordered")) return true;
+      if (a == trait || (a == "Integer" && (trait == "Number" || trait == "Ordered" || trait == "Key")) || (a == "Number" && trait == "Ordered")) {
+        return true;
+      }
     }
     return false;
   }
@@ -1275,6 +1331,13 @@ struct Checker::Impl {
     if (trait == "Integer") {
       if (t.integral()) return true;
       why = "it is not a whole number";
+      return false;
+    }
+    if (trait == "Key") {
+      std::set<std::string> seen;
+      std::string part;
+      if (key_parts(t, seen, part, "")) return true;
+      why = composite_key(t) ? "it holds " + part : "it is not made of integers, Strings and Bools";
       return false;
     }
     return true;
@@ -1479,6 +1542,10 @@ struct Checker::Impl {
       scopes = saved;
     }
     --silent;
+    if (type.kind == K::Error) {
+      lost_receivers.insert(&e);
+      return;
+    }
     const std::string owner = owner_name(type);
     if (!owner.empty() && is_function(owner + "." + e.text)) {
       e.text = owner + "." + e.text;
@@ -4104,6 +4171,12 @@ struct Checker::Impl {
 
   Type call_type(const Expr& e) {
     if (e.method == 1) settle_call(e);
+    if (lost_receivers.count(&e) != 0) {
+      for (const ExprPtr& a : e.args) {
+        if (!names_function(*a)) check_expr(*a);
+      }
+      return make(K::Error);
+    }
     if (e.kind == Expr::Kind::Apply || calls_value(e)) return apply_type(e);  // a variable or a field that holds a function
     const std::string& fn = e.text;
     const auto arg = [&e](std::size_t i) -> const Expr& { return *e.args[i]; };
@@ -6360,6 +6433,15 @@ struct Checker::Impl {
     // function it can reach has been checked.
     for (const Item& item : program.items) {
       if (item.kind == Item::Kind::Func && item.func->kernel && item.func->instance) check_kernel(*item.func);
+    }
+    // The keys of maps that are made of other types, now that every type is declared.
+    std::set<std::string> keys_told;
+    for (const auto& [key, span] : pending_keys) {
+      std::set<std::string> seen;
+      std::string why;
+      if (key_parts(key, seen, why, "") || !keys_told.insert(key.str() + "@" + std::to_string(span.file) + ":" + std::to_string(span.line) + ":" + std::to_string(span.col)).second) continue;
+      error(span, "E0302", "a map's key is " + std::string(kKeyKinds) + ": `" + key.str() + "` holds " + why,
+            "a key is hashed and compared part by part; a Float, a function or a collection other than a List does not make one");
     }
     fresh = nullptr;
     // A struct made from a pattern that holds itself in every value: told once, at the pattern.

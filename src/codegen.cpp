@@ -472,6 +472,37 @@ class Generator {
     }
   }
 
+  /// Can a value of type `t` be a map's key: is it made of integers, Strings and Bools all the
+  /// way down? (The checker lets no other key through; a struct or an enum that can be one
+  /// gets a `cf_key_hash`.)
+  bool keyable(const Type& t, std::set<std::string>& seen) const {
+    if (t.integral() || t.kind == K::String || t.kind == K::Bool) return true;
+    switch (t.kind) {
+      case K::List:
+      case K::Option: return t.elem && keyable(*t.elem, seen);
+      case K::Result: return t.elem && t.elem2 && keyable(*t.elem, seen) && keyable(*t.elem2, seen);
+      case K::Struct:
+      case K::Enum: {
+        if (!seen.insert(t.name).second) return true;
+        if (const auto* fields = struct_fields(t.name)) {
+          for (const auto& [field, type] : *fields) {
+            if (!keyable(type, seen)) return false;
+          }
+          return true;
+        }
+        const auto en = info_.enums.find(t.name);
+        if (en == info_.enums.end()) return false;
+        for (const VariantInfo& v : en->second.variants) {
+          for (const Type& type : v.fields) {
+            if (!keyable(type, seen)) return false;
+          }
+        }
+        return true;
+      }
+      default: return false;
+    }
+  }
+
   static void referenced(const Type& t, std::vector<std::string>& out) {
     if (t.kind == K::Struct || t.kind == K::Enum) out.push_back(t.name);
     if (t.elem) referenced(*t.elem, out);
@@ -578,6 +609,41 @@ class Generator {
       line("};");
       out_ += "\n";
     }
+    // The hash of a struct or an enum that can be a map's key: of its parts, one after another.
+    std::vector<std::string> keys;
+    for (const std::string& name : order) {
+      Type t;
+      t.kind = struct_fields(name) != nullptr ? K::Struct : K::Enum;
+      t.name = name;
+      std::set<std::string> seen;
+      if (keyable(t, seen)) keys.push_back(name);
+    }
+    for (const std::string& name : keys) line("[[maybe_unused]] inline std::size_t cf_key_hash(const " + type_name(name) + "& x);");
+    if (!keys.empty()) out_ += "\n";
+    for (const std::string& name : keys) {
+      line("[[maybe_unused]] inline std::size_t cf_key_hash(const " + type_name(name) + "& x) {");
+      ++indent_;
+      if (const auto* fields = struct_fields(name)) {
+        line("std::size_t h = 0;");
+        for (const auto& [field, type] : *fields) line("h = conforma::hash_join(h, cf::key_hash(x.f_" + field + "));");
+      } else {
+        const EnumInfo& en = info_.enums.at(name);
+        line("std::size_t h = conforma::hash_join(0, x.v.index());");
+        for (std::size_t tag = 0; tag < en.variants.size(); ++tag) {
+          const VariantInfo& v = en.variants[tag];
+          if (v.fields.empty()) continue;
+          line("if (const auto* a = std::get_if<" + std::to_string(tag) + ">(&x.v)) {");
+          for (std::size_t i = 0; i < v.fields.size(); ++i) {
+            line("  h = conforma::hash_join(h, cf::key_hash(a->p" + std::to_string(i) + "));");
+          }
+          line("}");
+        }
+      }
+      line("return h;");
+      --indent_;
+      line("}");
+    }
+    if (!keys.empty()) out_ += "\n";
     out_ += "}  // namespace\n\n";
 
     // Boxing: the form a value has in a message, in an actor's snapshot and for `print`.

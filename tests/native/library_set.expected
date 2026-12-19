@@ -1,0 +1,9 @@
+again Cell(row: 0, col: 0)
+again Cell(row: 1, col: 0)
+true 6 true false [Cell(row: 0, col: 0), Cell(row: 1, col: 0), Cell(row: 2, col: 0), Cell(row: 2, col: 2), Cell(row: 1, col: 2), Cell(row: 0, col: 2)]
+[a, c, d, e] 2 true false 4 false
+[3, 9, 15] [0, 6, 12, 18]
+14 true false true
+true false
+0 true 0 [Some(1), None]
+exit 0

@@ -737,6 +737,137 @@ def index_by<T, K>(xs: List<T>, key: Fn(T) -> K) -> Map<K, T> {
 }
 )conforma";
 
+const char kSet[] = R"conforma(// std:set - a set of values, each held once.
+//
+// A set keeps its values in the order they were first added, and every function here
+// walks them in that order. A value is what a map's key may be: an integer, a String, a
+// Bool, or a struct, an enum, an Option, a Result or a List made of them. A map holds the
+// values, so adding one, looking one up and taking one out take about the same time
+// however large the set is. `T: Key` says so: a set of a type that cannot be a map's key is
+// refused where it is written (E0324). Two sets are equal (`==`) when they hold the same values, in
+// whatever order.
+//
+// `var seen: Set<String> = empty_set();`, then `seen.add("a")`, `seen.has("a")`.
+struct Set<T: Key> {
+  private held: Map<T, Bool>,
+}
+
+// A set with no values.
+def empty_set<T: Key>() -> Set<T> {
+  return Set(map());
+}
+
+// The items of a list, each once, in the order of their first place in it.
+def set_of<T: Key>(xs: List<T>) -> Set<T> {
+  var out: Set<T> = empty_set();
+  for x in xs {
+    out.held[x] = true;
+  }
+  return out;
+}
+
+// Puts `x` in the set: true when it was not there before.
+def Set.add<T: Key>(inout s: Set<T>, x: T) -> Bool {
+  if (has(s.held, x)) {
+    return false;
+  }
+  s.held[x] = true;
+  return true;
+}
+
+// Puts each item of `xs` in the set: how many were not there before.
+def Set.add_all<T: Key>(inout s: Set<T>, xs: List<T>) -> Int {
+  var added = 0;
+  for x in xs {
+    if (!has(s.held, x)) {
+      s.held[x] = true;
+      added += 1;
+    }
+  }
+  return added;
+}
+
+// Takes `x` out of the set: true when it was there.
+def Set.remove<T: Key>(inout s: Set<T>, x: T) -> Bool {
+  return erase(s.held, x);
+}
+
+// Takes every value out.
+def Set.clear<T: Key>(inout s: Set<T>) {
+  clear(s.held);
+}
+
+// Is `x` in the set?
+def Set.has<T: Key>(s: Set<T>, x: T) -> Bool {
+  return has(s.held, x);
+}
+
+// How many values the set holds.
+def Set.size<T: Key>(s: Set<T>) -> Int {
+  return len(s.held);
+}
+
+def Set.is_empty<T: Key>(s: Set<T>) -> Bool {
+  return len(s.held) == 0;
+}
+
+// The values, in the order they were first added.
+def Set.values<T: Key>(s: Set<T>) -> List<T> {
+  return keys(s.held);
+}
+
+// The values of `a`, then those of `b` that `a` does not hold.
+def Set.union<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+  var out = a;
+  for x in keys(b.held) {
+    out.held[x] = true;
+  }
+  return out;
+}
+
+// The values of `a` that `b` holds too, in the order of `a`.
+def Set.intersection<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+  var out: Set<T> = empty_set();
+  for x in keys(a.held) {
+    if (has(b.held, x)) {
+      out.held[x] = true;
+    }
+  }
+  return out;
+}
+
+// The values of `a` that `b` does not hold, in the order of `a`.
+def Set.difference<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+  var out: Set<T> = empty_set();
+  for x in keys(a.held) {
+    if (!has(b.held, x)) {
+      out.held[x] = true;
+    }
+  }
+  return out;
+}
+
+// Does `b` hold every value of `a`?
+def Set.is_subset<T: Key>(a: Set<T>, b: Set<T>) -> Bool {
+  for x in keys(a.held) {
+    if (!has(b.held, x)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Do `a` and `b` hold no value in common?
+def Set.is_disjoint<T: Key>(a: Set<T>, b: Set<T>) -> Bool {
+  for x in keys(a.held) {
+    if (has(b.held, x)) {
+      return false;
+    }
+  }
+  return true;
+}
+)conforma";
+
 const char kNum[] = R"conforma(// std:num - working on numbers.
 //
 // `Int` wraps when a result does not fit, as the integers of a fixed width do; the
@@ -1310,6 +1441,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:num", kNum},
       {"std:time", kTime},
       {"std:hash", kHash},
+      {"std:set", kSet},
   };
   return modules;
 }

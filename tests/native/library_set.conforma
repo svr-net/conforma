@@ -1,0 +1,58 @@
+// std:set: values held once, in the order first added, of the types a map's key may be.
+import "std:list";
+import "std:set";
+
+struct Cell {
+  row: Int,
+  col: Int,
+}
+
+enum Move {
+  Up,
+  Down,
+  Jump(Int),
+}
+
+def step(c: Cell, m: Move) -> Cell {
+  match (m) {
+    Up => {
+      return Cell(c.row - 1, c.col);
+    }
+    Down => {
+      return Cell(c.row + 1, c.col);
+    }
+    Jump(n) => {
+      return Cell(c.row, c.col + n);
+    }
+  }
+}
+
+var seen: Set<Cell> = empty_set();
+var at = Cell(0, 0);
+let first = seen.add(at);
+for m in [Down, Down, Jump(2), Up, Up, Jump(-2), Down] {
+  at = step(at, m);
+  let fresh = seen.add(at);
+  if (!fresh) {
+    print("again", at);
+  }
+}
+print(first, seen.size(), seen.has(Cell(2, 2)), seen.has(Cell(5, 5)), seen.values());
+var words: Set<String> = set_of(["b", "a", "b", "c", "a"]);
+let added = words.add_all(["d", "a", "e"]);
+let gone = words.remove("b");
+let not_there = words.remove("z");
+print(words.values(), added, gone, not_there, words.size(), words.is_empty());
+let evens: List<Int> = [0, 2, 4];
+let odd = set_of(keep(range(0, 20), fn(i: Int) => i % 2 == 1));
+let threes = set_of(keep(range(0, 20), fn(i: Int) => i % 3 == 0));
+print(odd.intersection(threes).values(), threes.difference(odd).values());
+print(odd.union(threes).size(), odd.is_subset(odd.union(threes)), threes.is_subset(odd), odd.is_disjoint(set_of(evens)));
+let a: List<Int> = [3, 1, 2];
+let b: List<Int> = [1, 2, 3];
+print(set_of(a) == set_of(b), set_of(slice(b, 0, 2)) == set_of(b));
+var moves: Set<Move> = set_of([Jump(1), Up, Jump(1), Down, Up]);
+moves.clear();
+let none: List<Option<Int>> = [];
+let maybes = set_of(none);
+print(moves.size(), moves.is_empty(), maybes.size(), set_of([Some(1), None, Some(1)]).values());

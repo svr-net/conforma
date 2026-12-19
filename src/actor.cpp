@@ -14,6 +14,7 @@
 //    still set (the consumer will find the message) or wins the flag itself.
 #include "conforma/actor.hpp"
 #include "conforma/space_file.hpp"
+#include "id_trie.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -39,9 +40,9 @@ const char* to_string(ActorState state) noexcept {
     case ActorState::Idle: return "idle";
     case ActorState::Active: return "active";
     case ActorState::Passive: return "passive";
-    case ActorState::Stopped: return "stopped";
+    case ActorState::Stopped: break;
   }
-  return "?";
+  return "stopped";
 }
 
 const char* to_string(SendStatus status) noexcept {
@@ -50,18 +51,18 @@ const char* to_string(SendStatus status) noexcept {
     case SendStatus::MailboxFull: return "mailbox-full";
     case SendStatus::Stopped: return "stopped";
     case SendStatus::UnknownType: return "unknown-type";
-    case SendStatus::ShuttingDown: return "shutting-down";
+    case SendStatus::ShuttingDown: break;
   }
-  return "?";
+  return "shutting-down";
 }
 
 const char* to_string(SupervisorDirective directive) noexcept {
   switch (directive) {
     case SupervisorDirective::Restart: return "restart";
     case SupervisorDirective::Stop: return "stop";
-    case SupervisorDirective::Escalate: return "escalate";
+    case SupervisorDirective::Escalate: break;
   }
-  return "?";
+  return "escalate";
 }
 
 const char* to_string(SystemEvent::Kind kind) noexcept {
@@ -73,15 +74,17 @@ const char* to_string(SystemEvent::Kind kind) noexcept {
     case SystemEvent::Kind::Restarted: return "restarted";
     case SystemEvent::Kind::Stopped: return "stopped";
     case SystemEvent::Kind::Escalated: return "escalated";
-    case SystemEvent::Kind::DeadLetter: return "dead-letter";
+    case SystemEvent::Kind::DeadLetter: break;
   }
-  return "?";
+  return "dead-letter";
 }
 
 // ---------------------------------------------------------------------------
 // Text helpers shared by the file stores
 // ---------------------------------------------------------------------------
 namespace {
+
+using detail::IdTrie;
 
 const char kHex[] = "0123456789abcdef";
 
@@ -159,191 +162,6 @@ std::vector<std::string_view> split_tabs(std::string_view line) {
     start = tab + 1;
   }
 }
-
-// ---------------------------------------------------------------------------
-// A directory that only grows
-// ---------------------------------------------------------------------------
-/// Hash of an actor id, computed without building a string.
-std::uint64_t hash_of(const ActorId& id) noexcept {
-  std::uint64_t h = 0xCBF29CE484222325ull;  // FNV-1a
-  for (const char c : id.type) {
-    h ^= static_cast<unsigned char>(c);
-    h *= 0x100000001B3ull;
-  }
-  h ^= 0xFFu;  // a byte no text holds, so ("ab", "c") and ("a", "bc") differ
-  h *= 0x100000001B3ull;
-  for (const char c : id.key) {
-    h ^= static_cast<unsigned char>(c);
-    h *= 0x100000001B3ull;
-  }
-  // The trie reads the hash six bits at a time from the bottom: mix all of it.
-  h ^= h >> 33;
-  h *= 0xFF51AFD7ED558CCDull;
-  h ^= h >> 33;
-  h *= 0xC4CEB9FE1A85EC53ull;
-  h ^= h >> 33;
-  return h;
-}
-
-/// A map from ActorId to T (T has a member `id`) as a hash trie with 64 ways
-/// per level. Items are added and never removed or moved, so an item found
-/// once stays where it is for the life of the trie, and no reader ever waits:
-///  * a lookup reads atomics and nothing else;
-///  * an insert is one compare-exchange on an empty slot;
-///  * when two hashes meet in one slot, a new branch takes the slot (one
-///    compare-exchange) with the leaf that was there one level down;
-///  * ids whose whole hashes are equal form a chain that grows at its end.
-/// Two different hashes part ways within eleven levels, since eleven levels
-/// read all 64 bits.
-template <class T>
-class IdTrie {
- public:
-  IdTrie() = default;
-  IdTrie(const IdTrie&) = delete;
-  IdTrie& operator=(const IdTrie&) = delete;
-  ~IdTrie() { free_below(root_); }
-
-  T* find(const ActorId& id) const noexcept {
-    const std::uint64_t hash = hash_of(id);
-    const Branch* branch = &root_;
-    for (unsigned shift = 0;; shift += kBits) {
-      const std::uintptr_t v = branch->slot[way(hash, shift)].load(std::memory_order_acquire);
-      if (v == 0) return nullptr;
-      if (is_branch(v)) {
-        branch = as_branch(v);
-        continue;
-      }
-      Leaf* leaf = as_leaf(v);
-      if (leaf->hash != hash) return nullptr;
-      for (; leaf != nullptr; leaf = leaf->same.load(std::memory_order_acquire)) {
-        if (leaf->item.id == id) return &leaf->item;
-      }
-      return nullptr;
-    }
-  }
-
-  /// The item of `id`. When there is none yet, a new one is added after
-  /// `init` has filled it in; of several threads that add the same id at the
-  /// same moment one wins, and the others get the winner's item.
-  template <class Init>
-  T* find_or_add(const ActorId& id, Init&& init) {
-    const std::uint64_t hash = hash_of(id);
-    std::unique_ptr<Leaf> fresh;  // not yet visible to anyone
-    const auto mine = [&] {
-      if (!fresh) {
-        fresh = std::make_unique<Leaf>();
-        fresh->hash = hash;
-        fresh->item.id = id;
-        init(fresh->item);
-      }
-      return fresh.get();
-    };
-    Branch* branch = &root_;
-    unsigned shift = 0;
-    for (;;) {
-      std::atomic<std::uintptr_t>& slot = branch->slot[way(hash, shift)];
-      std::uintptr_t v = slot.load(std::memory_order_acquire);
-      if (v == 0) {
-        if (slot.compare_exchange_strong(v, reinterpret_cast<std::uintptr_t>(mine()), std::memory_order_release,
-                                         std::memory_order_relaxed)) {
-          return &added(fresh)->item;
-        }
-        continue;  // somebody was faster: look at the slot again
-      }
-      if (is_branch(v)) {
-        branch = as_branch(v);
-        shift += kBits;
-        continue;
-      }
-      Leaf* leaf = as_leaf(v);
-      if (leaf->hash == hash) {
-        for (;;) {
-          if (leaf->item.id == id) return &leaf->item;
-          Leaf* next = leaf->same.load(std::memory_order_acquire);
-          if (next == nullptr &&
-              leaf->same.compare_exchange_strong(next, mine(), std::memory_order_release, std::memory_order_acquire)) {
-            return &added(fresh)->item;
-          }
-          leaf = next;
-        }
-      }
-      // Another hash lives in this slot: both go one level down.
-      auto deeper = std::make_unique<Branch>();
-      deeper->slot[way(leaf->hash, shift + kBits)].store(v, std::memory_order_relaxed);
-      if (slot.compare_exchange_strong(v, reinterpret_cast<std::uintptr_t>(deeper.get()) | 1u,
-                                       std::memory_order_release, std::memory_order_relaxed)) {
-        branch = deeper.release();
-        shift += kBits;
-      }
-    }
-  }
-
-  /// Every item, in no particular order. Items added meanwhile may be missed.
-  template <class Fn>
-  void each(Fn&& fn) const {
-    walk(root_, fn);
-  }
-
-  std::size_t size() const noexcept { return size_.load(std::memory_order_acquire); }
-
- private:
-  static constexpr unsigned kBits = 6;
-  struct Leaf {
-    std::uint64_t hash = 0;
-    std::atomic<Leaf*> same{nullptr};  ///< the next id with the same hash
-    T item;
-  };
-  struct Branch {
-    std::atomic<std::uintptr_t> slot[1u << kBits] = {};  ///< 0, a Leaf*, or a Branch* with bit 0 set
-  };
-
-  /// Which of the 64 ways `hash` takes at the level that starts at bit `shift`.
-  static std::size_t way(std::uint64_t hash, unsigned shift) noexcept {
-    return shift < 64 ? (hash >> shift) & ((1u << kBits) - 1) : 0;
-  }
-  static bool is_branch(std::uintptr_t v) noexcept { return (v & 1u) != 0; }
-  static Branch* as_branch(std::uintptr_t v) noexcept { return reinterpret_cast<Branch*>(v & ~std::uintptr_t{1}); }
-  static Leaf* as_leaf(std::uintptr_t v) noexcept { return reinterpret_cast<Leaf*>(v); }
-
-  Leaf* added(std::unique_ptr<Leaf>& fresh) noexcept {
-    size_.fetch_add(1, std::memory_order_release);
-    return fresh.release();
-  }
-
-  template <class Fn>
-  static void walk(const Branch& branch, Fn& fn) {
-    for (const std::atomic<std::uintptr_t>& slot : branch.slot) {
-      const std::uintptr_t v = slot.load(std::memory_order_acquire);
-      if (v == 0) continue;
-      if (is_branch(v)) {
-        walk(*as_branch(v), fn);
-        continue;
-      }
-      for (Leaf* leaf = as_leaf(v); leaf != nullptr; leaf = leaf->same.load(std::memory_order_acquire)) fn(leaf->item);
-    }
-  }
-
-  static void free_below(Branch& branch) noexcept {
-    for (std::atomic<std::uintptr_t>& slot : branch.slot) {
-      const std::uintptr_t v = slot.load(std::memory_order_acquire);
-      if (v == 0) continue;
-      if (is_branch(v)) {
-        Branch* below = as_branch(v);
-        free_below(*below);
-        delete below;
-        continue;
-      }
-      for (Leaf* leaf = as_leaf(v); leaf != nullptr;) {
-        Leaf* next = leaf->same.load(std::memory_order_acquire);
-        delete leaf;
-        leaf = next;
-      }
-    }
-  }
-
-  Branch root_;
-  std::atomic<std::size_t> size_{0};
-};
 
 /// The snapshot of one actor. The pointer is read and replaced while `word`
 /// is held, which is as long as it takes to copy or swap one shared_ptr; the
@@ -461,9 +279,9 @@ const char* to_string(Durability durability) noexcept {
   switch (durability) {
     case Durability::None: return "none";
     case Durability::Flush: return "flush";
-    case Durability::Sync: return "sync";
+    case Durability::Sync: break;
   }
-  return "?";
+  return "sync";
 }
 
 std::optional<Durability> durability_named(std::string_view name) {
@@ -1584,6 +1402,11 @@ struct ActorSystem::Impl {
   void done_one() {
     if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) idle.raise();
   }
+  /// Calls done_one when it goes out of scope.
+  struct Done {
+    Impl* impl;
+    ~Done() { impl->done_one(); }
+  };
 
   // --- scheduling ----------------------------------------------------------------
   void enqueue(Cell* cell) {
@@ -1996,7 +1819,15 @@ struct ActorSystem::Impl {
       record.target = cell.id;
       record.message = env.message;
       record.is_ask = env.reply != nullptr;
-      wal->append(record);
+      try {
+        wal->append(record);
+      } catch (const std::exception& e) {
+        // A message the log cannot hold is not handled (a replay would not have it): it goes
+        // as a dead letter, and an asker is told why.
+        if (env.reply) (void)env.reply->set_error(std::current_exception());
+        emit(SystemEvent::Kind::DeadLetter, cell.id, std::string("not logged: ") + e.what());
+        return;
+      }
     }
     ActorContext ctx(self, &cell.id, &cell.rng, &cell);
     // With a log, what the handler tells waits in `box` until its state is committed.
@@ -2037,7 +1868,6 @@ struct ActorSystem::Impl {
 
   void handle_system(Cell& cell, Envelope& env) {
     switch (env.kind) {
-      case Envelope::Kind::User: break;
       case Envelope::Kind::Passivate:
       case Envelope::Kind::IdlePassivate: {
         bool done = false;
@@ -2075,7 +1905,7 @@ struct ActorSystem::Impl {
         }
         break;
       }
-      case Envelope::Kind::Directive:
+      default:  // Directive: a user message is never on the system lane
         cell.suspended = false;
         if (cell.state.load(std::memory_order_acquire) == ActorState::Stopped) break;
         if (env.directive == SupervisorDirective::Restart) {
@@ -2090,22 +1920,28 @@ struct ActorSystem::Impl {
   /// Processes one message of `cell` (system lane first). Consumer only.
   bool process_one(Cell& cell) {
     cell.sys.drain();
-    Envelope* env = nullptr;
-    if (!cell.sys.local.empty()) {
-      env = cell.sys.local.front();
+    Envelope* taken = nullptr;
+    const bool system = !cell.sys.local.empty();
+    if (system) {
+      taken = cell.sys.local.front();
       cell.sys.local.pop_front();
-      handle_system(cell, *env);
     } else {
       if (cell.suspended) return false;
       cell.user.drain();
       if (cell.user.local.empty()) return false;
-      env = cell.user.local.front();
+      taken = cell.user.local.front();
       cell.user.local.pop_front();
       cell.user_count.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    // The message is gone and counted as done even when what handles it throws (an event
+    // hook can): it is freed first, then counted.
+    const Done done{this};
+    const std::unique_ptr<Envelope> env(taken);
+    if (system) {
+      handle_system(cell, *env);
+    } else {
       handle_user(cell, *env);
     }
-    delete env;
-    done_one();
     return true;
   }
 };

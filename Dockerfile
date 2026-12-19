@@ -15,14 +15,19 @@
 #                                             .sha256, made here, then unpacked and used on another system
 #   docker build --target wasm     -o out .   `conforma build --target wasm`: the same programs compiled to WebAssembly
 #                                             by Emscripten and run by Node.js, compared with the interpreter
+#   docker build --target browser  -o out .   `conforma build --target wasm --lib`: the libraries of
+#                                             tests/native/exported/ called from a page in headless Chromium
 #
 # Each target writes what it measured into the output directory (test.txt, cli.txt, bench.txt, ...).
 # The base image is pinned by digest and taken from Google's mirror of Docker Hub. So is the image the release
 # build is tried on, which must not be the one that builds it.
 ARG DIST_CHECK_IMAGE=mirror.gcr.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# Each stage installs only what it uses: g++, cmake and make here (326 MB on the base image),
+# clang only for the clang target, Emscripten only for WebAssembly, a headless Chromium only
+# for the browser.
 FROM mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS toolchain
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ clang cmake make \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
@@ -54,7 +59,15 @@ FROM scratch AS cli
 COPY --from=gcc-build /app/build/conforma /conforma
 
 # --- clang++ Release ---------------------------------------------------------
-FROM sources AS clang-build
+# clang (377 MB) in a stage of its own, under the sources rather than over them, so that a
+# change to the sources does not install it again.
+FROM toolchain AS clang-toolchain
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM clang-toolchain AS clang-build
+COPY --from=sources /app /app
 RUN cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCONFORMA_WERROR=ON > /dev/null \
  && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
  && ! grep -q 'warning:' /build.txt
@@ -200,6 +213,30 @@ RUN mkdir -p /out \
 
 FROM scratch AS wasm
 COPY --from=wasm-run /out/ /
+
+# --- WebAssembly libraries in a browser -------------------------------------------------
+# The libraries of tests/native/exported/, built by Emscripten as above, each loaded by a
+# page with its JavaScript host (tests/browser.sh), and the page shown by Chromium's headless
+# shell as Debian 13 packages it (539 MB with its libraries, against 736 MB for the whole
+# browser): it must show what the program's .expected holds.
+FROM wasm-toolchain AS browser-build
+COPY --from=installed /opt/conforma /opt/conforma
+COPY --from=wasm-build /wasm/libconforma.a /opt/conforma/lib/wasm/libconforma.a
+COPY tests/ tests/
+RUN sh tests/browser.sh build /opt/conforma/bin/conforma /app/tests/native/exported /site
+
+FROM ${DIST_CHECK_IMAGE} AS browser-tools
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-headless-shell busybox \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM browser-tools AS browser-run
+COPY --from=browser-build /site /site
+COPY tests/browser.sh /app/tests/browser.sh
+RUN mkdir -p /out && { sh /app/tests/browser.sh run /site > /out/browser.txt 2>&1; s=$?; cat /out/browser.txt; exit $s; }
+
+FROM scratch AS browser
+COPY --from=browser-run /out/ /
 
 # --- benchmarks ------------------------------------------------------------------
 FROM gcc-build AS bench-run

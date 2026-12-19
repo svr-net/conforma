@@ -223,6 +223,16 @@ notes of a release are its section here (see `.github/release.sh`).
 - A compiled program holds an `Array<T, N>` as a `std::array`: in a variable, a field or
   another array, with nothing allocated; `[x; N]` builds its copies in place. `pack`
   writes an array's items with no count before them, in both back ends.
+- A program calls functions written in C++: an `extern "header.hpp", "file.cpp" { def
+  name(params) -> T = "ns::name"; }` block declares them, and `conforma build` compiles
+  the C++ files with the program and links them in (native and WebAssembly); `--link ARG`
+  hands the linker a library or an object file. Numbers, Bool, String, Bytes, Vec, and
+  lists and arrays of them cross as the C++ types the program already has for them, with
+  no conversion; `inout` hands C++ the caller's variable. Other types are E0329. An
+  exception thrown in C++ is an error of the program at the declaration. The interpreter
+  has no C++ to call (E0802), so `conforma run` builds such a program in a directory of its
+  own and runs it compiled. `tests/native/compiled/extern.conforma` calls `std::sqrt`,
+  `std::hypot` and a C++ file beside it with every type that crosses.
 
 ## 0.2.1
 

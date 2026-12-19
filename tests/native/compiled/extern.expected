@@ -1,0 +1,9 @@
+1.41421 5
+[2.5, 5, 7.5] 15
+ARRAYS! 3
+[3, 2, 1] 85070591730234615865843651857942052862 [one, two, three]
+2.5 true
+4 40
+extern.conforma:19:7: error[E0900]: the C++ function `geo::checked` failed: a negative number: -2
+ 19 |   def checked(x: Int) -> Int with io = "geo::checked";
+    |       ^^^^^^^

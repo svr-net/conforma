@@ -16,6 +16,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "conforma/ast.hpp"
 
@@ -26,5 +27,12 @@ namespace conforma::codegen {
 /// executable carries them: their declarations are applied when it starts, and
 /// a run-time error shows its line).
 std::string emit_cpp(const ast::Program& program, const ProgramInfo& info, const SourceSet& sources);
+
+/// The C++ files the `extern` blocks of `program` name, to compile and link with it: absolute
+/// paths, each once, in the order they are written.
+std::vector<std::string> cpp_sources(const ast::Program& program, const SourceSet& sources);
+
+/// The program declares functions written in C++ (`extern`): it runs only compiled.
+bool calls_cpp(const ast::Program& program);
 
 }  // namespace conforma::codegen

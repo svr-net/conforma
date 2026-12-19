@@ -374,6 +374,17 @@ struct KeyValue {
   Span span;
 };
 
+/// `extern "geo.hpp", "geo.cpp" { def ...; }`: functions written in C++ and compiled with
+/// the program. The header is included where the program is compiled; the C++ files are
+/// compiled and linked with it.
+struct ExternDecl {
+  /// `<cmath>`, a header of the system; any other text is a path from the directory of the
+  /// file that declares the block.
+  std::string header;
+  std::vector<std::string> sources;  ///< C++ files, paths from that directory
+  Span span;
+};
+
 /// `def`, and the handlers of an actor (`on Name(...)`, `on activate`,
 /// `on passivate`, `on failure(child, error)`).
 struct FuncDecl {
@@ -394,6 +405,10 @@ struct FuncDecl {
   /// of the function it is handed out among its threads, so the checker asks of that function
   /// that it gives a value and does nothing else. Only the library has one; its instances do too.
   bool kernel = false;
+  /// A function written in C++ (`extern`): the block that declares it, and the name C++ calls
+  /// it by (`std::cbrt`; its own name when none is written). It has no body.
+  std::shared_ptr<const ExternDecl> external;
+  std::string cpp_name;
   std::vector<Param> params;
   TypeRef ret;
   unsigned effects = kPure;

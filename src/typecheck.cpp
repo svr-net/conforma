@@ -1098,6 +1098,48 @@ struct Checker::Impl {
   }
 
   // --- declarations --------------------------------------------------------------------
+  /// A type a function written in C++ takes or gives, as C++ has it: a number (`std::int64_t`,
+  /// `double`, `float`, `std::uint8_t`, ...), `bool`, `std::string`, and a `std::vector` or a
+  /// `std::array` of them (Bytes, Vec, a list, an array).
+  static bool crosses_to_cpp(const Type& t) {
+    switch (t.kind) {
+      case K::Bool:
+      case K::Int:
+      case K::Float:
+      case K::F32:
+      case K::String:
+      case K::Vec:
+      case K::U8:
+      case K::U16:
+      case K::U32:
+      case K::U64:
+      case K::U128:
+      case K::I8:
+      case K::I16:
+      case K::I32:
+      case K::I128: return true;
+      case K::List: return t.elem && crosses_to_cpp(*t.elem);
+      default: return false;
+    }
+  }
+
+  /// A function of an `extern` block: what it takes and gives crosses to C++ as it is.
+  void check_external(const FuncDecl& fn, const FuncSig& sig) {
+    static const char* const kHint = "a function written in C++ takes and gives numbers, Bool, String, Bytes, Vec, and lists and arrays of them";
+    if (fn.name == "main") {
+      error(fn.span, "E0329", "`main` is written in Conforma: the program starts there", "call the C++ function from `main`");
+    }
+    for (std::size_t i = 0; i < fn.params.size() && i < sig.params.size(); ++i) {
+      const Type& t = sig.params[i].second;
+      if (t.kind == K::Error || crosses_to_cpp(t)) continue;
+      error(fn.params[i].span, "E0329",
+            "the C++ function `" + fn.name + "` takes `" + fn.params[i].name + ": " + t.str() + "`, a type that does not cross to C++", kHint);
+    }
+    if (sig.ret.kind != K::Unit && sig.ret.kind != K::Error && !crosses_to_cpp(sig.ret)) {
+      error(fn.span, "E0329", "the C++ function `" + fn.name + "` gives " + sig.ret.str() + ", a type that does not cross from C++", kHint);
+    }
+  }
+
   FuncSig signature(const FuncDecl& fn, unsigned default_effects) {
     FuncSig sig;
     for (const Param& p : fn.params) sig.params.emplace_back(p.name, resolve(p.type));
@@ -6805,6 +6847,7 @@ struct Checker::Impl {
         }
         info.funcs[fn.name] = signature(fn, kPure);
         info.func_decls[fn.name] = &fn;
+        if (fn.external) check_external(fn, info.funcs[fn.name]);
       }
     }
     for (const Item& item : program.items) {
@@ -6853,6 +6896,7 @@ struct Checker::Impl {
           // Of two functions of one name the first stands (E0305); the other has no place.
           const auto kept = info.func_decls.find(item.func->name);
           if (kept == info.func_decls.end() || kept->second != item.func.get()) break;
+          if (item.func->external) break;  // written in C++: its body is C++'s
           check_function(*item.func, info.funcs[item.func->name], "def", "the function `" + item.func->name + "`", nullptr);
           break;
         }

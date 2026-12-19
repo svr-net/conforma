@@ -154,6 +154,15 @@ TEST(engine, a_static_error_runs_nothing) {
   CHECK(!out.diagnostics.empty() && out.diagnostics[0].code == "E0302");
 }
 
+TEST(engine, a_program_that_calls_cpp_runs_compiled) {
+  // The interpreter has no C++ to call: it says so before running anything, at the function.
+  const Outcome out = run("print(\"side effect\");\nextern \"<cmath>\" {\n  def root(x: Float) -> Float = \"std::sqrt\";\n}\nprint(root(2.0));");
+  CHECK(!out.ok);
+  CHECK(out.lines.empty());
+  CHECK(!out.diagnostics.empty() && out.diagnostics[0].code == "E0802" && out.diagnostics[0].span.line == 3);
+  CHECK(!out.diagnostics.empty() && out.diagnostics[0].message.find("`root` is written in C++") != std::string::npos);
+}
+
 // --- elliptic conformal spaces ----------------------------------------------------------
 
 TEST(engine, antipodes_are_one_point_in_an_elliptic_space) {

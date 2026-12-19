@@ -4,8 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 34 (arrays of a fixed length, `Array<T, N>` and
-`[x; N]`).
+Last edited on 2026-12-19, in pull request 35 (calling C++: `extern` blocks).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -109,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 30 once it is merged. Merged so far:
+`main` is at the merge of pull request 35 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -147,14 +146,17 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 32 | constant lists (`const K: List<U32> = [...]`), built once when the program starts and read where they are, in both back ends; `conforma fmt` wraps a long one; `std:hash`, `std:sign` and `std:deflate` keep their tables as constants (item 5 below) |
 | 33 | map literals (`["http": 80, "https": 443]`, `[:]`) in both back ends and `conforma fmt`; constant maps, built once like constant lists; `None` and `[:]` in a list or a map take the type of the other items (item 5 below) |
 | 34 | arrays of a fixed length: `Array<T, N>` and `[x; N]` in both back ends, a `std::array` in a compiled program, packed with no count; E0328 for an index known to be outside (item 5 below) |
+| 35 | calling C++: `extern "h.hpp", "f.cpp" { def f(...) -> T = "ns::f"; }`, compiled and linked by `conforma build` (native and WebAssembly), `--link`; `conforma run` builds such a program and runs it compiled; E0216, E0329, E0802 (item 6 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-34 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+35 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 328 of 328 unit tests, 67 of 67 command-line checks.
+- `test`: 332 of 332 unit tests, 77 of 77 command-line checks.
 - `native`: 130 programs give the same standard output, standard error and exit status
-  compiled as in the interpreter.
+  compiled as in the interpreter; the 2 programs of `tests/native/compiled/` (a recursion
+  without an end, and calls to C++) give the output their `.expected` holds, natively and
+  in WebAssembly.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
   is left out (it sets `threads: 4`, and a WebAssembly program has no pool of threads).
@@ -390,9 +392,10 @@ come before a network transport, in this order:
 5. Constant lists and maps; arrays of a fixed length. Constant lists are **done in pull
    request 32**, map literals and constant maps **in pull request 33**, arrays of a fixed
    length **in pull request 34** (below). Nothing is missing here.
-6. Calling C++ (`extern`). **Take this next.**
+6. Calling C++ (`extern`): **done in pull request 35** (below).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
-   engine has about 45 C exports, `meaning.js` and `qpu.js`).
+   engine has about 45 C exports, `meaning.js` and `qpu.js`). **Take this next.** The
+   other direction of item 6: C++ and JavaScript calling Conforma's functions.
 8. Moves at the last use in the C++ back end: **done in pull request 30** (below).
    Reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms.
 9. Copies left in the compiled program: **done in pull request 31** for loops over
@@ -1099,6 +1102,56 @@ was built:
   the length in a type is a number or a constant's name, not an expression (`[x; N]`
   takes one); there is no way to turn a list into an array but building one (`[x; N]`
   and setting the items).
+
+**Calling C++: done in pull request 35.** As it was built:
+
+- `include/conforma/ast.hpp`: `ExternDecl` (the header, the C++ files, the span of
+  `extern`); a `FuncDecl` of a block holds it in `external` (shared by the block's
+  functions) and the C++ name in `cpp_name`. There is no new kind of item: each `def` of
+  the block is an ordinary function item with no body.
+- `src/parser.cpp`: `extern` is not a keyword; `program()` reads a block when the word
+  is followed by a string (`parse_extern`), so `let extern = 1;` still works. E0216 for a
+  header that is neither `<...>` nor a path without `<>"\`, an empty C++ file name, a C++
+  name that is not names joined by `::` (`cpp_name_ok`), a `def T.f` or `def f<T>`, a
+  body, and an empty block. The formatter prints consecutive functions of one block as
+  that block, and ` = "name"` only when the C++ name is not the function's own.
+- `src/typecheck.cpp`: `check_external`, called where functions are declared: every
+  parameter and the result must `crosses_to_cpp` (numbers, Bool, String, Vec, and lists
+  and arrays of them; a result may be Unit), and `main` is never external (E0329). The
+  bodies are not checked (there are none); effects are those the `def` declares.
+- `src/engine.cpp`: `Engine::run` refuses a program with an external function after
+  checking it (E0802, at the first one); `explain`, `export-qasm` and the `repl` go
+  through it.
+- `src/codegen.cpp`: the headers are included, once each, before `conforma/native.hpp`
+  (`extern_blocks`; a path is made absolute from the declaring file's directory by
+  `extern_path`). Each external function is a function `fn_<name>` of the program
+  (`external`) that calls the C++ name with its parameters as the program holds them
+  (`const&` for strings, lists and arrays, `&` for `inout`), `static_cast`s the result to
+  the declared type, and turns a `std::exception` into `cf::fail` at the declaration
+  (`cf::Failure` passes through). So calls, function values, `inout` and moves need
+  nothing new. `cpp_sources` gives the C++ files to compile; `calls_cpp` says whether a
+  program has an external function.
+- `src/main.cpp`: `build` adds the C++ files after the translation unit on the native
+  command line and `--link` arguments after the runtime library; for WebAssembly each
+  file is compiled to an object of its own with the program's options and linked with
+  it, and the objects are removed. `run` of a program that `calls_cpp` builds it in a new
+  `conforma-run-XXXXXX` directory under the system's temporary directory, runs it with
+  `std::system` (the same `--seed`, `--threads`, `--store` and arguments), removes the
+  directory and returns the program's status (128 + the signal when one ended it);
+  standard input as the program is refused (exit 2).
+- Tests: `checker.a_function_written_in_cpp_takes_and_gives_what_crosses_to_cpp`,
+  `format.an_extern_block_is_printed_as_it_is_written`,
+  `codegen.a_function_written_in_cpp_is_called_through_a_function_that_turns_its_exceptions_into_errors`,
+  `engine.a_program_that_calls_cpp_runs_compiled`, and
+  `tests/native/compiled/extern.conforma` with `extern_geo.hpp` and `extern_geo.cpp`
+  (only the compiled program runs, natively and in WebAssembly, against
+  `extern.expected`). The example in "Calling C++" of `docs/language.md` is in a plain
+  code block, not a `conforma` one: every `conforma` block is run by the interpreter,
+  which refuses it. No test was rewritten.
+- Left as they were: no Option, Result, map, struct or function crosses (a struct would
+  need a C++ type the header agrees on); C++ cannot call back into Conforma; nothing
+  checks that the header's declaration matches the `def` beyond what the C++ compiler
+  reports when it compiles the call.
 
 ### 5. Moving the meaning engine onto Conforma
 

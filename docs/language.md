@@ -16,6 +16,7 @@ here is what both back ends do.
 - [32-bit floats: F32](#32-bit-floats-f32)
 - [128-bit integers: I128 and U128](#128-bit-integers-i128-and-u128)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
+- [Arrays of a fixed length](#arrays-of-a-fixed-length)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
 - [Traits](#traits)
@@ -26,6 +27,7 @@ here is what both back ends do.
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
 - [Compiling ahead of time](#compiling-ahead-of-time)
+- [Calling C++](#calling-c)
 - [Spaces](#spaces)
 - [Actors](#actors)
 - [Quantum operations](#quantum-operations)
@@ -2629,6 +2631,93 @@ error, exit status 2).
 The comparison above is made for WebAssembly too: the same programs, compiled with
 `--target wasm` and run by Node.js, against the interpreter.
 
+## Calling C++
+
+A program calls functions written in C++ through an `extern` block. The block names a
+header, and the C++ files to compile with the program, if any; each `def` in it says how
+the program calls a function, and the C++ name it has, after `=`, when that is not the
+same name:
+
+```
+extern "<cmath>" {
+  def root(x: Float) -> Float = "std::sqrt";
+}
+
+extern "geo.hpp", "geo.cpp" {
+  // Changes the caller's list in place.
+  def scale(inout xs: List<Float>, by: Float) = "geo::scale";
+  def shout(text: String) -> String = "geo::shout";
+  def checked(x: Int) -> Int with io = "geo::checked";
+}
+
+def main() -> Int with io {
+  var xs: List<Float> = [1.0, 2.0, 3.0];
+  scale(inout xs, root(4.0));
+  print(xs, shout("done"), checked(4));
+  return 0;
+}
+```
+
+with `geo.hpp`:
+
+```
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace geo {
+void scale(std::vector<double>& xs, double by);
+std::string shout(const std::string& text);
+std::int64_t checked(std::int64_t x);  // throws std::invalid_argument when x < 0
+}
+```
+
+A header in angle brackets is one of the system's. Any other header, and each C++ file, is
+a path from the directory of the file that holds the block, as an `import` is. `conforma
+build` compiles the C++ files with the program, with the same compiler and options, and
+links them in; `--link ARG` (as often as needed) hands the linker a library (`--link
+-lz`, `--link -L/opt/lib`) or an object file. With `--target wasm` the C++ files are
+compiled by `em++` as the program is.
+
+What a function written in C++ takes and gives crosses as it is, with no conversion and
+no copy: a parameter is the C++ type the program has for it, a `const&` for a string, a
+list or an array, and a reference for an `inout` one, which the C++ function changes in
+place.
+
+| Conforma | C++ |
+|---|---|
+| `Bool`, `Int`, `Float` | `bool`, `std::int64_t`, `double` |
+| `F32`, `U8` - `U64`, `I8` - `I32` | `float`, `std::uint8_t` - `std::uint64_t`, `std::int8_t` - `std::int32_t` |
+| `U128`, `I128` | `unsigned __int128`, `__int128` |
+| `String` | `std::string` |
+| `Vec` | `std::vector<double>` |
+| `List<T>`, `Bytes` | `std::vector<T>`, `std::vector<std::uint8_t>` |
+| `Array<T, N>` | `std::array<T, N>` |
+
+A function that gives nothing (no `->`) may be a `void` one in C++. Other types - an
+`Option`, a `Result`, a map, a struct, a function, a qubit - do not cross (E0329). A
+function written in C++ has the effects its `def` says, as any other: one that reads or
+writes files, or prints, is declared `with io`. It is a plain function: not a function of
+a type, with no type parameters, and not `main`. It is called, kept as a value and handed
+to functions as one written in Conforma is.
+
+An exception the C++ function throws is an error of the program, at the `def`. Called with
+`-2`, `checked` throws, and the program ends with:
+
+```
+geo.conforma:9:7: error[E0900]: the C++ function `geo::checked` failed: a negative number: -2
+ 9 |   def checked(x: Int) -> Int with io = "geo::checked";
+   |       ^^^^^^^
+```
+
+The interpreter has no C++ to call, so a program with an `extern` block runs compiled:
+`conforma run` builds it in a directory of its own, runs it with the same arguments,
+returns its exit status and removes the directory; `explain`, `export-qasm` and the
+`repl` refuse it (E0802). The checker, `fmt` and `emit-cpp` take it as any program.
+`tests/native/compiled/extern.conforma` calls the system's `std::sqrt` and `std::hypot`,
+and a header and a C++ file beside it, with every type above, natively and in
+WebAssembly.
+
 ## Spaces
 
 ```conforma
@@ -3155,6 +3244,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0212, E0213 | an imported file with statements; an import that cannot be read, or a module the library does not have |
 | E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
 | E0215 | a package: one its own package does not need, a version a `needs` line does not take, a path that leaves the package, a manifest that says what it may not, no `conforma.package` for an import that names a package |
+| E0216 | an `extern` block: a header or a C++ file it cannot name, a C++ name that is not one (names joined by `::`), a function of a type, with type parameters or with a body, no function at all |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case or a way of a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there, ways of a case with `|` that name different values or one value with two types, a case of more than 256 ways |
@@ -3173,6 +3263,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
 | E0327 | a function handed to `par_collect` that does more than give a value: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
 | E0328 | an index of an array, known before the program runs, outside the array: `[0; 3][3]` |
+| E0329 | a function written in C++ that takes or gives a type that does not cross to C++ (an `Option`, a `Result`, a map, a struct, a function, a qubit), or is `main` |
 | E0301, E0308 | a value of another space; the wrong number of coordinates |
 | E0306 | a setting that does not exist or has a wrong value |
 | E0401 | an effect that the signature does not declare |
@@ -3180,15 +3271,18 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0601 - E0606 | gates, their operands, boxes and stretches, channels and backends, register indices, observables |
 | E0701 - E0705 | messages: unknown actor type or message, wrong arguments, a qubit in a message, state types, misplaced `await`/`settle`/`checkpoint` |
 | E0801 | `conforma build --target wasm`: what a WebAssembly program does not have (a pool of threads) |
+| E0802 | a program that calls C++ (`extern`) given to the interpreter (`explain`, `export-qasm`, the `repl`, the engine): it runs compiled |
 | E0900 | an error while the program runs, with the line it happened on |
 
 ## Command line
 
 ```
 conforma run <file> [--seed N] [--threads N] [--] [arguments]
-                                                run a program; what follows the file are its own arguments
-conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
-                                                compile ahead of time to a native executable
+                                                run a program; what follows the file are its own arguments;
+                                                one that calls C++ is built first and run compiled
+conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...
+                                                compile ahead of time to a native executable; ARG goes to
+                                                the linker (a library or an object file)
 conforma build --target wasm <file> [-o program]
                                                 compile to WebAssembly: program.wasm and program.js,
                                                 run by `node program.js [arguments]`

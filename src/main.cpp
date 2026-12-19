@@ -5,7 +5,7 @@
 //   conforma fmt <file> [--write | --check]
 //   conforma explain <file> [--ir] [--json] [--seed N] [--threads N] [--store DIR]
 //   conforma export-qasm <file> [-o out.qasm] [--seed N] [--store DIR]
-//   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp]
+//   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...
 //   conforma emit-cpp <file> [-o out.cpp]
 //   conforma repl [--seed N]
 //   conforma bench [--n N] [--dim D] [--queries Q] [--k K] [--seed N]
@@ -22,6 +22,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <sys/wait.h>
 
 #include "conforma/bench.hpp"
 #include "conforma/common.hpp"
@@ -40,7 +42,8 @@ const char* const kUsage =
     "  run <file> [--seed N] [--threads N] [--store DIR] [--] [arguments]\n"
     "                                            run a program (threads 0, the default, replays by seed); what\n"
     "                                            follows the file, or `--`, are the program's own arguments;\n"
-    "                                            DIR keeps the state of its actors (as `system { store }`)\n"
+    "                                            DIR keeps the state of its actors (as `system { store }`); a\n"
+    "                                            program that calls C++ (`extern`) is built first and run compiled\n"
     "  check <file> [--json]                     syntax, types, spaces, effects and qubit use; nothing runs\n"
     "  fmt <file> [--write | --check]            print the canonical form, rewrite the file, or compare\n"
     "  explain <file> [--ir] [--json]            run and print the trace: routes hop by hop, conformal\n"
@@ -52,6 +55,7 @@ const char* const kUsage =
     "        [--target wasm]                       to WebAssembly instead: program.wasm and program.js, run by\n"
     "                                              `node program.js` (through Emscripten: COMPILER defaults to\n"
     "                                              $EMXX or em++; DIR holds lib/wasm/libconforma.a)\n"
+    "        [--link ARG]...                       hand ARG to the linker: a library (-lz, -L dir) or an object file\n"
     "  emit-cpp <file> [-o out.cpp]              the C++ translation unit `build` compiles\n"
     "  repl [--seed N]                           read and run one statement or declaration at a time\n"
     "  lib [module]                              the modules of the library (`import \"std:list\";`), or the\n"
@@ -74,6 +78,7 @@ struct Args {
   std::string self;  ///< argv[0]
   std::vector<std::string> program_args;  ///< run: what the program itself is given
   bool keep_cpp = false;
+  std::vector<std::string> links;  ///< build, run: what the linker is also handed (`--link`)
   std::optional<std::uint64_t> seed;
   std::optional<unsigned> threads;
   std::string store;  ///< run, explain, export-qasm: the directory of the actors' state
@@ -148,6 +153,12 @@ Args parse_args(int argc, char** argv) {
       }
     } else if (arg == "--keep-cpp") {
       args.keep_cpp = true;
+    } else if (arg == "--link") {
+      if (i + 1 >= argc) {
+        args.error = "--link needs what to hand the linker";
+      } else {
+        args.links.emplace_back(argv[++i]);
+      }
     } else if (arg == "--store") {
       if (i + 1 >= argc) {
         args.error = "--store needs a directory";
@@ -234,11 +245,14 @@ int status_of(conforma::Engine& engine, bool ok) {
   return engine.exit_status();
 }
 
+int run_compiled(const Args& args);
+
 int cmd_run(const Args& args) {
   conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
   auto program = load(args, sources, diagnostics);
   if (!program) return 2;
+  if (!conforma::has_errors(diagnostics) && conforma::codegen::calls_cpp(*program)) return run_compiled(args);
   conforma::Engine engine(options_of(args));
   bool ok = !conforma::has_errors(diagnostics) && engine.run(std::move(program), diagnostics);
   ok = engine.close(diagnostics) && ok;  // the actors' state is written before the run is reported
@@ -346,7 +360,9 @@ int cmd_export_qasm(const Args& args) {
 
 /// Checks the program and gives its C++ translation unit; false after reporting its errors.
 /// For WebAssembly (`wasm`), what the target does not have is an error of the program too.
-bool translate(const Args& args, std::string& cpp, bool wasm = false) {
+/// The program checked and translated to C++; `sources` gets the C++ files its `extern` blocks
+/// name.
+bool translate(const Args& args, std::string& cpp, bool wasm = false, std::vector<std::string>* cpp_files = nullptr) {
   conforma::SourceSet sources;
   std::vector<Diagnostic> diagnostics;
   const auto program = load(args, sources, diagnostics);
@@ -360,6 +376,7 @@ bool translate(const Args& args, std::string& cpp, bool wasm = false) {
   if (conforma::has_errors(diagnostics)) return false;
   if (args.file == "-") sources.files[0].name = "<stdin>";
   cpp = conforma::codegen::emit_cpp(*program, checker.info(), sources);
+  if (cpp_files != nullptr) *cpp_files = conforma::codegen::cpp_sources(*program, sources);
   return true;
 }
 
@@ -427,7 +444,8 @@ int cmd_build(const Args& args) {
   std::string cpp;
   // For WebAssembly the program comes first: one that asks for what the target does not
   // have is refused whether or not Emscripten and the runtime are on this machine.
-  if (wasm && !translate(args, cpp, true)) return 1;
+  std::vector<std::string> cpp_files;  // the C++ files of the program's `extern` blocks
+  if (wasm && !translate(args, cpp, true, &cpp_files)) return 1;
   std::string include_dir;
   std::string library;
   if (!find_runtime(args, wasm, include_dir, library)) {
@@ -437,7 +455,7 @@ int cmd_build(const Args& args) {
                                 "libconforma.a); pass --runtime DIR or set CONFORMA_HOME\n");
     return 2;
   }
-  if (!wasm && !translate(args, cpp)) return 1;
+  if (!wasm && !translate(args, cpp, false, &cpp_files)) return 1;
   std::string output = args.output;
   if (wasm) {  // `-o program`, `-o program.js` and `-o program.wasm` all name program.wasm and program.js
     for (const std::string_view ending : {".js", ".wasm"}) {
@@ -458,18 +476,31 @@ int cmd_build(const Args& args) {
   // -ffp-contract=off: each `*`, `+` and `-` rounds as the interpreter's does. Fused into one
   // multiply-add, `a * b - c` rounds once: clang does so by default (Emscripten's too, when it
   // works a constant out), g++ where the machine has the instruction.
-  std::string command =
-      shell_quote(cxx) + " -std=c++20 -O2 -ffp-contract=off -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " ";
+  const std::string flags = " -std=c++20 -O2 -ffp-contract=off -I" + shell_quote(include_dir) + " ";
+  std::string links;  // after the runtime, as a linker reads libraries
+  for (const std::string& link : args.links) links += " " + shell_quote(link);
+  std::string command;
   const std::string object_path = output + ".wasm.o";     // WebAssembly: the program, compiled
   const std::string loader_path = output + ".loader.js";  // WebAssembly: becomes the end of program.js
+  std::vector<std::string> objects;                       // WebAssembly: the C++ files of `extern` blocks, compiled
   if (wasm) {
-    // Two steps: the program is compiled with all optimisations, then linked with the runtime.
+    // Two steps: the program (and each C++ file it names) is compiled with all optimisations,
+    // then linked with the runtime.
     if (!write_file(loader_path, std::string(conforma::wasm::loader()))) return 2;
-    command += std::string(conforma::wasm::compile_options()) + " -c -o " + shell_quote(object_path) + " && " + shell_quote(cxx) +
-               " " + shell_quote(object_path) + " " + shell_quote(library) + " " + std::string(conforma::wasm::link_options()) +
-               " --extern-post-js " + shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
+    const std::string compile = std::string(conforma::wasm::compile_options());
+    command = shell_quote(cxx) + flags + shell_quote(cpp_path) + " " + compile + " -c -o " + shell_quote(object_path);
+    for (std::size_t k = 0; k < cpp_files.size(); ++k) {
+      objects.push_back(output + ".extern" + std::to_string(k) + ".wasm.o");
+      command += " && " + shell_quote(cxx) + flags + shell_quote(cpp_files[k]) + " " + compile + " -c -o " + shell_quote(objects.back());
+    }
+    command += " && " + shell_quote(cxx) + " " + shell_quote(object_path);
+    for (const std::string& object : objects) command += " " + shell_quote(object);
+    command += " " + shell_quote(library) + links + " " + std::string(conforma::wasm::link_options()) + " --extern-post-js " +
+               shell_quote(loader_path) + " -o " + shell_quote(output + ".js");
   } else {
-    command += shell_quote(library) + " -pthread -o " + shell_quote(output);
+    command = shell_quote(cxx) + flags + shell_quote(cpp_path);
+    for (const std::string& file : cpp_files) command += " " + shell_quote(file);
+    command += " " + shell_quote(library) + links + " -pthread -o " + shell_quote(output);
   }
   const int status = std::system(command.c_str());
   std::error_code ec;
@@ -477,12 +508,53 @@ int cmd_build(const Args& args) {
   if (wasm) {
     fs::remove(object_path, ec);
     fs::remove(loader_path, ec);
+    for (const std::string& object : objects) fs::remove(object, ec);
   }
   if (status != 0) {
     std::fprintf(stderr, "conforma: the C++ compiler failed: %s\n", command.c_str());
     return 1;
   }
   return 0;
+}
+
+/// A program that calls C++ (`extern`) runs compiled: built, as `conforma build` builds it, into
+/// a directory of its own, run there with the engine's settings and the program's arguments,
+/// and the directory removed. Its exit status is the program's.
+int run_compiled(const Args& args) {
+  namespace fs = std::filesystem;
+  if (args.file == "-") {
+    std::fprintf(stderr, "conforma: a program that calls C++ is built before it runs: give it as a file, not on standard input\n");
+    return 2;
+  }
+  std::error_code ec;
+  std::string pattern = (fs::temp_directory_path(ec) / "conforma-run-XXXXXX").string();
+  if (ec || mkdtemp(pattern.data()) == nullptr) {
+    std::fprintf(stderr, "conforma: cannot make a directory to build the program in\n");
+    return 2;
+  }
+  const std::string dir = pattern;
+  Args build = args;
+  build.target = "native";
+  build.output = dir + "/program";
+  build.keep_cpp = false;
+  const int built = cmd_build(build);
+  if (built != 0) {
+    fs::remove_all(dir, ec);
+    return built;
+  }
+  std::string command = shell_quote(build.output);
+  if (args.seed) command += " --seed " + std::to_string(*args.seed);
+  if (args.threads) command += " --threads " + std::to_string(*args.threads);
+  if (!args.store.empty()) command += " --store " + shell_quote(args.store);
+  command += " --";
+  for (const std::string& arg : args.program_args) command += " " + shell_quote(arg);
+  std::fflush(stdout);
+  std::fflush(stderr);
+  const int status = std::system(command.c_str());
+  fs::remove_all(dir, ec);
+  if (status == -1) return 2;
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 2;  // a signal, as a shell reports it
 }
 
 /// True when the text has an open bracket or string (the chunk continues on the next line).

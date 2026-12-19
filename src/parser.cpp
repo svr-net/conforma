@@ -128,8 +128,12 @@ class Parser {
       Item item;
       item.comments = peek().comments;
       try {
-        parse_item(item);
-        prog->items.push_back(std::move(item));
+        if (is_word("extern") && peek(1).kind == Token::Kind::String) {
+          parse_extern(prog->items);
+        } else {
+          parse_item(item);
+          prog->items.push_back(std::move(item));
+        }
       } catch (const Bail&) {
         synchronize();
       }
@@ -600,6 +604,78 @@ class Parser {
       }
       fn.effects |= effect;
     } while (accept(","));
+  }
+
+  /// A name C++ can call: `cbrt`, `std::cbrt`, `::geo::dist`.
+  static bool cpp_name_ok(std::string_view name) {
+    std::size_t i = name.rfind("::", 0) == 0 ? 2 : 0;
+    while (true) {
+      const std::size_t start = i;
+      while (i < name.size() && (std::isalnum(static_cast<unsigned char>(name[i])) != 0 || name[i] == '_')) ++i;
+      if (i == start || std::isdigit(static_cast<unsigned char>(name[start])) != 0) return false;
+      if (i == name.size()) return true;
+      if (name.substr(i, 2) != "::") return false;
+      i += 2;
+    }
+  }
+
+  /// `extern "header" {, "source.cpp"} { def NAME(params) [-> type] [with effects] [= "c++ name"]; ... }`:
+  /// one function item for each `def`, all of them holding the block.
+  void parse_extern(std::vector<Item>& items) {
+    auto decl = std::make_shared<ExternDecl>();
+    std::vector<std::string> leading = peek().comments;  // printed in front of the block
+    decl->span = take().span;  // extern
+    const Token header = take();
+    decl->header = header.text;
+    const bool system = decl->header.size() > 2 && decl->header.front() == '<' && decl->header.back() == '>';
+    const bool bad_system = system && decl->header.find_first_of("<>\"\n", 1) != decl->header.size() - 1;
+    if (decl->header.empty() || bad_system || (!system && decl->header.find_first_of("<>\"\n\\") != std::string::npos)) {
+      fail(header, "E0216", "`" + decl->header + "` does not name a C++ header",
+           "a header of the system in angle brackets (`\"<cmath>\"`), or a path from this file's directory (`\"geo.hpp\"`)");
+    }
+    while (accept(",")) {
+      if (peek().kind != Token::Kind::String) fail(peek(), "E0201", "expected a C++ file to compile with the program, found " + describe(peek()));
+      const Token source = take();
+      if (source.text.empty() || source.text.find('\n') != std::string::npos) fail(source, "E0216", "a C++ file is named by its path");
+      decl->sources.push_back(source.text);
+    }
+    expect("{", "to open the functions written in C++");
+    const std::size_t before = items.size();
+    while (!is_punct("}")) {
+      if (at_end()) fail(peek(), "E0203", "the block `extern \"" + decl->header + "\"` is not closed with `}`");
+      Item item;
+      item.kind = Item::Kind::Func;
+      item.comments = std::move(leading);
+      leading.clear();
+      item.func = std::make_unique<FuncDecl>();
+      FuncDecl& fn = *item.func;
+      fn.comments = peek().comments;
+      expect_word("def", "in front of a function written in C++");
+      const Token name = expect_name("a function name");
+      fn.name = name.text;
+      fn.span = name.span;
+      fn.cpp_name = name.text;
+      fn.external = decl;
+      if (is_punct(".") || is_punct("<")) {
+        fail(peek(), "E0216", "a function written in C++ is a plain function: not a function of a type, and with no type parameters");
+      }
+      fn.params = parse_params(true);
+      if (accept("->")) fn.ret = parse_type();
+      parse_effects(fn);
+      if (accept("=")) {
+        if (peek().kind != Token::Kind::String) fail(peek(), "E0201", "expected the name C++ calls the function by, found " + describe(peek()));
+        const Token cpp = take();
+        if (!cpp_name_ok(cpp.text)) {
+          fail(cpp, "E0216", "`" + cpp.text + "` is not a name C++ calls a function by", "a name, or names joined by `::` (`std::cbrt`)");
+        }
+        fn.cpp_name = cpp.text;
+      }
+      if (is_punct("{")) fail(peek(), "E0216", "a function written in C++ has its body in C++", "end the declaration with `;`");
+      expect(";", "after a function written in C++");
+      items.push_back(std::move(item));
+    }
+    if (items.size() == before) fail(peek(), "E0216", "an `extern` block declares the functions written in C++ that the program calls");
+    expect("}", "to close the functions written in C++");
   }
 
   FuncDecl parse_func(bool is_def) {
@@ -1561,8 +1637,21 @@ class Formatter {
   std::string program(const Program& prog) {
     bool first = true;
     Item::Kind last = Item::Kind::Stmt;
+    const ExternDecl* open = nullptr;  // the `extern` block whose functions are being printed
+    const auto close_extern = [this, &open]() {
+      if (open == nullptr) return;
+      --indent_;
+      line("}");
+      open = nullptr;
+    };
     for (const Item& item : prog.items) {
       if (item.kind == Item::Kind::Func && item.func->instance) continue;  // made by the checker, not written
+      const ExternDecl* external = item.kind == Item::Kind::Func && item.func->external ? item.func->external.get() : nullptr;
+      if (external != open) close_extern();
+      if (external != nullptr && external == open) {  // the next function of the block: no blank line
+        extern_func(*item.func);
+        continue;
+      }
       // A blank line around every declaration; statements stay together.
       const bool together = item.kind == last && (item.kind == Item::Kind::Stmt || item.kind == Item::Kind::Import ||
                                                   item.kind == Item::Kind::Const);
@@ -1570,6 +1659,15 @@ class Formatter {
       first = false;
       last = item.kind;
       comments(item.comments);
+      if (external != nullptr) {
+        std::string head = "extern " + quote(external->header);
+        for (const std::string& source : external->sources) head += ", " + quote(source);
+        line(head + " {");
+        ++indent_;
+        open = external;
+        extern_func(*item.func);
+        continue;
+      }
       switch (item.kind) {
         case Item::Kind::Space:
           line("space " + item.space->name + " {");
@@ -1677,9 +1775,19 @@ class Formatter {
           break;
       }
     }
+    close_extern();
     if (!prog.trailing_comments.empty() && !first) out_ += "\n";
     comments(prog.trailing_comments);
     return out_;
+  }
+
+  /// A function of an `extern` block: its head, and the name C++ calls it by when that is
+  /// another.
+  void extern_func(const FuncDecl& fn) {
+    comments(fn.comments);
+    std::string head = "def " + plain_name(fn.name) + "(" + params(fn.params) + ")" + result(fn);
+    if (fn.cpp_name != fn.name) head += " = " + quote(fn.cpp_name);
+    line(head + ";");
   }
 
   static std::string expr(const Expr& e) {

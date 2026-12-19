@@ -185,6 +185,7 @@ fi
 # report shows it, a colon and the reason.
 left_out="tests/native/par_collect.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
 tests/native/par_fold.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
+tests/native/par_map.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
 tests/native/space_threads.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
 tests/native/vectors_threads.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads"
 

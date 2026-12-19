@@ -24,6 +24,7 @@ here is what both back ends do.
 - [Functions kept as values](#functions-kept-as-values)
 - [Several files, constants, main](#several-files-constants-main)
 - [The library](#the-library)
+- [Ordered maps and sets shared by threads](#ordered-maps-and-sets-shared-by-threads)
 - [Files and streams](#files-and-streams)
 - [Packed records](#packed-records)
 - [Compiling ahead of time](#compiling-ahead-of-time)
@@ -2475,6 +2476,158 @@ structs with `sort`, which compares with `<` - is reported at the module's line,
 the module's name, and a note points to the call in the program that asked for the
 function (`sort<Row>` is made for this call).
 
+## Ordered maps and sets shared by threads
+
+`ParMap<K, V>` and `ParSet<T>` keep their entries in the order of their keys, and can keep
+them in other orders too - by a part of each value, or by a point in a Z order - each
+order walked forwards and backwards, from a key, between two keys, stopping where the
+program says. `par_map()` and `par_set()` make an empty one, of the type the place it goes
+to says (E0312 where nothing says it). Like an Atomic, every copy - a `let`, an argument, a
+field, what a `fn` takes along, a message - is the same map, and every operation but the
+making of an index is lock-free: the calls of `par_for`, `par_fold` and `par_collect` on
+several threads, and actors, put, take out and walk one map at once without a lock (a
+thread that finds another halfway through a change helps it along or goes round it).
+
+A key is ordered by its value: numbers as numbers (a Float `-0.0` is `0.0`, and a NaN comes
+after every other Float), a String byte by byte (a prefix first), `false` before `true`, a
+list item by item (a shorter list first where one is the start of the other), a struct
+field by field, an enum by its variant - in the order the enum declares them; `None` before
+`Some`, `Ok` before `Err` - and then by what it holds. A key that is a function, an Atomic, a
+map or something holding one has no order (E0302).
+
+| Operation | Gives |
+|---|---|
+| `m.put(k, v)` | the value `k` had, as an `Option`; `v` takes its place |
+| `m.put_new(k, v)` | whether `k` was new: a key that is there keeps its value |
+| `s.add(x)` | whether `x` was new |
+| `m.remove(k)`, `s.remove(x)` | the value taken out, as an `Option`; whether `x` was there |
+| `m.size()` | the number of entries |
+| `m.get(k)`, `m.has(k)` | the value of the key, as an `Option`; whether there is one |
+| `m.first()`, `m.last()` | the value with the lowest, the highest key, as an `Option` |
+| `m.first_key()`, `m.last_key()` | the key of that entry (a set's value) |
+| `m.pop_first()`, `m.pop_last()` | the value with the lowest, the highest key, taken out |
+| `m.walk(f)`, `m.walk_back(f)` | nothing: `f` is called with each entry, lowest key first, highest first, until it gives `false` |
+| `m.walk_from(k, f)`, `m.walk_back_from(k, f)` | the same from `k` on: the keys from `k` up, from `k` down |
+| `m.walk_between(lo, hi, f)`, `m.walk_back_between(lo, hi, f)` | the same for the keys from `lo` to `hi`, both included |
+| `m.keys_from(k, n)`, `m.values_from(k, n)` | a `List` of at most `n` keys, values, from `k` up |
+| `m.within(lo, hi, f)` | nothing: `f` is called with each entry whose key lies in the box from `lo` to `hi` (below) |
+| `m.index(f)`, `m.index_z(f)` | a new order of the same entries: a `ParIndex` (below) |
+
+The function a walk calls takes a map's key and value - `fn(k, v)` - or a set's value -
+`fn(x)` - and gives a `Bool`: `false` stops the walk. It runs on the thread that walks.
+It is a function kept as a value (it changes no `var` around it, E0325), so it changes an
+Atomic or another map, or the walk is a `keys_from` that gives a list.
+
+An index orders the same entries by a key its function works out from each value:
+`m.index(fn(v) => v.age)` is a `ParIndex<Int, K, V>` of a `ParMap<K, V>`, `s.index(f)` a
+`ParIndex<I, T>` of a `ParSet<T>`. It reads as the map or set does - `get`, `has`, the
+firsts and lasts, the pops, the walks, `keys_from` and `values_from` take its key and give
+the map's keys and values - and it changes only through them (E0302): an entry goes into
+every order at one moment and leaves every order at one moment, so a walk of an index never
+sees an entry its map no longer has, and `pop_first` of an index takes the entry out of the
+map and of every other index. Entries with the same key in an index come in the order
+they were put. A map is reached from its values this way. The key function is called by
+each thread that puts a value, so it gives the key and does nothing else (E0327). An index
+is made before the first value goes in (E0900 after it), and a map or set has at most 7.
+
+`index_z(f)` orders the entries by a point - a struct of 1 to 16 numbers, each an integer
+of at most 64 bits, a Float or an F32 - in Z order: the bits of the coordinates interleaved,
+the highest first, the first field first where two coordinates differ at the same bit.
+`within(lo, hi, f)` calls `f` with the entries whose point lies in the box between `lo` and
+`hi` (each coordinate from the one of `lo` to the one of `hi`, both included), in Z order;
+where the order leaves the box it jumps to the next point of the order that is in it
+(BIGMIN), so the stretches of the order outside the box are not read. On an ordinary order
+whose key is a number or a struct of numbers, `within` walks the keys from `lo` to `hi`
+and calls `f` with those in the box.
+
+Two threads that put one key at once take effect one after the other, as if one had come
+first: the first finds the value that was there (`None` where there was none), the other
+finds the first one's value, and the value that stays is the one no `put` gave back. Of
+any number of threads, one finds what was there before them all. A walk sees each entry
+that is in the map from its start to its end, and may or may not see those put or taken
+out while it walks; in the order of the keys it sees a key once, in an index it may see a
+key whose value was replaced while it walked once with each value.
+
+`print` shows `ParMap{apple: 7, pear: 12}`, `ParSet{1, 2}` and `ParIndex{...}` with the
+entries in their order, as they are when the line is printed, after every argument of the
+`print` has been worked out. Two maps are not compared (E0302), and a map is no map key
+and has no packed form (E0302). A map travels in a message, and the actor that gets it
+shares it. It is not kept in an actor's state (E0704): a snapshot holds values. An entry
+taken out is freed once no thread can still be reading it (epoch-based reclamation). A
+compiled program and a WebAssembly one keep the same store as the interpreter.
+
+```conforma
+let stock: ParMap<String, Int> = par_map();
+let by_count = stock.index(fn(n) => n);
+print(stock.put("pear", 12), stock.put("fig", 3), stock.put("apple", 7), stock.put("fig", 30), stock.put_new("pear", 1));
+print(stock, by_count, stock.get("fig"), by_count.first_key(), by_count.keys_from(10, 5));
+by_count.walk_back(fn(name, n) {
+  print(name, n);
+  return n > 10;
+});
+stock.walk_between("b", "g", fn(name, n) {
+  print("between", name, n);
+  return true;
+});
+print(by_count.pop_first(), stock.has("apple"), stock.remove("fig"), stock);
+```
+
+prints
+
+```
+None None None Some(3) false
+ParMap{apple: 7, fig: 30, pear: 12} ParIndex{apple: 7, pear: 12, fig: 30} Some(30) Some(apple) [pear, fig]
+fig 30
+pear 12
+apple 7
+between fig 30
+Some(7) false Some(30) ParMap{pear: 12}
+```
+
+A set of places, a Z order of where they are and an order of their names, filled by 100
+calls on the program's threads; then 1000 puts of one key, of which one finds none:
+
+```conforma
+import "std:list";
+
+struct At {
+  x: Float,
+  y: Float,
+}
+
+struct Place {
+  name: String,
+  at: At,
+}
+
+let places: ParSet<Place> = par_set();
+let grid = places.index_z(fn(p) => p.at);
+let by_name = places.index(fn(p) => p.name);
+par_for(range(0, 100), fn(i) => places.add(Place("p" + str(i), At(float(i % 10), float(i / 10)))));
+grid.within(At(2.0, 3.0), At(3.0, 4.0), fn(p) {
+  print(p.name, p.at.x, p.at.y);
+  return true;
+});
+let one: ParMap<Int, Int> = par_map();
+let found_none = atomic(0);
+par_for(range(0, 1000), fn(i) {
+  if (is_none(one.put(0, i))) {
+    found_none.fetch_add(1);
+  }
+});
+print(places.size(), by_name.first_key(), by_name.last_key(), grid.pop_last(), places.size(), found_none.load(), one.size());
+```
+
+prints
+
+```
+p32 2 3
+p33 3 3
+p42 2 4
+p43 3 4
+100 Some(Place(name: p0, at: At(x: 0, y: 0))) Some(Place(name: p99, at: At(x: 9, y: 9))) Some(Place(name: p99, at: At(x: 9, y: 9))) 99 1 1
+```
+
 ## Files and streams
 
 A file is read and written a piece at a time, of a size the program chooses, so the
@@ -4245,7 +4398,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case or a way of a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there, ways of a case with `|` that name different values or one value with two types, a case of more than 256 ways |
-| E0312, E0313 | a `None`, `Ok`, `Err`, `[:]`, `map()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
+| E0312, E0313 | a `None`, `Ok`, `Err`, `[:]`, `map()`, `par_map()`, `par_set()` or `unpack(...)` whose type is not known; a `try` where the function cannot leave with it |
 | E0314 | a struct or an enum that cannot hold what it declares, or never ends |
 | E0315 | `append`, `pop`, `clear`, `erase` inside a larger expression |
 | E0316 | a `Result` dropped without a look |
@@ -4258,7 +4411,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0324 | a type parameter asks for a trait (`<T: Shape>`) that the type it is used with does not have; a name after `:` that is no trait. (A body that does more with a `T` than its traits give is E0302, or E0300 for a function its type does not have.) |
 | E0325 | a function that cannot be kept as a value: a `fn` that changes a `var` around it, a function with `inout` parameters or one that takes or gives a qubit or a file, a function handed in that was lent a variable |
 | E0326 | a `private` field of a struct read, changed or built outside the file that declares the struct |
-| E0327 | a function handed to `par_collect`, `par_fold` or `par_for` that does more than give a value or change an `Atomic`: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value |
+| E0327 | a function handed to `par_collect`, `par_fold` or `par_for` that does more than give a value or change an `Atomic`: one with effects; one that prints, uses qubits or calls a function kept as a value, or calls a function that does; a `fn` that changes a variable around it; a function kept as a value; the key function of an index of a `ParMap` or a `ParSet` with effects |
 | E0328 | an index of an array, known before the program runs, outside the array: `[0; 3][3]` |
 | E0329 | a function written in C++ that takes or gives a type that does not cross to C++ (an `Option`, a `Result`, a map, a struct, a function, a qubit), or is `main` |
 | E0330 | an exported function (`export def`) that takes or gives a type that does not cross to C and JavaScript (an `Option`, a `Result`, a map, a struct, a list of strings, Bools or lists, an array, a 128-bit number, a function, a qubit), takes an `inout` parameter, has type parameters or takes a function, is `main` or a function of a type, or is named as a word of C or C++, a function of the C library or the runtime (`conforma_...`), or as another exported function |

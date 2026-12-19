@@ -773,21 +773,20 @@ class ParOf {
       return got.has_value();
     }
   }
+  /// A new order by `f`; made after the first value went in, it is a run-time error at `where`.
   template <class I>
-  IndexOf<I> index(const Fn<I(Item)>& f) const {
-    const unsigned n = store_->add_order(par::Order::Lex, 0, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
-      order_key(out, f(ctx, item_of(id, v)));
-    });
-    return IndexOf<I>(store_, n);
+  IndexOf<I> index(const Fn<I(Item)>& f, Span where) const {
+    return IndexOf<I>(store_, add(par::Order::Lex, where, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
+                        order_key(out, f(ctx, item_of(id, v)));
+                      }));
   }
   template <class I>
-  IndexOf<I> index_z(const Fn<I(Item)>& f) const {
-    const unsigned n = store_->add_order(par::Order::Z, 0, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
-      std::vector<std::uint64_t> w;
-      if constexpr (ZPoint<I>) z_words(w, f(ctx, item_of(id, v)));
-      par::put_z_key(out, w);
-    });
-    return IndexOf<I>(store_, n);
+  IndexOf<I> index_z(const Fn<I(Item)>& f, Span where) const {
+    return IndexOf<I>(store_, add(par::Order::Z, where, [f](Ctx& ctx, const Id& id, const Val& v, std::string& out) {
+                        std::vector<std::uint64_t> w;
+                        if constexpr (ZPoint<I>) z_words(w, f(ctx, item_of(id, v)));
+                        par::put_z_key(out, w);
+                      }));
   }
 
   // --- what reads them, in the order of this map, set or index ---
@@ -864,6 +863,13 @@ class ParOf {
     } else {
       (void)v;
       return id;
+    }
+  }
+  unsigned add(par::Order order, Span where, typename S::KeyFn key) const {
+    try {
+      return store_->add_order(order, 0, std::move(key));
+    } catch (const std::runtime_error& e) {
+      fail(e.what(), where);
     }
   }
   /// A key of this order as the store compares it.

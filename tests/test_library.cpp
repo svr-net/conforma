@@ -410,10 +410,12 @@ TEST(library, the_indexes_of_a_par_set_or_a_par_map_order_its_entries_other_ways
        "in 1"});
 }
 
-TEST(library, threads_put_add_and_pop_in_one_par_map_at_once) {
-  // 400 puts of one key on 4 threads: one finds no value, and each value but the last one
-  // is given back by exactly one put (0 + 1 + ... + 399 = 79800). 1000 adds of 10 values:
-  // 10 are new. 20 pops of 10 entries: 10 find one.
+TEST(library, the_calls_of_par_for_put_add_and_pop_in_one_par_map) {
+  // The interpreter makes the calls one after another; a compiled program shares them out
+  // among four threads (tests/native/par_map.conforma), and par.four_threads_... runs the
+  // store itself on four. 400 puts of one key: one finds no value, and each value but the
+  // last one is given back by exactly one put (0 + 1 + ... + 399 = 79800). 1000 adds of 10
+  // values: 10 are new. 20 pops of 10 entries: 10 find one.
   expect_lines(
       "import \"std:list\";\n"
       "system {\n"

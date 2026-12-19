@@ -1820,6 +1820,7 @@ class Generator {
                     [&](const std::vector<std::string>& o) {
                       std::string text = "(" + o[0] + ")." + op + "(" + (with_ctx ? "ctx" : "");
                       for (std::size_t i = 1; i < o.size(); ++i) text += (i == 1 && !with_ctx ? "" : ", ") + o[i];
+                      if (op == "index" || op == "index_z") text += ", " + span(e.span);  // made too late: a run-time error here
                       return text + ")";
                     }),
             true};

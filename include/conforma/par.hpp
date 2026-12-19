@@ -450,20 +450,28 @@ inline void free_chunk(void* p) noexcept {
 }
 
 /// What becomes of a frozen chunk: the chunk `lower` takes its place, and, when the chunk is
-/// split, the redirect `upper` after its header takes `upper_chunk`. `dropped` are the slots
-/// it held that were going: they leave with it.
+/// split, the redirect `upper` after its header takes `upper_chunk` frozen (it names this plan
+/// for the threads that find it there), then `upper_final`, the same cells naming no plan, so
+/// that no chunk in place ever names a plan that is done. `dropped` are the slots it held that
+/// were going: they leave with it.
 struct Plan {
   Node* header = nullptr;
   Chunk* frozen = nullptr;
   Chunk* lower = nullptr;
   Node* upper = nullptr;
   Chunk* upper_chunk = nullptr;
+  Chunk* upper_final = nullptr;
   std::vector<Item*> dropped;
 };
 /// The plan of an emptied chunk: its header goes.
 inline Plan g_removal_plan;
 inline Plan* removal_plan() noexcept { return &g_removal_plan; }
-inline void free_plan(void* p) noexcept { delete static_cast<Plan*>(p); }
+/// A plan that is done, with the frozen upper chunk it had made.
+inline void free_plan(void* p) noexcept {
+  auto* plan = static_cast<Plan*>(p);
+  if (plan->upper_chunk != nullptr) free_chunk(plan->upper_chunk);
+  delete plan;
+}
 
 /// The word of a header that holds no chunk yet (a redirect).
 inline void* redirect() noexcept { return reinterpret_cast<void*>(std::uintptr_t{2}); }
@@ -1196,20 +1204,21 @@ class Store final : public MessagePayload {
     p->lower = build(0, s);
     p->upper_chunk = build(s, k);
     p->upper_chunk->plan.store(p, std::memory_order_relaxed);
+    p->upper_final = build(s, k);
     p->upper = r;
     return p;
   }
   /// A plan that lost the compare-exchange: nothing of it was published.
   static void discard_plan(Plan* p) noexcept {
     free_chunk(p->lower);
-    if (p->upper_chunk != nullptr) free_chunk(p->upper_chunk);
-    delete p;
+    if (p->upper_final != nullptr) free_chunk(p->upper_final);
+    free_plan(p);
   }
 
   /// The steps of a plan, each one compare-exchange, the same for every thread that finishes
   /// it, each failing once it is done: the upper half into the redirect, frozen; the lower half
   /// into the header (the old chunk is retired: no reader can find it any more); the upper half
-  /// unfrozen.
+  /// unfrozen (its frozen chunk is retired with the plan).
   void finish_split(const List&, Plan* p) const {
     Node* h = p->header;
     Node* r = p->upper;
@@ -1225,7 +1234,7 @@ class Store final : public MessagePayload {
     }
     if (r != nullptr) {
       void* upper = frozen_word(p->upper_chunk);
-      if (r->entry.compare_exchange_strong(upper, p->upper_chunk, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      if (r->entry.compare_exchange_strong(upper, p->upper_final, std::memory_order_acq_rel, std::memory_order_acquire)) {
         epoch::retire(p, &free_plan);
       }
     }

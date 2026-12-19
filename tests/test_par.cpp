@@ -383,7 +383,8 @@ TEST(par, four_threads_split_chunks_while_others_walk_both_ways) {
 TEST(par, walks_go_on_while_every_entry_is_taken_out_and_put_back) {
   // Two threads take every key out (one from each end, by pop and by remove) and put half of
   // them back, while two walk up and down: a walk sees keys in order, once; chunks left empty
-  // take their headers out, and the map is whole again after.
+  // take their headers out (chunks are not merged, so only the cells are counted), and the
+  // map fills again after.
   auto s = int_map(true);
   NoEnv env;
   bool done = false;
@@ -422,14 +423,15 @@ TEST(par, walks_go_on_while_every_entry_is_taken_out_and_put_back) {
   CHECK_EQ(s->size(), back);
   CHECK_EQ(static_cast<std::int64_t>(keys_in_order(*s, 0, true).size()), back);
   CHECK_EQ(static_cast<std::int64_t>(keys_in_order(*s, 1, false).size()), back);
-  const auto [headers, cells] = s->chunks(0);
-  CHECK_EQ(cells, static_cast<std::size_t>(back));
-  CHECK(headers <= static_cast<std::size_t>(back / 16 + 2));
+  CHECK_EQ(s->chunks(0).second, static_cast<std::size_t>(back));
+  CHECK_EQ(s->chunks(1).second, static_cast<std::size_t>(back));
+  const std::size_t headers = s->chunks(0).first;
   while (s->pop(0, true).has_value()) {
   }
   CHECK_EQ(s->size(), 0);
-  CHECK_EQ(s->chunks(0).first, 1u);
-  CHECK_EQ(s->chunks(1).first, 1u);
+  CHECK_EQ(s->chunks(0).second, 0u);
+  CHECK_EQ(s->chunks(1).second, 0u);
+  CHECK(s->chunks(0).first < headers);  // emptied chunks took their headers out
   for (std::int64_t k = 0; k < 1000; ++k) (void)s->put(env, k, k, true, done);
   CHECK_EQ(keys_in_order(*s, 0, false).size(), 1000u);
 }

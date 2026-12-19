@@ -5,6 +5,10 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.3.1
+
+Faster checks; no change to the language, the library or the runtime.
+
 ### Build and CI
 
 - The unit tests run as one process for each processor (`tests/run_tests.sh`,

@@ -458,6 +458,17 @@ bool vulkan_run(const conforma_math_kernel& k, double* out) {
   const std::uint64_t work = gpu_work(k);
   // Indices are 32-bit in the shader.
   if (k.n >= (std::uint64_t{1} << 31) || work >= (std::uint64_t{1} << 32)) return false;
+  // The shader runs NEG and ABS, exact in any double. SQRT, EXP, ACOS and ASIN are handed back:
+  // a GPU's doubles do not promise the CPU's digits for them (Vulkan has no double exp, acos
+  // or asin, and its double sqrt is not correctly rounded).
+  for (std::size_t p = 0; p < k.code_size; ++p) {
+    const std::uint8_t op = k.code[p];
+    if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
+      ++p;
+    } else if (op >= CONFORMA_MATH_SQRT && op <= CONFORMA_MATH_ASIN) {
+      return false;
+    }
+  }
 
   // The items of every input one after the other; meta says where each starts.
   std::vector<std::uint32_t> meta(2 * k.n_inputs, 0);

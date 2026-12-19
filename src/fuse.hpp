@@ -1,8 +1,9 @@
 // Conforma - which arithmetic on vectors and matrices becomes one fused kernel.
 //
 // The interpreter (src/ir.cpp, OpCode::Fused) and the C++ back end (src/codegen.cpp) plan a
-// kernel the same way, here: a tree of `+ - * /` and unary `-` whose value is a Vec, and the
-// built-ins dot, norm, matvec, dots and distances (over such trees), become one description
+// kernel the same way, here: a tree of `+ - * /`, unary `-` and the built-ins abs, sqrt, exp,
+// acos and asin of a Vec, whose value is a Vec, and the built-ins dot, norm, matvec, dots and
+// distances (over such trees), become one description
 // (conforma/math.h). What is not arithmetic on vectors - a variable, a call, a scalar worked
 // out of numbers - is a leaf: it is worked out first, in the order the program has it, and
 // the kernel reads it.
@@ -53,13 +54,33 @@ struct Plan {
 };
 
 using TypeOf = std::function<Type(const ast::Expr&)>;
+/// True when a call names a built-in (no function, actor, struct or variant of the program).
+using Builtin = std::function<bool(const ast::Expr&)>;
+
+/// The operation of the built-in `fn` on each item of a Vec (abs, sqrt, exp, acos, asin;
+/// math part three), or 0.
+inline std::uint8_t elementwise(const std::string& fn) {
+  if (fn == "abs") return CONFORMA_MATH_ABS;
+  if (fn == "sqrt") return CONFORMA_MATH_SQRT;
+  if (fn == "exp") return CONFORMA_MATH_EXP;
+  if (fn == "acos") return CONFORMA_MATH_ACOS;
+  if (fn == "asin") return CONFORMA_MATH_ASIN;
+  return 0;
+}
 
 namespace detail {
 
-inline bool vector_op(const ast::Expr& e, const TypeOf& type_of) {
+/// A call of abs, sqrt, exp, acos or asin of one Vec that names the built-in.
+inline bool elementwise_call(const ast::Expr& e, const TypeOf& type_of, const Builtin& builtin) {
+  return e.kind == ast::Expr::Kind::Call && e.args.size() == 1 && elementwise(e.text) != 0 &&
+         type_of(*e.args[0]).kind == Type::Kind::Vec && builtin(e);
+}
+
+inline bool vector_op(const ast::Expr& e, const TypeOf& type_of, const Builtin& builtin) {
   if (type_of(e).kind != Type::Kind::Vec) return false;
   if (e.kind == ast::Expr::Kind::Binary) return e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/";
-  return e.kind == ast::Expr::Kind::Unary && e.text == "-";
+  if (e.kind == ast::Expr::Kind::Unary) return e.text == "-";
+  return elementwise_call(e, type_of, builtin);
 }
 
 /// A node of the tree: an input, a scalar, or an operation on one or two nodes.
@@ -74,7 +95,7 @@ struct Node {
 
 class Builder {
  public:
-  Builder(Plan& plan, const TypeOf& type_of) : plan_(plan), type_of_(type_of) {}
+  Builder(Plan& plan, const TypeOf& type_of, const Builtin& builtin) : plan_(plan), type_of_(type_of), builtin_(builtin) {}
 
   int leaf(const ast::Expr& e, Leaf kind) {
     plan_.exprs.push_back(&e);
@@ -115,8 +136,9 @@ class Builder {
 
   /// The tree of a Vec expression: its operations, down to its leaves.
   int tree(const ast::Expr& e) {
-    if (!vector_op(e, type_of_)) return leaf(e, Leaf::Vector);
+    if (!vector_op(e, type_of_, builtin_)) return leaf(e, Leaf::Vector);
     if (e.kind == ast::Expr::Kind::Unary) return op(CONFORMA_MATH_NEG, tree(*e.args[0]), -1, e.span);
+    if (e.kind == ast::Expr::Kind::Call) return op(elementwise(e.text), tree(*e.args[0]), -1, e.span);
     const int a = side(*e.args[0]);
     const int b = side(*e.args[1]);
     const std::uint8_t code = e.text == "+"   ? CONFORMA_MATH_ADD
@@ -155,6 +177,7 @@ class Builder {
  private:
   Plan& plan_;
   const TypeOf& type_of_;
+  const Builtin& builtin_;
   std::vector<Node> nodes_;
   std::size_t inputs_ = 0;
   std::size_t scalars_ = 0;
@@ -167,8 +190,8 @@ inline bool shallow(const std::vector<std::uint8_t>& code) {
     if (code[pc] == CONFORMA_MATH_INPUT || code[pc] == CONFORMA_MATH_SCALAR) {
       ++pc;
       if (++depth > 64) return false;
-    } else if (code[pc] != CONFORMA_MATH_NEG) {
-      --depth;
+    } else if (code[pc] != CONFORMA_MATH_NEG && (code[pc] < CONFORMA_MATH_ABS || code[pc] > CONFORMA_MATH_ASIN)) {
+      --depth;  // an operation on two values
     }
   }
   return true;
@@ -179,12 +202,12 @@ inline bool shallow(const std::vector<std::uint8_t>& code) {
 namespace detail {
 
 /// A call of a built-in: each Vec argument a tree of its own when `trees`, else a leaf.
-inline bool call(const ast::Expr& e, const TypeOf& type_of, bool trees, Plan& out) {
+inline bool call(const ast::Expr& e, const TypeOf& type_of, const Builtin& builtin, bool trees, Plan& out) {
   out = Plan{};
   Kernel& k = out.kernel;
   k.span = e.span;
   k.name = e.text;
-  Builder b(out, type_of);
+  Builder b(out, type_of, builtin);
   const std::string& fn = e.text;
   // An argument taken as a Vec (a List<Float> is one): a tree when it is arithmetic on vectors.
   const auto vector = [&](std::size_t i) {
@@ -225,6 +248,13 @@ inline bool call(const ast::Expr& e, const TypeOf& type_of, bool trees, Plan& ou
       }
       k.code.push_back(CONFORMA_MATH_MUL);
     }
+  } else if (elementwise_call(e, type_of, builtin)) {  // the argument a leaf: always fits
+    const int x = vector(0);
+    const int root = b.op(elementwise(fn), x, -1, e.span);
+    k.shape = CONFORMA_MATH_MAP;
+    k.gives = Gives::Vec;
+    k.first = b.first(root);
+    b.emit(root);
   } else if (fn == "dots" && e.args.size() == 2) {
     const int x = b.leaf(*e.args[0], Leaf::Rows);
     const int y = b.leaf(*e.args[1], Leaf::Cols);
@@ -242,26 +272,28 @@ inline bool call(const ast::Expr& e, const TypeOf& type_of, bool trees, Plan& ou
 }  // namespace detail
 
 /// The plan for `e` when it is arithmetic on vectors that a kernel runs: an operation whose
-/// value is a Vec, or a call of the built-in dot, norm, matvec, dots or distances (`builtin`:
-/// the call names no function of the program). False otherwise. An operation too large for
-/// one description (more than 256 inputs or scalars, or a stack deeper than 64) is left to
-/// its parts; a call of a built-in always has a plan, its arguments leaves when need be.
-inline bool plan(const ast::Expr& e, const TypeOf& type_of, bool builtin, Plan& out) {
-  if (detail::vector_op(e, type_of)) {
+/// value is a Vec (abs, sqrt, exp, acos and asin of a Vec among them), or a call of the
+/// built-in dot, norm, matvec, dots or distances (`builtin(e)`: the call names no function of
+/// the program). False otherwise. An operation too large for one description (more than 256
+/// inputs or scalars, or a stack deeper than 64) is left to its parts; a call of a built-in
+/// always has a plan, its arguments leaves when need be.
+inline bool plan(const ast::Expr& e, const TypeOf& type_of, const Builtin& builtin, Plan& out) {
+  if (detail::vector_op(e, type_of, builtin)) {
     out = Plan{};
     Kernel& k = out.kernel;
     k.span = e.span;
     k.name = e.text;
-    detail::Builder b(out, type_of);
+    detail::Builder b(out, type_of, builtin);
     const int root = b.tree(e);
     k.shape = CONFORMA_MATH_MAP;
     k.gives = Gives::Vec;
     k.first = b.first(root);
     b.emit(root);
-    return b.fits() && k.code.size() <= 4096 && detail::shallow(k.code);
+    if (b.fits() && k.code.size() <= 4096 && detail::shallow(k.code)) return true;
+    if (e.kind != ast::Expr::Kind::Call) return false;  // an elementwise call: its argument a leaf
   }
-  if (e.kind != ast::Expr::Kind::Call || !builtin) return false;
-  return detail::call(e, type_of, true, out) || detail::call(e, type_of, false, out);
+  if (e.kind != ast::Expr::Kind::Call || !builtin(e)) return false;
+  return detail::call(e, type_of, builtin, true, out) || detail::call(e, type_of, builtin, false, out);
 }
 
 /// The kernel of a call of the built-in `fn` whose arguments are values already (a call the

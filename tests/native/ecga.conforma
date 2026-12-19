@@ -1,0 +1,53 @@
+// Elementwise math on a Vec and elliptic conformal geometric algebra, both on the fused
+// kernels, run by the engine's `shared` backend. The interpreter and the compiled program
+// must agree on each line.
+math {
+  backend: shared,
+}
+
+// One value at a time: abs, sqrt, exp, acos and asin of a Vec are each one map kernel.
+let v = [-2.0, 0.25, 4.0];
+print(abs(v), sqrt(abs(v)), exp([0.0, 1.0]));
+print(acos([1.5, -1.0, 0.5]), asin([0.0, 1.0, -2.0]));
+print(sqrt(abs(v) * 4.0), abs(v - [1.0, 1.0, 1.0]));
+
+// Blades of a base of 3: e1, e2, e3, e+, e- and their products.
+let e1 = ga_blade(3, 1);
+let e2 = ga_blade(3, 2);
+let e12 = ga_gp(e1, e2);
+print(e12[3], ga_gp(e2, e1)[3], ga_gp(e1, e1)[0], ga_gp(ga_blade(3, 16), ga_blade(3, 16))[0]);
+print(ga_outer(e1, e1)[0], ga_inner(e1, e12)[2], ga_rev(e12)[3], ga_grade(ga_gp(e1, e12), 1)[2]);
+print(ga_inner(ga_e0(3), ga_einf(3))[0], ga_gp(ga_einf(3), ga_einf(3))[0], ga_outer(ga_einf(3), ga_e0(3))[24]);
+let pseudo = ga_blade(3, 31);
+print(ga_gp(pseudo, ga_rev(pseudo))[0], ga_undual(ga_dual(e1))[1], ga_norm(e12), ga_norm(ga_blade(3, 16)));
+
+// Points are null vectors; the inner product of two is -|x - y|^2 / 2.
+let x = ga_point([1.0, 2.0, 3.0]);
+let y = ga_point([0.0, 1.0, 1.0]);
+print(len(x), ga_inner(x, y)[0], ga_inner(x, x)[0], ga_unpoint(x));
+
+// Versors: a move, a scaling about the origin, a quarter turn from e1 to e2.
+print(ga_unpoint(ga_apply(ga_translator([0.5, -1.0, 2.0]), x)));
+let big = ga_unpoint(ga_apply(ga_dilator(3, 2.0), x));
+print(round(big[0], 9), round(big[1], 9), round(big[2], 9));
+let quarter = ga_rotor(ga_outer(e1, e2), pi / 2.0);
+let p = ga_unpoint(ga_apply(quarter, ga_point([2.0, 0.0, 0.0])));
+print(round(p[0], 9) + 0.0, round(p[1], 9), round(p[2], 9) + 0.0, round(ga_norm(quarter), 12));
+
+// Spheres and planes as vectors: on (0), inside (above 0), outside (below 0).
+let ball = ga_sphere([0.0, 0.0, 0.0], 1.0);
+print(ga_inner(ga_point([0.0, 1.0, 0.0]), ball)[0], ga_inner(ga_point([0.0, 0.0, 0.5]), ball)[0], ga_inner(ga_point([0.0, 0.0, 2.0]), ball)[0]);
+let ground = ga_plane([0.0, 0.0, 1.0], 1.0);
+print(ga_inner(ga_point([3.0, 4.0, 1.0]), ground)[0], ga_inner(ga_point([0.0, 0.0, 3.0]), ground)[0]);
+
+// Join: the line through the origin and (1, 0, 0) is o ^ P ^ einf; a point on it adds nothing.
+let o = ga_point([0.0, 0.0, 0.0]);
+let line_x = ga_outer(ga_outer(o, ga_point([1.0, 0.0, 0.0])), ga_einf(3));
+print(ga_norm(ga_outer(line_x, ga_point([5.0, 0.0, 0.0]))), ga_norm(ga_outer(line_x, ga_point([0.0, 5.0, 0.0]))), ga_norm(ga_join(e1, e1)));
+// Meet: the planes x = 0 and y = 0 (as blades, the undual of their vectors) meet in the z axis.
+let axis = ga_meet(ga_undual(ga_plane([1.0, 0.0, 0.0], 0.0)), ga_undual(ga_plane([0.0, 1.0, 0.0], 0.0)));
+print(ga_norm(axis), ga_norm(ga_outer(axis, ga_point([0.0, 0.0, 7.0]))), ga_norm(ga_outer(axis, ga_point([1.0, 0.0, 7.0]))));
+
+// The elliptic distance on the unit sphere: u and -u are one point.
+let a = ga_point([1.0, 0.0, 0.0]);
+print(ga_dist(a, ga_point([0.0, 0.0, 1.0])), ga_dist(a, ga_point([-1.0, 0.0, 0.0])), ga_dist(a, ga_point([0.6, 0.8, 0.0])));

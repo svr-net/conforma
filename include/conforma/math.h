@@ -39,6 +39,21 @@ enum {
   CONFORMA_MATH_NEG = 7     /* a -> -a */
 };
 
+/* Operations on one value (math part three): what the elliptic geometry needs (the angle
+ * acos(|<u, v>|), the chord angle 2 asin(c / 2), the field's exp(-d^2 / (2 sigma^2))) and
+ * elementwise math on vectors (`abs(v)`, `sqrt(v)`, `exp(v)`, `acos(v)`, `asin(v)`). Each
+ * pops one value and pushes one. ABS and SQRT are exact or correctly rounded; EXP, ACOS and
+ * ASIN are the C library's std::exp, std::acos and std::asin, so a backend gives the CPU's
+ * digits when it calls the same functions (another library may differ in the last place).
+ * ACOS and ASIN first clip the value to [-1, 1]: -1 below -1, 1 above 1, a NaN stays NaN. */
+enum {
+  CONFORMA_MATH_ABS = 8,   /* a -> |a| */
+  CONFORMA_MATH_SQRT = 9,  /* a -> sqrt(a) */
+  CONFORMA_MATH_EXP = 10,  /* a -> exp(a) */
+  CONFORMA_MATH_ACOS = 11, /* a -> acos(clip(a, -1, 1)) */
+  CONFORMA_MATH_ASIN = 12  /* a -> asin(clip(a, -1, 1)) */
+};
+
 /* The index an input follows: i (along a vector), r (the rows of the result) or c (its
  * columns). */
 enum {

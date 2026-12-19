@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 0.4.0 LANGUAGES CXX)
+project(conforma VERSION 0.5.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -65,6 +65,7 @@ set(CONFORMA_SOURCES
   src/engine.cpp
   src/interop.cpp
   src/bench.cpp
+  src/ecga.cpp
 )
 
 set(CONFORMA_TEST_SOURCES
@@ -78,6 +79,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_library.cpp
   tests/test_math.cpp
   tests/test_wasm.cpp
+  tests/test_ecga.cpp
 )
 
 function(conforma_configure target)

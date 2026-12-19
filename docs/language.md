@@ -2842,6 +2842,24 @@ row of a matrix that is not the size of the vector at the call that takes it. `v
 divides each item by `s`, and `v += w`, `v -= w`, `v *= s` and `v /= s` are kernels that
 write into `v`.
 
+`abs`, `sqrt`, `exp`, `acos` and `asin` of a `Vec` work on each item, and they are
+operations of the kernel too: `sqrt(abs(a - b) * 0.5)` over two `Vec`s is one kernel. `abs` and `sqrt` are exact or correctly rounded; `exp`, `acos` and `asin` are the C
+library's. `acos` and `asin` of a `Vec` first clip each item to `[-1, 1]` (so `acos` of
+1.0000000001, a cosine rounded past 1, is 0, not NaN); of a single number they do not.
+
+```conforma
+let d = [0.0, 1.0, 2.0];
+print(exp(d * 0.0), sqrt(abs([-4.0, 9.0])), abs(d - [1.0, 1.0, 1.0]));
+print(acos([1.0, 2.0, -3.0]), asin([1.5, 0.0]));
+```
+
+prints
+
+```
+[1, 1, 1] [2, 3] [1, 0, 1]
+[0, 0, 3.14159] [1.5708, 0]
+```
+
 ```conforma
 let a = [1.0, 2.0, 3.0];
 let b = [0.5, -1.0, 4.0];
@@ -2879,7 +2897,11 @@ rows times columns times items) is shared out among the program's threads
 Every kernel has a description that every backend reads in the same way: its inputs, its
 scalars, and what is done to one item, as operations in postfix order on a stack. The C
 header `include/conforma/math.h` gives it (`conforma_math_kernel`), with the order of a sum
-written down as above. A backend is a function that takes a description and either runs it,
+written down as above. The operations are `+ - * /` and negation, and on one value `ABS`,
+`SQRT`, `EXP`, `ACOS` and `ASIN` (the last two clip to `[-1, 1]`). The geometry of the
+[spaces](#spaces) (their distances, the field `omega`, the index's searches) and
+[geometric algebra](#geometric-algebra) are kernels of the same kind, offered to the same
+backend. A backend is a function that takes a description and either runs it,
 writing the result, or hands it back to the CPU:
 
 ```c
@@ -2938,16 +2960,22 @@ takes the first level that is available, and the program runs on it:
   `conforma_math_use_vulkan(0)` keeps the chain off it from then on (1 lets it back) and
   says whether there is one. The Dockerfile's target `gpu` builds it and runs it on Mesa's
   lavapipe, a Vulkan device in software on the CPU.
+  The shader runs `NEG` and `ABS`, exact in any double; a kernel with `SQRT`, `EXP`,
+  `ACOS` or `ASIN` is handed back to the CPU, since Vulkan's doubles have no `exp`, `acos`
+  or `asin` and its double `sqrt` is not correctly rounded.
 - **The GPU simulated on the CPU** runs what the compute shader runs, invocation by
-  invocation, on the CPU's threads; it is always there.
+  invocation, on the CPU's threads, and the operations on one value as the CPU computes
+  them; it is always there.
 - **The QPU simulated on the gpu** takes a sum whose item is a product `X * Y` (`dot`,
   `norm`, `matvec`, `dots`, `distances`) of at most 65,536 items and 256 results. For each
   result it amplitude-encodes the items of X and of Y (an RY tree each, on a register of up
   to 16 qubits), runs a Hadamard test between them (an ancilla, H, the two encodings each
   controlled by one value of the ancilla, H) and reads the overlap off the probability of
   the ancilla; the result is that times the two lengths. The state vector is held on the CPU,
-  and every gate on it and every sum of it is a kernel run by the level `gpu` takes. A map,
-  any other sum, or one too large is handed back to the CPU.
+  and every gate on it and every sum of it is a kernel run by the level `gpu` takes, as are
+  the items of X and of Y (`X` may be `acos(b)` or `sqrt(abs(a))`: a kernel the Vulkan GPU
+  hands back goes to the GPU simulated on the CPU). A map, any other sum, or one too large
+  is handed back to the CPU.
 
 **Digits.** Every level of `gpu` gives the digits of `cpu`: the shader takes the items in
 the lanes and blocks of the order above, each operation rounded on its own (the tests
@@ -3047,9 +3075,12 @@ true 0
 ```
 
 - `dist(a, b)` is the geodesic distance, `acos(|<a, b>|) / sqrt(kappa)` in an elliptic
-  space (without the absolute value in a spherical one). It is exact and pure.
+  space (without the absolute value in a spherical one); an angle under about 2.6 degrees
+  (a cosine above 0.999) is taken from the chord, `2 asin(|a -+ b| / 2)`, where `acos`
+  would lose half of its digits. It is exact and pure.
 - `omega(p)` is the conformal scale at `p`: `omega0` plus one Gaussian bump per anchor,
-  times the zoom.
+  `w exp(-dist^2 / (2 width^2))`, times the zoom. The bumps are summed in the order of a
+  kernel's sum (lanes, then blocks), then added to `omega0`.
 - `a ~ b`, also written `cdist(a, b)`, is the conformal distance
   `(omega(a) + omega(b)) / 2 * dist(a, b)`. `pathdist(a, b, steps)` integrates the scale
   along the arc instead. Neither is a metric; see [trade-offs](tradeoffs.md).
@@ -3121,6 +3152,84 @@ red a 1 true
 An entity answers `Vector()`, `Name()`, `Space()`, `Touch()` (how often it was touched),
 `Set(key, value)` and `Get(key)`. It is created by its first message, passivated when
 idle (`system { entity_idle: 30s }`) and restored with its data by the next message.
+
+## Geometric algebra
+
+Elliptic conformal geometric algebra puts the points of an n-dimensional space (and the
+unit sphere in it, where the points of an elliptic space live), spheres, planes, lines and
+circles into one algebra, in which rotations, translations and dilations are products. A
+multivector is a `Vec` of 2^(n+2) coordinates, for n from 1 to 6: 32 for n = 3. Coordinate
+`i` is the basis blade whose vectors are the bits set in `i`:
+
+| Bit of `i` | Vector | Squares to |
+|---|---|---|
+| `k` (for `k < n`) | `e(k+1)` | 1 |
+| `n` | `e+` | 1 |
+| `n + 1` | `e-` | -1 |
+
+A blade is the product of its vectors in the order of their bits. For n = 3, coordinate 0
+is the scalar, 1, 2 and 4 are `e1`, `e2`, `e3`, 8 is `e+`, 16 is `e-`, 3 is `e1 e2`, 24 is
+`e+ e-` and 31 is the pseudoscalar `I`. The origin is `e0 = (e- - e+) / 2` and infinity is
+`einf = e+ + e-`, so that `e0 . einf = -1` and both square to 0. A point `x` is the null
+vector `x + |x|^2 / 2 einf + e0`: the inner product of two points is `-|x - y|^2 / 2`, and
+for two points of the unit sphere it is `cos(angle) - 1`.
+
+| Built-in | Gives |
+|---|---|
+| `ga_point(x)` | the point `x` (a `Vec` of n) as a null vector |
+| `ga_unpoint(X)` | the `Vec` of n of a point, its `e(k)` coordinates over `-X . einf` |
+| `ga_e0(n)`, `ga_einf(n)`, `ga_blade(n, i)` | the origin, infinity, the blade of coordinate `i` |
+| `ga_gp(a, b)` | the geometric product `a b` |
+| `ga_outer(a, b)` | the outer product `a ^ b` |
+| `ga_inner(a, b)` | the inner product, as the left contraction: `e_A . e_B` is `e_A e_B` when the vectors of `A` are among those of `B`, else 0 |
+| `ga_rev(a)`, `ga_grade(a, k)`, `ga_norm(a)` | the reverse (grade `g` times `(-1)^(g (g - 1) / 2)`), the part of grade `k`, `sqrt(abs(<a ~a>_0))` |
+| `ga_dual(a)`, `ga_undual(a)` | `a I^-1` and `a I` |
+| `ga_sphere(c, r)` | the sphere of centre `c` and radius `r` as a vector `S`: a point `P` is on it when `P . S` is 0, inside when it is above 0 |
+| `ga_plane(n, d)` | the plane of unit normal `n` at distance `d` from the origin, the vector `n + d einf` |
+| `ga_meet(a, b)` | the meet `undual(dual(a) ^ dual(b))`: the intersection of two subspaces spanned by points |
+| `ga_join(a, b)` | the join `a ^ b`: the span of two subspaces that share no direction (0 when they share one) |
+| `ga_rotor(B, angle)` | `cos(angle / 2) - sin(angle / 2) B / norm(B)`: the rotation by `angle` in the plane of the bivector `B` |
+| `ga_translator(t)` | `1 - t einf / 2`: the move by `t` |
+| `ga_dilator(n, s)` | `cosh(l / 2) - sinh(l / 2) e+ e-`, `l = ln(s)`: the scaling by `s` about the origin |
+| `ga_apply(V, X)` | `V X ~V`: the versor `V` applied to `X` |
+| `ga_dist(X, Y)` | the elliptic geodesic distance between the points of the unit sphere that `X` and `Y` give (each normalised): the same as `dist` in an elliptic space of dim n |
+
+```conforma
+let x = ga_point([1.0, 2.0, 3.0]);
+let y = ga_point([0.0, 1.0, 1.0]);
+print(len(x), ga_inner(x, y)[0], ga_inner(x, x)[0]);
+print(ga_unpoint(ga_apply(ga_translator([0.5, -1.0, 2.0]), x)));
+let big = ga_unpoint(ga_apply(ga_dilator(3, 2.0), x));
+print(round(big[0], 9), round(big[1], 9), round(big[2], 9));
+let quarter = ga_rotor(ga_outer(ga_blade(3, 1), ga_blade(3, 2)), 1.5707963267948966);
+let p = ga_unpoint(ga_apply(quarter, ga_point([2.0, 0.0, 0.0])));
+print(round(p[0], 9), round(p[1], 9), round(p[2], 9));
+let unit_sphere = ga_sphere([0.0, 0.0, 0.0], 1.0);
+print(ga_inner(ga_point([0.0, 1.0, 0.0]), unit_sphere)[0], ga_inner(ga_point([0.0, 0.0, 2.0]), unit_sphere)[0]);
+let a = ga_point([1.0, 0.0, 0.0]);
+print(ga_dist(a, ga_point([0.0, 0.0, 1.0])), ga_dist(a, ga_point([-1.0, 0.0, 0.0])));
+```
+
+prints
+
+```
+32 -3 0
+[1.5, 1, 5]
+2 4 6
+0 2 0
+0 -1.5
+1.5708 0
+```
+
+Each product is one fused kernel: coordinate `k` of `a b` is the sum over `i` of
+`a[i] * b[i xor k] * s`, where `s` is the sign that the pair of blades gives (and 0 where an
+outer or inner product drops the pair), a grid of 2^(n+2) by 2^(n+2) items summed in the
+order of a kernel's sum. The reverse, the part of a grade and the constructors are map
+kernels, a norm is a sum kernel, and `ga_dist` runs the kernels of `dist`. They are offered
+to the program's math backend like any other kernel, and the interpreter and a compiled
+program run the same code, so they print the same. No coordinate of a result is `-0`. A
+multivector of another size, or two of different sizes, is an error (E0900 "a multivector
+has 2^(n+2) of them").
 
 ## Actors
 

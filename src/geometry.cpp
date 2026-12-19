@@ -108,36 +108,179 @@ double Manifold::ip(const Vec& u, const Vec& v) const noexcept {
 
 namespace {
 
-/// 2 asin(|u - sign * v| / 2): the angle between u and sign * v taken from the chord.
-double chord_angle(const Vec& u, const Vec& v, double sign) noexcept {
-  double sum = 0.0;
-  for (std::size_t i = 0; i < u.size() && i < v.size(); ++i) {
-    const double d = u[i] - sign * v[i];
-    sum += d * d;
+/// Above this cosine (an angle under about 2.6 degrees) acos loses half of its digits:
+/// acos(1 - 1e-16) is 1.5e-8, not 0. Such angles are taken from the chord instead,
+/// 2 asin(|u - s v| / 2), so that a point is at distance 0 from itself and, in an elliptic
+/// space, from its antipode.
+constexpr double kNearCos = 0.999;
+
+/// Room for a few values on the stack, on the heap past that.
+template <class T, std::size_t N = 32>
+class Scratch {
+ public:
+  explicit Scratch(std::size_t n) {
+    if (n > N) big_.resize(n);
+    data_ = n > N ? big_.data() : small_;
   }
-  return 2.0 * std::asin(std::min(1.0, 0.5 * std::sqrt(sum)));
+  Scratch(const Scratch&) = delete;
+  Scratch& operator=(const Scratch&) = delete;
+  T* data() noexcept { return data_; }
+  T& operator[](std::size_t i) noexcept { return data_[i]; }
+
+ private:
+  T small_[N];  // written before it is read
+  std::vector<T> big_;
+  T* data_ = nullptr;
+};
+
+// Each kernel below is offered to the manifold's backend first (math::offer_map, offer_grid,
+// offer_sum); else the CPU runs the same item in the compiled loops of math.hpp.
+template <class F>
+void run_map(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  math::offer_map(backend, k, out, f);
 }
 
-/// Above this cosine (an angle under about 2.6 degrees) acos loses half of its digits:
-/// acos(1 - 1e-16) is 1.5e-8, not 0. Such angles are taken from the chord instead, so
-/// that a point is at distance 0 from itself and, in an elliptic space, from its antipode.
-constexpr double kNearCos = 0.999;
+template <class F>
+void run_grid(const math::Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  math::offer_grid(backend, k, out, f);
+}
+
+template <class F>
+double run_sum(const math::Backend* backend, const conforma_math_kernel& k, F&& f) {
+  return math::offer_sum(backend, k, f);
+}
+
+constexpr std::uint8_t kIn = CONFORMA_MATH_INPUT;
+constexpr std::uint8_t kSc = CONFORMA_MATH_SCALAR;
+
+/// The chords |u - s rows[r]| for r < count (s = +1 or -1), into out: one SUM_SQRT kernel.
+void chords(const math::Backend* backend, const double* u, std::size_t n, const double* const* rows, std::size_t count,
+            double s, double* out) {
+  static constexpr std::uint8_t code[] = {kIn, 0, kSc, 0, kIn, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_SUB,
+                                          kIn, 0, kSc, 0, kIn, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_SUB, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, u, nullptr}, {CONFORMA_MATH_BY_ROW, nullptr, rows}};
+  const double sc[] = {s};
+  const conforma_math_kernel k{CONFORMA_MATH_SUM_SQRT, code, sizeof code, in, 2, sc, 1, n, count, 1};
+  run_grid(backend, k, out, [u, rows, s](std::size_t r, std::size_t, std::size_t i) {
+    const double t = u[i] - s * rows[r][i];
+    return t * t;
+  });
+}
+
+/// scale * 2 asin(c[j] / 2), or scale * (pi - 2 asin(c[j] / 2)) when `opposite` (a spherical
+/// pair next to the antipode), for j < count: one MAP kernel.
+void chord_angles(const math::Backend* backend, const double* c, std::size_t count, double scale, bool opposite,
+                  double* out) {
+  static constexpr std::uint8_t near_code[] = {kSc, 0, kSc, 1, kSc, 2, kIn, 0, CONFORMA_MATH_MUL,
+                                               CONFORMA_MATH_ASIN, CONFORMA_MATH_MUL, CONFORMA_MATH_MUL};
+  static constexpr std::uint8_t far_code[] = {kSc, 0, kSc, 3, kSc, 1, kSc, 2, kIn, 0, CONFORMA_MATH_MUL,
+                                              CONFORMA_MATH_ASIN, CONFORMA_MATH_MUL, CONFORMA_MATH_SUB, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, c, nullptr}};
+  const double sc[] = {scale, 2.0, 0.5, kPi};
+  const conforma_math_kernel k{CONFORMA_MATH_MAP, opposite ? far_code : near_code,
+                               opposite ? sizeof far_code : sizeof near_code, in, 1, sc, 4, count, 1, 1};
+  if (opposite) {
+    run_map(backend, k, out, [c, scale](std::size_t j) { return scale * (kPi - 2.0 * math::asin_clip(0.5 * c[j])); });
+  } else {
+    run_map(backend, k, out, [c, scale](std::size_t j) { return scale * (2.0 * math::asin_clip(0.5 * c[j])); });
+  }
+}
+
+/// The angles (scale 1) or the geodesic distances (scale 1/sqrt(kappa)) from u to rows[r],
+/// r < count, into out:
+///  1. one SUM kernel over the rows: d[r] = <rows[r], u>, in the order of `dot`;
+///  2. one MAP kernel: scale * acos(clip(|d[r]|)) (elliptic) or scale * acos(clip(d[r]));
+///  3. for the pairs whose cosine is above kNearCos, the chord: per sign s, one SUM_SQRT
+///     kernel of (u - s rows[r])^2 and one MAP kernel of the chord's angle.
+void measure(const Manifold& m, const double* u, std::size_t n, const double* const* rows, std::size_t count,
+             double scale, double* out) {
+  if (count == 0) return;
+  const math::Backend* backend = m.backend;
+  const bool elliptic = m.model == Model::Elliptic;
+  Scratch<double> d(count);
+  {
+    static constexpr std::uint8_t code[] = {kIn, 0, kIn, 1, CONFORMA_MATH_MUL};
+    const conforma_math_input in[] = {{CONFORMA_MATH_BY_ROW, nullptr, rows}, {CONFORMA_MATH_VECTOR, u, nullptr}};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, n, count, 1};
+    run_grid(backend, k, d.data(), [rows, u](std::size_t r, std::size_t, std::size_t i) { return rows[r][i] * u[i]; });
+  }
+  {
+    static constexpr std::uint8_t elliptic_code[] = {kSc, 0, kIn, 0, CONFORMA_MATH_ABS, CONFORMA_MATH_ACOS, CONFORMA_MATH_MUL};
+    static constexpr std::uint8_t spherical_code[] = {kSc, 0, kIn, 0, CONFORMA_MATH_ACOS, CONFORMA_MATH_MUL};
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, d.data(), nullptr}};
+    const double sc[] = {scale};
+    const conforma_math_kernel k{CONFORMA_MATH_MAP, elliptic ? elliptic_code : spherical_code,
+                                 elliptic ? sizeof elliptic_code : sizeof spherical_code, in, 1, sc, 1, count, 1, 1};
+    const double* dots = d.data();
+    if (elliptic) {
+      run_map(backend, k, out, [dots, scale](std::size_t r) { return scale * math::acos_clip(std::fabs(dots[r])); });
+    } else {
+      run_map(backend, k, out, [dots, scale](std::size_t r) { return scale * math::acos_clip(dots[r]); });
+    }
+  }
+  // The near pairs, by the sign of their cosine: s = +1, then s = -1.
+  std::size_t near = 0;
+  for (std::size_t r = 0; r < count; ++r) near += (d[r] > kNearCos || d[r] < -kNearCos) ? 1 : 0;
+  if (near == 0) return;
+  Scratch<std::size_t> which(near);
+  Scratch<const double*> picked(near);
+  Scratch<double> c(near);
+  Scratch<double> angle(near);
+  for (const double s : {1.0, -1.0}) {
+    std::size_t k = 0;
+    for (std::size_t r = 0; r < count; ++r) {
+      if (s > 0.0 ? d[r] > kNearCos : d[r] < -kNearCos) {
+        which[k] = r;
+        picked[k++] = rows[r];
+      }
+    }
+    if (k == 0) continue;
+    chords(backend, u, n, picked.data(), k, s, c.data());
+    chord_angles(backend, c.data(), k, scale, !elliptic && s < 0.0, angle.data());
+    for (std::size_t j = 0; j < k; ++j) out[which[j]] = angle[j];
+  }
+}
+
+/// The coordinates of each point, as a kernel's rows; the items each has (u's, or fewer
+/// when a point has fewer).
+std::size_t rows_of(const Vec& u, const Vec* const* vs, std::size_t count, const double** rows) {
+  std::size_t n = u.size();
+  for (std::size_t r = 0; r < count; ++r) {
+    rows[r] = vs[r]->data();
+    n = std::min(n, vs[r]->size());
+  }
+  return n;
+}
+
+/// exp(-(d^2) / (2 sigma^2)), the item of the field's anchors (postfix, without the weight).
+#define CONFORMA_GAUSSIAN(d, s)                                                                      \
+  kIn, d, kIn, d, CONFORMA_MATH_MUL, CONFORMA_MATH_NEG, kSc, 0, kIn, s, CONFORMA_MATH_MUL, kIn, s, \
+      CONFORMA_MATH_MUL, CONFORMA_MATH_DIV, CONFORMA_MATH_EXP
 
 }  // namespace
 
 double Manifold::angle(const Vec& u, const Vec& v) const noexcept {
-  const double d = dot(u, v);
-  if (model == Model::Elliptic) {
-    if (std::fabs(d) > kNearCos) return chord_angle(u, v, d < 0.0 ? -1.0 : 1.0);
-    return std::acos(std::fabs(d));
-  }
-  if (d > kNearCos) return chord_angle(u, v, 1.0);
-  if (d < -kNearCos) return kPi - chord_angle(u, v, -1.0);
-  return std::acos(d);
+  const double* row = v.data();
+  double out = 0.0;
+  measure(*this, u.data(), std::min(u.size(), v.size()), &row, 1, 1.0, &out);
+  return out;
 }
 
 double Manifold::geodesic(const Vec& u, const Vec& v) const noexcept {
-  return (1.0 / std::sqrt(kappa)) * angle(u, v);
+  const double* row = v.data();
+  double out = 0.0;
+  measure(*this, u.data(), std::min(u.size(), v.size()), &row, 1, 1.0 / std::sqrt(kappa), &out);
+  return out;
+}
+
+void Manifold::geodesics(const Vec& u, const Vec* const* vs, std::size_t count, double* out) const {
+  Scratch<const double*> rows(count);
+  measure(*this, u.data(), rows_of(u, vs, count, rows.data()), rows.data(), count, 1.0 / std::sqrt(kappa), out);
+}
+
+void Manifold::angles(const Vec& u, const Vec* const* vs, std::size_t count, double* out) const {
+  Scratch<const double*> rows(count);
+  measure(*this, u.data(), rows_of(u, vs, count, rows.data()), rows.data(), count, 1.0, out);
 }
 
 double Manifold::diameter() const noexcept {
@@ -235,9 +378,32 @@ bool ConformalField::remove_anchor(std::size_t index) {
 
 double ConformalField::omega(const Manifold& m, const Vec& u) const noexcept {
   double sum = omega0_;
-  for (const auto& anchor : anchors_) {
-    const double d = m.geodesic(u, anchor.a);
-    sum += anchor.w * std::exp(-(d * d) / (2.0 * anchor.sigma * anchor.sigma));
+  const std::size_t count = anchors_.size();
+  if (count != 0) {
+    // The anchors' distances in one batch, then one sum kernel of w_k exp(-d_k^2 / (2 sigma_k^2)),
+    // in the order of math.h, added to Omega_0.
+    Scratch<const Vec*> at(count);
+    Scratch<double> d(count);
+    Scratch<double> w(count);
+    Scratch<double> sigma(count);
+    for (std::size_t k = 0; k < count; ++k) {
+      at[k] = &anchors_[k].a;
+      w[k] = anchors_[k].w;
+      sigma[k] = anchors_[k].sigma;
+    }
+    m.geodesics(u, at.data(), count, d.data());
+    static constexpr std::uint8_t code[] = {kIn, 1, CONFORMA_GAUSSIAN(0, 2), CONFORMA_MATH_MUL};
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, d.data(), nullptr},
+                                      {CONFORMA_MATH_VECTOR, w.data(), nullptr},
+                                      {CONFORMA_MATH_VECTOR, sigma.data(), nullptr}};
+    const double sc[] = {2.0};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 3, sc, 1, count, 1, 1};
+    const double* dd = d.data();
+    const double* ww = w.data();
+    const double* ss = sigma.data();
+    sum = omega0_ + run_sum(m.backend, k, [dd, ww, ss](std::size_t i) {
+            return ww[i] * std::exp(-(dd[i] * dd[i]) / (2.0 * ss[i] * ss[i]));
+          });
   }
   sum *= zoom_;
   return sum > kOmegaFloor ? sum : kOmegaFloor;  // also maps NaN to the floor
@@ -245,20 +411,79 @@ double ConformalField::omega(const Manifold& m, const Vec& u) const noexcept {
 
 double ConformalField::adapt(const Manifold& m, const Vec& u, double target, double rate, double new_sigma) {
   const double error = target - omega(m, u);
-  std::vector<double> phi(anchors_.size());
+  const std::size_t count = anchors_.size();
+  std::vector<double> phi(count);
   double strongest = 0.0;
-  for (std::size_t k = 0; k < anchors_.size(); ++k) {
-    const double d = m.geodesic(u, anchors_[k].a);
-    phi[k] = std::exp(-(d * d) / (2.0 * anchors_[k].sigma * anchors_[k].sigma));
-    strongest = std::max(strongest, phi[k]);
+  if (count != 0) {
+    // phi_k = exp(-d_k^2 / (2 sigma_k^2)): the anchors' distances in one batch, one map kernel.
+    std::vector<const Vec*> at(count);
+    std::vector<double> d(count);
+    std::vector<double> sigma(count);
+    for (std::size_t k = 0; k < count; ++k) {
+      at[k] = &anchors_[k].a;
+      sigma[k] = anchors_[k].sigma;
+    }
+    m.geodesics(u, at.data(), count, d.data());
+    static constexpr std::uint8_t code[] = {CONFORMA_GAUSSIAN(0, 1)};
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, d.data(), nullptr}, {CONFORMA_MATH_VECTOR, sigma.data(), nullptr}};
+    const double sc[] = {2.0};
+    const conforma_math_kernel k{CONFORMA_MATH_MAP, code, sizeof code, in, 2, sc, 1, count, 1, 1};
+    const double* dd = d.data();
+    const double* ss = sigma.data();
+    run_map(m.backend, k, phi.data(), [dd, ss](std::size_t i) { return std::exp(-(dd[i] * dd[i]) / (2.0 * ss[i] * ss[i])); });
+    for (const double p : phi) strongest = std::max(strongest, p);
   }
   if (anchors_.empty() || strongest < 1e-3) {
     add_anchor(Anchor{normalize(u), rate * error, new_sigma});
   } else {
-    for (std::size_t k = 0; k < anchors_.size(); ++k) anchors_[k].w += rate * error * phi[k];
+    // w_k + (rate * error) phi_k: one map kernel.
+    std::vector<double> w(count);
+    std::vector<double> next(count);
+    for (std::size_t k = 0; k < count; ++k) w[k] = anchors_[k].w;
+    static constexpr std::uint8_t code[] = {kIn, 0, kSc, 0, kIn, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_ADD};
+    const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, w.data(), nullptr}, {CONFORMA_MATH_VECTOR, phi.data(), nullptr}};
+    const double step = rate * error;
+    const double sc[] = {step};
+    const conforma_math_kernel k{CONFORMA_MATH_MAP, code, sizeof code, in, 2, sc, 1, count, 1, 1};
+    const double* ww = w.data();
+    const double* pp = phi.data();
+    run_map(m.backend, k, next.data(), [ww, pp, step](std::size_t i) { return ww[i] + step * pp[i]; });
+    for (std::size_t k = 0; k < count; ++k) anchors_[k].w = next[k];
     ++version_;
   }
   return omega(m, u);
+}
+
+#undef CONFORMA_GAUSSIAN
+
+// ---------------------------------------------------------------------------
+// batches of distances
+// ---------------------------------------------------------------------------
+void IDistanceMetric::distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas,
+                                       std::size_t count, double* out) const {
+  for (std::size_t r = 0; r < count; ++r) out[r] = distance_cached(u, omega_u, *vs[r], omegas[r]);
+}
+
+void GeodesicMetric::distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas,
+                                      std::size_t count, double* out) const {
+  (void)omega_u;
+  (void)omegas;
+  m_.geodesics(u, vs, count, out);
+}
+
+void MidpointConformalMetric::distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas,
+                                               std::size_t count, double* out) const {
+  if (count == 0) return;
+  const Manifold& m = space_->manifold;
+  Scratch<double> g(count);
+  m.geodesics(u, vs, count, g.data());
+  // (Omega(u) + Omega(v_r)) / 2 * d_E(u, v_r): one map kernel.
+  static constexpr std::uint8_t code[] = {kSc, 0, kSc, 1, kIn, 0, CONFORMA_MATH_ADD, CONFORMA_MATH_MUL, kIn, 1, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, omegas, nullptr}, {CONFORMA_MATH_VECTOR, g.data(), nullptr}};
+  const double sc[] = {0.5, omega_u};
+  const conforma_math_kernel k{CONFORMA_MATH_MAP, code, sizeof code, in, 2, sc, 2, count, 1, 1};
+  const double* gg = g.data();
+  run_map(m.backend, k, out, [omegas, gg, omega_u](std::size_t r) { return 0.5 * (omega_u + omegas[r]) * gg[r]; });
 }
 
 double Space::conformal(const Vec& u, const Vec& v) const noexcept {
@@ -317,19 +542,33 @@ std::vector<std::uint32_t> prune_neighbors(const Manifold& m, const IDistanceMet
     if (kept.size() >= cap) break;
     const double tau = params.gamma * (omega_q / e.omega);
     bool keep = true;
-    for (const PruneCandidate* r : kept) {
-      const double d_er = metric.distance_cached(*e.v, e.omega, *r->v, r->omega);
-      if (d_er < tau * e.dist) {
-        keep = false;  // conformal diversity: e is redundant next to r
-        break;
+    // The distances from e to the kept, a tile of them at a time (one batch of kernels each):
+    // the first kept that makes e redundant ends the walk, so few are computed for nothing.
+    constexpr std::size_t kChunk = math::kGridTile;
+    const Vec* points[kChunk];
+    double omegas[kChunk];
+    double d_er[kChunk];
+    for (std::size_t j0 = 0; keep && j0 < kept.size(); j0 += kChunk) {
+      const std::size_t chunk = std::min(kChunk, kept.size() - j0);
+      for (std::size_t j = 0; j < chunk; ++j) {
+        points[j] = kept[j0 + j]->v;
+        omegas[j] = kept[j0 + j]->omega;
       }
-      if (params.theta_min > 0.0) {
-        const double separation = params.mode == PruneAngleMode::PointSeparation
-                                      ? m.angle(*e.v, *r->v)
-                                      : m.vertex_angle(*e.v, q, *r->v);
-        if (separation < params.theta_min) {
-          keep = false;  // angular redundancy
+      metric.distances_cached(*e.v, e.omega, points, omegas, chunk, d_er);
+      for (std::size_t j = 0; j < chunk; ++j) {
+        const PruneCandidate* r = kept[j0 + j];
+        if (d_er[j] < tau * e.dist) {
+          keep = false;  // conformal diversity: e is redundant next to r
           break;
+        }
+        if (params.theta_min > 0.0) {
+          const double separation = params.mode == PruneAngleMode::PointSeparation
+                                        ? m.angle(*e.v, *r->v)
+                                        : m.vertex_angle(*e.v, q, *r->v);
+          if (separation < params.theta_min) {
+            keep = false;  // angular redundancy
+            break;
+          }
         }
       }
     }
@@ -426,6 +665,19 @@ double EcHnsw::dist_query(const Vec& q, double omega_q, std::uint32_t id, Counte
   return metric_->distance_cached(q, omega_q, n.v, n.omega);
 }
 
+void EcHnsw::dist_batch(const Vec& q, double omega_q, const std::uint32_t* ids, std::size_t count, double* out,
+                        Counters& c) const {
+  c.evals += count;
+  batch_points_.resize(count);
+  batch_omegas_.resize(count);
+  for (std::size_t j = 0; j < count; ++j) {
+    const Node& n = nodes_[ids[j]];
+    batch_points_[j] = &n.v;
+    batch_omegas_[j] = n.omega;
+  }
+  metric_->distances_cached(q, omega_q, batch_points_.data(), batch_omegas_.data(), count, out);
+}
+
 std::vector<EcHnsw::Cand> EcHnsw::search_layer(const Vec& q, double omega_q, const std::vector<Cand>& entries,
                                                std::size_t ef, int layer, Counters& c,
                                                std::uint32_t exclude) const {
@@ -451,10 +703,17 @@ std::vector<EcHnsw::Cand> EcHnsw::search_layer(const Vec& q, double omega_q, con
     ++c.hops;
     const Node& node = nodes_[cur.id];
     if (layer >= static_cast<int>(node.nbrs.size())) continue;
+    // The neighbours not seen yet, their distances in one batch, then offered in order.
+    batch_ids_.clear();
     for (const std::uint32_t n : node.nbrs[static_cast<std::size_t>(layer)]) {
-      if (!mark_visited(n)) continue;
-      const double d = dist_query(q, omega_q, n, c);
-      if (best.size() < ef || d < best.top().dist) offer(Cand{d, n});
+      if (mark_visited(n)) batch_ids_.push_back(n);
+    }
+    if (batch_ids_.empty()) continue;
+    batch_dists_.resize(batch_ids_.size());
+    dist_batch(q, omega_q, batch_ids_.data(), batch_ids_.size(), batch_dists_.data(), c);
+    for (std::size_t j = 0; j < batch_ids_.size(); ++j) {
+      const double d = batch_dists_[j];
+      if (best.size() < ef || d < best.top().dist) offer(Cand{d, batch_ids_[j]});
     }
   }
   std::vector<Cand> out(best.size());
@@ -486,14 +745,19 @@ void EcHnsw::reselect(std::uint32_t id, int layer, const std::vector<std::uint32
   pool.insert(pool.end(), extra.begin(), extra.end());
   std::sort(pool.begin(), pool.end());
   pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
-  std::vector<Cand> candidates;
-  candidates.reserve(pool.size());
+  std::vector<std::uint32_t> ids;
+  ids.reserve(pool.size());
   for (const std::uint32_t other : pool) {
     if (other == id || nodes_[other].deleted) continue;
     if (layer > nodes_[other].level) continue;
-    candidates.push_back(
-        Cand{metric_->distance_cached(node.v, node.omega, nodes_[other].v, nodes_[other].omega), other});
+    ids.push_back(other);
   }
+  std::vector<double> dists(ids.size());
+  Counters unused;
+  dist_batch(node.v, node.omega, ids.data(), ids.size(), dists.data(), unused);
+  std::vector<Cand> candidates;
+  candidates.reserve(ids.size());
+  for (std::size_t j = 0; j < ids.size(); ++j) candidates.push_back(Cand{dists[j], ids[j]});
   node.nbrs[l] = select(id, node.v, node.omega, candidates, layer);
 }
 
@@ -719,9 +983,15 @@ RouteState EcHnsw::refine(const Vec& q_raw, const RouteState& from, std::size_t 
   const double omega_q = space_.omega(q);
   Counters c;
   std::vector<Cand> cur;
-  for (const Hit& hit : from.candidates) {
-    const auto it = by_label_.find(hit.label);
-    if (it != by_label_.end()) cur.push_back(Cand{dist_query(q, omega_q, it->second, c), it->second});
+  {
+    std::vector<std::uint32_t> ids;
+    for (const Hit& hit : from.candidates) {
+      const auto it = by_label_.find(hit.label);
+      if (it != by_label_.end()) ids.push_back(it->second);
+    }
+    std::vector<double> dists(ids.size());
+    dist_batch(q, omega_q, ids.data(), ids.size(), dists.data(), c);
+    for (std::size_t j = 0; j < ids.size(); ++j) cur.push_back(Cand{dists[j], ids[j]});
   }
   int start = from.layer;
   if (cur.empty()) {  // stale or empty route: start over from the entry point
@@ -826,11 +1096,21 @@ std::vector<Hit> EcHnsw::brute_force(const Vec& q_raw, std::size_t k, const IDis
   const double omega_q = space_.omega(q);
   std::vector<Hit> all;
   all.reserve(live_);
-  for (const Node& node : nodes_) {
-    if (node.deleted) continue;
-    const double d = metric != nullptr ? metric->distance(q, node.v)
-                                       : metric_->distance_cached(q, omega_q, node.v, node.omega);
-    all.push_back(Hit{node.label, d});
+  if (metric != nullptr) {
+    for (const Node& node : nodes_) {
+      if (!node.deleted) all.push_back(Hit{node.label, metric->distance(q, node.v)});
+    }
+  } else {
+    // Every live node in one batch of kernels.
+    std::vector<std::uint32_t> ids;
+    ids.reserve(live_);
+    for (std::uint32_t i = 0; i < nodes_.size(); ++i) {
+      if (!nodes_[i].deleted) ids.push_back(i);
+    }
+    std::vector<double> dists(ids.size());
+    Counters unused;
+    dist_batch(q, omega_q, ids.data(), ids.size(), dists.data(), unused);
+    for (std::size_t j = 0; j < ids.size(); ++j) all.push_back(Hit{nodes_[ids[j]].label, dists[j]});
   }
   std::sort(all.begin(), all.end(), [](const Hit& a, const Hit& b) {
     return a.dist < b.dist || (a.dist == b.dist && a.label < b.label);

@@ -15,6 +15,15 @@
 //  * Conformal distance (symmetric midpoint rule):
 //        d_EC(u, v) = (Omega(u) + Omega(v)) / 2 * d_E(u, v).
 //
+// All of this math runs as fused kernels (conforma/math.h), many distances in one kernel:
+// a batch of distances from u to the points v_r is one sum kernel of the dot products <u, v_r>
+// (in the order of `dot`), one map kernel of the angles (ABS, ACOS, a scale), the chord
+// kernels for the pairs closer than about 2.6 degrees, and for d_EC one map kernel of
+// (Omega(u) + Omega(v_r)) / 2 * d_E. Omega(u) is a batch of the anchors' distances and one
+// sum kernel of w_k exp(-d^2 / (2 sigma_k^2)), in the order of math.h, added to Omega_0.
+// Each kernel is offered first to the backend the manifold names (`math { backend: ... }`
+// in a program); with none, the CPU runs its compiled loops.
+//
 // Trade-offs that callers must know about
 // ---------------------------------------
 //  * d_EC is NOT a metric. It is symmetric and zero on identical points, but
@@ -43,6 +52,10 @@
 #include "conforma/common.hpp"
 
 namespace conforma {
+
+namespace math {
+struct Backend;
+}
 
 using Vec = std::vector<double>;
 
@@ -76,6 +89,9 @@ struct Manifold {
   std::size_t dim = 3;
   double kappa = 1.0;
   Model model = Model::Elliptic;
+  /// The backend each kernel of the geometry is offered first (`math { backend: ... }`);
+  /// null: the CPU's compiled loops.
+  const math::Backend* backend = nullptr;
 
   double radius() const noexcept;
   /// |<u,v>| (elliptic) or <u,v> (spherical).
@@ -84,6 +100,11 @@ struct Manifold {
   double angle(const Vec& u, const Vec& v) const noexcept;
   /// d_E(u, v).
   double geodesic(const Vec& u, const Vec& v) const noexcept;
+  /// d_E(u, *vs[r]) for r < count, into out: one batch of fused kernels. Each *vs[r] has at
+  /// least u.size() coordinates. geodesic(u, v) is the batch of one, so the two agree.
+  void geodesics(const Vec& u, const Vec* const* vs, std::size_t count, double* out) const;
+  /// angle(u, *vs[r]) for r < count, into out, the same way.
+  void angles(const Vec& u, const Vec* const* vs, std::size_t count, double* out) const;
   /// Largest possible d_E: pi*R/2 (elliptic) or pi*R (spherical).
   double diameter() const noexcept;
   /// v, or -v when the model is elliptic and -v lies on u's hemisphere.
@@ -162,6 +183,11 @@ class IDistanceMetric {
     (void)omega_v;
     return distance(u, v);
   }
+  /// distance_cached(u, omega_u, *vs[r], omegas[r]) for r < count, into out: the index asks
+  /// for its distances in batches. The metrics of this file run a batch as a few fused
+  /// kernels; this default calls distance_cached for each.
+  virtual void distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas,
+                                std::size_t count, double* out) const;
   virtual const char* name() const noexcept = 0;
   /// True only when the triangle inequality is guaranteed.
   virtual bool is_metric() const noexcept = 0;
@@ -172,6 +198,8 @@ class GeodesicMetric final : public IDistanceMetric {
  public:
   explicit GeodesicMetric(Manifold m) : m_(m) {}
   double distance(const Vec& u, const Vec& v) const override { return m_.geodesic(u, v); }
+  void distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas, std::size_t count,
+                        double* out) const override;
   const char* name() const noexcept override { return "geodesic"; }
   bool is_metric() const noexcept override { return true; }
 
@@ -188,6 +216,8 @@ class MidpointConformalMetric final : public IDistanceMetric {
   double distance_cached(const Vec& u, double omega_u, const Vec& v, double omega_v) const override {
     return 0.5 * (omega_u + omega_v) * space_->manifold.geodesic(u, v);
   }
+  void distances_cached(const Vec& u, double omega_u, const Vec* const* vs, const double* omegas, std::size_t count,
+                        double* out) const override;
   const char* name() const noexcept override { return "conformal-midpoint"; }
   bool is_metric() const noexcept override { return false; }
 
@@ -402,6 +432,9 @@ class EcHnsw {
 
   std::size_t cap(int layer) const noexcept { return layer == 0 ? params_.M_max0 : params_.M; }
   double dist_query(const Vec& q, double omega_q, std::uint32_t id, Counters& c) const;
+  /// The routing distances from q to the nodes ids[0 .. count), into out: one batch.
+  void dist_batch(const Vec& q, double omega_q, const std::uint32_t* ids, std::size_t count, double* out,
+                  Counters& c) const;
   std::vector<Cand> search_layer(const Vec& q, double omega_q, const std::vector<Cand>& entries,
                                  std::size_t ef, int layer, Counters& c, std::uint32_t exclude) const;
   std::vector<std::uint32_t> select(std::uint32_t self, const Vec& q, double omega_q,
@@ -429,6 +462,11 @@ class EcHnsw {
   // Search scratch space; the reason the index is single-threaded.
   mutable std::vector<std::uint32_t> visit_stamp_;
   mutable std::uint32_t stamp_ = 0;
+  // The batch a search hands to the metric: the nodes, their points and their Omega.
+  mutable std::vector<std::uint32_t> batch_ids_;
+  mutable std::vector<const Vec*> batch_points_;
+  mutable std::vector<double> batch_omegas_;
+  mutable std::vector<double> batch_dists_;
 };
 
 }  // namespace conforma

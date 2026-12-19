@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 40 (release 0.4.0).
+Last edited on 2026-12-19, in pull request 41 (release 0.5.0: elliptic conformal geometry on the fused kernels).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -44,6 +44,23 @@ The owner's own words, in the order they were given. They are the task.
 - "Do you need to run all checks every single time you change something." - answered
   with the check policy in `CLAUDE.md`: two targets locally before a push, all of them on the
   pull request.
+- "Any math goes to optimised fused kernels with Injectable CPU, GPU and QPU backends";
+  "Optimise fused kernels by using vector enroll and matrix tailing and make fuused kernels
+  shearable across backends" (pull request 38).
+- "When QPU backend is not available fallback on GPU simulated QPU and further if GPU
+  backend is not available fallback to CPU simulated GPU" (pull request 40).
+- "Extend test coverage to 100%" (started, then paused by the next instruction: see
+  "Work that is not on `main`").
+- "btw I presume we have elliptic conformal geometric algebra math in the fused kernels as
+  well"; "Did I instruct you that all math goes to fused kernel? Can we accelerate work
+  please!" (pull request 41).
+- "After release focus solely hot to utilise full functionality of ecga with all grades and
+  conformal mappings on multiple dimensions in order to have the best accurate and
+  performing programmatic language code." - read as: after release 0.5.0, only the
+  elliptic conformal geometric algebra, until it is complete: every grade and involution,
+  inverses, exponentials and logarithms, conformal objects and their readouts, every
+  conformal map (Euclidean and of the sphere), in every dimension the kernels allow, as fast
+  and as accurate as the kernels can be made.
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
 (repository `svr-net/meaning`) is built on. So a limit of Conforma that the engine would
@@ -90,8 +107,9 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1 and 0.4.0 are released (0.4.0 by pull request 40:
-  the math backends `gpu` and `qpu`; 0.3.0 by pull request 38: pull
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0 and 0.5.0 are released (0.5.0 by pull request
+  41: elliptic conformal geometry on the fused kernels; 0.4.0 by pull request 40: the math
+  backends `gpu` and `qpu`; 0.3.0 by pull request 38: pull
   requests 13 to 37; 0.3.1 by pull request 39, which made CI faster); everything since is
   under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
   built in the same run (`conforma-<version>-linux-x86_64.tar.gz`). **This repository's
@@ -124,7 +142,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 40 once it is merged. Merged so far:
+`main` is at the merge of pull request 41 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -166,6 +184,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 41 | release 0.5.0: elliptic conformal geometry on the fused kernels: the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS`, `ASIN` in `math.h` on every level (Vulkan runs `ABS` and hands back the others); the geometry of the spaces and the index in batches of kernels; the `ga_` built-ins of elliptic conformal geometric algebra (item 10 below, part three) |
 | 40 | release 0.4.0: the math backends `gpu` and `qpu` as chains of fallback levels (`gpu`: host GPU device, Vulkan, the GPU simulated on the CPU; `qpu`: host QPU device, the QPU's circuit simulated on the level `gpu` takes); `math_backend()`; the docker target and CI job `gpu` (Vulkan on lavapipe) (item 10 below, part two) |
 | 39 | release 0.3.1: faster CI. Each job keeps its layers in the registry cache `ghcr.io/svr-net/conforma-cache`; stages copy only what they read (`native`, `wasm` and `browser` compile the command without the unit tests, `CONFORMA_TESTS=OFF`); the unit tests run as one process for each processor (`tests/run_tests.sh`); `native` and `wasm` run in two parts each (`CONFORMA_SHARD`) |
 
@@ -210,7 +229,32 @@ measured" in the README.
 
 ### Work that is not on `main`
 
-None known when this was written. **Where to look** anyway: the earlier session could
+**Test coverage to 100% (paused by the owner's instruction to work on the geometric algebra
+only).** On `main` there is nothing of it yet. What was learned, so it can be picked up:
+- A coverage target (CMake build type `Coverage`: `-O0 -g --coverage
+  -fprofile-update=atomic`; gcovr from Ubuntu's packages) measured 91.1% of the lines of
+  `src/` and `include/` (19,315 of 21,196), 88.0% of functions, 55.6% of branches, before
+  any test was added. The most lines left: `engine.cpp` 562, `typecheck.cpp` 391,
+  `value.cpp` 129, `ir.cpp` 116, `main.cpp` 102, `codegen.cpp` 84, `quantum.cpp` 79,
+  `pack.cpp` 78, `actor.cpp` 77, `parser.cpp` 74.
+- Compiled programs must not link the instrumented library unless they are compiled with
+  `--coverage` too (else `__gcov_init` is undefined). To count `native.hpp`, compile them
+  through a wrapper: `g++ "$@" -O0 --coverage -fprofile-update=atomic -dumpdir <a fresh
+  directory>/`, set as `CXX` for `cli.sh` and `native.sh`, and run gcovr with that directory
+  as a search path and `--gcov-ignore-errors=source_not_found
+  --gcov-ignore-errors=no_working_dir_found` (the generated `.cpp` is deleted). One more
+  file that only includes `native.hpp`, compiled with `-fkeep-inline-functions`, makes the
+  inline functions no program calls count as missing.
+- At `-O0` the crypto programs of `tests/native` need more than 120 s: `native.sh` should
+  take its time limit from a variable.
+- About 130 of the missing lines are a lone `}` reached only when an exception unwinds;
+  gcovr's `--exclude-noncode-lines` drops them.
+- Bugs found in `src/main.cpp` while writing the tests (fixed in a branch that was never
+  run, so fix them again): `fmt --write` truncates the file when the write fails and still
+  exits 0; `export-qasm -o` does not check its write; a directory given as the program is
+  read as an empty program; `build` leaves its `.cpp` and `.h` behind when it stops early.
+
+**Where to look** for other work: the earlier session could
 push to one branch only, `ccr-775d47c4-dq9w4i`:
 
     git fetch origin ccr-775d47c4-dq9w4i && git log --oneline origin/main..FETCH_HEAD
@@ -269,6 +313,19 @@ imported by name, its plain functions are not reachable as `x.name()`.
 
 Each item removes a limit listed in `README.md` under "What it is not yet"; when an item
 merges, that list is edited in the same pull request.
+
+**First, by the owner's instruction after release 0.5.0: the elliptic conformal geometric
+algebra, and nothing else, until it is complete** (see "What the owner asked for"). Two
+parts were started at once after 0.5.0: (A) the kernels: sparse products (only the nonzero
+coordinates and the result blades that can be nonzero), more dimensions than 6, batches
+(one versor applied to many points in one kernel), and a compensated sum in `math.h` for
+the sums that cancel (the inner product of close points); (B) the functions: every grade
+and involution, right contraction, scalar, commutator and regressive products, inverses,
+exp, log and sqrt of versors, projection and rejection, the sandwich with the grade
+involution, conformal objects from points and their readouts (centre, radius, direction,
+location, the points of a point pair, the angle between objects), and the conformal maps
+(dilation about a centre, inversion, reflection, transversion, motors; rotations and
+boosts of the unit sphere). Look for them under "Where the work stands" first.
 
 ### 1. Traits and bounds on type parameters
 
@@ -438,8 +495,11 @@ come before a network transport, in this order:
    the 6.4 MB takes 162-175 ms against Python's 98 ms.
 10. **Part one done in pull request 38** (see "Fused math kernels" below); **part two
    done** (see "The math backends `gpu` and `qpu`" below): the chains `gpu` and `qpu`
-   on `include/conforma/math.h`, with their fallback levels. **Next**: the math of the
-   spaces and of the conformal algebra on the same kernels. The owner's
+   on `include/conforma/math.h`, with their fallback levels; **part three done in pull
+   request 41** (see "Elliptic conformal geometry on the fused kernels" below). **Next**:
+   the math still outside the kernels (the Simpson sum of `PathIntegralConformalMetric`,
+   the scalar `cos`, `sin`, `cosh`, `log` of a rotor's or a dilator's parameter), and the
+   GPU's own `SQRT`, `EXP`, `ACOS`, `ASIN` with the CPU's digits (today handed back). The owner's
    instructions of 2026-12-19: "Any math goes to optimised fused kernels with Injectable
    CPU, GPU and QPU backends", and "Optimise fused kernels by using vector enroll and
    matrix tailing and make fuused kernels shearable across backends" (read as: unrolled
@@ -1422,8 +1482,48 @@ simulated GPU".
   and fills its buffers: a speed of a hardware GPU is not measured.)
 - Not verified: a hardware GPU (only lavapipe, a software Vulkan device, has run the Vulkan
   level; on another device the digits are the tests' to check), a real QPU (no device of
-  the host exists in this repository; the tests use one that runs on the CPU), and CI: the
-  workflow has no job for the target `gpu` yet (add one: it needs no GPU).
+  the host exists in this repository; the tests use one that runs on the CPU). CI runs the
+  target `gpu` as a job of its own (pull request 40).
+
+### Elliptic conformal geometry on the fused kernels (item 10, part three)
+
+The owner's words, verbatim: "btw I presume we have elliptic conformal geometric algebra
+math in the fused kernels as well" and "Did I instruct you that all math goes to fused
+kernel?".
+
+- `math.h`: operations on one value `ABS` = 8, `SQRT` = 9, `EXP` = 10, `ACOS` = 11, `ASIN` =
+  12 (the last two clip to [-1, 1]); `math::one_value` and `math::apply` in `math.hpp` are
+  what every CPU path computes. The compiled loops, `shared`, the fusion planner
+  (`src/fuse.hpp`) and the C++ back end run them; `abs`, `sqrt`, `exp`, `acos`, `asin` of a
+  `Vec` fuse with the arithmetic around them.
+- The levels: the GPU simulated on the CPU runs them with `apply` (the CPU's digits); the
+  shader (`src/math_gpu.comp`) runs `ABS` (8), and `vulkan_run` hands back a kernel with
+  `SQRT` to `ASIN` (Vulkan has no double `exp`, `acos`, `asin`; its double `sqrt` is not
+  correctly rounded); the QPU's `split_of` counts them as taking one value, so `X` and `Y`
+  of a sum of `X * Y` may hold them (their items run on the gpu level, a kernel Vulkan
+  hands back going to the simulated GPU).
+- The geometry (`src/geometry.cpp`, `include/conforma/geometry.hpp`): distances in batches
+  (one kernel for the dot products, one for the clipped `acos`, chord kernels for close
+  pairs), `omega` one sum kernel over its anchors, `adapt` two map kernels, a batch `d_EC`;
+  the index's search, candidate lists, reselection, refinement, brute force and pruning use
+  the batches. Summing order changed: `omega` with two or more anchors sums the anchors in
+  lane order, then adds `omega0`; the chord of close points (cosine above 0.999) is summed in
+  lane order. No expected output changed.
+- Elliptic conformal geometric algebra (`include/conforma/ecga.hpp`, `src/ecga.cpp`): 22
+  `ga_` built-ins, each a kernel offered to the program's backend. A multivector is a `Vec` of
+  2^(n+2) coordinates, n from 1 to 6 (the blade layout is in docs/language.md, "Geometric
+  algebra"): points as null vectors, `e0`, `einf`, geometric, outer and inner products,
+  reversion, grades, dual, norm, spheres and planes, meet and join, rotors, translators,
+  dilators, applying a versor, the elliptic distance.
+- Tests: `tests/test_ecga.cpp` (new), `tests/native/ecga.conforma` with `.expected`,
+  `the_levels_run_the_operations_on_one_value` in `tests/test_math.cpp`, two examples in
+  docs/language.md.
+- Measured: see the pull request and CHANGELOG. `BENCH` of the index (20,000 points, dim
+  32, 500 queries): recall, hops and distance evaluations unchanged; mean latency 425.6 ->
+  316.8 us (elliptic), 382.4 -> 244.8 us (spherical), with other builds sharing the machine,
+  so part of it is load.
+- Not verified: a hardware GPU for the new operations; `wasm`, `clang`, `sanitize`, `tsan`,
+  `direct`, `dist` before CI runs them.
 
 ### 5. Moving the meaning engine onto Conforma
 

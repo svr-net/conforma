@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "conforma/common.hpp"
+#include "conforma/ecga.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
 #include "conforma/kernel.hpp"
@@ -1897,8 +1898,62 @@ class Vm {
   }
 
   // --- built-in functions ---------------------------------------------------------------
+  /// The built-ins of elliptic conformal geometric algebra (src/ecga.cpp): a multivector is a
+  /// Vec of 2^(n+2) coordinates, each product one fused kernel on the program's math backend.
+  RuntimeValue geometric_algebra(const std::string& fn, const Args& a, Span span) {
+    const math::Backend* backend = shared_.math;
+    const auto v = [&a](std::size_t i) { return to_vec(a.at(i)); };
+    const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
+    const auto count = [&a, &fn, span](std::size_t i) {
+      const std::int64_t x = to_int(a.at(i));
+      if (x < 0) throw RuntimeError("`" + fn + "` takes no negative count", span);
+      return static_cast<std::size_t>(x);
+    };
+    try {
+      if (fn == "ga_gp") return ecga::product(ecga::Product::Geometric, v(0), v(1), backend);
+      if (fn == "ga_outer") return ecga::product(ecga::Product::Outer, v(0), v(1), backend);
+      if (fn == "ga_inner") return ecga::product(ecga::Product::Inner, v(0), v(1), backend);
+      if (fn == "ga_rev") return ecga::reverse(v(0), backend);
+      if (fn == "ga_grade") return ecga::grade(v(0), static_cast<int>(std::clamp<std::int64_t>(to_int(a.at(1)), -1, 64)), backend);
+      if (fn == "ga_dual") return ecga::dual(v(0), backend);
+      if (fn == "ga_undual") return ecga::undual(v(0), backend);
+      if (fn == "ga_norm") return ecga::norm(v(0), backend);
+      if (fn == "ga_blade") return ecga::blade(count(0), count(1));
+      if (fn == "ga_e0") return ecga::e0(count(0));
+      if (fn == "ga_einf") return ecga::einf(count(0));
+      if (fn == "ga_point") return ecga::point(v(0), backend);
+      if (fn == "ga_unpoint") return ecga::unpoint(v(0), backend);
+      if (fn == "ga_sphere") return ecga::sphere(v(0), num(1), backend);
+      if (fn == "ga_plane") return ecga::plane(v(0), num(1), backend);
+      if (fn == "ga_meet") return ecga::meet(v(0), v(1), backend);
+      if (fn == "ga_join") return ecga::join(v(0), v(1), backend);
+      if (fn == "ga_rotor") return ecga::rotor(v(0), num(1), backend);
+      if (fn == "ga_translator") return ecga::translator(v(0), backend);
+      if (fn == "ga_dilator") return ecga::dilator(count(0), num(1), backend);
+      if (fn == "ga_apply") return ecga::apply(v(0), v(1), backend);
+      if (fn == "ga_dist") return ecga::dist(v(0), v(1), backend);
+    } catch (const std::invalid_argument& e) {
+      throw RuntimeError("`" + fn + "`: " + e.what(), span);
+    }
+    throw RuntimeError("there is no built-in `" + fn + "`", span);
+  }
+
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
+    // abs, sqrt, exp, acos or asin of a Vec handed over as a value: each item, one kernel.
+    if (a.size() == 1 && std::holds_alternative<std::vector<double>>(a[0].v)) {
+      if (const std::uint8_t op = fuse::elementwise(fn); op != 0) {
+        fuse::Kernel k;
+        k.name = fn;
+        k.span = span;
+        k.shape = CONFORMA_MATH_MAP;
+        k.gives = fuse::Gives::Vec;
+        k.leaves = {fuse::Leaf::Vector};
+        k.code = {CONFORMA_MATH_INPUT, 0, op};
+        return run_kernel(k, {&a[0]}, shared_.math);
+      }
+    }
+    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) return geometric_algebra(fn, a, span);
     // math
     if (fn == "sqrt") return std::sqrt(num(0));
     if (fn == "sin") return std::sin(num(0));
@@ -3530,6 +3585,7 @@ struct Engine::Impl {
       }
     }
     if (spec->params.M_max0 < spec->params.M) spec->params.M_max0 = 2 * spec->params.M;
+    spec->manifold.backend = shared.math;  // the geometry's kernels go to the program's math backend first
     const Manifold manifold = spec->manifold;
     try {
       (void)request(*system, coordinator_of(decl.name), "Create", {}, std::move(spec));

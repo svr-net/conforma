@@ -5,6 +5,31 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.5.0
+
+Elliptic conformal geometry on the fused kernels: the operations on one value in `math.h`
+on every level, the geometry of the spaces and the index in batches of kernels, and the
+`ga_` built-ins of elliptic conformal geometric algebra.
+
+### Elliptic conformal geometry on the fused kernels
+
+- `math.h` has the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS` and `ASIN` (the last
+  two clip to `[-1, 1]`), on every level: the compiled loops, the description run by
+  `shared`, the C++ back end, and the chains `gpu` and `qpu`. The GPU simulated on the CPU
+  runs them with the CPU's digits; the Vulkan GPU runs `ABS` and hands back a kernel with
+  `SQRT`, `EXP`, `ACOS` or `ASIN` (Vulkan's doubles do not promise the CPU's digits for
+  them); the QPU's circuit takes them inside the `X` and `Y` of a sum of `X * Y`. `abs`,
+  `sqrt`, `exp`, `acos` and `asin` of a `Vec` are kernels.
+- The geometry of the spaces runs as batches of kernels offered to the program's backend:
+  distances (`d_E`, `d_EC`) of many points in one batch, the field `omega` as one sum kernel
+  over its anchors, and the index's searches, candidate lists and pruning in batches.
+  `omega` with two anchors or more now adds the anchors' terms in the order of a kernel's
+  sum, then `omega0`; the chord of two close points is summed in that order too.
+- Elliptic conformal geometric algebra (`ga_` built-ins, `include/conforma/ecga.hpp`):
+  points as null vectors, geometric, outer and inner products, reversion, grades, duals,
+  norms, spheres and planes as vectors, meet and join, rotors, translators and dilators,
+  and the elliptic distance, each a kernel.
+
 ## 0.4.0
 
 The math backends `gpu` and `qpu`, with their fallback levels: a program asks for a GPU or

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -198,5 +199,55 @@ struct OneThread {
     body(std::size_t{0}, count);
   }
 };
+
+// --- operations on one value (math part three) -------------------------------------------
+/// clip(a, -1, 1): -1 below -1, 1 above 1; a NaN stays NaN.
+inline double unit_clip(double a) noexcept { return a < -1.0 ? -1.0 : (a > 1.0 ? 1.0 : a); }
+/// CONFORMA_MATH_ACOS: acos of the value clipped to [-1, 1].
+inline double acos_clip(double a) noexcept { return std::acos(unit_clip(a)); }
+/// CONFORMA_MATH_ASIN: asin of the value clipped to [-1, 1].
+inline double asin_clip(double a) noexcept { return std::asin(unit_clip(a)); }
+/// True for an operation that pops one value and pushes one: NEG, and ABS to ASIN.
+inline bool one_value(std::uint8_t op) noexcept {
+  return op == CONFORMA_MATH_NEG || (op >= CONFORMA_MATH_ABS && op <= CONFORMA_MATH_ASIN);
+}
+/// The operation `op` (one_value(op)) on a: what every CPU path of this file computes.
+inline double apply(std::uint8_t op, double a) noexcept {
+  switch (op) {
+    case CONFORMA_MATH_NEG: return -a;
+    case CONFORMA_MATH_ABS: return std::fabs(a);
+    case CONFORMA_MATH_SQRT: return std::sqrt(a);
+    case CONFORMA_MATH_EXP: return std::exp(a);
+    case CONFORMA_MATH_ACOS: return acos_clip(a);
+    default: return asin_clip(a);
+  }
+}
+
+// --- one kernel, from library code ---------------------------------------------------------
+// The description is offered to `backend` first; else the CPU runs the same item, written as
+// a lambda f, in the compiled loops above, on the calling thread (the geometry of a space
+// and an index are each one actor's; a multivector is one call's).
+
+/// A MAP kernel: out[i] = f(i), i < k.n.
+template <class F>
+void offer_map(const Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  if (!offer(backend, k, out)) map(k.n, out, f, OneThread{});
+}
+
+/// A SUM or SUM_SQRT kernel over its grid: out[r * k.cols + c] from f(r, c, i).
+template <class F>
+void offer_grid(const Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  if (offer(backend, k, out)) return;
+  const bool root = k.shape == CONFORMA_MATH_SUM_SQRT;
+  grid(k.rows, k.cols, k.n, out, f, [root](double t) { return root ? std::sqrt(t) : t; }, OneThread{});
+}
+
+/// A SUM kernel of one result: the sum of f(i), i < k.n.
+template <class F>
+double offer_sum(const Backend* backend, const conforma_math_kernel& k, F&& f) {
+  double out = 0.0;
+  if (offer(backend, k, &out)) return out;
+  return sum(k.n, f, OneThread{});
+}
 
 }  // namespace conforma::math

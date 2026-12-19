@@ -79,6 +79,18 @@ inline void binary(Slot& a, const Slot& b, double* d, std::size_t m, F&& f) {
   a = Slot{d, 0.0, false};
 }
 
+/// An operation on one value: a scalar stays a scalar, items go to d.
+template <class F>
+inline void one(Slot& a, double* d, std::size_t m, F&& f) {
+  if (a.is_scalar) {
+    a.scalar = f(a.scalar);
+    return;
+  }
+  const double* x = a.items;
+  each(d, m, [&](std::size_t j) { return f(x[j]); });
+  a = Slot{d, 0.0, false};
+}
+
 /// Runs a description over the items [i0, i0 + m) at (r, c); m <= kTile. The result is
 /// the items it points to, or a scalar.
 class Machine {
@@ -121,18 +133,12 @@ class Machine {
           --sp;
           binary(stack_[sp - 1], stack_[sp], place(sp - 1), m, [](double x, double y) { return x / y; });
           break;
-        case CONFORMA_MATH_NEG: {
-          Slot& a = stack_[sp - 1];
-          if (a.is_scalar) {
-            a.scalar = -a.scalar;
-          } else {
-            const double* x = a.items;
-            double* d = place(sp - 1);
-            each(d, m, [&](std::size_t j) { return -x[j]; });
-            a = Slot{d, 0.0, false};
-          }
-          break;
-        }
+        case CONFORMA_MATH_NEG: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return -x; }); break;
+        case CONFORMA_MATH_ABS: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return std::fabs(x); }); break;
+        case CONFORMA_MATH_SQRT: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return std::sqrt(x); }); break;
+        case CONFORMA_MATH_EXP: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return std::exp(x); }); break;
+        case CONFORMA_MATH_ACOS: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return acos_clip(x); }); break;
+        case CONFORMA_MATH_ASIN: one(stack_[sp - 1], place(sp - 1), m, [](double x) { return asin_clip(x); }); break;
         default: break;  // check() has refused anything else
       }
     }
@@ -159,7 +165,7 @@ std::size_t depth_of(const conforma_math_kernel& k) {
     if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
       ++pc;
       deepest = std::max(deepest, ++depth);
-    } else if (op != CONFORMA_MATH_NEG) {
+    } else if (!one_value(op)) {
       --depth;
     }
   }
@@ -335,6 +341,8 @@ std::string check(const conforma_math_kernel& k) {
       --depth;
     } else if (op == CONFORMA_MATH_NEG) {
       if (depth < 1) return "a negation takes a value where there is none";
+    } else if (one_value(op)) {
+      if (depth < 1) return "operation " + std::to_string(op) + " takes a value where there is none";
     } else {
       return "operation " + std::to_string(op) + " is not one of math.h";
     }

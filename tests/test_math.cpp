@@ -748,6 +748,86 @@ TEST(math, every_simulated_level_of_qpu_gives_the_same_digits) {
   CHECK_MSG(worst < 1024.0, "the circuit's digits are " << worst << " x 2^-52 of |u| |v| from the CPU's");
 }
 
+TEST(math, the_levels_run_the_operations_on_one_value) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  bool known = false;
+  // a: numbers of every size, across blocks; b: around [-1, 1], with -1, 1, -0.0 and values
+  // outside it, which ACOS and ASIN clip.
+  const std::size_t n = 4097;
+  const std::vector<double> a = numbers(n, 77);
+  std::vector<double> b(n);
+  for (std::size_t i = 0; i < n; ++i) b[i] = std::sin(static_cast<double>(i) * 0.37) * 1.25;
+  b[0] = -1.0;
+  b[1] = 1.0;
+  b[2] = -0.0;
+  b[3] = 1.0000000000000002;
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, a.data(), nullptr}, {CONFORMA_MATH_VECTOR, b.data(), nullptr}};
+  const std::uint8_t I = CONFORMA_MATH_INPUT;
+  struct One {
+    const char* name;
+    std::uint32_t shape;
+    std::vector<std::uint8_t> code;
+  };
+  const std::vector<One> ones = {
+      {"abs", CONFORMA_MATH_MAP, {I, 0, CONFORMA_MATH_ABS, I, 1, CONFORMA_MATH_MUL}},
+      {"sqrt", CONFORMA_MATH_MAP, {I, 0, CONFORMA_MATH_ABS, CONFORMA_MATH_SQRT}},
+      {"exp", CONFORMA_MATH_MAP, {I, 1, CONFORMA_MATH_EXP}},
+      {"acos", CONFORMA_MATH_MAP, {I, 1, CONFORMA_MATH_ACOS}},
+      {"asin", CONFORMA_MATH_MAP, {I, 1, CONFORMA_MATH_ASIN}},
+      {"sum of sqrt |a| exp b", CONFORMA_MATH_SUM, {I, 0, CONFORMA_MATH_ABS, CONFORMA_MATH_SQRT, I, 1, CONFORMA_MATH_EXP, CONFORMA_MATH_MUL}},
+      {"norm of acos b", CONFORMA_MATH_SUM_SQRT, {I, 1, CONFORMA_MATH_ACOS, I, 1, CONFORMA_MATH_ACOS, CONFORMA_MATH_MUL}},
+  };
+  const auto kernel = [&](const One& one) {
+    return conforma_math_kernel{one.shape, one.code.data(), one.code.size(), in, 2, nullptr, 0, n, 1, 1};
+  };
+  const auto results = [&](const One& one) { return one.shape == CONFORMA_MATH_MAP ? n : std::size_t{1}; };
+  // Runs `one` on `backend`: whether the level ran it, and whether it gave the CPU's bits.
+  const auto offered = [&](const math::Backend* backend, const One& one, bool* same) {
+    const conforma_math_kernel k = kernel(one);
+    std::vector<double> cpu(results(one), 0.0);
+    std::vector<double> got(results(one), 0.0);
+    CHECK_EQ(conforma_math_cpu(&k, cpu.data()), 1);
+    const bool ran = math::offer(backend, k, got.data());
+    *same = true;
+    for (std::size_t i = 0; ran && i < cpu.size(); ++i) *same = *same && same_bits(cpu[i], got[i]);
+    return ran;
+  };
+  // The GPU simulated on the CPU runs each of them, with the CPU's digits.
+  (void)conforma_math_use_vulkan(0);
+  const math::Backend* simulated = math::find_backend("gpu", &known);
+  for (const One& one : ones) {
+    bool same = false;
+    CHECK_MSG(offered(simulated, one, &same), "the simulated GPU handed back " << one.name);
+    CHECK_MSG(same, "the simulated GPU gave other digits than the CPU's for " << one.name);
+  }
+  // The QPU's circuit takes the sums of products and hands back the maps; X * X with X =
+  // acos(b) gives the CPU's digits.
+  const math::Backend* qpu = math::find_backend("qpu", &known);
+  for (const One& one : ones) {
+    bool same = false;
+    const bool ran = offered(qpu, one, &same);
+    CHECK_MSG(ran == (one.shape != CONFORMA_MATH_MAP), "the simulated QPU " << (ran ? "ran " : "handed back ") << one.name);
+    if (one.shape == CONFORMA_MATH_SUM_SQRT) CHECK_MSG(same, "the simulated QPU gave other digits for " << one.name);
+  }
+  // The engine's Vulkan GPU runs ABS and hands back SQRT, EXP, ACOS and ASIN, which the CPU
+  // runs with its digits; the QPU on Vulkan runs its acos items on the simulated GPU.
+  if (conforma_math_use_vulkan(1) == 1) {
+    const math::Backend* vulkan = math::find_backend("gpu", &known);
+    for (const One& one : ones) {
+      bool same = false;
+      const bool ran = offered(vulkan, one, &same);
+      const bool runs = std::string(one.name) == "abs";
+      CHECK_MSG(ran == runs, math::level_of(vulkan) << (ran ? " ran " : " handed back ") << one.name);
+      if (ran) CHECK_MSG(same, math::level_of(vulkan) << " gave other digits than the CPU's for " << one.name);
+    }
+    bool same = false;
+    CHECK(offered(math::find_backend("qpu", &known), ones.back(), &same));
+    CHECK_MSG(same, "the QPU on Vulkan gave other digits for " << ones.back().name);
+    std::printf("  measured: %s ran ABS and handed back SQRT, EXP, ACOS and ASIN\n", math::level_of(vulkan).c_str());
+  }
+}
+
 TEST(math, the_simulated_qpu_is_the_hadamard_test_of_the_quantum_machine) {
   const ChainsAsBefore restore;
   (void)conforma_math_use_vulkan(0);

@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 40 (release 0.4.0).
+Last edited on 2026-12-19, in pull request 41 (elliptic conformal geometry on the fused kernels).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -124,7 +124,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 40 once it is merged. Merged so far:
+`main` is at the merge of pull request 41 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -166,6 +166,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 41 | elliptic conformal geometry on the fused kernels: the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS`, `ASIN` in `math.h` on every level (Vulkan runs `ABS` and hands back the others); the geometry of the spaces and the index in batches of kernels; the `ga_` built-ins of elliptic conformal geometric algebra (item 10 below, part three) |
 | 40 | release 0.4.0: the math backends `gpu` and `qpu` as chains of fallback levels (`gpu`: host GPU device, Vulkan, the GPU simulated on the CPU; `qpu`: host QPU device, the QPU's circuit simulated on the level `gpu` takes); `math_backend()`; the docker target and CI job `gpu` (Vulkan on lavapipe) (item 10 below, part two) |
 | 39 | release 0.3.1: faster CI. Each job keeps its layers in the registry cache `ghcr.io/svr-net/conforma-cache`; stages copy only what they read (`native`, `wasm` and `browser` compile the command without the unit tests, `CONFORMA_TESTS=OFF`); the unit tests run as one process for each processor (`tests/run_tests.sh`); `native` and `wasm` run in two parts each (`CONFORMA_SHARD`) |
 
@@ -438,8 +439,11 @@ come before a network transport, in this order:
    the 6.4 MB takes 162-175 ms against Python's 98 ms.
 10. **Part one done in pull request 38** (see "Fused math kernels" below); **part two
    done** (see "The math backends `gpu` and `qpu`" below): the chains `gpu` and `qpu`
-   on `include/conforma/math.h`, with their fallback levels. **Next**: the math of the
-   spaces and of the conformal algebra on the same kernels. The owner's
+   on `include/conforma/math.h`, with their fallback levels; **part three done in pull
+   request 41** (see "Elliptic conformal geometry on the fused kernels" below). **Next**:
+   the math still outside the kernels (the Simpson sum of `PathIntegralConformalMetric`,
+   the scalar `cos`, `sin`, `cosh`, `log` of a rotor's or a dilator's parameter), and the
+   GPU's own `SQRT`, `EXP`, `ACOS`, `ASIN` with the CPU's digits (today handed back). The owner's
    instructions of 2026-12-19: "Any math goes to optimised fused kernels with Injectable
    CPU, GPU and QPU backends", and "Optimise fused kernels by using vector enroll and
    matrix tailing and make fuused kernels shearable across backends" (read as: unrolled
@@ -1422,8 +1426,48 @@ simulated GPU".
   and fills its buffers: a speed of a hardware GPU is not measured.)
 - Not verified: a hardware GPU (only lavapipe, a software Vulkan device, has run the Vulkan
   level; on another device the digits are the tests' to check), a real QPU (no device of
-  the host exists in this repository; the tests use one that runs on the CPU), and CI: the
-  workflow has no job for the target `gpu` yet (add one: it needs no GPU).
+  the host exists in this repository; the tests use one that runs on the CPU). CI runs the
+  target `gpu` as a job of its own (pull request 40).
+
+### Elliptic conformal geometry on the fused kernels (item 10, part three)
+
+The owner's words, verbatim: "btw I presume we have elliptic conformal geometric algebra
+math in the fused kernels as well" and "Did I instruct you that all math goes to fused
+kernel?".
+
+- `math.h`: operations on one value `ABS` = 8, `SQRT` = 9, `EXP` = 10, `ACOS` = 11, `ASIN` =
+  12 (the last two clip to [-1, 1]); `math::one_value` and `math::apply` in `math.hpp` are
+  what every CPU path computes. The compiled loops, `shared`, the fusion planner
+  (`src/fuse.hpp`) and the C++ back end run them; `abs`, `sqrt`, `exp`, `acos`, `asin` of a
+  `Vec` fuse with the arithmetic around them.
+- The levels: the GPU simulated on the CPU runs them with `apply` (the CPU's digits); the
+  shader (`src/math_gpu.comp`) runs `ABS` (8), and `vulkan_run` hands back a kernel with
+  `SQRT` to `ASIN` (Vulkan has no double `exp`, `acos`, `asin`; its double `sqrt` is not
+  correctly rounded); the QPU's `split_of` counts them as taking one value, so `X` and `Y`
+  of a sum of `X * Y` may hold them (their items run on the gpu level, a kernel Vulkan
+  hands back going to the simulated GPU).
+- The geometry (`src/geometry.cpp`, `include/conforma/geometry.hpp`): distances in batches
+  (one kernel for the dot products, one for the clipped `acos`, chord kernels for close
+  pairs), `omega` one sum kernel over its anchors, `adapt` two map kernels, a batch `d_EC`;
+  the index's search, candidate lists, reselection, refinement, brute force and pruning use
+  the batches. Summing order changed: `omega` with two or more anchors sums the anchors in
+  lane order, then adds `omega0`; the chord of close points (cosine above 0.999) is summed in
+  lane order. No expected output changed.
+- Elliptic conformal geometric algebra (`include/conforma/ecga.hpp`, `src/ecga.cpp`): 22
+  `ga_` built-ins, each a kernel offered to the program's backend. A multivector is a `Vec` of
+  2^(n+2) coordinates, n from 1 to 6 (the blade layout is in docs/language.md, "Geometric
+  algebra"): points as null vectors, `e0`, `einf`, geometric, outer and inner products,
+  reversion, grades, dual, norm, spheres and planes, meet and join, rotors, translators,
+  dilators, applying a versor, the elliptic distance.
+- Tests: `tests/test_ecga.cpp` (new), `tests/native/ecga.conforma` with `.expected`,
+  `the_levels_run_the_operations_on_one_value` in `tests/test_math.cpp`, two examples in
+  docs/language.md.
+- Measured: see the pull request and CHANGELOG. `BENCH` of the index (20,000 points, dim
+  32, 500 queries): recall, hops and distance evaluations unchanged; mean latency 425.6 ->
+  316.8 us (elliptic), 382.4 -> 244.8 us (spherical), with other builds sharing the machine,
+  so part of it is load.
+- Not verified: a hardware GPU for the new operations; `wasm`, `clang`, `sanitize`, `tsan`,
+  `direct`, `dist` before CI runs them.
 
 ### 5. Moving the meaning engine onto Conforma
 

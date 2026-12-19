@@ -65,6 +65,7 @@ set(CONFORMA_SOURCES
   src/engine.cpp
   src/interop.cpp
   src/bench.cpp
+  src/ecga.cpp
 )
 
 set(CONFORMA_TEST_SOURCES
@@ -78,6 +79,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_library.cpp
   tests/test_math.cpp
   tests/test_wasm.cpp
+  tests/test_ecga.cpp
 )
 
 function(conforma_configure target)

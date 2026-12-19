@@ -48,7 +48,7 @@ std::size_t split_of(const std::uint8_t* code, std::size_t size, std::uint8_t op
     if (at == CONFORMA_MATH_INPUT || at == CONFORMA_MATH_SCALAR) {
       ++pc;
       ++depth;
-    } else if (at != CONFORMA_MATH_NEG) {
+    } else if (!one_value(at)) {  // an operation on two values; NEG, ABS ... ASIN take one
       --depth;
     }
     if (depth == 1) split = pc + 1;  // the left value ends here when the right one follows whole

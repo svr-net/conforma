@@ -967,7 +967,8 @@ class Generator {
     if (e.kind != Expr::Kind::Binary && e.kind != Expr::Kind::Unary && e.kind != Expr::Kind::Call) return false;
     fuse::Plan plan;
     const fuse::TypeOf type_fn = [this](const Expr& x) { return type_of(x); };
-    if (!fuse::plan(e, type_fn, e.kind == Expr::Kind::Call && names_builtin(e), plan)) return false;
+    const fuse::Builtin builtin_fn = [this](const Expr& x) { return x.kind == Expr::Kind::Call && names_builtin(x); };
+    if (!fuse::plan(e, type_fn, builtin_fn, plan)) return false;
     // The leaves, in the order the program has them, each as the kernel reads it.
     std::vector<Code> leaves;
     for (std::size_t j = 0; j < plan.exprs.size(); ++j) {
@@ -1094,6 +1095,13 @@ class Generator {
         stack.push_back(scalar_names[k.code[++pc]]);
       } else if (op == CONFORMA_MATH_NEG) {
         stack.back() = "(-" + stack.back() + ")";
+      } else if (op >= CONFORMA_MATH_ABS && op <= CONFORMA_MATH_ASIN) {  // math part three
+        const char* fn = op == CONFORMA_MATH_ABS    ? "std::fabs("
+                         : op == CONFORMA_MATH_SQRT ? "std::sqrt("
+                         : op == CONFORMA_MATH_EXP  ? "std::exp("
+                         : op == CONFORMA_MATH_ACOS ? "::conforma::math::acos_clip("
+                                                    : "::conforma::math::asin_clip(";
+        stack.back() = fn + stack.back() + ")";
       } else {
         const std::string b = std::move(stack.back());
         stack.pop_back();

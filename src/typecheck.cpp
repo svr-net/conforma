@@ -40,6 +40,7 @@
 #include "conforma/ast.hpp"
 #include "conforma/quantum.hpp"
 
+#include "fuse.hpp"
 #include "pack.hpp"
 
 namespace conforma {
@@ -4890,7 +4891,15 @@ struct Checker::Impl {
                                                      "exp",  "log", "log2", "log10", "abs", "floor", "ceil"};
     if (unary_math.count(fn) != 0) {  // of an F32, an F32: worked out as a Float, then rounded
       Type x = make(K::Error);
-      if (arity(e, 1, 1)) x = numeric_arg(arg(0), "`" + fn + "`");
+      if (arity(e, 1, 1)) {
+        // abs, sqrt, exp, acos and asin of a Vec: of each item, one fused kernel (src/fuse.hpp).
+        x = check_expr(arg(0));
+        if (x.kind == K::Vec && fuse::elementwise(fn) != 0) return make(K::Vec);
+        if (!x.numeric() && x.kind != K::F32 && x.kind != K::Angle && x.kind != K::Error && x.kind != K::Any) {
+          error(arg(0).span, "E0302",
+                "`" + fn + "` needs a number or an angle" + std::string(fuse::elementwise(fn) != 0 ? ", or a Vec," : "") + " found " + x.str());
+        }
+      }
       if (fn == "abs" && e.args.size() == 1 && x.kind == K::Int) return make(K::Int);
       if (fn == "floor" || fn == "ceil") return make(K::Int);
       return make(x.kind == K::F32 ? K::F32 : K::Float);
@@ -5026,6 +5035,35 @@ struct Checker::Impl {
         if (!ok) error(arg(0).span, "E0302", "`len` needs a list, a vector, a string, a map or a register, found " + t.str());
       }
       return make(K::Int);
+    }
+    // Elliptic conformal geometric algebra (src/ecga.cpp): a multivector is a Vec of 2^(n+2)
+    // coordinates; points, normals and translations are Vecs of n; counts are Ints.
+    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) {
+      struct Signature {
+        const char* name;
+        std::vector<K> params;
+        K result;
+      };
+      static const std::vector<Signature> algebra = {
+          {"ga_gp", {K::Vec, K::Vec}, K::Vec},      {"ga_outer", {K::Vec, K::Vec}, K::Vec},
+          {"ga_inner", {K::Vec, K::Vec}, K::Vec},   {"ga_rev", {K::Vec}, K::Vec},
+          {"ga_grade", {K::Vec, K::Int}, K::Vec},   {"ga_dual", {K::Vec}, K::Vec},
+          {"ga_undual", {K::Vec}, K::Vec},          {"ga_norm", {K::Vec}, K::Float},
+          {"ga_blade", {K::Int, K::Int}, K::Vec},   {"ga_e0", {K::Int}, K::Vec},
+          {"ga_einf", {K::Int}, K::Vec},            {"ga_point", {K::Vec}, K::Vec},
+          {"ga_unpoint", {K::Vec}, K::Vec},         {"ga_sphere", {K::Vec, K::Float}, K::Vec},
+          {"ga_plane", {K::Vec, K::Float}, K::Vec}, {"ga_meet", {K::Vec, K::Vec}, K::Vec},
+          {"ga_join", {K::Vec, K::Vec}, K::Vec},    {"ga_rotor", {K::Vec, K::Float}, K::Vec},
+          {"ga_translator", {K::Vec}, K::Vec},      {"ga_dilator", {K::Int, K::Float}, K::Vec},
+          {"ga_apply", {K::Vec, K::Vec}, K::Vec},   {"ga_dist", {K::Vec, K::Vec}, K::Float},
+      };
+      for (const Signature& sig : algebra) {
+        if (fn != sig.name) continue;
+        if (arity(e, sig.params.size(), sig.params.size())) {
+          for (std::size_t i = 0; i < sig.params.size(); ++i) expect_type(arg(i), make(sig.params[i]), "`" + fn + "`");
+        }
+        return make(sig.result);
+      }
     }
     if (fn == "dot") {
       if (arity(e, 2, 2)) {

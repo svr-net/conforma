@@ -996,7 +996,8 @@ class Lowerer {
     if (e.kind != Expr::Kind::Binary && e.kind != Expr::Kind::Unary && e.kind != Expr::Kind::Call) return false;
     fuse::Plan plan;
     const fuse::TypeOf type_fn = [this](const Expr& x) { return type_of(x); };
-    if (!fuse::plan(e, type_fn, e.kind == Expr::Kind::Call && names_builtin(e), plan)) return false;
+    const fuse::Builtin builtin_fn = [this](const Expr& x) { return x.kind == Expr::Kind::Call && names_builtin(x); };
+    if (!fuse::plan(e, type_fn, builtin_fn, plan)) return false;
     std::vector<Reg> leaves;
     for (const Expr* leaf : plan.exprs) leaves.push_back(expr(*leaf));
     dst = fresh();

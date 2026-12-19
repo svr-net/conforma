@@ -6,7 +6,9 @@
 // join_lanes joins the eight lanes of each block, and the blocks, in the order of math.h, as
 // the Vulkan level does. Each operation on an item is one double operation, rounded on its own
 // (the engine is built with -ffp-contract=off). So it gives the GPU level's digits, which are
-// the CPU's.
+// the CPU's. The operations on one value are math.hpp's apply, what the CPU computes; the
+// Vulkan level runs NEG and ABS and hands back a kernel with SQRT, EXP, ACOS or ASIN (a GPU's
+// doubles have no such functions rounded as the CPU's are), which this level then runs.
 //
 // The invocations are shared out among threads of the CPU when there is enough work: helper
 // threads are started for the call and detached; each takes the next run of invocations by
@@ -46,8 +48,8 @@ double item(const conforma_math_kernel& k, std::size_t r, std::size_t c, std::si
       stack[sp++] = base[i];
     } else if (op == CONFORMA_MATH_SCALAR) {
       stack[sp++] = k.scalars[k.code[++p]];
-    } else if (op == CONFORMA_MATH_NEG) {
-      stack[sp - 1] = -stack[sp - 1];
+    } else if (one_value(op)) {
+      stack[sp - 1] = apply(op, stack[sp - 1]);  // NEG, ABS, SQRT, EXP, ACOS, ASIN: the CPU's
     } else {
       --sp;
       const double a = stack[sp - 1];

@@ -5,7 +5,8 @@
 // One shader runs every kernel: it reads the kernel's description (math.h) and runs it,
 // item by item, in 64-bit floats. Each operation is rounded on its own: every value is
 // `precise` (SPIR-V NoContraction), so no multiply and add are fused, and nothing is
-// reassociated.
+// reassociated. It runs NEG (7) and ABS (8), exact in any double; src/math_vulkan.cpp hands
+// back a kernel with SQRT, EXP, ACOS or ASIN, whose digits a GPU's doubles do not promise.
 //  - A map: invocation i writes item i.
 //  - A sum: invocation w adds one lane of one block of one result, in order from +0.0, as
 //    math.h says: result rc = w / (8 * blocks), block b = (w / 8) % blocks, lane w % 8,
@@ -51,6 +52,9 @@ double item(uint r, uint c, uint i) {
       ++sp;
     } else if (op == 7u) {
       precise double x = -stack[sp - 1u];
+      stack[sp - 1u] = x;
+    } else if (op == 8u) {
+      precise double x = abs(stack[sp - 1u]);
       stack[sp - 1u] = x;
     } else {
       --sp;

@@ -135,6 +135,19 @@ struct OpaqueV {
   std::shared_ptr<const MessagePayload> payload;
   friend bool operator==(const OpaqueV& a, const OpaqueV& b) { return a.payload == b.payload; }
 };
+/// What an Atomic<Int> or an Atomic<U64> of the language holds: one 64-bit word, read and
+/// changed only by atomic instructions, and shared by every copy of the value (it travels as
+/// the payload of an OpaqueV). No lock: std::atomic of 64 bits is lock-free where threads run.
+struct AtomicCell final : MessagePayload {
+  AtomicCell(std::uint64_t first, bool is_unsigned_) noexcept : bits(first), is_unsigned(is_unsigned_) {}
+  mutable std::atomic<std::uint64_t> bits;
+  const bool is_unsigned;  ///< an Atomic<U64>; otherwise an Atomic<Int>, whose Int has the same 64 bits
+  /// `Atomic(5)`: the value as it is when it is read.
+  std::string describe() const override;
+};
+#if !defined(__EMSCRIPTEN__)
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "an Atomic is one lock-free 64-bit word");
+#endif
 /// A List<U8> (the language's Bytes): one byte per item.
 struct BytesV {
   std::vector<std::uint8_t> data;
@@ -245,6 +258,12 @@ struct ReplyCell {
   bool set_error(std::exception_ptr e) noexcept;
   bool answered() const noexcept;
 };
+
+/// The cell of an Atomic held in `value`; null for any other value.
+inline const AtomicCell* atomic_cell(const RuntimeValue& value) noexcept {
+  const OpaqueV* opaque = std::get_if<OpaqueV>(&value.v);
+  return opaque != nullptr ? dynamic_cast<const AtomicCell*>(opaque->payload.get()) : nullptr;
+}
 
 /// The shared descriptors of the two built-in enums.
 const std::shared_ptr<const RecordType>& option_type();  ///< None (tag 0), Some (tag 1)

@@ -45,6 +45,96 @@ def par_collect<T, U>(xs: List<T>, f: Fn(T) -> U) -> List<U> {
   return out;
 }
 
+// What `f` gives for each integer from `from` up to, not including, `to`, in order: what
+// `par_collect(range(from, to), f)` gives, and that call is this one, so the list of the
+// integers is never made. Its calls are shared out as those of `par_collect` are.
+def par_collect_range<U>(from: Int, to: Int, f: Fn(Int) -> U) -> List<U> {
+  var out: List<U> = [];
+  for i in from .. to {
+    out.append(f(i));
+  }
+  return out;
+}
+
+// One value worked out of all items, in parts. The parts are decided by the number of items
+// alone: up to 1024 items make one part; more make at most 1024 parts of equal size, the
+// last one shorter. Each part is folded with `step` from `init`, and the values of the parts
+// are joined first to last with `combine`. A compiled program with a pool of threads folds
+// the parts on its threads, and the value is the same on any number of threads, Floats
+// included. `step` and `combine` give a value and do nothing else (E0327).
+def par_fold<T, A>(xs: List<T>, init: A, step: Fn(A, T) -> A, combine: Fn(A, A) -> A) -> A {
+  let n = len(xs);
+  let size = max(1024, (n + 1023) / 1024);
+  var parts: List<A> = [];
+  var start = 0;
+  while (start < n) {
+    var acc = init;
+    for i in start .. min(n, start + size) {
+      acc = step(acc, xs[i]);
+    }
+    parts.append(acc);
+    start += size;
+  }
+  var total = init;
+  var first = true;
+  for part in parts {
+    if (first) {
+      total = part;
+      first = false;
+    } else {
+      total = combine(total, part);
+    }
+  }
+  return total;
+}
+
+// `par_fold` over the integers from `from` up to, not including, `to`: what
+// `par_fold(range(from, to), init, step, combine)` gives, and that call is this one, so the
+// list of the integers is never made.
+def par_fold_range<A>(from: Int, to: Int, init: A, step: Fn(A, Int) -> A, combine: Fn(A, A) -> A) -> A {
+  let n = max(0, to - from);
+  let size = max(1024, (n + 1023) / 1024);
+  var parts: List<A> = [];
+  var start = 0;
+  while (start < n) {
+    var acc = init;
+    for i in from + start .. from + min(n, start + size) {
+      acc = step(acc, i);
+    }
+    parts.append(acc);
+    start += size;
+  }
+  var total = init;
+  var first = true;
+  for part in parts {
+    if (first) {
+      total = part;
+      first = false;
+    } else {
+      total = combine(total, part);
+    }
+  }
+  return total;
+}
+
+// Calls `f` with each item. A compiled program with a pool of threads shares the calls out
+// among them, in no fixed order, so `f` does nothing but give a value it drops, or change an
+// `Atomic` (E0327).
+def par_for<T>(xs: List<T>, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+// `par_for` over the integers from `from` up to, not including, `to`: what
+// `par_for(range(from, to), f)` does, and that call is this one, so the list of the integers
+// is never made.
+def par_for_range(from: Int, to: Int, f: Fn(Int)) {
+  for i in from .. to {
+    f(i);
+  }
+}
+
 // The items `test` holds for, in order.
 def keep<T>(xs: List<T>, test: Fn(T) -> Bool) -> List<T> {
   var out: List<T> = [];

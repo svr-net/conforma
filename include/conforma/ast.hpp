@@ -401,9 +401,10 @@ struct FuncDecl {
   bool instance = false;
   bool arrow = false;  ///< a `fn(...) => value`: the body is the one `return`
   bool is_private = false;  ///< `private def`: known in its own file only
-  /// A kernel of the library (`par_collect` of std:list): a compiled program shares the calls
-  /// of the function it is handed out among its threads, so the checker asks of that function
-  /// that it gives a value and does nothing else. Only the library has one; its instances do too.
+  /// A kernel of the library (`par_collect`, `par_fold`, `par_for` of std:list and their forms
+  /// over a range): a compiled program shares the calls of the functions it is handed out
+  /// among its threads, so the checker asks of those functions that they give a value and do
+  /// nothing else. Only the library has them; their instances do too.
   bool kernel = false;
   /// A function written in C++ (`extern`): the block that declares it, and the name C++ calls
   /// it by (`std::cbrt`; its own name when none is written). It has no body.
@@ -608,7 +609,8 @@ struct Type {
     Struct, Enum, Option, Result, Map,
     File,  ///< an open file or a standard stream: a handle, shared by its copies
     Fn,    ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
-    F32    ///< a 32-bit float: its arithmetic rounds to 32 bits and never mixes with another type
+    F32,   ///< a 32-bit float: its arithmetic rounds to 32 bits and never mixes with another type
+    Atomic ///< Atomic<Int>, Atomic<U64> (`elem`): one integer changed by atomic instructions, shared by its copies
   };
   Kind kind = Kind::Error;
   std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum

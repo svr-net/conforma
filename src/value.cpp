@@ -24,6 +24,11 @@ const char* RuntimeValue::type_name() const noexcept {
   return names[v.index()];
 }
 
+std::string AtomicCell::describe() const {
+  const std::uint64_t now = bits.load(std::memory_order_seq_cst);
+  return "Atomic(" + (is_unsigned ? std::to_string(now) : std::to_string(static_cast<std::int64_t>(now))) + ")";
+}
+
 void RuntimeValue::throw_type_error() const {
   throw std::runtime_error(std::string("runtime value has type ") + type_name() + ", which is not the type requested");
 }

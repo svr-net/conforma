@@ -84,6 +84,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_ecga_kernels.cpp
   tests/test_wasm.cpp
   tests/test_ecga.cpp
+  tests/test_par.cpp
 )
 
 function(conforma_configure target)

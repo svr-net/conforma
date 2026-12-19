@@ -51,6 +51,105 @@ notes of a release are its section here (see `.github/release.sh`).
   Peak resident memory for 10^6 entries, less a run of the same loop without them: 121
   bytes an entry for a ParMap<Int, Int>, 221 with one index, 33 for a `Map<Int, Int>`.
 
+### A write-ahead log of actor state: a killed process loses nothing it acknowledged
+
+- With `system { store: "dir" }`, every change a handled message makes to an actor's state
+  is appended to the store's log before anything acknowledges the message: the answer of an
+  ask, and every message its handler sends, wait until the log holds the fields it changed
+  (a handler that asks, or sends to a bounded mailbox, has what it changed so far written
+  first). A message that changes nothing writes nothing; a handler that fails writes
+  nothing. The same files and the same behaviour in the interpreter and in a compiled
+  program (`StateLog` in `include/conforma/actor.hpp`, `src/actor.cpp`).
+- When a program starts, each actor's state is its snapshot file with the log replayed
+  after it; the store then writes the snapshots and removes the log. A record cut short by
+  a kill is told by its CRC-32 and dropped; a wrong checksum before the last record is
+  damage and stops the start. A log longer than `log_bytes` (64 MiB if not set) is
+  checkpointed: the snapshot of every actor it changed is written, the old log removed.
+- `durability`: `"flush"` (the default: written to the operating system before the
+  acknowledgement), `"sync"` (also fdatasync), `"none"` (no log, the store of 0.7.0).
+  E0306 for another value, and for a `log_bytes` below 4096.
+- No lock: a record takes room in one of two buffers by fetch-add; the thread that needs
+  it written becomes the flusher by compare-exchange or spins with backoff while another
+  writes, so the records of every actor that came in meanwhile share one write and, with
+  `"sync"`, one fdatasync. The snapshot file of one actor is written by whoever takes its
+  flag by compare-exchange.
+- The files are records with a CRC-32 (the frame of the spaces' files): `log-<n>.wal`
+  (FIELDS, WHOLE, EMPTIED, each with the actor, its record number and the fields) and
+  `Type@key.snap`, now a header, a HEAD record (the number of the last record it holds) and
+  one FIELD record a field; a snapshot of 0.7.0 is still read. The format is in
+  docs/language.md.
+- With a log, a restart after a failure starts from the state after the last message the
+  actor handled. A WebAssembly program keeps the store of 0.7.0 (`durability` is taken as
+  `"none"`). Atomic, ParMap and functions stay refused in state (E0704), as before.
+- Tests: `state_log.*` in `tests/test_actor.cpp` (records and checksums, replay of a record
+  over the one before it, a record cut short or with a wrong checksum, checkpoints with at
+  most two logs on disk, group commit of eight threads, a reply after the log holds the
+  change); `tests/cli.sh` kills a program that prints each acknowledgement with SIGKILL at
+  a random point, ten times each in the interpreter on one and two threads and compiled,
+  and reads every acknowledged change back; `tests/native/actor_log.conforma`.
+- Measured compiled in the docker dev image on 4 shared cores, three runs each (one actor
+  answering 10^6 asks one after another; 64 actors told 10^6 messages from the top level on
+  4 threads). One actor: no store 327-344 ms, the store of 0.7.0 (its binary) 311-382 ms,
+  `"none"` 311-504 ms, `"flush"` 1135-1271 ms (0.79-0.88 million messages a second);
+  `"sync"` 20000 asks in 2738-2951 ms (6800-7300 a second, an fdatasync each). 64 actors: no
+  store 818-1876 ms, the store of 0.7.0 1148-2020 ms, `"none"` 627-1064 ms, `"flush"`
+  2199-3212 ms; `"sync"` 10^5 messages in 7632-10536 ms (9500-13100 a second, records
+  sharing fdatasyncs). A record of that actor is 80 bytes. Killed after 10^6 messages with
+  `log_bytes` of 1 GiB: 80,000,016 bytes of log, and opening the store and one ask took
+  324-392 ms against 6 ms for a store that was closed; with the default 64 MiB, 12.9 MB of
+  log and 68-86 ms; 16 MiB, 12.9 MB and 53-76 ms; 1 MiB, 309,456 bytes and 11-16 ms (8-12 ms
+  closed). The time to the 10^6th answer was 2020-2374 ms with 1 MiB and 1279-1483 ms with
+  64 MiB. Not measured: a store on a real disk with `"sync"` (the docker overlay was used),
+  and many actors with big states.
+
+### The ParMap store: keys in chunks, faster and smaller
+
+- Each order of a ParMap, ParSet and ParIndex is now a lock-free skip list of chunks of up to
+  64 keys in order (`include/conforma/par.hpp`), in place of a skip list with a node for each
+  key. A cell of a chunk is the first 8 bytes of a key, compared as one word, and the item
+  that holds the key. A chunk is never changed: a put or a removal installs a copy by one
+  compare-exchange on the header's word; a full chunk is split in two by steps that each
+  are one compare-exchange, which any thread can do and none can do twice (a header for the
+  upper half is linked first and passed over by searches, then the chunk is frozen, the
+  halves agreed and installed); an emptied chunk's header is unlinked. Keys that come in
+  rising order fill each chunk. The links of the skip list carry the first key word of the
+  header they point to, so a search compares without loading the header. A new key's slot,
+  its entry and its places in the indexes are one allocation. Freed chunks are kept by each
+  thread for its next copies, and what waits for reclamation is collected every 32
+  retirements. What stays the same: no lock, readers never wait, an entry enters and leaves
+  every order by one compare-exchange, the walks, `within` with BIGMIN, epoch-based
+  reclamation, and the language surface.
+- Why: a profile of the old store gave 97% of a get to the loads of one node after another
+  in the search, and most of a put to the search for its place. Now a get loads a few
+  headers and one chunk, and a walk reads chunks as arrays (backwards too, where each step
+  back was a search).
+- Tests: the existing store tests and ParMap tests pass unchanged; three new store tests in
+  tests/test_par.cpp: four threads splitting chunks while others walk both ways, walks going
+  on while every entry is taken out and put back (popped from an index and removed from the
+  top, on two threads), and a rising run of keys filling each chunk. The store tests ran
+  clean three times each under ThreadSanitizer and under AddressSanitizer with
+  UndefinedBehaviorSanitizer.
+- Measured, compiled, inside the docker image on the shared 4-core machine (load average 8 to
+  12 from other builds), the old store and the new back to back, three runs each (the range
+  of the three), nanoseconds per operation. One thread, 10^6 Int keys: put in scattered order
+  2,036 to 2,123 before, 683 to 724 now; get in that order 2,376 to 2,792 before, 684 to 768
+  now; get in ascending order 329 to 388 before, 165 to 187 now; put in ascending order 228
+  to 294 before, 157 to 189 now (a `Map` in the same runs: put 75 to 101, get 38 to 66). By
+  `par_for` on four threads (wall time over all): put scattered 1,347 to 1,543 before, 1,253
+  to 1,549 now; get scattered 1,450 to 1,854 before, 610 to 751 now; get ascending 230 to 250
+  before, 154 to 189 now; put ascending 238 to 269 before, 608 to 661 now (slower: each put
+  copies a chunk). Walks, a counter added to for each entry: 10^5 keys of 10^6 forwards 104 to
+  194 before, 17 to 59 now; backwards 342 to 415 before, 13 to 37 now; the whole map 171 to
+  207 and 329 to 412 before, 31 to 44 and 43 to 72 now. Boxes in 10^6 points, microseconds a
+  box: 100 x 100 of 1000 x 1000 by `within` in Z order 3,450 to 4,610 before, 2,743 to 2,809
+  now; by `within` on the order of the keys 21,945 to 32,744 before, 11,648 to 11,746 now; a
+  walk over every point 210,455 to 318,420 before, 66,916 to 82,220 now. 20 x 20 x 20 of
+  100^3: 3,683 to 4,911 before, 4,202 to 4,514 now; 39,774 to 57,925 before, 27,456 to 30,446
+  now; 267,622 to 296,812 before, 65,587 to 90,921 now. Peak resident memory for 10^6
+  entries less a run of the same loop without them: 112.8 to 112.9 bytes an entry before,
+  87.5 to 87.7 now for a ParMap<Int, Int>; 213.0 to 213.1 before, 170.1 to 170.4 now with one
+  index (a `Map<Int, Int>` 33.3 to 33.5).
+
 ## 0.7.0
 
 Parallel folds and loops over ranges without a list, atomics shared by threads and actors,

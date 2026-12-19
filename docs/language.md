@@ -2075,6 +2075,104 @@ prints
 true false
 ```
 
+`std:deflate` compresses bytes with DEFLATE (RFC 1951), the compression of zip, gzip, zlib
+and PNG, and reads them back, with the zlib (RFC 1950) and gzip (RFC 1952) formats around
+it. `deflate` finds repeats of 3 to 258 bytes up to 32768 bytes back and writes each block
+of up to 16384 of them with Huffman codes of its own, with the fixed codes or stored,
+whichever is the shortest. On 1 MiB of generated text of common English words it gave
+302,608 bytes, where zlib gives 302,107 at its default level and 297,127 at its best;
+compiled, it took about 195 ms to compress and 10 ms to read back (in docker, on the
+machine these lines were written on). `inflate` reads any DEFLATE stream. Whatever reads a
+stream takes a `limit`: a stream that would give more bytes than that is an error, so a
+small input cannot fill the memory.
+
+Both work a piece at a time, so a file is compressed or read without being held whole.
+`deflate_piece(window, data, last)` compresses a piece with the bytes before it as its
+window and, unless it is the last, ends it on a byte with an empty stored block (a sync
+flush): the pieces joined are one stream. Each piece needs only the bytes before it, so
+`par_collect` compresses them on many threads at once. An `Inflate` takes a stream in
+pieces and gives back the bytes of each block as the block is completed, holding the input
+it has not read yet and the last 32768 bytes it gave.
+
+| Function | Gives |
+|---|---|
+| `deflate(data)` | the DEFLATE stream of `Bytes` |
+| `deflate_piece(window, data, last)` | the stream of `data`, with the last 32768 bytes of `window` as the bytes before it; when `last` is `false` it ends on a sync flush, and the stream of the bytes that follow may be joined to it |
+| `inflate(data, limit)` | the bytes of a DEFLATE stream, as a `Result`: an error when the stream is not whole or not DEFLATE, or would give more than `limit` bytes; bytes after its last block are not read |
+| `inflate_after(window, data, limit)` | the same, for a stream made with `window` as the bytes before it |
+| `Inflate.start(limit)`, `Inflate.after(window, limit)` | an `Inflate`: a stream being read, which gives at most `limit` bytes in all |
+| `s.add(piece)` | the bytes of the blocks the next piece of the stream completes, maybe none, as a `Result` |
+| `s.finish()` | the bytes of the blocks still held; an error when the stream has not ended |
+| `s.ended()`, `s.rest()` | whether the last block has been read; the bytes taken after it |
+| `adler32(data)`, `adler32_more(a, data)` | the Adler-32 of `Bytes`, a `U32`, whole or continued from the Adler-32 `a` of what came before; that of no bytes is 1 |
+| `zlib_compress(data)`, `zlib_decompress(data, limit)` | the zlib format: a header of 2 bytes, the DEFLATE stream, the Adler-32; reading it is an error when the check does not match or bytes follow it |
+| `gzip(data)`, `gunzip(data, limit)` | the gzip format: a header of 10 bytes, the DEFLATE stream, the CRC-32 and the length; `gunzip` reads every member of a file, one after another |
+
+```conforma
+import "std:deflate";
+import "std:list";
+
+def main() -> Int {
+  var text: Bytes = [];
+  for i in 0 .. 1000 {
+    for x in bytes("line " + str(i % 7) + " of the example\n") {
+      text.append(x);
+    }
+  }
+  let packed = gzip(text);
+  match (gunzip(packed, 100000)) {
+    Ok(back) => {
+      print(len(text), len(packed), back == text);
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  // Pieces of 4096 bytes, each compressed with the bytes before it as its window, on the
+  // threads of the pool; joined, they are one stream.
+  let starts = range(0, (len(text) + 4095) / 4096);
+  let parts = par_collect(starts, fn(k) => deflate_piece(slice(text, 0, k * 4096), slice(text, k * 4096, min(len(text), k * 4096 + 4096)), k == len(starts) - 1));
+  var stream: Bytes = [];
+  for part in parts {
+    for x in part {
+      stream.append(x);
+    }
+  }
+  // Read back 100 bytes at a time.
+  var s = Inflate.start(100000);
+  var got = 0;
+  var at = 0;
+  while (at < len(stream)) {
+    match (s.add(slice(stream, at, min(len(stream), at + 100)))) {
+      Ok(b) => {
+        got += len(b);
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+    at += 100;
+  }
+  match (s.finish()) {
+    Ok(b) => {
+      got += len(b);
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  print(len(parts), len(stream), got, s.ended());
+  return 0;
+}
+```
+
+prints
+
+```
+22000 163 true
+6 242 22000 true
+```
+
 The names of a module are the program's names once it is imported with a plain
 `import "std:list";`: such a program does not declare a `sort` of its own (E0305) unless
 that one is `private`. Imported by name - `import "std:list" as list;` - the module

@@ -2226,6 +2226,1169 @@ def ed25519_verify(public_key: Bytes, message: Bytes, signature: Bytes) -> Bool 
 }
 )conforma";
 
+const char kDeflate[] = R"conforma(// std:deflate - DEFLATE (RFC 1951), the compression of zip, gzip, zlib and PNG, with the
+// zlib (RFC 1950) and gzip (RFC 1952) wrappers.
+//
+// `deflate` finds repeats of 3 to 258 bytes up to 32768 bytes back (hash chains and a lazy
+// step) and writes each block of up to 16384 of them with codes of its own, with the fixed
+// codes or stored, whichever is the shortest. `inflate` reads any DEFLATE stream. Both work a
+// piece at a time: `deflate_piece` compresses a piece with the bytes before it as its window,
+// and the pieces joined are one stream; an `Inflate` takes a stream in pieces and gives back
+// the bytes as they come, holding the last 32768 of them.
+private import "std:hash" as hash;
+private import "std:list" as list;
+
+private def zeros(n: Int) -> List<Int> {
+  var out: List<Int> = [];
+  for i in 0 .. n {
+    out.append(0);
+  }
+  return out;
+}
+
+private def bit(b: Bool) -> Int {
+  if (b) {
+    return 1;
+  }
+  return 0;
+}
+
+private def joined(a: Bytes, b: Bytes) -> Bytes {
+  var out = a;
+  for x in b {
+    out.append(x);
+  }
+  return out;
+}
+
+// The last `n` bytes of `b`, or all of them.
+private def last_of(b: Bytes, n: Int) -> Bytes {
+  if (len(b) <= n) {
+    return b;
+  }
+  return slice(b, len(b) - n, len(b));
+}
+
+private def bit_length(v: Int) -> Int {
+  return 64 - leading_zeros(v);
+}
+
+private def length_code(n: Int) -> Int {
+  if (n == 258) {
+    return 28;
+  }
+  let v = n - 3;
+  if (v < 8) {
+    return v;
+  }
+  let e = bit_length(v) - 3;
+  return 4 * e + (v >> e);
+}
+
+private def length_extra(code: Int) -> Int {
+  if (code < 8 || code == 28) {
+    return 0;
+  }
+  return code / 4 - 1;
+}
+
+private def length_base(code: Int) -> Int {
+  if (code == 28) {
+    return 258;
+  }
+  if (code < 8) {
+    return code + 3;
+  }
+  return 3 + (4 + code % 4 << code / 4 - 1);
+}
+
+private def distance_code(d: Int) -> Int {
+  let v = d - 1;
+  if (v < 4) {
+    return v;
+  }
+  let e = bit_length(v) - 2;
+  return 2 * e + 2 + (v >> e & 1);
+}
+
+private def distance_extra(code: Int) -> Int {
+  if (code < 4) {
+    return 0;
+  }
+  return code / 2 - 1;
+}
+
+private def distance_base(code: Int) -> Int {
+  if (code < 4) {
+    return code + 1;
+  }
+  return (2 + code % 2 << code / 2 - 1) + 1;
+}
+
+// The order in which a block's header gives the lengths of the code of code lengths.
+private def length_order() -> List<Int> {
+  return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+}
+
+// The lengths of the fixed codes: 288 literals and lengths, 30 distances.
+private def fixed_literal_lengths() -> List<Int> {
+  var out: List<Int> = [];
+  for k in 0 .. 288 {
+    if (k < 144) {
+      out.append(8);
+    } else if (k < 256) {
+      out.append(9);
+    } else if (k < 280) {
+      out.append(7);
+    } else {
+      out.append(8);
+    }
+  }
+  return out;
+}
+
+private def fixed_distance_lengths() -> List<Int> {
+  var out: List<Int> = [];
+  for k in 0 .. 30 {
+    out.append(5);
+  }
+  return out;
+}
+
+// Bits written lowest first, as DEFLATE packs them.
+private struct BitWriter {
+  out: Bytes,
+  held: Int,
+  count: Int,
+}
+
+private def put_bits(inout w: BitWriter, value: Int, bits: Int) {
+  w.held = w.held | value << w.count;
+  w.count += bits;
+  while (w.count >= 8) {
+    w.out.append(u8(w.held & 0xff));
+    w.held = w.held >> 8;
+    w.count -= 8;
+  }
+}
+
+private def align(inout w: BitWriter) {
+  if (w.count > 0) {
+    let pad = 8 - w.count;
+    put_bits(inout w, 0, pad);
+  }
+}
+
+// The lengths of a Huffman code for `freq`, none longer than `most` bits: each symbol seen
+// gets a code, the least frequent the longest. A code that comes out longer than `most` is
+// moved to `most` and shorter codes are split until the code is whole again.
+private def code_lengths(freq: List<Int>, most: Int) -> List<Int> {
+  var lengths = zeros(len(freq));
+  // The symbols seen, the least frequent first and, among those as frequent, the lowest:
+  // sorted by their frequency times 512 plus the symbol.
+  var keys: List<Int> = [];
+  for s in 0 .. len(freq) {
+    if (freq[s] > 0) {
+      keys.append(freq[s] * 512 + s);
+    }
+  }
+  if (len(keys) == 0) {
+    return lengths;
+  }
+  if (len(keys) == 1) {
+    lengths[keys[0] % 512] = 1;
+    return lengths;
+  }
+  list.sort(inout keys);
+  var used: List<Int> = [];
+  for key in keys {
+    used.append(key % 512);
+  }
+  // Two queues, both by weight: the leaves, and the nodes made from two of them.
+  let n = len(used);
+  var weight: List<Int> = [];
+  var parent: List<Int> = [];
+  for s in used {
+    weight.append(freq[s]);
+    parent.append(0);
+  }
+  var leaf = 0;
+  var node = n;
+  while (len(weight) < 2 * n - 1) {
+    let made = len(weight);
+    var sum = 0;
+    for k in 0 .. 2 {
+      var take = node;
+      if (leaf < n && (node >= made || weight[leaf] <= weight[node])) {
+        take = leaf;
+        leaf += 1;
+      } else {
+        node += 1;
+      }
+      sum += weight[take];
+      parent[take] = made;
+    }
+    weight.append(sum);
+    parent.append(0);
+  }
+  var depth = zeros(2 * n - 1);
+  var i = 2 * n - 3;
+  while (i >= 0) {
+    depth[i] = depth[parent[i]] + 1;
+    i -= 1;
+  }
+  var count = zeros(most + 1);
+  for k in 0 .. n {
+    count[min(depth[k], most)] += 1;
+  }
+  var total = 0;
+  for l in 1 .. most + 1 {
+    total += count[l] << most - l;
+  }
+  while (total != 1 << most) {
+    count[most] -= 1;
+    var l = most - 1;
+    while (l > 0) {
+      if (count[l] > 0) {
+        count[l] -= 1;
+        count[l + 1] += 2;
+        break;
+      }
+      l -= 1;
+    }
+    total -= 1;
+  }
+  var k = 0;
+  var l = most;
+  while (l >= 1) {
+    for c in 0 .. count[l] {
+      lengths[used[k]] = l;
+      k += 1;
+    }
+    l -= 1;
+  }
+  return lengths;
+}
+
+// The codes of a canonical Huffman code with these lengths, each with its bits reversed, as
+// DEFLATE writes them.
+private def codes_of(lengths: List<Int>) -> List<Int> {
+  var count = zeros(16);
+  for l in lengths {
+    count[l] += 1;
+  }
+  count[0] = 0;
+  var next = zeros(16);
+  var c = 0;
+  for b in 1 .. 16 {
+    c = c + count[b - 1] << 1;
+    next[b] = c;
+  }
+  var out: List<Int> = [];
+  for l in lengths {
+    var r = 0;
+    if (l > 0) {
+      var v = next[l];
+      next[l] += 1;
+      for i in 0 .. l {
+        r = r << 1 | v & 1;
+        v = v >> 1;
+      }
+    }
+    out.append(r);
+  }
+  return out;
+}
+
+private def hash3(s: Bytes, i: Int) -> Int {
+  let v = int(s[i]) | int(s[i + 1]) << 8 | int(s[i + 2]) << 16;
+  return (v * 2654435761 & 0xffffffff) >> 17;
+}
+
+private def insert(s: Bytes, i: Int, inout head: List<Int>, inout prev: List<Int>) {
+  if (i + 2 < len(s)) {
+    let h = hash3(s, i);
+    prev[i] = head[h];
+    head[h] = i;
+  }
+}
+
+// The longest earlier repeat of the bytes at `i`, at most 32768 bytes back: its length
+// times 65536 plus its distance, or 0 when none is 3 bytes long.
+private def longest(s: Bytes, i: Int, head: List<Int>, prev: List<Int>) -> Int {
+  let n = len(s);
+  if (i + 2 >= n) {
+    return 0;
+  }
+  let most = min(258, n - i);
+  var best = 0;
+  var best_at = 0;
+  var chain = 128;
+  var j = head[hash3(s, i)];
+  while (j >= 0 && chain > 0 && i - j <= 32768) {
+    chain -= 1;
+    if (j < i && s[j + best] == s[i + best]) {
+      var l = 0;
+      while (l < most && s[j + l] == s[i + l]) {
+        l += 1;
+      }
+      if (l > best) {
+        best = l;
+        best_at = i - j;
+        if (l == most) {
+          break;
+        }
+      }
+    }
+    j = prev[j];
+  }
+  if (best < 3) {
+    return 0;
+  }
+  return best << 16 | best_at;
+}
+
+// The bytes of `s` from `start` on as tokens: a byte below 256, or a repeat as its length
+// times 65536 plus its distance. The bytes before `start` are the window: repeats reach
+// back into them.
+private def tokens(s: Bytes, start: Int) -> List<Int> {
+  let n = len(s);
+  var head: List<Int> = [];
+  for k in 0 .. 32768 {
+    head.append(-1);
+  }
+  var prev: List<Int> = [];
+  for k in 0 .. n {
+    prev.append(-1);
+  }
+  var w = max(0, start - 32768);
+  while (w < start) {
+    insert(s, w, inout head, inout prev);
+    w += 1;
+  }
+  var out: List<Int> = [];
+  var i = start;
+  while (i < n) {
+    let m = longest(s, i, head, prev);
+    let l = m >> 16;
+    if (l > 0 && l < 32 && i + 1 < n) {
+      // A longer repeat one byte on wins.
+      insert(s, i, inout head, inout prev);
+      if (longest(s, i + 1, head, prev) >> 16 > l) {
+        out.append(int(s[i]));
+        i += 1;
+      } else {
+        out.append(m);
+        for k in 1 .. l {
+          insert(s, i + k, inout head, inout prev);
+        }
+        i += l;
+      }
+    } else if (l > 0) {
+      out.append(m);
+      for k in 0 .. l {
+        insert(s, i + k, inout head, inout prev);
+      }
+      i += l;
+    } else {
+      insert(s, i, inout head, inout prev);
+      out.append(int(s[i]));
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// The bits of tokens from..to and the end of the block, with these code lengths.
+private def data_bits(toks: List<Int>, from: Int, to: Int, lit: List<Int>, dist: List<Int>) -> Int {
+  var b = lit[256];
+  for t in from .. to {
+    let x = toks[t];
+    if (x < 256) {
+      b += lit[x];
+    } else {
+      let lc = length_code(x >> 16);
+      let dc = distance_code(x & 0xffff);
+      b += lit[257 + lc] + length_extra(lc) + dist[dc] + distance_extra(dc);
+    }
+  }
+  return b;
+}
+
+private def put_tokens(inout w: BitWriter, toks: List<Int>, from: Int, to: Int, lit: List<Int>, dist: List<Int>) {
+  let lit_code = codes_of(lit);
+  let dist_code = codes_of(dist);
+  for t in from .. to {
+    let x = toks[t];
+    if (x < 256) {
+      put_bits(inout w, lit_code[x], lit[x]);
+    } else {
+      let n = x >> 16;
+      let d = x & 0xffff;
+      let lc = length_code(n);
+      put_bits(inout w, lit_code[257 + lc], lit[257 + lc]);
+      put_bits(inout w, n - length_base(lc), length_extra(lc));
+      let dc = distance_code(d);
+      put_bits(inout w, dist_code[dc], dist[dc]);
+      put_bits(inout w, d - distance_base(dc), distance_extra(dc));
+    }
+  }
+  put_bits(inout w, lit_code[256], lit[256]);
+}
+
+// Writes tokens from..to, which stand for the bytes of `s` from `at` on, as one block:
+// with codes of its own, with the fixed codes or stored, whichever is the shortest. Gives
+// the number of bytes they stand for.
+private def put_block(inout w: BitWriter, s: Bytes, at: Int, toks: List<Int>, from: Int, to: Int, last: Bool) -> Int {
+  var lf = zeros(286);
+  var df = zeros(30);
+  var bytes = 0;
+  for t in from .. to {
+    let x = toks[t];
+    if (x < 256) {
+      lf[x] += 1;
+      bytes += 1;
+    } else {
+      lf[257 + length_code(x >> 16)] += 1;
+      df[distance_code(x & 0xffff)] += 1;
+      bytes += x >> 16;
+    }
+  }
+  lf[256] = 1;
+  let ll = code_lengths(lf, 15);
+  var dl = code_lengths(df, 15);
+  var no_distance = true;
+  for l in dl {
+    if (l > 0) {
+      no_distance = false;
+    }
+  }
+  if (no_distance) {
+    dl[0] = 1;
+  }
+  var hlit = 286;
+  while (hlit > 257 && ll[hlit - 1] == 0) {
+    hlit -= 1;
+  }
+  var hdist = 30;
+  while (hdist > 1 && dl[hdist - 1] == 0) {
+    hdist -= 1;
+  }
+  let all = joined_lengths(slice(ll, 0, hlit), slice(dl, 0, hdist));
+  // The lengths in runs: a symbol, then the bits that follow it and their value.
+  var rle: List<Int> = [];
+  var a = 0;
+  while (a < len(all)) {
+    var b = a;
+    while (b < len(all) && all[b] == all[a]) {
+      b += 1;
+    }
+    var run = b - a;
+    if (all[a] == 0) {
+      while (run >= 11) {
+        let k = min(run, 138);
+        rle.append(18 | 7 << 8 | k - 11 << 16);
+        run -= k;
+      }
+      if (run >= 3) {
+        rle.append(17 | 3 << 8 | run - 3 << 16);
+        run = 0;
+      }
+    } else {
+      rle.append(all[a]);
+      run -= 1;
+      while (run >= 3) {
+        let k = min(run, 6);
+        rle.append(16 | 2 << 8 | k - 3 << 16);
+        run -= k;
+      }
+    }
+    while (run > 0) {
+      rle.append(all[a]);
+      run -= 1;
+    }
+    a = b;
+  }
+  var cf = zeros(19);
+  for x in rle {
+    cf[x & 0xff] += 1;
+  }
+  var cl = code_lengths(cf, 7);
+  // A code of code lengths with one symbol is not whole: a second one of length 1 makes it so.
+  var symbols = 0;
+  var one = 0;
+  for k in 0 .. 19 {
+    if (cl[k] > 0) {
+      symbols += 1;
+      one = k;
+    }
+  }
+  if (symbols == 1) {
+    if (one == 0) {
+      cl[1] = 1;
+    } else {
+      cl[0] = 1;
+    }
+  }
+  let order = length_order();
+  var hclen = 19;
+  while (hclen > 4 && cl[order[hclen - 1]] == 0) {
+    hclen -= 1;
+  }
+  var dynamic = 17 + 3 * hclen + data_bits(toks, from, to, ll, dl);
+  for x in rle {
+    dynamic += cl[x & 0xff] + (x >> 8 & 0xff);
+  }
+  let fl = fixed_literal_lengths();
+  let fd = fixed_distance_lengths();
+  let fixed = 3 + data_bits(toks, from, to, fl, fd);
+  let stored = (bytes / 65535 + 1) * 40 + bytes * 8 + 8;
+  if (stored < dynamic && stored < fixed) {
+    var off = 0;
+    while (true) {
+      let k = min(65535, bytes - off);
+      put_bits(inout w, bit(last && off + k == bytes), 1);
+      put_bits(inout w, 0, 2);
+      align(inout w);
+      put_bits(inout w, k, 16);
+      put_bits(inout w, k ^ 0xffff, 16);
+      for q in 0 .. k {
+        w.out.append(s[at + off + q]);
+      }
+      off += k;
+      if (off >= bytes) {
+        break;
+      }
+    }
+  } else if (dynamic <= fixed) {
+    put_bits(inout w, bit(last), 1);
+    put_bits(inout w, 2, 2);
+    put_bits(inout w, hlit - 257, 5);
+    put_bits(inout w, hdist - 1, 5);
+    put_bits(inout w, hclen - 4, 4);
+    for k in 0 .. hclen {
+      put_bits(inout w, cl[order[k]], 3);
+    }
+    let cc = codes_of(cl);
+    for x in rle {
+      let sym = x & 0xff;
+      put_bits(inout w, cc[sym], cl[sym]);
+      put_bits(inout w, x >> 16, x >> 8 & 0xff);
+    }
+    put_tokens(inout w, toks, from, to, ll, dl);
+  } else {
+    put_bits(inout w, bit(last), 1);
+    put_bits(inout w, 1, 2);
+    put_tokens(inout w, toks, from, to, fl, fd);
+  }
+  return bytes;
+}
+
+private def joined_lengths(a: List<Int>, b: List<Int>) -> List<Int> {
+  var out = a;
+  for x in b {
+    out.append(x);
+  }
+  return out;
+}
+
+// The DEFLATE stream of `data`, compressed with `window` - the bytes that come before it -
+// as the history its repeats may reach back into; only the last 32768 bytes of `window` are
+// used. When `last` is false the stream does not end: it stops on a byte with an empty
+// stored block (a sync flush), and the stream of the bytes that follow, compressed with
+// these as their window, may be joined to it. The pieces of a stream may so be compressed
+// one after another, holding one at a time, or at once on many threads.
+def deflate_piece(window: Bytes, data: Bytes, last: Bool) -> Bytes {
+  let before = last_of(window, 32768);
+  let s = joined(before, data);
+  let start = len(before);
+  let toks = tokens(s, start);
+  var w = BitWriter([], 0, 0);
+  if (len(toks) == 0 && last) {
+    // One empty block with the fixed codes.
+    put_bits(inout w, 1, 1);
+    put_bits(inout w, 1, 2);
+    put_bits(inout w, 0, 7);
+  }
+  var at = start;
+  var t = 0;
+  while (t < len(toks)) {
+    let to = min(len(toks), t + 16384);
+    let covered = put_block(inout w, s, at, toks, t, to, last && to == len(toks));
+    at += covered;
+    t = to;
+  }
+  if (!last) {
+    put_bits(inout w, 0, 3);
+    align(inout w);
+    put_bits(inout w, 0, 16);
+    put_bits(inout w, 0xffff, 16);
+  }
+  align(inout w);
+  return w.out;
+}
+
+// The DEFLATE stream of `data`.
+def deflate(data: Bytes) -> Bytes {
+  return deflate_piece([], data, true);
+}
+
+private struct BitReader {
+  at: Int,
+  held: Int,
+  count: Int,
+  short: Bool,
+}
+
+private def take_bits(inout r: BitReader, data: Bytes, n: Int) -> Int {
+  while (r.count < n) {
+    if (r.at >= len(data)) {
+      r.short = true;
+      return 0;
+    }
+    r.held = r.held | int(data[r.at]) << r.count;
+    r.at += 1;
+    r.count += 8;
+  }
+  let v = r.held & (1 << n) - 1;
+  r.held = r.held >> n;
+  r.count -= n;
+  return v;
+}
+
+// A canonical code as read: how many codes of each length, and the symbols in code order.
+private struct Huff {
+  count: List<Int>,
+  symbol: List<Int>,
+}
+
+// The code with these lengths, or None when they give more codes than there are.
+private def huff(lengths: List<Int>) -> Option<Huff> {
+  var count = zeros(16);
+  for l in lengths {
+    count[l] += 1;
+  }
+  var symbol = zeros(len(lengths));
+  var left = 1;
+  for l in 1 .. 16 {
+    left = left * 2 - count[l];
+    if (left < 0) {
+      return None;
+    }
+  }
+  var offs = zeros(16);
+  for l in 1 .. 15 {
+    offs[l + 1] = offs[l] + count[l];
+  }
+  for s in 0 .. len(lengths) {
+    let l = lengths[s];
+    if (l > 0) {
+      symbol[offs[l]] = s;
+      offs[l] += 1;
+    }
+  }
+  return Some(Huff(count, symbol));
+}
+
+// The next symbol, or -1 when the bits are not a code of `h` or the data ran out.
+private def decode(inout r: BitReader, data: Bytes, h: Huff) -> Int {
+  var code = 0;
+  var first = 0;
+  var index = 0;
+  for l in 1 .. 16 {
+    let b = take_bits(inout r, data, 1);
+    code = code | b;
+    if (r.short) {
+      return -1;
+    }
+    let c = h.count[l];
+    if (code - c < first) {
+      return h.symbol[index + code - first];
+    }
+    index += c;
+    first = first + c << 1;
+    code = code << 1;
+  }
+  return -1;
+}
+
+private const READ: Int = 0;
+private const READ_LAST: Int = 1;
+private const SHORT: Int = 2;
+
+private def too_long(limit: Int) -> String {
+  return "inflated data longer than the limit of " + str(limit) + " bytes";
+}
+
+// The codes of a block up to its end: READ, SHORT when the data runs out first, or an error.
+private def read_codes(inout r: BitReader, data: Bytes, inout out: Bytes, top: Int, limit: Int, lit: Huff, dist: Huff) -> Result<Int, String> {
+  while (true) {
+    let sym = decode(inout r, data, lit);
+    if (sym < 0) {
+      if (r.short) {
+        return Ok(SHORT);
+      }
+      return Err("a deflate code that the block's codes do not have");
+    }
+    if (sym < 256) {
+      if (len(out) >= top) {
+        return Err(too_long(limit));
+      }
+      out.append(u8(sym));
+    } else if (sym == 256) {
+      return Ok(READ);
+    } else {
+      let lc = sym - 257;
+      if (lc >= 29) {
+        return Err("a deflate length code of 286 or 287");
+      }
+      let more = take_bits(inout r, data, length_extra(lc));
+      let n = length_base(lc) + more;
+      let dc = decode(inout r, data, dist);
+      if (dc < 0) {
+        if (r.short) {
+          return Ok(SHORT);
+        }
+        return Err("a deflate code that the block's codes do not have");
+      }
+      if (dc >= 30) {
+        return Err("a deflate distance code of 30 or 31");
+      }
+      let back = take_bits(inout r, data, distance_extra(dc));
+      let d = distance_base(dc) + back;
+      if (r.short) {
+        return Ok(SHORT);
+      }
+      if (d > len(out)) {
+        return Err("a deflate distance that reaches back before the start of the data");
+      }
+      if (len(out) + n > top) {
+        return Err(too_long(limit));
+      }
+      let from = len(out) - d;
+      for k in 0 .. n {
+        out.append(out[from + k]);
+      }
+    }
+  }
+  return Ok(READ);
+}
+
+// One block: READ, READ_LAST for the last block of the stream, SHORT when the data runs out
+// first, or an error. `out` holds the window and grows by the block's bytes, to `top` at most.
+private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: Int, limit: Int) -> Result<Int, String> {
+  let last = take_bits(inout r, data, 1);
+  let kind = take_bits(inout r, data, 2);
+  if (r.short) {
+    return Ok(SHORT);
+  }
+  var done = READ;
+  if (last == 1) {
+    done = READ_LAST;
+  }
+  if (kind == 0) {
+    // Stored: from the next byte, its length, the length's complement, the bytes.
+    r.held = 0;
+    r.count = 0;
+    if (r.at + 4 > len(data)) {
+      return Ok(SHORT);
+    }
+    let n = int(data[r.at]) | int(data[r.at + 1]) << 8;
+    let check = int(data[r.at + 2]) | int(data[r.at + 3]) << 8;
+    if (n ^ check != 0xffff) {
+      return Err("a stored deflate block whose length does not match its check");
+    }
+    if (r.at + 4 + n > len(data)) {
+      return Ok(SHORT);
+    }
+    if (len(out) + n > top) {
+      return Err(too_long(limit));
+    }
+    for k in 0 .. n {
+      out.append(data[r.at + 4 + k]);
+    }
+    r.at += 4 + n;
+    return Ok(done);
+  }
+  if (kind == 1) {
+    var lit = Huff([], []);
+    var dist = Huff([], []);
+    match (huff(fixed_literal_lengths())) {
+      Some(h) => {
+        lit = h;
+      }
+      None => {
+        return Err("the fixed codes");
+      }
+    }
+    match (huff(fixed_distance_lengths())) {
+      Some(h) => {
+        dist = h;
+      }
+      None => {
+        return Err("the fixed codes");
+      }
+    }
+    let got = try read_codes(inout r, data, inout out, top, limit, lit, dist);
+    if (got == SHORT) {
+      return Ok(SHORT);
+    }
+    return Ok(done);
+  }
+  if (kind == 3) {
+    return Err("a deflate block of type 3, which no block is");
+  }
+  // Codes of its own: how many of each, the code of their lengths, their lengths.
+  let hlit = take_bits(inout r, data, 5);
+  let hdist = take_bits(inout r, data, 5);
+  let hclen = take_bits(inout r, data, 4);
+  let nlen = hlit + 257;
+  let ndist = hdist + 1;
+  let ncode = hclen + 4;
+  if (r.short) {
+    return Ok(SHORT);
+  }
+  if (nlen > 286 || ndist > 30) {
+    return Err("a deflate header with more codes than there are");
+  }
+  let order = length_order();
+  var lengths = zeros(19);
+  for k in 0 .. ncode {
+    lengths[order[k]] = take_bits(inout r, data, 3);
+  }
+  if (r.short) {
+    return Ok(SHORT);
+  }
+  var code = Huff([], []);
+  match (huff(lengths)) {
+    Some(h) => {
+      code = h;
+    }
+    None => {
+      return Err("a deflate header whose code lengths do not make a code");
+    }
+  }
+  var all: List<Int> = [];
+  while (len(all) < nlen + ndist) {
+    let sym = decode(inout r, data, code);
+    if (sym < 0) {
+      if (r.short) {
+        return Ok(SHORT);
+      }
+      return Err("a deflate header whose code lengths do not make a code");
+    }
+    if (sym < 16) {
+      all.append(sym);
+    } else {
+      var value = 0;
+      var repeat = 0;
+      if (sym == 16) {
+        if (len(all) == 0) {
+          return Err("a deflate header that repeats a length before the first");
+        }
+        value = all[len(all) - 1];
+        repeat = take_bits(inout r, data, 2);
+        repeat += 3;
+      } else if (sym == 17) {
+        repeat = take_bits(inout r, data, 3);
+        repeat += 3;
+      } else {
+        repeat = take_bits(inout r, data, 7);
+        repeat += 11;
+      }
+      if (r.short) {
+        return Ok(SHORT);
+      }
+      if (len(all) + repeat > nlen + ndist) {
+        return Err("a deflate header with more code lengths than codes");
+      }
+      for k in 0 .. repeat {
+        all.append(value);
+      }
+    }
+  }
+  if (all[256] == 0) {
+    return Err("a deflate header without a code for the end of the block");
+  }
+  var lit = Huff([], []);
+  var dist = Huff([], []);
+  match (huff(slice(all, 0, nlen))) {
+    Some(h) => {
+      lit = h;
+    }
+    None => {
+      return Err("a deflate header whose code lengths do not make a code");
+    }
+  }
+  match (huff(slice(all, nlen, nlen + ndist))) {
+    Some(h) => {
+      dist = h;
+    }
+    None => {
+      return Err("a deflate header whose code lengths do not make a code");
+    }
+  }
+  let got = try read_codes(inout r, data, inout out, top, limit, lit, dist);
+  if (got == SHORT) {
+    return Ok(SHORT);
+  }
+  return Ok(done);
+}
+
+// A DEFLATE stream being read a piece at a time.
+struct Inflate {
+  private input: Bytes,
+  private skip: Int,
+  private window: Bytes,
+  private given: Int,
+  private limit: Int,
+  private ended: Bool,
+  private wait_for: Int,
+}
+
+// An `Inflate` that gives at most `limit` bytes in all.
+def Inflate.start(limit: Int) -> Inflate {
+  return Inflate([], 0, [], 0, limit, false, 0);
+}
+
+// An `Inflate` for a stream compressed with `window` as the bytes before it (`deflate_piece`).
+def Inflate.after(window: Bytes, limit: Int) -> Inflate {
+  return Inflate([], 0, last_of(window, 32768), 0, limit, false, 0);
+}
+
+// Reads the blocks the input holds whole; gives their bytes.
+private def inflate_run(inout s: Inflate) -> Result<Bytes, String> {
+  var r = BitReader(0, 0, 0, false);
+  take_bits(inout r, s.input, s.skip);
+  var out = s.window;
+  let base = len(out);
+  let top = base + s.limit - s.given;
+  var short = false;
+  while (!s.ended && !short) {
+    let mark = r;
+    let mark_len = len(out);
+    let got = try read_block(inout r, s.input, inout out, top, s.limit);
+    if (got == SHORT) {
+      r = mark;
+      if (len(out) > mark_len) {
+        out = slice(out, 0, mark_len);
+      }
+      short = true;
+    } else if (got == READ_LAST) {
+      s.ended = true;
+    }
+  }
+  var used = r.at * 8 - r.count;
+  if (s.ended) {
+    used = (used + 7) / 8 * 8;
+  }
+  s.input = slice(s.input, used / 8, len(s.input));
+  s.skip = used % 8;
+  if (short) {
+    s.wait_for = 2 * len(s.input) + 1;
+  } else {
+    s.wait_for = 0;
+  }
+  let fresh = slice(out, base, len(out));
+  s.given += len(fresh);
+  s.window = last_of(out, 32768);
+  return Ok(fresh);
+}
+
+// Takes the next piece of the stream; gives the bytes of the blocks it completes, which may
+// be none. After the last block, the bytes that follow it are kept (`s.rest()`).
+def Inflate.add(inout s: Inflate, piece: Bytes) -> Result<Bytes, String> {
+  for x in piece {
+    s.input.append(x);
+  }
+  if (s.ended || len(s.input) < s.wait_for) {
+    return Ok([]);
+  }
+  return inflate_run(inout s);
+}
+
+// The bytes of the blocks still held; an error when the stream has not ended.
+def Inflate.finish(inout s: Inflate) -> Result<Bytes, String> {
+  let fresh = try inflate_run(inout s);
+  if (!s.ended) {
+    return Err("the deflate stream ends before its last block");
+  }
+  return Ok(fresh);
+}
+
+// Whether the last block of the stream has been read.
+def Inflate.ended(s: Inflate) -> Bool {
+  return s.ended;
+}
+
+// The bytes taken after the end of the stream.
+def Inflate.rest(s: Inflate) -> Bytes {
+  if (s.ended) {
+    return s.input;
+  }
+  return [];
+}
+
+// The bytes of a DEFLATE stream, at most `limit` of them.
+def inflate(data: Bytes, limit: Int) -> Result<Bytes, String> {
+  return inflate_after([], data, limit);
+}
+
+// The bytes of a DEFLATE stream compressed with `window` as the bytes before it.
+def inflate_after(window: Bytes, data: Bytes, limit: Int) -> Result<Bytes, String> {
+  var s = Inflate.after(window, limit);
+  s.input = data;
+  return s.finish();
+}
+
+// The Adler-32 of `data` continued from the Adler-32 `adler` of what came before; that of no
+// bytes is 1.
+def adler32_more(adler: U32, data: Bytes) -> U32 {
+  var a = int(adler & 0xffff);
+  var b = int(adler >> 16);
+  var i = 0;
+  while (i < len(data)) {
+    let stop = min(len(data), i + 65536);
+    while (i < stop) {
+      a += int(data[i]);
+      b += a;
+      i += 1;
+    }
+    a = a % 65521;
+    b = b % 65521;
+  }
+  return u32(b << 16 | a);
+}
+
+def adler32(data: Bytes) -> U32 {
+  return adler32_more(1, data);
+}
+
+private def put_be32(inout out: Bytes, x: U32) {
+  out.append(u8(x >> 24));
+  out.append(u8(x >> 16));
+  out.append(u8(x >> 8));
+  out.append(u8(x));
+}
+
+private def put_le32(inout out: Bytes, x: U32) {
+  out.append(u8(x));
+  out.append(u8(x >> 8));
+  out.append(u8(x >> 16));
+  out.append(u8(x >> 24));
+}
+
+private def le32(b: Bytes, at: Int) -> U32 {
+  return u32(b[at]) | u32(b[at + 1]) << 8 | u32(b[at + 2]) << 16 | u32(b[at + 3]) << 24;
+}
+
+// `data` in the zlib format: a header of 2 bytes, the DEFLATE stream, the Adler-32.
+def zlib_compress(data: Bytes) -> Bytes {
+  var out: Bytes = [0x78, 0x9c];
+  for x in deflate(data) {
+    out.append(x);
+  }
+  put_be32(inout out, adler32(data));
+  return out;
+}
+
+// The bytes of a zlib stream, at most `limit` of them; an error when the stream is not whole,
+// its check value does not match, or bytes follow it.
+def zlib_decompress(data: Bytes, limit: Int) -> Result<Bytes, String> {
+  if (len(data) < 2) {
+    return Err("a zlib stream shorter than its header");
+  }
+  let cmf = int(data[0]);
+  let flg = int(data[1]);
+  if (cmf & 0x0f != 8 || cmf >> 4 > 7 || (cmf * 256 + flg) % 31 != 0) {
+    return Err("not a zlib header");
+  }
+  if (flg & 0x20 != 0) {
+    return Err("a zlib stream that needs a preset dictionary");
+  }
+  var s = Inflate.start(limit);
+  s.input = slice(data, 2, len(data));
+  let out = try s.finish();
+  let rest = s.rest();
+  if (len(rest) < 4) {
+    return Err("a zlib stream without its check value");
+  }
+  let want = u32(rest[0]) << 24 | u32(rest[1]) << 16 | u32(rest[2]) << 8 | u32(rest[3]);
+  if (adler32(out) != want) {
+    return Err("a zlib stream whose Adler-32 does not match");
+  }
+  if (len(rest) > 4) {
+    return Err("bytes after the end of the zlib stream");
+  }
+  return Ok(out);
+}
+
+// `data` in the gzip format: a header of 10 bytes (no name, no time), the DEFLATE stream, the
+// CRC-32 and the length.
+def gzip(data: Bytes) -> Bytes {
+  var out: Bytes = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+  for x in deflate(data) {
+    out.append(x);
+  }
+  put_le32(inout out, hash.crc32(data));
+  put_le32(inout out, u32(len(data)));
+  return out;
+}
+
+// The bytes of a gzip file, every member of it one after another, at most `limit` of them;
+// an error when a member is not whole or its CRC-32 or length does not match.
+def gunzip(data: Bytes, limit: Int) -> Result<Bytes, String> {
+  var out: Bytes = [];
+  var at = 0;
+  while (at < len(data) || at == 0) {
+    if (at + 10 > len(data) || data[at] != 0x1f || data[at + 1] != 0x8b || data[at + 2] != 8) {
+      return Err("not a gzip header");
+    }
+    let flags = int(data[at + 3]);
+    if (flags & 0xe0 != 0) {
+      return Err("a gzip header with flags that are not defined");
+    }
+    var p = at + 10;
+    if (flags & 4 != 0) {
+      if (p + 2 > len(data)) {
+        return Err("a gzip header cut short");
+      }
+      p += 2 + (int(data[p]) | int(data[p + 1]) << 8);
+    }
+    let names: List<Int> = [8, 16];
+    for flag in names {
+      if (flags & flag != 0) {
+        while (p < len(data) && data[p] != 0) {
+          p += 1;
+        }
+        p += 1;
+      }
+    }
+    if (flags & 2 != 0) {
+      p += 2;
+    }
+    if (p > len(data)) {
+      return Err("a gzip header cut short");
+    }
+    var s = Inflate.start(limit - len(out));
+    s.input = slice(data, p, len(data));
+    let member = try s.finish();
+    let rest = s.rest();
+    if (len(rest) < 8) {
+      return Err("a gzip member without its CRC-32 and length");
+    }
+    if (le32(rest, 0) != hash.crc32(member) || le32(rest, 4) != u32(len(member))) {
+      return Err("a gzip member whose CRC-32 or length does not match");
+    }
+    for x in member {
+      out.append(x);
+    }
+    at = len(data) - len(rest) + 8;
+  }
+  return Ok(out);
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
@@ -2238,6 +3401,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:hash", kHash},
       {"std:set", kSet},
       {"std:sign", kSign},
+      {"std:deflate", kDeflate},
   };
   return modules;
 }

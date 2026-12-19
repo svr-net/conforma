@@ -143,6 +143,13 @@ notes of a release are its section here (see `.github/release.sh`).
   hash;`. Tested against tests 1 to 3 of RFC 8032; `ed25519_verify` gives `false` for a
   changed message, signature or key, for a second half of the signature that is not below
   the order of the base point, and for wrong lengths.
+- `std:deflate`, a new module: DEFLATE (RFC 1951) and the zlib (RFC 1950) and gzip
+  (RFC 1952) formats. `deflate(data)`, `inflate(data, limit)`; `deflate_piece(window, data,
+  last)`, whose pieces joined are one stream, so they are compressed one after another or
+  by `par_collect`; `inflate_after(window, data, limit)`; `Inflate`, which reads a stream
+  in pieces; `adler32`, `adler32_more`, `zlib_compress`, `zlib_decompress`, `gzip`,
+  `gunzip`. Written in Conforma. Tested against streams written by zlib, and its own
+  output was read back by Python's zlib when this was written.
 
 ## 0.2.1
 

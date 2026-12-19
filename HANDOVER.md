@@ -4,7 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 27 (Ed25519 in the new module `std:sign`).
+Last edited on 2026-12-19, in pull request 28 (DEFLATE, zlib and gzip in the new module
+`std:deflate`).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +109,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 27 once it is merged. Merged so far:
+`main` is at the merge of pull request 28 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -139,13 +140,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 25 | `std:hash`: `sha256`, `sha512`, `Sha256`, `Sha512`, `hmac_sha256`, `hmac_sha512`, `crc32`, `crc32_more`, written in Conforma (item 4 below) |
 | 26 | built-ins with `io`: `list_dir`, `make_dir`, `remove_dir`, `is_dir`, `modified_ms`, `env`, `random_bytes`; a WebAssembly program has the process's environment (item 4 below) |
 | 27 | `std:sign`: `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (RFC 8032), written in Conforma (item 4 below) |
+| 28 | `std:deflate`: `deflate`, `deflate_piece`, `inflate`, `inflate_after`, `Inflate`, `adler32`, `zlib_compress`, `zlib_decompress`, `gzip`, `gunzip`, written in Conforma (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-27 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+28 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 300 of 300 unit tests, 64 of 64 command-line checks.
-- `native`: 117 programs give the same standard output, standard error and exit status
+- `test`: 304 of 304 unit tests, 64 of 64 command-line checks.
+- `native`: 119 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -376,8 +378,9 @@ come before a network transport, in this order:
    23**, the types I128 and U128 **in pull request 24** (below). Nothing is missing here.
 4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**;
    directories, `stat` (`is_dir`, `modified_ms`, `file_size`), environment variables and
-   random bytes **in pull request 26**; Ed25519 **in pull request 27** (below). Still
-   missing: DEFLATE, JSON (the engine's `progcore.cpp`, `store.cpp`, `cli.cpp`).
+   random bytes **in pull request 26**; Ed25519 **in pull request 27**; DEFLATE, zlib and
+   gzip **in pull request 28** (below). Still missing: JSON (read and written in the
+   engine's `cli.cpp`, `store.cpp`, `formats.cpp`, `meaning.cpp` and others).
 5. Constant lists and maps; arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
@@ -785,6 +788,39 @@ built:
   and key; S + L; wrong lengths; a key with y = p; a random seed),
   `library.an_ed25519_seed_is_32_bytes`, `tests/native/library_sign.conforma`, and the
   program of the `std:sign` section of `docs/language.md`. No test was rewritten.
+
+**DEFLATE, zlib and gzip: done in pull request 28.** As it was built:
+- A new module `std:deflate` (`kDeflate` in `src/stdlib.cpp`), written in Conforma; nothing
+  changed in the compiler. It imports `std:hash` (for `crc32`) and `std:list` (for `sort`),
+  both with `private import ... as`.
+- The encoder follows the meaning engine's (`progcore.cpp`, `deflate_from`): hash chains of
+  3 bytes over a 32768-byte window (128 links at most), one lazy step for repeats shorter
+  than 32, blocks of 16384 tokens, each written with codes of its own, the fixed codes or
+  stored, whichever is the shortest. Code lengths: Huffman by two queues, then limited to
+  15 bits (7 for the code of code lengths) as miniz does. A token is one `Int`: a byte, or
+  length * 65536 + distance. Length and distance codes are worked out, not looked up (no
+  constant lists yet, item 5).
+- `deflate_piece(window, data, last)` is the engine's `deflate_dict` chunk: the window is
+  matched into and not written; a piece that is not the last ends on a sync flush. The
+  pieces are pure, so `par_collect` runs them (the sort was changed from `sort_by` with a
+  `fn` to `sort` of `frequency * 512 + symbol` for that: `par_collect`'s function may not
+  call a function value, E0327).
+- The decoder is canonical decoding a bit at a time, as zlib's `puff` (and the engine's
+  `inflate_into`). An `Inflate` keeps the input not yet read, the bit it stopped at and the
+  last 32768 bytes; `add` reads the blocks the input holds whole, and a block cut short is
+  read again once the input has doubled (so pieces of any size cost at most about twice).
+- Measured in docker, compiled, on 1 MiB of generated text (64 common words; the program is
+  not kept): 302,608 bytes (zlib, same data: 302,107 at level 6, 297,127 at level 9),
+  194-198 ms to compress and 9-10 ms to read back over three runs; in the interpreter, 64 KiB
+  took 1176 ms and 171 ms. Our zlib and gzip output was read back by Python's `zlib` and
+  `gzip` (not kept as a test: no Python in the docker targets).
+- Tests: `library.inflate_reads_what_zlib_and_gzip_write` (streams from Python's zlib:
+  stored, fixed, dynamic, raw, gzip of two members, gzip with a file name),
+  `library.deflate_gives_back_what_it_took`, `library.deflate_and_inflate_go_a_piece_at_a_time`,
+  `library.inflate_turns_down_what_is_not_a_stream`, `tests/native/library_deflate.conforma`,
+  and the program of the `std:deflate` section of `docs/language.md`. No test was rewritten.
+- Not done: a streaming encoder with state (`deflate_piece` is the way to stream), levels,
+  preset dictionaries in the zlib format (FDICT is refused), zip archives.
 
 ### 5. Moving the meaning engine onto Conforma
 

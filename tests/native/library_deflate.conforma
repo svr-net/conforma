@@ -1,0 +1,156 @@
+// std:deflate: streams written by zlib read back, round trips of text, random bytes and a
+// pattern, zlib and gzip output (read back by Python's zlib when this was written), pieces
+// compressed one after another and by par_collect, a stream read 7 bytes at a time, and the
+// errors of streams that are not whole.
+import "std:deflate";
+import "std:hash";
+import "std:list";
+
+def digit(c: U8) -> U8 {
+  if (c < 0x3a) {
+    return c - 0x30;
+  }
+  return c - 0x57;
+}
+
+def unhex(s: String) -> Bytes {
+  let b = bytes(s);
+  var out: Bytes = [];
+  for i in 0 .. len(b) / 2 {
+    out.append(digit(b[2 * i]) * 16 + digit(b[2 * i + 1]));
+  }
+  return out;
+}
+
+def squares() -> Bytes {
+  var t = "0";
+  for i in 1 .. 300 {
+    t = t + " " + str(i * i);
+  }
+  return bytes(t);
+}
+
+def noise(n: Int, seed: U64) -> Bytes {
+  var x = seed;
+  var out: Bytes = [];
+  for i in 0 .. n {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    out.append(u8(x));
+  }
+  return out;
+}
+
+def show(r: Result<Bytes, String>) {
+  match (r) {
+    Ok(b) => {
+      print("ok", len(b), crc32(b));
+    }
+    Err(e) => {
+      print("error:", e);
+    }
+  }
+}
+
+def same(r: Result<Bytes, String>, want: Bytes) -> Bool {
+  match (r) {
+    Ok(b) => {
+      return b == want;
+    }
+    Err(e) => {
+      print("error:", e);
+      return false;
+    }
+  }
+}
+
+def main() -> Int {
+  show(zlib_decompress(unhex("7801010d00f2ff68656c6c6f2c2073746f726564224a04f2"), 1000));
+  show(zlib_decompress(unhex("78dacb48cdc9c957c8402701680308b1"), 1000));
+  show(zlib_decompress(unhex("78daf32c51284f2c5628c94855484a2d2e51c84f5328c9cc4d2dd651c844c894e717e1924a4c4f0549946716a7e4e7629349cbcfcfc92ccec84b2d2ed653f01cc6b601004cba7300"), 1000));
+  show(inflate(unhex("f32c51284f2c5628c94855484a2d2e51c84f5328c9cc4d2dd651c844c894e717e1924a4c4f0549946716a7e4e7629349cbcfcfc92ccec84b2d2ed653f01cc6b60100"), 1000));
+  show(gunzip(unhex("1f8b08000000000002ff4bafca2c50c84dcd4d4a2d52c8cf4be50200390c84dd100000001f8b08000000000002ff4bcc4b512829cfe70200d4fd1d4708000000"), 1000));
+  let sq = squares();
+  print(len(sq), crc32(sq));
+  let text = bytes("It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness. ");
+  var long_text: Bytes = [];
+  for i in 0 .. 3 {
+    for x in text {
+      long_text.append(x);
+    }
+  }
+  var pattern: Bytes = [];
+  for i in 0 .. 70000 {
+    pattern.append(u8(97 + i % 3));
+  }
+  let inputs: List<Bytes> = [[], bytes("a"), long_text, sq, noise(3000, 88172645463325252), pattern];
+  for x in inputs {
+    let c = deflate(x);
+    print(len(x), len(c), same(inflate(c, len(x)), x), adler32(x));
+  }
+  print(hex(zlib_compress(sq)));
+  print(hex(gzip(long_text)));
+  // In pieces of 500 bytes, each with the bytes before it as its window.
+  var joined_stream: Bytes = [];
+  var at = 0;
+  while (at < len(sq)) {
+    let to = min(len(sq), at + 500);
+    for x in deflate_piece(slice(sq, 0, at), slice(sq, at, to), to == len(sq)) {
+      joined_stream.append(x);
+    }
+    at = to;
+  }
+  print(len(joined_stream), same(inflate(joined_stream, 100000), sq));
+  // The same pieces on the threads of the pool.
+  let parts = par_collect(range(0, 4), fn(k) => deflate_piece(slice(sq, 0, k * 500), slice(sq, k * 500, min(len(sq), k * 500 + 500)), k == 3));
+  var together: Bytes = [];
+  for part in parts {
+    for x in part {
+      together.append(x);
+    }
+  }
+  print(together == joined_stream);
+  // Read 7 bytes at a time.
+  var s = Inflate.start(100000);
+  var back: Bytes = [];
+  var pieces = 0;
+  at = 0;
+  let whole = joined_stream;
+  while (at < len(whole)) {
+    let to = min(len(whole), at + 7);
+    match (s.add(slice(whole, at, to))) {
+      Ok(b) => {
+        if (len(b) > 0) {
+          pieces += 1;
+        }
+        for x in b {
+          back.append(x);
+        }
+      }
+      Err(e) => {
+        print("error:", e);
+      }
+    }
+    at = to;
+  }
+  match (s.finish()) {
+    Ok(b) => {
+      for x in b {
+        back.append(x);
+      }
+    }
+    Err(e) => {
+      print("error:", e);
+    }
+  }
+  print(back == sq, pieces, s.ended(), len(s.rest()));
+  // A limit, a stream cut short, a block of type 3, a check value that does not match.
+  let one = deflate(sq);
+  show(inflate(one, 100));
+  show(inflate(slice(one, 0, len(one) - 3), 100000));
+  show(inflate(unhex("07"), 100));
+  show(zlib_decompress(unhex("78dacb48cdc9c957c8402701680308b2"), 1000));
+  show(inflate_after(slice(sq, 0, 500), deflate_piece(slice(sq, 0, 500), slice(sq, 500, 1000), true), 1000));
+  return 0;
+}

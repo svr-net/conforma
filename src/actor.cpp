@@ -548,16 +548,14 @@ struct StateLog::Impl {
   /// generation, which `flush_through` makes durable. A record longer than a buffer is
   /// written at once (and 0 is given).
   std::uint64_t put(const std::string& record) {
-    Backoff backoff;
     for (;;) {
       check();
       LogBuffer* buf = current.load(std::memory_order_acquire);
       if (record.size() > buf->cap) return put_large(record);
       const std::uint64_t at = buf->reserved.fetch_add(record.size(), std::memory_order_acq_rel);
-      if ((at & kSealed) != 0) {
-        backoff.pause();  // being written: the flusher installs the other buffer
-        continue;
-      }
+      // Sealed: the flusher installed the other buffer before sealing this one, so the next
+      // look at `current` finds it.
+      if ((at & kSealed) != 0) continue;
       const std::uint64_t gen = buf->gen.load(std::memory_order_relaxed);
       if (at + record.size() <= buf->cap) {
         std::memcpy(buf->data.get() + at, record.data(), record.size());
@@ -2105,13 +2103,14 @@ Reply ActorSystem::passivate(const ActorId& id) {
 std::size_t ActorSystem::sweep_idle() {
   if (impl_->stopping.load(std::memory_order_acquire)) return 0;
   const std::int64_t now = impl_->now_ns();
-  const std::vector<Cell*> idle = impl_->cells_in_order([now](const Cell& cell) {
+  const auto is_idle = [now](const Cell& cell) {
     const ActorOptions& options = cell.type->options;
     if (options.idle_timeout.count() <= 0 || options.pinned) return false;
     if (cell.state.load(std::memory_order_acquire) != ActorState::Active) return false;
     if (cell.user_count.load(std::memory_order_acquire) != 0) return false;
     return now - cell.last_active_ns.load(std::memory_order_relaxed) >= options.idle_timeout.count();
-  });
+  };
+  const std::vector<Cell*> idle = impl_->cells_in_order(is_idle);
   for (Cell* cell : idle) {
     auto* env = new Envelope;
     env->kind = Envelope::Kind::IdlePassivate;

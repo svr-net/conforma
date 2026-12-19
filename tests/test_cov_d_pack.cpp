@@ -129,6 +129,12 @@ TEST(cov_d_pack, a_struct_is_packable_when_its_fields_are) {
   info.enums["Bad"] = bad;
   why.clear();
   CHECK(!packable(type_of(K::Enum, "Bad"), info, why));
+  // Maps and Results are packable when what they hold is (an Ok may be Unit).
+  why.clear();
+  CHECK(packable(with2(K::Map, type_of(K::String), type_of(K::Int)), info, why));
+  CHECK(packable(with2(K::Result, type_of(K::Unit), type_of(K::String)), info, why));
+  CHECK(packable(with2(K::Result, type_of(K::Int), type_of(K::String)), info, why));
+  CHECK(!packable(with2(K::Map, type_of(K::String), type_of(K::Qubit)), info, why));
   // A list whose item type is not known has no packed form.
   why.clear();
   CHECK(!packable(type_of(K::List), info, why));
@@ -158,6 +164,9 @@ TEST(cov_d_pack, values_of_every_layout_come_back) {
   CHECK_EQ(unpacked(packed(std::int64_t{-70000}, "d"), "d"), std::string("-70000"));
   CHECK_EQ(unpacked(packed(true, "i"), "i"), std::string("1"));  // a Bool where an integer goes
   CHECK_EQ(unpacked(packed(std::uint64_t{7}, "x"), "x"), std::string("7"));
+  CHECK_EQ(unpacked(packed(std::int64_t{70000}, "D"), "D"), std::string("70000"));
+  CHECK_EQ(unpacked(packed(std::numeric_limits<std::uint64_t>::max(), "Q"), "Q"),
+           RuntimeValue(std::numeric_limits<std::uint64_t>::max()).to_string());
   CHECK_EQ(unpacked(packed(std::int64_t{-5}, "x"), "x"), std::string("-5"));
   CHECK(packed(UnitV{}, "u").empty());
   CHECK_EQ(unpacked({}, "u"), RuntimeValue(UnitV{}).to_string());

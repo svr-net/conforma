@@ -78,6 +78,9 @@ TEST(cov_d_ecga, objects_an_operation_does_not_take_are_refused) {
   // Multivectors of two sizes, and a point of no coordinates.
   CHECK(has(refusal([] { (void)inversive(Vec(8, 1.0), Vec(16, 1.0), nullptr); }), "have 8 and 16 coordinates, not one number of them"));
   CHECK(has(refusal([] { (void)round_through({Vec{}}, nullptr); }), "a point has 0 coordinates; a point has 1 to "));
+  // A point of three coordinates and a cap of a plane.
+  CHECK(has(refusal([] { (void)cap_distance({1.0, 0.0, 0.0}, cap({1.0, 0.0}, 0.5, nullptr), nullptr); }),
+            "the point has 3 coordinates where the multivector's space has 2"));
   // A plane has no radical plane with a sphere.
   CHECK(has(refusal([] { (void)radical(plane({1.0, 0.0}, 0.0, nullptr), sphere({0.0, 0.0}, 1.0, nullptr), nullptr); }),
             "a plane has no radical plane"));

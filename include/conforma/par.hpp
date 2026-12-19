@@ -1,25 +1,36 @@
 // Conforma - the parallel ordered map and set of the language (ParMap, ParSet, ParIndex):
-// entries shared by several lock-free skip lists, one per order, with epoch-based
-// reclamation. One header serves the interpreter and compiled programs.
+// entries kept in one or more orders, each a lock-free skip list of chunks of keys, with
+// epoch-based reclamation. One header serves the interpreter and compiled programs.
 //
 // No lock anywhere: writers coordinate by compare-exchange and fetch-add, readers only
 // load (and announce, in a word of their own thread, the epoch they read in).
 //
 // - An entry holds what identifies it (a map's key, a set's value) and what it holds (a map's
 //   value). Each order of a store - the first by the key itself, the others by a key function
-//   of the entry ("indexes") - is a skip list whose nodes point at entries.
-// - The first order has one node per key, a slot, whose `entry` word names the entry that is
-//   current for that key: nullptr when none is, kTomb once the slot is being taken out.
+//   of the entry ("indexes") - is a skip list of headers. A header holds a chunk: up to
+//   kChunkMax cells in key order, each the first 8 bytes of a key (compared as one word) and
+//   an item that holds the whole key. A chunk is never changed: a put or a removal makes a
+//   copy and installs it by one compare-exchange on the header's `entry` word; readers walk
+//   a chunk as an array. The skip list's links carry the first key word of the header they
+//   point to, so a search compares without loading the header.
+// - A full chunk is split: the splitter links a header for the upper half (a redirect, which
+//   searches pass over), freezes the chunk (the low bit of the word: no copy is installed
+//   over it any more), agrees the halves by one compare-exchange, and then installs them,
+//   each step a compare-exchange that any thread can do and none can do twice. An emptied
+//   chunk's header is unlinked.
+// - The first order has one item per key, a slot, whose `entry` word names the entry that is
+//   current for that key: nullptr when none is, tomb() once the slot is being taken out.
 //   An entry is live while its slot names it. So a new entry is linked into every other order
 //   first, and becomes live, in every order at once, by one compare-exchange on its slot; a
 //   removal (or a put that replaces it) ends it in every order at once by one compare-exchange
-//   on the same word. Walks skip entries that are not live.
+//   on the same word. Walks skip entries that are not live. A new key's slot, its first entry
+//   and the entry's index slots are one allocation.
 // - The keys of an index are made unique by the serial number of the entry, so every list
 //   holds each key once.
-// - Nodes and entries are counted: a node is retired once it is unlinked (the thread that
-//   marks it gives up one count, the thread that built its tower another, each entry that
-//   names it as its slot one); an entry once it is no longer live and every node pointing at
-//   it is retired. What is retired is freed two epochs later, when no reader can still hold it.
+// - Headers, items, chunks and entries are retired once nothing in the structure reaches
+//   them (headers and items counted, chunks replaced, entries once no longer live and every
+//   item naming them is retired); what is retired is freed two epochs later, when no reader
+//   can still hold it.
 #pragma once
 
 #include <algorithm>
@@ -157,9 +168,10 @@ inline void collect(Local& local) {
 inline void retire(void* p, void (*free)(void*)) {
   Local& local = t_local;
   local.limbo.push_back(Retired{p, free, g_domain.global.load(std::memory_order_seq_cst)});
-  // Every 256 retirements while the epochs move on (what waits stays near 512); when a long
-  // read holds them back, every quarter of what waits, so a collection costs O(1) a retirement.
-  if (++local.since >= std::max<std::size_t>(256, local.limbo.size() / 4)) collect(local);
+  // Every 32 retirements while the epochs move on (what waits stays near 64, so a freed chunk
+  // is used again while its lines are still in the cache); when a long read holds them back,
+  // every quarter of what waits, so a collection costs O(1) a retirement.
+  if (++local.since >= std::max<std::size_t>(32, local.limbo.size() / 4)) collect(local);
 }
 
 /// For the length of a scope the thread reads: nothing it can reach is freed meanwhile.
@@ -1579,7 +1591,9 @@ class Store final : public MessagePayload {
   };
   static constexpr unsigned kCounts = 8;
   std::atomic<std::int64_t>& count() const noexcept {
-    thread_local const unsigned part = static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(&part) >> 6) * 0x9E3779B97F4A7C15ull >> 61);
+    // Threads take the parts in turn, so up to kCounts threads never share one.
+    static std::atomic<unsigned> next_part{0};
+    thread_local const unsigned part = next_part.fetch_add(1, std::memory_order_relaxed);
     return count_[part % kCounts].n;
   }
   mutable std::array<Count, kCounts> count_;

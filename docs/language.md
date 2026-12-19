@@ -2553,8 +2553,12 @@ entries in their order, as they are when the line is printed, after every argume
 `print` has been worked out. Two maps are not compared (E0302), and a map is no map key
 and has no packed form (E0302). A map travels in a message, and the actor that gets it
 shares it. It is not kept in an actor's state (E0704): a snapshot holds values. An entry
-taken out is freed once no thread can still be reading it (epoch-based reclamation). A
-compiled program and a WebAssembly one keep the same store as the interpreter.
+taken out is freed once no thread can still be reading it (epoch-based reclamation). Each
+order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a change
+to a chunk installs a copy of it by one compare-exchange, a full chunk is split in two by
+steps that any thread can finish, and a walk reads a chunk as an array. A new key, its
+entry and its places in the indexes are one allocation. A compiled program and a
+WebAssembly one keep the same store as the interpreter.
 
 ```conforma
 let stock: ParMap<String, Int> = par_map();

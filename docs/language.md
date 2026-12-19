@@ -1319,6 +1319,74 @@ prints
 8 [1, 2, 3] [2, 3]
 ```
 
+A file offers the files it imports by name, too. When `geo.conforma` holds
+`import "shapes.conforma" as shapes;`, a file that imports it as `geo` reaches
+`geo.shapes.area(c)`, `geo.shapes.SIDES`, the type `geo.shapes.Circle` and the trait
+`geo.shapes.Shape`, as deep as the files go. `private import "words.conforma" as words;`
+keeps the name to its own file: `geo.words` is E0300 elsewhere. `private` goes only in
+front of an import with a name (E0214): a plain import joins its declarations to every
+file.
+
+### Packages
+
+A package is a directory with a file `conforma.package`, one line for each thing it says:
+
+```
+# the application: `#` starts a note
+name app
+version 0.1.0
+needs geometry 1.2
+needs text =0.3.1
+```
+
+- `name`: letters, digits and `_`. `std` is the library's name.
+- `version`: three whole numbers.
+- `needs NAME VERSIONS`: a package the files of this one import, and the versions it takes.
+  - `1.2` takes 1.2.0 and the later versions before 2.0.0.
+  - Before 1.0 the second number is the one that may change what a package offers: `0.3`
+    takes 0.3.0 up to before 0.4.0.
+  - `0.0.3` and `=1.2.3` take that one version only.
+
+`import "geometry:shapes" as shapes;` imports the file `shapes.conforma` of the package
+`geometry`. What follows the `:` is a path inside the package's directory:
+`geometry:io/read` is `io/read.conforma`. A file names its own package the same way
+(`app:util/fmt`), or imports by a path as before.
+
+**Where packages are found.**
+
+- The package of a program is the nearest directory with a `conforma.package`, from the
+  directory of the file it starts in upwards.
+- The packages it needs are the directories `packages/NAME` beside that manifest, each with
+  a `conforma.package` of its own.
+- The packages those need are looked for in the same place. So a program holds one version
+  of each package, and every `needs` line of every package is checked against it.
+
+**What is refused** (E0215, at the import that names a package):
+
+- a version that a `needs` line does not take (the message names the line and the version
+  found);
+- a package that the importing file's own package does not need;
+- a path that leaves the package's directory;
+- a manifest that says something it may not, or leaves out its name or its version.
+
+Nothing of this is read until an import names a package, so a program that names none needs
+no manifest. A compiled program carries its files with it: it reads neither the manifests
+nor the packages' directories when it runs.
+
+```
+app/
+  conforma.package            name app, version 0.1.0, needs geometry 1.2
+  main.conforma               import "geometry:lib" as geo;  ...  geo.shapes.area(c)
+  packages/geometry/
+    conforma.package          name geometry, version 1.4.0, needs text 0.3
+    lib.conforma              import "shapes.conforma" as shapes;
+                              private import "text:words" as words;
+    shapes.conforma
+  packages/text/
+    conforma.package          name text, version 0.3.2
+    words.conforma
+```
+
 `const NAME = value;` (or `const NAME: Type = value;`) names a number, a Bool, a String,
 an angle or a duration that never changes. Its value is built from literals, other
 constants, operators and number conversions (E0318), and it is known in every function,
@@ -2381,6 +2449,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 | E0201 - E0211 | syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned |
 | E0212, E0213 | an imported file with statements; an import that cannot be read, or a module the library does not have |
 | E0214 | `private` in front of something that has one name in every file (an actor, a space, a gate, `main`) |
+| E0215 | a package: one its own package does not need, a version a `needs` line does not take, a path that leaves the package, a manifest that says what it may not, no `conforma.package` for an import that names a package |
 | E0300, E0302 - E0305, E0307, E0309 | names, types, arity, fields, redeclaration, assignment to `let`, `return` |
 | E0310 | `break` or `continue` outside a loop |
 | E0311 | `match`: a value that has no cases (a Float, a list), a variant or a value without a case (a case with `if` does not count), a case that is never reached or takes nothing, a pattern inside a case that does not fit the value there |

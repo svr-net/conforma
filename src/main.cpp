@@ -268,7 +268,7 @@ int cmd_fmt(const Args& args) {
   std::vector<Diagnostic> diagnostics;
   const auto program = conforma::parse(source, diagnostics);
   if (conforma::has_errors(diagnostics)) {
-    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{args.file, source}}}, args.json);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{args.file, source, {}}}}, args.json);
     return 1;
   }
   const std::string formatted = conforma::format(*program);
@@ -542,7 +542,7 @@ int cmd_repl(const Args& args) {
     std::vector<Diagnostic> diagnostics;
     (void)engine.run(chunk, diagnostics);
     std::fflush(stdout);
-    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{"<repl>", chunk}}}, false);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{"<repl>", chunk, {}}}}, false);
     report_failures(engine);
     chunk.clear();
   }

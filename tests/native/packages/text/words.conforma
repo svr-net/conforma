@@ -1,0 +1,3 @@
+def shout(s: String) -> String {
+  return s + "!";
+}

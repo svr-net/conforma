@@ -1,0 +1,13 @@
+// A program of a package (tests/native/conforma.package) that uses the packages it needs:
+// `geometry`, found in packages/geometry, and through it its module `shapes`.
+import "geometry:lib" as geo;
+
+def main() -> Int {
+  let c: geo.shapes.Circle = geo.shapes.Circle(r: 2.0);
+  let shapes: List<geo.shapes.Shape> = [geo.shapes.Round(c), geo.shapes.Square(3.0), geo.shapes.Round(c.grown(1.0))];
+  for s in shapes {
+    print(geo.label(s), geo.shapes.area(s));
+  }
+  print(geo.shapes.SIDES);
+  return 0;
+}

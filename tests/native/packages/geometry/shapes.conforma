@@ -1,0 +1,21 @@
+const SIDES = 4;
+
+struct Circle {
+  r: Float,
+}
+
+enum Shape {
+  Round(Circle),
+  Square(Float),
+}
+
+def area(s: Shape) -> Float {
+  return match (s) {
+    Round(c) => 3.0 * c.r * c.r,
+    Square(side) => side * side,
+  };
+}
+
+def Circle.grown(c: Circle, by: Float) -> Circle {
+  return Circle(r: c.r + by);
+}

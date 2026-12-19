@@ -1871,6 +1871,140 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
   }
 }
 
+namespace {
+
+/// Files on a disk of their own, read by path.
+FileReader reader_of(const std::map<std::string, std::string>& disk) {
+  return [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
+}
+
+/// A program and the packages it needs: `/w/app` holds its conforma.package, the packages
+/// are in `/w/app/packages`. `geometry` offers its module `shapes` and keeps `text` to itself.
+std::map<std::string, std::string> package_disk() {
+  return {
+      {"/w/app/conforma.package", "# the application\nname app\nversion 0.1.0\nneeds geometry 1.2\n"},
+      {"/w/app/main.conforma",
+       "import \"geometry:lib\" as geo;\nimport \"app:util/fmt\" as fmt;\n\ndef main() -> Int {\n"
+       "  let c: geo.shapes.Circle = geo.shapes.Circle(r: 2.0);\n"
+       "  print(geo.shapes.area(c), geo.label(), fmt.twice(geo.shapes.SIDES), c.grown().r);\n  return 0;\n}\n"},
+      {"/w/app/util/fmt.conforma", "def twice(n: Int) -> Int {\n  return n * 2;\n}\n"},
+      {"/w/app/packages/geometry/conforma.package", "name geometry\nversion 1.4.0\nneeds text 0.3\n"},
+      {"/w/app/packages/geometry/lib.conforma",
+       "import \"shapes.conforma\" as shapes;\nprivate import \"text:words\" as words;\n\ndef label() -> String {\n  return words.shout(\"circle\");\n}\n"},
+      {"/w/app/packages/geometry/shapes.conforma",
+       "const SIDES = 4;\n\nstruct Circle {\n  r: Float,\n}\n\ndef area(c: Circle) -> Float {\n  return 3.0 * c.r * c.r;\n}\n\n"
+       "def Circle.grown(c: Circle) -> Circle {\n  return Circle(r: c.r + 1.0);\n}\n"},
+      {"/w/app/packages/text/conforma.package", "name text\nversion 0.3.2\n"},
+      {"/w/app/packages/text/words.conforma", "def shout(s: String) -> String {\n  return s + \"!\";\n}\n"},
+  };
+}
+
+/// The diagnostics of loading `start` from `disk`, each as "E0215 message".
+std::vector<std::string> load_problems(const std::map<std::string, std::string>& disk, const std::string& start) {
+  SourceSet sources;
+  std::vector<Diagnostic> diagnostics;
+  const FileReader read = reader_of(disk);
+  auto program = load_program(start, read, sources, diagnostics);
+  if (!has_errors(diagnostics)) (void)Engine::check(*program, diagnostics);
+  std::vector<std::string> out;
+  for (const Diagnostic& d : diagnostics) out.push_back(d.code + " " + d.message);
+  return out;
+}
+
+bool has_problem(const std::vector<std::string>& problems, const std::string& part) {
+  return std::any_of(problems.begin(), problems.end(), [&part](const std::string& p) { return p.find(part) != std::string::npos; });
+}
+
+}  // namespace
+
+TEST(engine, a_program_reaches_the_files_of_the_packages_it_needs) {
+  const std::map<std::string, std::string> disk = package_disk();
+  const FileReader read = reader_of(disk);
+  SourceSet sources;
+  std::vector<Diagnostic> diagnostics;
+  auto program = load_program("/w/app/main.conforma", read, sources, diagnostics);
+  CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
+  // The program's own file, its own package's file, and the files of the two packages.
+  CHECK_EQ(sources.files.size(), 5u);
+  bool found = false;
+  for (const SourceFile& file : sources.files) found = found || file.name == "/w/app/packages/geometry/shapes.conforma";
+  CHECK(found);
+  // Each import of a package keeps the file it names, so a compiled program, which reads no
+  // manifest, parses the same program again.
+  CHECK_EQ(sources.files[0].packages.size(), 2u);
+  std::vector<Diagnostic> again;
+  const auto reparsed = parse_sources(sources, again);
+  CHECK_MSG(again.empty(), "unexpected: " << (again.empty() ? std::string() : again[0].message));
+  CHECK_EQ(reparsed->items.size(), program->items.size());
+  Sink sink;
+  EngineOptions options;
+  options.out = sink.fn();
+  {
+    Engine engine(options);
+    CHECK(engine.run(std::move(program), diagnostics));
+  }
+  CHECK_EQ(sink.lines.size(), 1u);
+  if (!sink.lines.empty()) CHECK_EQ(sink.lines[0], std::string("12 circle! 8 3"));
+
+  // A program in a directory below the package's: the package is found above it.
+  std::map<std::string, std::string> below = disk;
+  below["/w/app/tools/check.conforma"] = "import \"geometry:shapes\" as shapes;\n\nprint(shapes.area(shapes.Circle(r: 1.0)));\n";
+  CHECK(load_problems(below, "/w/app/tools/check.conforma").empty());
+}
+
+TEST(engine, the_packages_of_a_program_are_checked_against_what_it_needs) {
+  const std::map<std::string, std::string> disk = package_disk();
+  CHECK(load_problems(disk, "/w/app/main.conforma").empty());
+  const auto with = [&disk](const std::string& path, const std::string& text) {
+    std::map<std::string, std::string> changed = disk;
+    changed[path] = text;
+    return load_problems(changed, "/w/app/main.conforma");
+  };
+  const std::string app = "/w/app/conforma.package";
+  // The versions a requirement takes: the one given and the later ones before the next that may
+  // change what the package offers; `=` takes that one only.
+  CHECK(with(app, "name app\nversion 0.1.0\nneeds geometry 1\n").empty());
+  CHECK(with(app, "name app\nversion 0.1.0\nneeds geometry 1.4.0\n").empty());
+  CHECK(with(app, "name app\nversion 0.1.0\nneeds geometry =1.4.0\n").empty());
+  CHECK(has_problem(with(app, "name app\nversion 0.1.0\nneeds geometry 1.5\n"),
+                    "E0215 `app` needs `geometry` 1.5 (/w/app/conforma.package:3), and /w/app/packages/geometry holds geometry 1.4.0"));
+  CHECK(has_problem(with(app, "name app\nversion 0.1.0\nneeds geometry 2.0\n"), "needs `geometry` 2.0"));
+  CHECK(has_problem(with(app, "name app\nversion 0.1.0\nneeds geometry =1.4.1\n"), "needs `geometry` =1.4.1"));
+  const std::string geometry = "/w/app/packages/geometry/conforma.package";
+  CHECK(with(geometry, "name geometry\nversion 1.4.0\nneeds text 0.3.2\n").empty());
+  CHECK(has_problem(with(geometry, "name geometry\nversion 1.4.0\nneeds text 0.4\n"), "`geometry` needs `text` 0.4"));
+  CHECK(has_problem(with(geometry, "name geometry\nversion 1.4.0\nneeds text 0.2\n"), "`geometry` needs `text` 0.2"));
+  // What a manifest must say, and what it may not.
+  CHECK(has_problem(with(geometry, "name geometry\nversion 1.4\n"), "/w/app/packages/geometry/conforma.package:2: `version` takes three whole numbers"));
+  CHECK(has_problem(with(geometry, "version 1.4.0\n"), "the package has no name"));
+  CHECK(has_problem(with(geometry, "name geometry\nversion 1.4.0\nlicense mit\n"), "`license` is not a line of a package"));
+  CHECK(has_problem(with(geometry, "name shapes\nversion 1.4.0\n"), "names the package `shapes`, and it stands where `geometry` is looked for"));
+  CHECK(has_problem(with(app, "name std\nversion 0.1.0\n"), "`name` takes one name"));
+  // A package that is not needed, not there, or a path that leaves the package.
+  CHECK(has_problem(with("/w/app/main.conforma", "import \"text:words\";\n"), "E0215 `text` is not among the packages `app` needs"));
+  CHECK(has_problem(with("/w/app/main.conforma", "import \"geometry:../text/words\";\n"), "E0215 `geometry:../text/words` names no file inside the package"));
+  CHECK(has_problem(with("/w/app/main.conforma", "import \"geometry:circles\";\n"), "E0213 the file `/w/app/packages/geometry/circles.conforma` cannot be read"));
+  std::map<std::string, std::string> no_text = disk;
+  no_text.erase("/w/app/packages/text/conforma.package");
+  CHECK(has_problem(load_problems(no_text, "/w/app/main.conforma"),
+                    "E0215 `geometry` needs the package `text`, and there is no /w/app/packages/text/conforma.package"));
+  std::map<std::string, std::string> no_manifest = disk;
+  no_manifest.erase(app);
+  CHECK(has_problem(load_problems(no_manifest, "/w/app/main.conforma"),
+                    "E0215 `geometry:` names a package, and there is no conforma.package in the directory of `/w/app/main.conforma` or above it"));
+  // A manifest above a program that names no package changes nothing, broken or not.
+  std::map<std::string, std::string> plain = {{"/w/conforma.package", "nothing here\n"}, {"/w/main.conforma", "print(1);\n"}};
+  CHECK(load_problems(plain, "/w/main.conforma").empty());
+  // `geometry` keeps `text` to itself: `geo.words` is not reached through it.
+  CHECK(has_problem(with("/w/app/main.conforma", "import \"geometry:lib\" as geo;\n\nprint(geo.words.shout(\"x\"));\n"),
+                    "E0300 `geo.words` is not declared"));
+}
+
 TEST(engine, an_inout_argument_is_changed_where_it_is) {
   const Outcome out = run_ok(
       "struct Tally { count: Int, names: List<String> }\n"

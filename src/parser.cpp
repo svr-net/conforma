@@ -1871,17 +1871,15 @@ class Formatter {
       case Expr::Kind::Ask:
         return child(*e.args[0], kPostfixLevel, false) + " ? " + e.text + "(" + list(e.args, 1) + ")";
       case Expr::Kind::DurationOf: return "durationof({ " + flat(*e.block) + " })";
-      case Expr::Kind::Match: {
-        // The cases on lines of their own, one step in; see line().
-        std::string out = "match (" + expr(*e.args[0]) + ") {\n";
-        for (const MatchArm& arm : e.arms) {
-          for (const std::string& c : arm.comments) out += "  " + c + "\n";
-          out += "  " + stepped_in(case_head(arm) + " => " + expr(*arm.value)) + ",\n";
-        }
-        return out + "}";
-      }
+      case Expr::Kind::Match: break;
     }
-    return "";
+    // Every other kind has returned: a match, its cases on lines of their own, one step in; see line().
+    std::string out = "match (" + expr(*e.args[0]) + ") {\n";
+    for (const MatchArm& arm : e.arms) {
+      for (const std::string& c : arm.comments) out += "  " + c + "\n";
+      out += "  " + stepped_in(case_head(arm) + " => " + expr(*arm.value)) + ",\n";
+    }
+    return out + "}";
   }
 
   /// One pattern as it is written: `Circle(r)`, `_`, `0 .. 10`, `Some(Circle(_))`, `r`,
@@ -2287,7 +2285,8 @@ struct ImportUse {
   Span span;
 };
 
-/// The imports of one file. `find` gives the place of an imported file among the program's files.
+/// The imports of one file. `find` gives the place of an imported file among the program's files;
+/// none for a module of the library, which imports only modules of the library.
 void imports_of(const ast::Program& file, int from, const std::function<int(const std::string&)>& find, std::vector<ImportUse>& out) {
   for (const Item& item : file.items) {
     if (item.kind != Item::Kind::Import) continue;
@@ -2300,7 +2299,7 @@ void imports_of(const ast::Program& file, int from, const std::function<int(cons
       const int k = library_index(item.import->path);
       use.target = k < 0 ? -1 : kLibraryFile + k;
     } else {
-      use.target = item.import->path.empty() ? -1 : find(item.import->path);
+      use.target = item.import->path.empty() || !find ? -1 : find(item.import->path);
     }
     out.push_back(std::move(use));
   }
@@ -3239,10 +3238,9 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
         if (names_package(wanted, package_name, inside)) return -1;  // reported
         target = tidy_path(wanted[0] == '/' ? wanted : directory_of(pending[i].path) + wanted);
       }
-      for (std::size_t k = 0; k < pending.size(); ++k) {
-        if (tidy_path(pending[k].path) == target) return static_cast<int>(k);
-      }
-      return -1;
+      // Every file an import names is pending (see the loop above).
+      const auto found = std::find_if(pending.begin(), pending.end(), [&target](const Pending& p) { return tidy_path(p.path) == target; });
+      return found == pending.end() ? -1 : static_cast<int>(found - pending.begin());
     };
     imports_of(*parsed[i], static_cast<int>(i), place, uses);
     // A compiled program parses its files again, with no manifest to read: each import of a
@@ -3254,7 +3252,7 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
     }
   }
   for (std::size_t k = 0; k < library.size(); ++k) {
-    imports_of(*library[k], fresh[k], [](const std::string&) { return -1; }, uses);
+    imports_of(*library[k], fresh[k], nullptr, uses);  // a module of the library imports only modules of the library
   }
   for (std::size_t i = 1; i < parsed.size(); ++i) fresh.push_back(static_cast<int>(i));
   auto program = std::make_unique<ast::Program>();
@@ -3295,7 +3293,7 @@ std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vecto
     imports_of(*parsed[i], static_cast<int>(i), place, uses);
   }
   for (std::size_t k = 0; k < library.size(); ++k) {
-    imports_of(*library[k], fresh[k], [](const std::string&) { return -1; }, uses);
+    imports_of(*library[k], fresh[k], nullptr, uses);  // a module of the library imports only modules of the library
   }
   for (std::size_t i = 1; i < parsed.size(); ++i) fresh.push_back(static_cast<int>(i));
   for (auto& module : library) join(*program, std::move(*module), true, diagnostics);

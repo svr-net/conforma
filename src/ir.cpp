@@ -5,6 +5,7 @@
 #include "pack.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -154,17 +155,17 @@ class Lowerer {
   void constants(Function& fn) {
     std::vector<std::string> order;
     std::set<std::string> started;
-    const std::function<void(const std::string&)> visit = [&](const std::string& name) {
+    const auto visit = [&](const auto& self, const std::string& name) -> void {
       if (!started.insert(name).second) return;
       std::set<std::string> named;
       names_in(*info_.consts.at(name).init, named);
       for (const std::string& other : named) {
-        if (list_constant(other)) visit(other);
+        if (list_constant(other)) self(self, other);
       }
       order.push_back(name);
     };
     for (const auto& entry : info_.consts) {
-      if (list_constant(entry.first)) visit(entry.first);
+      if (list_constant(entry.first)) visit(visit, entry.first);
     }
     if (order.empty()) return;
     fn.name = "constants";
@@ -499,10 +500,9 @@ class Lowerer {
   int field_index(const Type& record_type, const std::string& field) const {
     const auto st = info_.structs.find(record_type.name);
     if (st == info_.structs.end()) return 0;
-    for (std::size_t i = 0; i < st->second.fields.size(); ++i) {
-      if (st->second.fields[i].first == field) return static_cast<int>(i);
-    }
-    return 0;
+    const auto& fields = st->second.fields;  // the checker has found `field` among them
+    const auto at = std::find_if(fields.begin(), fields.end(), [&field](const auto& f) { return f.first == field; });
+    return at == fields.end() ? 0 : static_cast<int>(at - fields.begin());
   }
 
   // --- places ----------------------------------------------------------------------
@@ -1011,6 +1011,9 @@ class Lowerer {
   }
 
   Reg expr_raw(const Expr& e) {
+    // `inout` stands only in front of an argument of a call (see call()), and the checker turns
+    // each `fn` into a function of its own (fn_values, below).
+    assert(e.kind != Expr::Kind::InOut && (e.kind != Expr::Kind::Lambda || info_.fn_values.count(&e) != 0));
     // The name of a function, or a `fn`, where a value is used: the function with a copy of
     // what it takes along.
     if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) {
@@ -1167,7 +1170,6 @@ class Lowerer {
         }
         return unary_op(OpCode::Field, e.text, expr(*e.args[0]), e.span);
       }
-      case Expr::Kind::InOut: return expr(*e.args[0]);  // only as an argument of a call: see call()
       case Expr::Kind::Try: {
         // The value inside a Some or an Ok; a None or an Err leaves the function as its result.
         const Type t = type_of(*e.args[0]);
@@ -1211,7 +1213,6 @@ class Lowerer {
       }
       case Expr::Kind::Await: return unary_op(OpCode::Await, "", expr(*e.args[0]), e.span);
       case Expr::Kind::Measure: return unary_op(OpCode::QMeasure, "", expr(*e.args[0]), e.span);
-      case Expr::Kind::Lambda: break;  // the checker turns a `fn` into a function of its own: see fn_values above
       case Expr::Kind::Apply: {
         const Reg callee = expr(*e.args[0]);
         std::vector<Reg> args;
@@ -1224,17 +1225,18 @@ class Lowerer {
         return dst;
       }
       case Expr::Kind::Match: return match(*e.args[0], e.arms, e.span, true);
-      case Expr::Kind::DurationOf: {
-        emit(OpCode::DurBegin, e.span);
-        push_scope();
-        for (const auto& s : e.block->stmts) stmt(*s);
-        scopes_.pop_back();
-        const Reg dst = fresh();
-        emit(OpCode::DurEnd, e.span).dst = dst;
-        return dst;
-      }
+      case Expr::Kind::InOut:   // never here (asserted above)
+      case Expr::Kind::Lambda:  // never here (asserted above)
+      case Expr::Kind::DurationOf: break;
     }
-    return kNoReg;
+    // What is left is a `durationof`: the time its block takes.
+    emit(OpCode::DurBegin, e.span);
+    push_scope();
+    for (const auto& s : e.block->stmts) stmt(*s);
+    scopes_.pop_back();
+    const Reg dst = fresh();
+    emit(OpCode::DurEnd, e.span).dst = dst;
+    return dst;
   }
 
   // --- statements ----------------------------------------------------------------------
@@ -1668,7 +1670,12 @@ void print_function(const Function& fn, const Module& module, const std::string&
             case CONFORMA_MATH_SUB: line += " -"; break;
             case CONFORMA_MATH_MUL: line += " *"; break;
             case CONFORMA_MATH_DIV: line += " /"; break;
-            default: line += " neg"; break;
+            case CONFORMA_MATH_NEG: line += " neg"; break;
+            case CONFORMA_MATH_ABS: line += " abs"; break;
+            case CONFORMA_MATH_SQRT: line += " sqrt"; break;
+            case CONFORMA_MATH_EXP: line += " exp"; break;
+            case CONFORMA_MATH_ACOS: line += " acos"; break;
+            case CONFORMA_MATH_ASIN: line += " asin"; break;
           }
         }
         break;

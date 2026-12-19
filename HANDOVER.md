@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 41 (release 0.5.0: elliptic conformal geometry on the fused kernels).
+Last edited on 2026-12-19, in pull request 42 (the geometric algebra's kernels: sparse, accurate, ten dimensions, batches).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -56,11 +56,20 @@ The owner's own words, in the order they were given. They are the task.
   please!" (pull request 41).
 - "After release focus solely hot to utilise full functionality of ecga with all grades and
   conformal mappings on multiple dimensions in order to have the best accurate and
-  performing programmatic language code." - read as: after release 0.5.0, only the
-  elliptic conformal geometric algebra, until it is complete: every grade and involution,
-  inverses, exponentials and logarithms, conformal objects and their readouts, every
-  conformal map (Euclidean and of the sphere), in every dimension the kernels allow, as fast
-  and as accurate as the kernels can be made.
+  performing programmatic language code." Then: "I meant hnsw functionality surrounded and
+  supported with all extra features should make this programmatic language universal basis
+  for writing meaning extraction and reasoning performing engines." And: "Yes the conforma
+  programmatic language will be back bone to svr-net/meaning and svr-net/synaptic engines.
+  First complete svr-net/conforma development so we can continue with the rest." - read
+  together as: Conforma is the backbone of the owner's engines `svr-net/meaning` and
+  `svr-net/synaptic`, and Conforma is completed first. After release 0.5.0 that means,
+  first, the spaces' EC-HNSW index with everything a meaning-extraction and reasoning engine
+  builds on (persistence that just loads and runs, filtered search, concept spheres as
+  entries with containment and overlap, graph walks, batches without locks), supported by
+  the elliptic conformal geometric algebra in full (every grade and involution, inverses,
+  exp and log, conformal objects and their relations, every conformal map, in every
+  dimension the kernels allow, as fast and as accurate as the kernels can be made); then the
+  rest of "What comes next".
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
 (repository `svr-net/meaning`) is built on. So a limit of Conforma that the engine would
@@ -142,7 +151,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 41 once it is merged. Merged so far:
+`main` is at the merge of pull request 42 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -184,6 +193,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 42 | the geometric algebra's kernels: sparse products (only nonzero coordinates and the result blades that can be nonzero), the compensated sums `CONFORMA_MATH_SUM_ACCURATE` / `_ACCURATE_SQRT` in `math.h` (`dot_accurate`, `norm_accurate`), base dimensions up to 10, batches `ga_apply_all` and `ga_gp_all` (part A of the geometric algebra after 0.5.0) |
 | 41 | release 0.5.0: elliptic conformal geometry on the fused kernels: the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS`, `ASIN` in `math.h` on every level (Vulkan runs `ABS` and hands back the others); the geometry of the spaces and the index in batches of kernels; the `ga_` built-ins of elliptic conformal geometric algebra (item 10 below, part three) |
 | 40 | release 0.4.0: the math backends `gpu` and `qpu` as chains of fallback levels (`gpu`: host GPU device, Vulkan, the GPU simulated on the CPU; `qpu`: host QPU device, the QPU's circuit simulated on the level `gpu` takes); `math_backend()`; the docker target and CI job `gpu` (Vulkan on lavapipe) (item 10 below, part two) |
 | 39 | release 0.3.1: faster CI. Each job keeps its layers in the registry cache `ghcr.io/svr-net/conforma-cache`; stages copy only what they read (`native`, `wasm` and `browser` compile the command without the unit tests, `CONFORMA_TESTS=OFF`); the unit tests run as one process for each processor (`tests/run_tests.sh`); `native` and `wasm` run in two parts each (`CONFORMA_SHARD`) |

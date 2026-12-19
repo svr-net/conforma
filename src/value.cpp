@@ -50,6 +50,21 @@ std::size_t ValueKeyHash::operator()(const RuntimeValue& key) const {
   if (const auto* u = std::get_if<std::uint64_t>(&key.v)) return static_cast<std::size_t>(mix_key(*u));
   if (const auto* s = std::get_if<std::string>(&key.v)) return std::hash<std::string_view>{}(*s);
   if (const auto* b = std::get_if<bool>(&key.v)) return *b ? 1 : 0;
+  // A struct, an enum, an Option, a Result, a List or Bytes: its parts, one after another (the
+  // checker lets only such keys through whose parts are keys too).
+  if (const auto* r = std::get_if<RecordV>(&key.v)) {
+    std::size_t h = hash_join(0, r->tag);
+    for (const RuntimeValue& field : r->fields) h = hash_join(h, (*this)(field));
+    return h;
+  }
+  if (const auto* xs = std::get_if<ValueList>(&key.v)) {
+    std::size_t h = hash_join(0, xs->size());
+    for (const RuntimeValue& x : *xs) h = hash_join(h, (*this)(x));
+    return h;
+  }
+  if (const auto* bytes = std::get_if<BytesV>(&key.v)) {
+    return hash_join(bytes->data.size(), std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(bytes->data.data()), bytes->data.size())));
+  }
   throw std::runtime_error(std::string("a ") + key.type_name() + " cannot be the key of a map");
 }
 

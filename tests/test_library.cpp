@@ -179,8 +179,9 @@ TEST(library, a_map_function_is_made_for_the_types_it_is_used_with) {
       "print(total);\n",
       {"{1: 144, 2: 200} {200: 1, 100: 2} 7 300", "{97: w, 98: y, 99: z} {97: 2, 98: 1, 99: 1} {false: [97, 97], true: [98, 99]}", "400"});
   // A value that cannot be a key cannot be turned into one: the mistake is found in the
-  // module, for the types of the call.
-  CHECK_EQ(first_error("import \"std:map\";\nvar m: Map<String, List<Int>> = map();\nprint(invert(m));\n"), std::string("E0302"));
+  // module, for the types of the call. A list of integers is a key; a list of Floats is not.
+  CHECK_EQ(first_error("import \"std:map\";\nvar m: Map<String, List<Float>> = map();\nprint(invert(m));\n"), std::string("E0302"));
+  CHECK_EQ(first_error("import \"std:map\";\nvar m: Map<String, List<Int>> = map();\nprint(invert(m));\n"), std::string(""));
   // Beside std:list and std:text: no name is taken twice.
   CHECK_EQ(first_error("import \"std:list\";\nimport \"std:text\";\nimport \"std:map\";\n"
                        "var m: Map<String, Int> = map();\nprint(keep([1.5], fn(x) => x > 1), keep_entries(m, fn(k, v) => v > 1));\n"),
@@ -189,6 +190,36 @@ TEST(library, a_map_function_is_made_for_the_types_it_is_used_with) {
   expect_lines("import \"std:map\" as maps;\ndef merge(n: Int) -> Int { return n + 1; }\n"
                "var m: Map<String, Int> = map();\nm[\"a\"] = 1;\nprint(merge(1), maps.merge(m, m), maps.get_or(m, \"b\", 0));\n",
                {"2 {a: 1} 0"});
+}
+
+// --- std:set --------------------------------------------------------------------------------
+
+TEST(library, a_set_holds_each_value_once_in_the_order_first_added) {
+  expect_lines(
+      "import \"std:set\";\n"
+      "struct P {\n  x: Int,\n  y: Int,\n}\n"
+      "var s: Set<P> = empty_set();\n"
+      "let a = s.add(P(1, 2));\nlet b = s.add(P(3, 4));\nlet c = s.add(P(1, 2));\n"
+      "print(a, b, c, s.size(), s.has(P(3, 4)), s.has(P(4, 3)), s.values());\n"
+      "let words = set_of([\"b\", \"a\", \"b\"]);\nlet more = set_of([\"a\", \"c\"]);\n"
+      "print(words.union(more).values(), words.intersection(more).values(), words.difference(more).values());\n"
+      "print(words == set_of([\"a\", \"b\"]), words.is_subset(words.union(more)), more.is_disjoint(set_of([\"b\"])));\n"
+      "var w = words;\nlet gone = w.remove(\"a\");\nlet again = w.remove(\"a\");\nlet n = w.add_all([\"x\", \"b\", \"y\"]);\n"
+      "print(gone, again, n, w.values(), words.values());\n"
+      "w.clear();\nprint(w.is_empty(), w.size());\n",
+      {"true true false 2 true false [P(x: 1, y: 2), P(x: 3, y: 4)]", "[b, a, c] [a] [b]", "true true true",
+       "true false 2 [b, x, y] [b, a]", "true 0"});
+}
+
+TEST(library, a_set_of_a_type_that_is_no_key_is_refused_where_it_is_written) {
+  CHECK_EQ(first_error("import \"std:set\";\nvar s: Set<Float> = empty_set();\n"), std::string("E0324"));
+  CHECK_EQ(first_error("import \"std:set\";\nlet xs: List<Float> = [1.5];\nlet s = set_of(xs);\n"), std::string("E0324"));
+  CHECK_EQ(first_error("import \"std:set\";\nstruct R {\n  level: Float,\n}\nvar s: Set<R> = empty_set();\n"), std::string("E0324"));
+  CHECK_EQ(first_error("import \"std:set\";\ndef count<T>(xs: List<T>) -> Int {\n  return set_of(xs).size();\n}\n"),
+           std::string("E0324"));
+  CHECK_EQ(first_error("import \"std:set\";\ndef count<T: Key>(xs: List<T>) -> Int {\n  return set_of(xs).size();\n}\n"
+                       "print(count([\"a\", \"a\"]));\n"),
+           std::string());
 }
 
 // --- std:num --------------------------------------------------------------------------------

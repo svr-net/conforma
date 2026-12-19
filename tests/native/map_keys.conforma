@@ -1,0 +1,102 @@
+// Map keys made of other types: structs, enums, Options, Results and Lists of integers,
+// Strings and Bools. The interpreter and the compiled program give the same.
+import "std:list";
+import "std:map";
+
+struct Cell {
+  row: Int,
+  col: Int,
+}
+
+struct Edge {
+  from: Cell,
+  to: Cell,
+  label: String,
+}
+
+enum Shape {
+  Dot,
+  Square(Int),
+  Pair(Cell, Bool),
+}
+
+enum Tree {
+  Leaf(U8),
+  Node(Tree, Tree),
+}
+
+def cell(r: Int, c: Int) -> Cell {
+  return Cell(r, c);
+}
+
+var seen: Map<Cell, Int> = map();
+for i in range(0, 5) {
+  for j in range(0, 5) {
+    seen[cell(i % 3, j % 2)] = i * 10 + j;
+  }
+}
+print(len(seen), seen[cell(2, 1)], has(seen, cell(0, 0)), has(seen, cell(3, 0)), get(seen, cell(1, 0)));
+print(keys(seen));
+let gone = erase(seen, cell(0, 0));
+let not_there = erase(seen, cell(9, 9));
+print(gone, not_there);
+seen[cell(0, 0)] = -1;
+print(seen);
+var edges: Map<Edge, List<Int>> = map();
+edges[Edge(cell(0, 0), cell(0, 1), "right")] = [1];
+edges[Edge(cell(0, 0), cell(1, 0), "down")] = [2];
+edges[Edge(cell(0, 0), cell(0, 1), "right")].append(3);
+print(edges[Edge(cell(0, 0), cell(0, 1), "right")], len(edges));
+var shapes: Map<Shape, String> = map();
+shapes[Dot] = "dot";
+shapes[Square(2)] = "two";
+shapes[Square(3)] = "three";
+shapes[Pair(cell(1, 1), true)] = "pair";
+shapes[Square(2)] = "two again";
+print(shapes, get_or(shapes, Pair(cell(1, 1), false), "none"));
+var trees: Map<Tree, Int> = map();
+trees[Node(Leaf(1), Leaf(2))] = 3;
+trees[Node(Leaf(2), Leaf(1))] = 4;
+trees[Node(Node(Leaf(1), Leaf(1)), Leaf(2))] = 5;
+print(trees[Node(Leaf(2), Leaf(1))], len(trees), has(trees, Leaf(1)));
+var paths: Map<List<String>, Int> = map();
+paths[["a", "b"]] = 1;
+paths[["a"]] = 2;
+paths[[]] = 3;
+paths[["a", "b"]] += 10;
+print(paths);
+var maybe: Map<Option<Int>, String> = map();
+maybe[Some(1)] = "one";
+maybe[None] = "none";
+var outcome: Map<Result<Int, String>, Int> = map();
+outcome[Ok(1)] = 1;
+outcome[Err("no")] = 2;
+print(maybe[None], maybe[Some(1)], outcome[Err("no")], len(outcome));
+let grouped = group_by(range(0, 10), fn(i: Int) => cell(i % 2, i % 3));
+print(len(grouped), grouped[cell(1, 2)]);
+let packed = pack(shapes);
+let back: Result<Map<Shape, String>, String> = unpack(packed);
+print(len(packed), back == Ok(shapes));
+let walls = pack(trees);
+let trees_back: Result<Map<Tree, Int>, String> = unpack(walls);
+print(trees_back);
+
+actor Board {
+  state marks: Map<Cell, Int> = map();
+
+  on Mark(at: Cell, n: Int) -> Int {
+    marks[at] = get_or(marks, at, 0) + n;
+    return marks[at];
+  }
+
+  on All() -> Map<Cell, Int> {
+    return marks;
+  }
+}
+
+let b = Board("b");
+let first = await b ? Mark(cell(1, 2), 5);
+let again = await b ? Mark(cell(1, 2), 6);
+let other = await b ? Mark(cell(0, 0), 1);
+print(first, again, other, await b ? All());
+print(seen[cell(7, 7)]);

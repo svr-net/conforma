@@ -58,6 +58,18 @@ notes of a release are its section here (see `.github/release.sh`).
 - A case with `|` may name values when each of its ways names the same ones, each of one
   type: `Circle(r) | Ring(_, r) => r`. Before, such a case was refused (E0311).
 
+- A map's key may be a struct, an enum, an `Option`, a `Result` or a `List`, when it is made
+  of integers, Strings and Bools all the way down: `Map<Cell, Int>`, `Map<Shape, String>`,
+  `Map<List<String>, Int>`. It is hashed and compared part by part, the same in the
+  interpreter, in compiled programs and in WebAssembly, and it is packed, sent and kept
+  in an actor's state like any other key. A key that holds a `Float`, a function or a map
+  is refused (E0302), and the error names the part: "`Event` holds a Float: the field
+  `level` of `Reading`". Before, a key was an integer, a String or a Bool.
+- `Key`, a trait of the language: a type that can be a map's key. Every `Integer` is one.
+- Fixed: in `x.name()`, when `x` itself has an error, that error is reported. Before, the
+  call fell back to the language's own function of that name (`size` of a space) and
+  reported its errors instead.
+
 **Actors**
 
 - The state of the actors outlasts the program: with `system { store: "state" }`, or
@@ -77,6 +89,10 @@ notes of a release are its section here (see `.github/release.sh`).
   `sign`, `ipow`, `sum` and `product` a `T: Number`; `gcd` and `lcm` a `T: Integer`. A
   call with another type is E0324 at the call, no longer an error inside the library's
   text.
+- `std:set`: `Set<T: Key>`, each value once, in the order first added, held in a map:
+  `empty_set()`, `set_of(xs)`, `add`, `add_all`, `remove`, `clear`, `has`, `size`,
+  `is_empty`, `values`, `union`, `intersection`, `difference`, `is_subset`, `is_disjoint`.
+  Two sets are `==` when they hold the same values. Written in Conforma.
 - `par_collect(xs, f)` (`std:list`) gives what `collect` gives, in the order of the
   items. A compiled program with `threads` above 1 shares the calls of `f` out among a
   pool of its threads: each thread takes the next part of the list with an atomic

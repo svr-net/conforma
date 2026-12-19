@@ -377,18 +377,14 @@ struct Boxer<Result<T, E>> {
   }
 };
 
-/// Map<K, V>: the same insertion-ordered hash map the interpreter uses.
+/// Map<K, V>: the same insertion-ordered hash map the interpreter uses. A key is an integer, a
+/// String or a Bool, or a struct, an enum, an Option, a Result or a List made of them; the
+/// structs and enums of a program have a `cf_key_hash` that `conforma build` writes.
+template <class K>
+std::size_t key_hash(const K& key);
 template <class K>
 struct KeyHash {
-  std::size_t operator()(const K& key) const noexcept {
-    if constexpr (std::is_same_v<K, std::string>) {
-      return std::hash<std::string_view>{}(key);
-    } else if constexpr (std::is_same_v<K, bool>) {
-      return key ? 1 : 0;
-    } else {
-      return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(key)));
-    }
-  }
+  std::size_t operator()(const K& key) const { return key_hash(key); }
 };
 template <class K, class V>
 using Map = OrderedMap<K, V, KeyHash<K>>;
@@ -449,6 +445,48 @@ class Box {
   }
   mutable std::atomic<T*> p_{nullptr};
 };
+
+template <class T>
+struct IsBox : std::false_type {};
+template <class T>
+struct IsBox<Box<T>> : std::true_type {};
+template <class T>
+struct IsOptional : std::false_type {};
+template <class T>
+struct IsOptional<std::optional<T>> : std::true_type {};
+template <class T>
+struct IsResult : std::false_type {};
+template <class T, class E>
+struct IsResult<Result<T, E>> : std::true_type {};
+template <class T>
+struct IsList : std::false_type {};
+template <class T>
+struct IsList<std::vector<T>> : std::true_type {};
+
+template <class K>
+std::size_t key_hash(const K& key) {
+  if constexpr (std::is_same_v<K, std::string>) {
+    return std::hash<std::string_view>{}(key);
+  } else if constexpr (std::is_same_v<K, bool>) {
+    return key ? 1 : 0;
+  } else if constexpr (std::is_integral_v<K>) {
+    return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(key)));
+  } else if constexpr (std::is_same_v<K, std::vector<std::uint8_t>>) {
+    return hash_join(key.size(), std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(key.data()), key.size())));
+  } else if constexpr (IsList<K>::value) {
+    std::size_t h = hash_join(0, key.size());
+    for (const auto& item : key) h = hash_join(h, key_hash<typename K::value_type>(item));
+    return h;
+  } else if constexpr (IsOptional<K>::value) {
+    return key.has_value() ? hash_join(1, key_hash(*key)) : hash_join(0, 0);
+  } else if constexpr (IsResult<K>::value) {
+    return key.v.index() == 0 ? hash_join(0, key_hash(std::get<0>(key.v))) : hash_join(1, key_hash(std::get<1>(key.v)));
+  } else if constexpr (IsBox<K>::value) {
+    return key_hash(*key);
+  } else {
+    return cf_key_hash(key);  // a struct or an enum of the program, found where its type is
+  }
+}
 
 /// `par_collect` of std:list in a compiled program: f(ctx, xs[i]) for each item, the calls
 /// shared out among the program's threads (Ctx::parallel), each result written to the place

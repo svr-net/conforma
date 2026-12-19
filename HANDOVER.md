@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 20 (`par_collect`: a loop shared out among threads). Work that is not
+Last edited on 2026-12-19, in pull request 21 (structs and enums as map keys, the trait `Key`, `std:set`). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 20 once it is merged. Merged so far:
+`main` is at the merge of pull request 21 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -132,14 +132,15 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 18 | packages (`conforma.package`, `import "geometry:shapes";`, versions checked) and nested module names (`geo.shapes.area(c)`, `private import`) (item 4 below) |
 | 19 | `|` inside the parentheses of a pattern (`Some(1 | 2)`), and a case with `|` that names values in each of its ways (`Circle(r) | Ring(_, r)`) (item 4 below) |
 | 20 | `par_collect(xs, f)` of `std:list`: a compiled program shares the calls out among its threads, on a pool without locks; the checker sees that `f` gives a value and does nothing else (E0327) (item 4 below) |
+| 21 | a map's key may be a struct, an enum, an Option, a Result or a List made of integers, Strings and Bools; the trait `Key`; `std:set` (`Set<T: Key>`, written in Conforma) (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 20;
-`wasm` on the tree of pull request 10 (on 13 to 20 it ran only on GitHub, whose job log
+Measured through `docker build`: `test` and `native` on the tree of pull request 21;
+`wasm` on the tree of pull request 10 (on 13 to 21 it ran only on GitHub, whose job log
 gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 282 of 282 unit tests, 63 of 63 command-line checks.
-- `native`: 102 programs give the same standard output, standard error and exit status
+- `test`: 285 of 285 unit tests, 64 of 64 command-line checks.
+- `native`: 105 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -353,8 +354,9 @@ come before a network transport, in this order:
    the engine's `parallel_for`, `fused_for` and `ordered_for` (about 100 places in 11
    files): a loop that folds as it goes (a parallel `fold` with an associative step),
    loops over an index range without making a list, and atomics.
-2. Containers: a set, a map sorted by its keys, structs as keys of a map (about 400
-   places).
+2. Containers: structs as keys of a map and a set: **done in pull request 21** (below).
+   Still missing: a map sorted by its keys (with range reads: first, last, the keys
+   between two), which needs a list insert or a tree in the library.
 3. Numbers: I128 and U128, F32, the bits of a Float as an integer and back,
    popcount/ctz/clz, atan2/log2/isfinite/fmod/frexp/ldexp, a Float parsed from text,
    `%g` formatting (about 130 places).
@@ -551,6 +553,50 @@ built:
   a pool of threads), and a program in `docs/language.md` (no pool: every target).
 - Not done: a parallel fold; loops over a range without a list; a function kept as a
   value handed to `par_collect` (refused, as what it does is not known before the run).
+
+**Map keys, `Key` and `std:set`: done in pull request 21.** As it was built:
+- The checker (`key_parts`, `composite_key`, `pending_keys` in `typecheck.cpp`): a key
+  that is an integer, a String or a Bool is taken where `Map<K, V>` is written, as before;
+  one that is a struct, an enum, an Option, a Result or a List is recorded and looked at
+  once every type is declared (a field may name a struct declared further down), at the
+  end of `run`. E0302 names the part: "`Event` holds a Float: the field `level` of
+  `Reading`". A name that stands for a type is still taken as a key, unasked; the error,
+  if any, comes where the type is put in.
+- `Key` is a trait of the language (`builtin_trait`, `has_builtin_trait`): `key_parts`
+  decides it, and every `Integer` has it. `std:set` asks for it on `Set<T: Key>` and on
+  each of its functions, so `Set<Float>` is E0324 where the program writes it, not an
+  error inside the library.
+- The interpreter (`ValueKeyHash`, `value.cpp`) hashes a record by its tag and fields, a
+  list and Bytes item by item, with `hash_join` (`map.hpp`). Equality was already part
+  by part. The order of a map is the order of insertion, so a hash never shows.
+- Compiled code: `cf::key_hash` (`native.hpp`) takes strings, Bools, integers, Bytes,
+  lists, Options, Results and `cf::Box`; for a struct or an enum of the program it calls
+  `cf_key_hash`, which `types()` in `codegen.cpp` writes, after all the type definitions,
+  for each struct and enum that can be a key (`keyable`).
+- `std:set` is Conforma (`kSet` in `stdlib.cpp`, last in the module list so the numbers of
+  the files of the other modules do not move): a generic struct with one private field,
+  `held: Map<T, Bool>`, and functions of the type (`s.add(x)`). `print` shows that field.
+- Tests: `checker.a_key_is_made_of_integers_strings_and_bools_all_the_way_down`,
+  `library.a_set_holds_each_value_once_in_the_order_first_added`,
+  `library.a_set_of_a_type_that_is_no_key_is_refused_where_it_is_written`,
+  `tests/native/map_keys.conforma` (struct, enum, recursive enum, list, Option and Result
+  keys; `erase`, `pack`/`unpack`, actor state and a reply keyed by a struct; a missing key
+  stops the program with the same error), `tests/native/library_set.conforma`, and the
+  program of `std:set` in `docs/language.md`. Rewritten: `checker.maps_have_typed_keys_and_values`
+  refused `Map<List<Int>, Int>`; it now refuses `Map<List<Float>, Int>`, as a List of
+  integers is a key; `library.a_map_function_is_made_for_the_types_it_is_used_with`
+  refused `invert` of a `Map<String, List<Int>>`; it now refuses one of
+  `Map<String, List<Float>>` and takes the `List<Int>` one.
+- Fixed on the way: `x.name()` where `x` has no type (its own error) took the language's
+  function of that name (`size` of a space) and reported that one's errors, so the real
+  error was lost; `settle_call` now leaves such a call alone (`lost_receivers`), and the
+  receiver's error is the one reported (`set_of(xs).size()` in a body whose `T` is not
+  a `Key` is E0324).
+- Found while testing, not changed: a list written with whole numbers only (`[3, 1, 2]`)
+  is a `List<Float>` when nothing names its type (a `Vec`), so `set_of([3, 1, 2])` is a
+  `Set<Float>` and refused; `let xs: List<Int> = [3, 1, 2];` is the way. A call that
+  changes an `inout` argument stands on its own, so `if (!s.add(x))` is E0320; `let fresh
+  = s.add(x);` first.
 
 ### 5. Moving the meaning engine onto Conforma
 

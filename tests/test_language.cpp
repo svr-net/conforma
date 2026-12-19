@@ -251,6 +251,9 @@ TEST(format, a_string_is_written_so_that_it_reads_back_the_same) {
   CHECK_EQ(formatted(R"(let a = "caf\u{e9} \u{20AC}";)" "\n"), "let a = \"caf\xc3\xa9 \xe2\x82\xac\";\n");
   CHECK_EQ(formatted(text + "\n"), R"(let a = "caf\xc3\xa9 \x80";)" "\n");
   CHECK_EQ(formatted(R"(let a = "\x41\x42";)" "\n"), "let a = \"AB\";\n");
+  // Bytes that only look like UTF-8: a surrogate, a longer form than needed, past U+10FFFF.
+  CHECK_EQ(formatted(R"(let a = ["\xed\xa0\x80", "\xc0\xaf", "\xe0\x80\x80", "\xf4\x90\x80\x80", "\xf4\x8f\xbf\xbf"];)" "\n"),
+           R"(let a = ["\xed\xa0\x80", "\xc0\xaf", "\xe0\x80\x80", "\xf4\x90\x80\x80", ")" "\xf4\x8f\xbf\xbf" "\"];\n");
 }
 
 // --- parser and formatter ------------------------------------------------------------
@@ -1790,6 +1793,11 @@ TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
       // A file imported plainly somewhere is known everywhere, and by its name where it has one.
       {"both.conforma", "import \"kept.conforma\" as kept;\nimport \"again.conforma\";\ndef main() -> Int { return kept.shown() + shown() + again(); }\n"},
       {"again.conforma", "import \"kept.conforma\";\ndef again() -> Int { return shown(); }\n"},
+      // Variants named as types, in a file reached by name.
+      {"boxes.conforma", "enum Box { Int(Int), Text(String) }\ndef Box.size(b: Box) -> Int {\n"
+                         "  match (b) {\n    Int(n) => { return n; }\n    Text(s) => { return len(s); }\n  }\n}\n"},
+      {"boxed.conforma", "import \"boxes.conforma\" as boxes;\nenum Own { Text(Int) }\n"
+                         "def main() -> Int { let b: boxes.Box = boxes.Int(2); return b.size() + boxes.Text(\"ab\").size(); }\n"},
   };
   const FileReader read = [&disk](const std::string& path, std::string& text) {
     const auto found = disk.find(path);
@@ -1852,11 +1860,16 @@ TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
   CHECK_EQ(join(found_in("twice.conforma")), std::string("E0305"));
   CHECK_EQ(join(found_in("taken.conforma")), std::string("E0305"));
   CHECK_EQ(join(found_in("both.conforma")), std::string("no errors"));
+  CHECK_EQ(join(found_in("boxed.conforma")), std::string("no errors"));
 
   // In one piece of text: a name of the text's own, and the library reached by name.
   CHECK_ACCEPTS("private def helper() -> Int { return 1; }\nlet helper = helper();\nprint(helper);");
   CHECK_ACCEPTS("private enum Light { Red, Green }\nprivate def Light.next(l: Light) -> Light {\n"
                 "  match (l) {\n    Red => { return Green; }\n    Green => { return Red; }\n  }\n}\nprint(Red.next(), Light.next(Green));");
+  // A variant named as a type is (`Int(Int)`): the type keeps its name where the enum's names are its file's own.
+  CHECK_ACCEPTS("private enum Box { Int(Int), Bool(Bool) }\nprivate def Box.twice(b: Box) -> Int {\n"
+                "  match (b) {\n    Int(n) => { return n * 2; }\n    Bool(t) => { return 0; }\n  }\n}\n"
+                "let n: Int = Int(4).twice();\nlet t: Bool = true;\nprint(n, Bool(t), Box.twice(Bool(t)));");
   CHECK_ACCEPTS("import \"std:list\" as list;\ndef sort(n: Int) -> Int { return n; }\nvar xs: List<Int> = [2, 1];\n"
                 "list.sort(inout xs);\nprint(sort(1), xs, list.keep(xs, fn(x) => x > 1));");
   CHECK_ACCEPTS("import \"std:list\";\nprivate def sort(n: Int) -> Int { return n; }\nvar xs: List<Int> = [2, 1];\nprint(sort(1), xs.keep(fn(x) => x > 1));");

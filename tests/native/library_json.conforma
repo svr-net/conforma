@@ -1,0 +1,66 @@
+// std:json: texts read and written back compactly and with indent (as Python's json wrote
+// them when this was written), every error with its line and column, nesting up to the
+// limit and past it, values reached by names and items, and values made by the program.
+import "std:json";
+
+def show(s: String) {
+  match (parse_json(s)) {
+    Ok(v) => {
+      print("ok", json_text(v));
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+}
+
+def nested(n: Int) -> String {
+  var b: Bytes = [];
+  for i in 0 .. n {
+    b.append(91);
+  }
+  for i in 0 .. n {
+    b.append(93);
+  }
+  return text(b);
+}
+
+def main() -> Int {
+  let texts: List<String> = ["{\"a\": [1, 2.5, -0.0, 1e2, true, null], \"b\": {\"c\": \"d\"}, \"a\": 7}", "\"\\u00e9\\ud83d\\ude00\\/\\b\\f\\n\\r\\t\\u0001\\\"\\\\\"", "[9223372036854775807, -9223372036854775808, 9223372036854775808, 1E400, -0]", "[-0.0, 1e2, 0.1, 1e15, 1e16, 1e-4, 1e-5, 5e-324, 1.7976931348623157e308, 123456789.0, -2.5e-7]", "[[[]], {}, [{}], \"\"]"];
+  for s in texts {
+    match (parse_json(s)) {
+      Ok(v) => {
+        print(json_text(v));
+        print(json_pretty(v, 2));
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+  }
+  let cases: List<String> = ["", "[1,]", "[1 2]", "{\"a\" 1}", "{1:2}", "{\"a\":1,}", "01", "-012", "1.", "1.e3", "1e", "1e+", "-", "-x", ".5", "+1", "\"abc", "\"a\tb\"", "\"\\x\"", "\"\\u12\"", "\"\\u12g4\"", "\"\\ud800\"", "\"\\ud800x\"", "\"\\udc00\\ud800\"", "\"\\ud800\\u0041\"", "\"\xc3\x28\"", "\"\xed\xa0\x80\"", "\"\xc0\xaf\"", "\"\xf4\x90\x80\x80\"", "\"\xe2\x82\"", "[1] x", "tru", "nul", "[\n1,\n]", "NaN", "Infinity", "// c\n1", "\x01", "{\"a\":1}}", "[1]]", "\"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"", "\"\\ud83d\\ude00\\u20AC\"", "  ", "[\"a\",\n  {\"b\": nul}]"];
+  for s in cases {
+    show(s);
+  }
+  let marked: Bytes = [0xef, 0xbb, 0xbf, 0x5b, 0x31, 0x5d];
+  show(text(marked));
+  show(nested(128));
+  show(nested(129));
+  let v = match (parse_json("{\"name\": \"x\", \"list\": [1, 2.5, \"three\", null, true, 7.0], \"big\": 1e300, \"n\": {}}")) {
+    Ok(v) => v,
+    Err(e) => Null,
+  };
+  print(v.field("name").as_text(), v.field("list").item(1).as_float(), v.field("list").item(0).as_float(), v.field("list").item(0).as_int());
+  print(v.field("list").item(5).as_int(), v.field("big").as_int(), v.field("list").item(2).as_int(), v.field("list").item(3).is_null(), v.field("nothing").is_null());
+  print(v.field("list").item(4).as_bool(), v.field("list").item(9), v.field("list").item(-1), v.has("n"), v.has("z"), v.field("list").has("n"));
+  print(v.size(), v.field("list").size(), v.field("n").size(), v.field("name").size(), v.names(), len(v.field("list").items()), len(v.items()));
+  print(json_quote("a\"b\\c\n\x01\u{E9}"), json_text(Number(0.1 + 0.2)), json_text(Number(1.0 / 0.0)), json_text(Number(-0.0)), json_text(Integer(-9223372036854775807 - 1)));
+  var m: Map<String, Json> = map();
+  m["id"] = Integer(7);
+  m["tags"] = Array([Text("a"), Boolean(false), Null]);
+  m["empty"] = Object(map());
+  print(json_text(Object(m)));
+  print(json_pretty(Object(m), 4));
+  print(json_pretty(Array([]), 2), json_pretty(Integer(3), 2));
+  return 0;
+}

@@ -1,0 +1,106 @@
+{"a":7,"b":{"c":"d"}}
+{
+  "a": 7,
+  "b": {
+    "c": "d"
+  }
+}
+"é😀/\b\f\n\r\t\u0001\"\\"
+"é😀/\b\f\n\r\t\u0001\"\\"
+[9223372036854775807,-9223372036854775808,9.223372036854776e+18,null,0]
+[
+  9223372036854775807,
+  -9223372036854775808,
+  9.223372036854776e+18,
+  null,
+  0
+]
+[-0.0,100.0,0.1,1000000000000000.0,1e+16,0.0001,1e-05,5e-324,1.7976931348623157e+308,123456789.0,-2.5e-07]
+[
+  -0.0,
+  100.0,
+  0.1,
+  1000000000000000.0,
+  1e+16,
+  0.0001,
+  1e-05,
+  5e-324,
+  1.7976931348623157e+308,
+  123456789.0,
+  -2.5e-07
+]
+[[[]],{},[{}],""]
+[
+  [
+    []
+  ],
+  {},
+  [
+    {}
+  ],
+  ""
+]
+a value expected, found the end of the text at line 1, column 1
+a value expected, found `]` at line 1, column 4
+`,` or `]` expected, found `2` at line 1, column 4
+`:` expected after the name, found `1` at line 1, column 6
+a name in quotes expected, found `1` at line 1, column 2
+a name in quotes expected, found `}` at line 1, column 8
+a number with a 0 in front of its digits at line 1, column 1
+a number with a 0 in front of its digits at line 1, column 1
+a digit expected after the point, found the end of the text at line 1, column 3
+a digit expected after the point, found `e` at line 1, column 3
+a digit expected in the exponent, found the end of the text at line 1, column 3
+a digit expected in the exponent, found the end of the text at line 1, column 4
+a digit expected after `-`, found the end of the text at line 1, column 2
+a digit expected after `-`, found `x` at line 1, column 2
+a value expected, found `.` at line 1, column 1
+a value expected, found `+` at line 1, column 1
+a string without its closing quote at line 1, column 1
+a control character (0x09) inside a string, which JSON writes as \u0009 at line 1, column 3
+a backslash before `x`, which is no escape of JSON at line 1, column 2
+a \u escape without four hexadecimal digits at line 1, column 2
+a \u escape without four hexadecimal digits at line 1, column 2
+a \u escape of half a UTF-16 pair without its other half at line 1, column 2
+a \u escape of half a UTF-16 pair without its other half at line 1, column 2
+a \u escape of half a UTF-16 pair without its other half at line 1, column 2
+a \u escape of half a UTF-16 pair without its other half at line 1, column 2
+bytes that are not UTF-8 inside a string at line 1, column 2
+bytes that are not UTF-8 inside a string at line 1, column 2
+bytes that are not UTF-8 inside a string at line 1, column 2
+bytes that are not UTF-8 inside a string at line 1, column 2
+bytes that are not UTF-8 inside a string at line 1, column 2
+the text goes on after its value with `x` at line 1, column 5
+a value expected, found `t` at line 1, column 1
+a value expected, found `n` at line 1, column 1
+a value expected, found `]` at line 3, column 1
+a value expected, found `N` at line 1, column 1
+a value expected, found `I` at line 1, column 1
+a value expected, found `/` at line 1, column 1
+a value expected, found the byte 0x01 at line 1, column 1
+the text goes on after its value with `}` at line 1, column 8
+the text goes on after its value with `]` at line 1, column 4
+ok "é€😀"
+ok "😀€"
+a value expected, found the end of the text at line 1, column 3
+a value expected, found `n` at line 2, column 9
+ok [1]
+ok [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+arrays and objects nested more than 128 deep at line 1, column 129
+Some(x) Some(2.5) Some(1) Some(1)
+Some(7) None None true true
+Some(true) Null Null true false false
+4 6 0 0 [name, list, big, n] 6 0
+"a\"b\\c\n\u0001é" 0.30000000000000004 null -0.0 -9223372036854775808
+{"id":7,"tags":["a",false,null],"empty":{}}
+{
+    "id": 7,
+    "tags": [
+        "a",
+        false,
+        null
+    ],
+    "empty": {}
+}
+[] 3
+exit 0

@@ -3389,6 +3389,681 @@ def gunzip(data: Bytes, limit: Int) -> Result<Bytes, String> {
 }
 )conforma";
 
+const char kJson[] = R"conforma(// std:json - JSON (RFC 8259): a text read into a value, and a value written as a text.
+//
+// A `Json` is one of seven variants. A number without a point or an exponent that an Int
+// holds is read as an `Integer`, any other number as a `Number` (a Float). An `Object`
+// keeps its names in the order of the text; a name given twice keeps its first place and
+// its last value. A program that has a variant of these names of its own imports the module
+// by a name (`import "std:json" as json;`), and its variants are `json.Text(...)` there.
+//
+// `parse_json` is strict: one value with nothing after it but spaces, no comments, no comma
+// after the last item, strings in UTF-8 without control characters, and arrays and objects
+// nested at most 128 deep. An error says what was wrong and where: the line, and the column
+// counted in bytes. A byte order mark in front of the text is passed over.
+//
+// `json_text` writes a value on one line, `json_pretty` with each item on a line of its own,
+// both as Python's `json.dumps` writes them (with `separators=(",", ":")`, and with
+// `indent`): a `Number` with the fewest digits that give the same Float back, and with a
+// point or an exponent, so that it is read back as a `Number`. A Float that is not finite,
+// which JSON cannot write, is written `null`.
+enum Json {
+  Null,
+  Boolean(Bool),
+  Integer(Int),
+  Number(Float),
+  Text(String),
+  Array(List<Json>),
+  Object(Map<String, Json>),
+}
+
+private const DEPTH: Int = 128;
+private const HEX: String = "0123456789abcdef";
+
+private def place(b: Bytes, at: Int) -> String {
+  var line = 1;
+  var column = 1;
+  for i in 0 .. min(at, len(b)) {
+    if (b[i] == 10) {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return "line " + str(line) + ", column " + str(column);
+}
+
+private def problem(b: Bytes, at: Int, what: String) -> String {
+  return what + " at " + place(b, at);
+}
+
+private def hex2(c: U8) -> String {
+  let n = int(c);
+  return slice(HEX, n >> 4, (n >> 4) + 1) + slice(HEX, n & 15, (n & 15) + 1);
+}
+
+// What stands at `at`, for an error.
+private def shown(b: Bytes, at: Int) -> String {
+  if (at >= len(b)) {
+    return "the end of the text";
+  }
+  let c = b[at];
+  if (c > 32 && c < 127) {
+    let one: Bytes = [c];
+    return "`" + text(one) + "`";
+  }
+  return "the byte 0x" + hex2(c);
+}
+
+private def skip(b: Bytes, inout at: Int) {
+  while (at < len(b)) {
+    let c = b[at];
+    if (c == 32 || c == 10 || c == 13 || c == 9) {
+      at += 1;
+    } else {
+      return;
+    }
+  }
+}
+
+private def digit(c: U8) -> Bool {
+  return c >= 48 && c <= 57;
+}
+
+// Whether the bytes at `at` spell `w`.
+private def spells(b: Bytes, at: Int, w: String) -> Bool {
+  let ws = bytes(w);
+  if (at + len(ws) > len(b)) {
+    return false;
+  }
+  for k in 0 .. len(ws) {
+    if (b[at + k] != ws[k]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The number four hexadecimal digits at `at` write, or -1.
+private def hex4(b: Bytes, at: Int) -> Int {
+  if (at + 4 > len(b)) {
+    return -1;
+  }
+  var v = 0;
+  for k in 0 .. 4 {
+    let c = int(b[at + k]);
+    var d = -1;
+    if (c >= 48 && c <= 57) {
+      d = c - 48;
+    } else if (c >= 97 && c <= 102) {
+      d = c - 87;
+    } else if (c >= 65 && c <= 70) {
+      d = c - 55;
+    }
+    if (d < 0) {
+      return -1;
+    }
+    v = v * 16 + d;
+  }
+  return v;
+}
+
+// How many bytes the UTF-8 character at `at` takes (RFC 3629: no longer form than it
+// needs, no surrogate, nothing above U+10FFFF), or 0 when they are not one.
+private def utf8_size(b: Bytes, at: Int) -> Int {
+  let c = b[at];
+  var size = 0;
+  var low: U8 = 0x80;
+  var high: U8 = 0xbf;
+  if (c >= 0xc2 && c <= 0xdf) {
+    size = 2;
+  } else if (c == 0xe0) {
+    size = 3;
+    low = 0xa0;
+  } else if (c == 0xed) {
+    size = 3;
+    high = 0x9f;
+  } else if (c >= 0xe1 && c <= 0xef) {
+    size = 3;
+  } else if (c == 0xf0) {
+    size = 4;
+    low = 0x90;
+  } else if (c == 0xf4) {
+    size = 4;
+    high = 0x8f;
+  } else if (c >= 0xf1 && c <= 0xf3) {
+    size = 4;
+  } else {
+    return 0;
+  }
+  if (at + size > len(b) || b[at + 1] < low || b[at + 1] > high) {
+    return 0;
+  }
+  for k in 2 .. size {
+    if (b[at + k] < 0x80 || b[at + k] > 0xbf) {
+      return 0;
+    }
+  }
+  return size;
+}
+
+private def put_utf8(inout out: Bytes, code: Int) {
+  if (code < 0x80) {
+    out.append(u8(code));
+  } else if (code < 0x800) {
+    out.append(u8(0xc0 | code >> 6));
+    out.append(u8(0x80 | code & 0x3f));
+  } else if (code < 0x10000) {
+    out.append(u8(0xe0 | code >> 12));
+    out.append(u8(0x80 | code >> 6 & 0x3f));
+    out.append(u8(0x80 | code & 0x3f));
+  } else {
+    out.append(u8(0xf0 | code >> 18));
+    out.append(u8(0x80 | code >> 12 & 0x3f));
+    out.append(u8(0x80 | code >> 6 & 0x3f));
+    out.append(u8(0x80 | code & 0x3f));
+  }
+}
+
+// The string whose opening quote is at `at`; `at` goes past its closing quote.
+private def string(b: Bytes, inout at: Int) -> Result<String, String> {
+  let start = at;
+  at += 1;
+  var out: Bytes = [];
+  while (at < len(b)) {
+    let c = b[at];
+    if (c == 34) {
+      at += 1;
+      return Ok(text(out));
+    }
+    if (c == 92) {
+      if (at + 1 >= len(b)) {
+        break;
+      }
+      let e = b[at + 1];
+      if (e == 34 || e == 92 || e == 47) {
+        out.append(e);
+      } else if (e == 98) {
+        out.append(8);
+      } else if (e == 102) {
+        out.append(12);
+      } else if (e == 110) {
+        out.append(10);
+      } else if (e == 114) {
+        out.append(13);
+      } else if (e == 116) {
+        out.append(9);
+      } else if (e == 117) {
+        let u = hex4(b, at + 2);
+        if (u < 0) {
+          return Err(problem(b, at, "a \\u escape without four hexadecimal digits"));
+        }
+        var code = u;
+        if (u >= 0xd800 && u <= 0xdfff) {
+          var low = -1;
+          if (u <= 0xdbff && spells(b, at + 6, "\\u")) {
+            low = hex4(b, at + 8);
+          }
+          if (low < 0xdc00 || low > 0xdfff) {
+            return Err(problem(b, at, "a \\u escape of half a UTF-16 pair without its other half"));
+          }
+          code = 0x10000 + (u - 0xd800 << 10) + low - 0xdc00;
+          at += 6;
+        }
+        put_utf8(inout out, code);
+        at += 4;
+      } else {
+        return Err(problem(b, at, "a backslash before " + shown(b, at + 1) + ", which is no escape of JSON"));
+      }
+      at += 2;
+    } else if (c < 32) {
+      return Err(problem(b, at, "a control character (0x" + hex2(c) + ") inside a string, which JSON writes as \\u00" + hex2(c)));
+    } else if (c < 128) {
+      out.append(c);
+      at += 1;
+    } else {
+      let size = utf8_size(b, at);
+      if (size == 0) {
+        return Err(problem(b, at, "bytes that are not UTF-8 inside a string"));
+      }
+      for k in 0 .. size {
+        out.append(b[at + k]);
+      }
+      at += size;
+    }
+  }
+  return Err(problem(b, start, "a string without its closing quote"));
+}
+
+// Whether the 19 digits at `first` are at most the largest Int (or, after a minus, the
+// smallest).
+private def fits(b: Bytes, first: Int, negative: Bool) -> Bool {
+  var most = bytes("9223372036854775807");
+  if (negative) {
+    most = bytes("9223372036854775808");
+  }
+  for k in 0 .. 19 {
+    if (b[first + k] != most[k]) {
+      return b[first + k] < most[k];
+    }
+  }
+  return true;
+}
+
+private def number(b: Bytes, inout at: Int) -> Result<Json, String> {
+  let start = at;
+  let n = len(b);
+  let negative = b[at] == 45;
+  if (negative) {
+    at += 1;
+  }
+  let first = at;
+  if (at >= n || !digit(b[at])) {
+    return Err(problem(b, at, "a digit expected after `-`, found " + shown(b, at)));
+  }
+  if (b[at] == 48) {
+    at += 1;
+    if (at < n && digit(b[at])) {
+      return Err(problem(b, start, "a number with a 0 in front of its digits"));
+    }
+  } else {
+    while (at < n && digit(b[at])) {
+      at += 1;
+    }
+  }
+  let digits = at - first;
+  var whole = true;
+  if (at < n && b[at] == 46) {
+    whole = false;
+    at += 1;
+    if (at >= n || !digit(b[at])) {
+      return Err(problem(b, at, "a digit expected after the point, found " + shown(b, at)));
+    }
+    while (at < n && digit(b[at])) {
+      at += 1;
+    }
+  }
+  if (at < n && (b[at] == 101 || b[at] == 69)) {
+    whole = false;
+    at += 1;
+    if (at < n && (b[at] == 43 || b[at] == 45)) {
+      at += 1;
+    }
+    if (at >= n || !digit(b[at])) {
+      return Err(problem(b, at, "a digit expected in the exponent, found " + shown(b, at)));
+    }
+    while (at < n && digit(b[at])) {
+      at += 1;
+    }
+  }
+  if (whole && (digits < 19 || digits == 19 && fits(b, first, negative))) {
+    var v = 0;
+    for i in first .. at {
+      v = v * 10 - (int(b[i]) - 48);
+    }
+    if (!negative) {
+      v = -v;
+    }
+    return Ok(Integer(v));
+  }
+  return match (parse_float(text(slice(b, start, at)))) {
+    Some(x) => Ok(Number(x)),
+    None => Err(problem(b, start, "a number that is not one")),
+  };
+}
+
+private def value(b: Bytes, inout at: Int, depth: Int) -> Result<Json, String> {
+  skip(b, inout at);
+  if (at >= len(b)) {
+    return Err(problem(b, at, "a value expected, found the end of the text"));
+  }
+  let c = b[at];
+  if (c == 34) {
+    let s = try string(b, inout at);
+    return Ok(Text(s));
+  }
+  if (c == 45 || digit(c)) {
+    return number(b, inout at);
+  }
+  if (c == 91 || c == 123) {
+    if (depth >= DEPTH) {
+      return Err(problem(b, at, "arrays and objects nested more than " + str(DEPTH) + " deep"));
+    }
+    at += 1;
+    skip(b, inout at);
+    if (c == 91) {
+      var items: List<Json> = [];
+      if (at < len(b) && b[at] == 93) {
+        at += 1;
+        return Ok(Array(items));
+      }
+      while (true) {
+        let item = try value(b, inout at, depth + 1);
+        items.append(item);
+        skip(b, inout at);
+        if (at < len(b) && b[at] == 44) {
+          at += 1;
+        } else if (at < len(b) && b[at] == 93) {
+          at += 1;
+          return Ok(Array(items));
+        } else {
+          return Err(problem(b, at, "`,` or `]` expected, found " + shown(b, at)));
+        }
+      }
+    }
+    var fields: Map<String, Json> = map();
+    if (at < len(b) && b[at] == 125) {
+      at += 1;
+      return Ok(Object(fields));
+    }
+    while (true) {
+      skip(b, inout at);
+      if (at >= len(b) || b[at] != 34) {
+        return Err(problem(b, at, "a name in quotes expected, found " + shown(b, at)));
+      }
+      let name = try string(b, inout at);
+      skip(b, inout at);
+      if (at >= len(b) || b[at] != 58) {
+        return Err(problem(b, at, "`:` expected after the name, found " + shown(b, at)));
+      }
+      at += 1;
+      let item = try value(b, inout at, depth + 1);
+      fields[name] = item;
+      skip(b, inout at);
+      if (at < len(b) && b[at] == 44) {
+        at += 1;
+      } else if (at < len(b) && b[at] == 125) {
+        at += 1;
+        return Ok(Object(fields));
+      } else {
+        return Err(problem(b, at, "`,` or `}` expected, found " + shown(b, at)));
+      }
+    }
+  }
+  if (spells(b, at, "true")) {
+    at += 4;
+    return Ok(Boolean(true));
+  }
+  if (spells(b, at, "false")) {
+    at += 5;
+    return Ok(Boolean(false));
+  }
+  if (spells(b, at, "null")) {
+    at += 4;
+    return Ok(Null);
+  }
+  return Err(problem(b, at, "a value expected, found " + shown(b, at)));
+}
+
+// The value the JSON text `s` writes. A byte order mark at its start is passed over.
+def parse_json(s: String) -> Result<Json, String> {
+  let b = bytes(s);
+  var at = 0;
+  if (len(b) >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) {
+    at = 3;
+  }
+  let v = try value(b, inout at, 0);
+  skip(b, inout at);
+  if (at < len(b)) {
+    return Err(problem(b, at, "the text goes on after its value with " + shown(b, at)));
+  }
+  return Ok(v);
+}
+
+private def put(inout out: Bytes, s: String) {
+  for c in bytes(s) {
+    out.append(c);
+  }
+}
+
+private def put_quoted(inout out: Bytes, s: String) {
+  out.append(34);
+  for c in bytes(s) {
+    if (c == 34 || c == 92) {
+      out.append(92);
+      out.append(c);
+    } else if (c >= 32) {
+      out.append(c);
+    } else if (c == 10) {
+      put(inout out, "\\n");
+    } else if (c == 13) {
+      put(inout out, "\\r");
+    } else if (c == 9) {
+      put(inout out, "\\t");
+    } else if (c == 8) {
+      put(inout out, "\\b");
+    } else if (c == 12) {
+      put(inout out, "\\f");
+    } else {
+      put(inout out, "\\u00" + hex2(c));
+    }
+  }
+  out.append(34);
+}
+
+// A Float as JSON writes it: the fewest digits that give it back, as Python's `repr`.
+private def float_text(x: Float) -> String {
+  if (!is_finite(x)) {
+    return "null";
+  }
+  var s = str(x, 17);
+  for d in 1 .. 17 {
+    let t = str(x, d);
+    if (parse_float(t) == Some(x)) {
+      s = t;
+      break;
+    }
+  }
+  let bs = bytes(s);
+  var mark = -1;
+  for i in 0 .. len(bs) {
+    if (bs[i] == 101) {
+      mark = i;
+    }
+  }
+  if (mark >= 0 && bs[mark + 1] == 43) {
+    var e = 0;
+    for i in mark + 2 .. len(bs) {
+      e = e * 10 + int(bs[i]) - 48;
+    }
+    if (e < 16) {
+      s = str(x, e + 1);
+      mark = -1;
+    }
+  }
+  if (mark < 0) {
+    for c in bytes(s) {
+      if (c == 46) {
+        return s;
+      }
+    }
+    return s + ".0";
+  }
+  return s;
+}
+
+private def line(inout out: Bytes, indent: Int, depth: Int) {
+  if (indent > 0) {
+    out.append(10);
+    for i in 0 .. indent * depth {
+      out.append(32);
+    }
+  }
+}
+
+private def put_value(inout out: Bytes, v: Json, indent: Int, depth: Int) {
+  match (v) {
+    Null => {
+      put(inout out, "null");
+    }
+    Boolean(t) => {
+      if (t) {
+        put(inout out, "true");
+      } else {
+        put(inout out, "false");
+      }
+    }
+    Integer(i) => {
+      put(inout out, str(i));
+    }
+    Number(x) => {
+      put(inout out, float_text(x));
+    }
+    Text(s) => {
+      put_quoted(inout out, s);
+    }
+    Array(xs) => {
+      out.append(91);
+      for i in 0 .. len(xs) {
+        if (i > 0) {
+          out.append(44);
+        }
+        line(inout out, indent, depth + 1);
+        put_value(inout out, xs[i], indent, depth + 1);
+      }
+      if (len(xs) > 0) {
+        line(inout out, indent, depth);
+      }
+      out.append(93);
+    }
+    Object(m) => {
+      out.append(123);
+      var first = true;
+      for name in keys(m) {
+        if (!first) {
+          out.append(44);
+        }
+        first = false;
+        line(inout out, indent, depth + 1);
+        put_quoted(inout out, name);
+        out.append(58);
+        if (indent > 0) {
+          out.append(32);
+        }
+        put_value(inout out, m[name], indent, depth + 1);
+      }
+      if (len(m) > 0) {
+        line(inout out, indent, depth);
+      }
+      out.append(125);
+    }
+  }
+}
+
+// `v` as a JSON text on one line, without spaces.
+def json_text(v: Json) -> String {
+  var out: Bytes = [];
+  put_value(inout out, v, 0, 0);
+  return text(out);
+}
+
+// `v` as a JSON text with each item of an array or an object on a line of its own, `indent`
+// spaces further in than the line of the array or object that holds it.
+def json_pretty(v: Json, indent: Int) -> String {
+  var out: Bytes = [];
+  put_value(inout out, v, max(indent, 1), 0);
+  return text(out);
+}
+
+// `s` as a JSON string, in quotes.
+def json_quote(s: String) -> String {
+  var out: Bytes = [];
+  put_quoted(inout out, s);
+  return text(out);
+}
+
+// The value of the name `name` of an object; `Null` when there is none.
+def Json.field(v: Json, name: String) -> Json {
+  return match (v) {
+    Object(m) if has(m, name) => m[name],
+    _ => Null,
+  };
+}
+
+// The item `i` of an array, counted from 0; `Null` when there is none.
+def Json.item(v: Json, i: Int) -> Json {
+  return match (v) {
+    Array(xs) if i >= 0 && i < len(xs) => xs[i],
+    _ => Null,
+  };
+}
+
+// Whether `v` is an object with the name `name`.
+def Json.has(v: Json, name: String) -> Bool {
+  return match (v) {
+    Object(m) => has(m, name),
+    _ => false,
+  };
+}
+
+// How many items an array has, how many names an object; 0 for any other value.
+def Json.size(v: Json) -> Int {
+  return match (v) {
+    Array(xs) => len(xs),
+    Object(m) => len(m),
+    _ => 0,
+  };
+}
+
+// The items of an array; none for any other value.
+def Json.items(v: Json) -> List<Json> {
+  var none: List<Json> = [];
+  return match (v) {
+    Array(xs) => xs,
+    _ => none,
+  };
+}
+
+// The names of an object, in their order; none for any other value.
+def Json.names(v: Json) -> List<String> {
+  var none: List<String> = [];
+  return match (v) {
+    Object(m) => keys(m),
+    _ => none,
+  };
+}
+
+def Json.is_null(v: Json) -> Bool {
+  return match (v) {
+    Null => true,
+    _ => false,
+  };
+}
+
+def Json.as_bool(v: Json) -> Option<Bool> {
+  return match (v) {
+    Boolean(t) => Some(t),
+    _ => None,
+  };
+}
+
+// An `Int`, or a `Float` that is a whole number an Int holds.
+def Json.as_int(v: Json) -> Option<Int> {
+  return match (v) {
+    Integer(i) => Some(i),
+    Number(x) if x >= -9223372036854775808.0 && x < 9223372036854775808.0 && float(int(x)) == x => Some(int(x)),
+    _ => None,
+  };
+}
+
+// A `Float`, or an `Int` as a Float.
+def Json.as_float(v: Json) -> Option<Float> {
+  return match (v) {
+    Number(x) => Some(x),
+    Integer(i) => Some(float(i)),
+    _ => None,
+  };
+}
+
+def Json.as_text(v: Json) -> Option<String> {
+  return match (v) {
+    Text(s) => Some(s),
+    _ => None,
+  };
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
@@ -3402,6 +4077,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:set", kSet},
       {"std:sign", kSign},
       {"std:deflate", kDeflate},
+      {"std:json", kJson},
   };
   return modules;
 }

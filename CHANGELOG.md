@@ -93,6 +93,13 @@ notes of a release are its section here (see `.github/release.sh`).
   and `u64(x)` keep the low 64 bits. They have `Number`, `Ordered`, `Integer` and `Key`;
   packed, each is a varint of up to 19 bytes. A literal of more than 64 bits written
   where no 128-bit type takes it is refused (E0102), as before.
+- A variant named as a type (`Int(Int)` of an enum) left the type unusable in a file whose
+  names are its own (one imported by a name, or a `private enum`): `Int` was read as the
+  variant everywhere in that file. A variant is no type now.
+- `conforma fmt` wrote bytes that only look like UTF-8 - a surrogate, a longer form than
+  the character needs, a value past U+10FFFF - into a string as they are, so the file was
+  no longer UTF-8. Such a string is written with `\xHH` now, as any string that is not
+  UTF-8.
 
 **Actors**
 
@@ -150,6 +157,14 @@ notes of a release are its section here (see `.github/release.sh`).
   in pieces; `adler32`, `adler32_more`, `zlib_compress`, `zlib_decompress`, `gzip`,
   `gunzip`. Written in Conforma. Tested against streams written by zlib, and its own
   output was read back by Python's zlib when this was written.
+- `std:json`, a new module: JSON (RFC 8259). `parse_json(text)` gives a `Json` (`Null`,
+  `Boolean`, `Integer`, `Number`, `Text`, `Array`, `Object`) or an error with its line
+  and column; it is strict (UTF-8 checked, `\u` pairs joined, nesting at most 128 deep).
+  `json_text(v)` and `json_pretty(v, indent)` write a value as Python's `json.dumps` does,
+  a Float with the fewest digits that give it back; `json_quote(s)`; `v.field(name)` and
+  `v.item(i)`, which give `Null` when there is none, and `as_text`, `as_int`, `as_float`,
+  `as_bool`. Written in Conforma. 414 texts, written by Python's json with random values,
+  are read and written back as Python writes them.
 
 ## 0.2.1
 

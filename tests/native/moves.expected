@@ -1,0 +1,9 @@
+5 Node([Leaf(0), Leaf(1)])
+[[7, 7], [7, 7], [7, 7], [7, 7]]
+p! 3 Pair(name: p!, tree: Node([Leaf(0), Leaf(1)]))
+4 0 4 0
+Ok([1, 1]) Ok([1, 1]) Err(odd 3)
+[1, 2] Node([Node([Leaf(1)]), Node([Leaf(1)])]) 5
+[a, b] [none] [w1, w3, w5]
+[3, 2] 9 {x: [x, xx], y: [y, yy]} [2, 2]
+exit 0

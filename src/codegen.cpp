@@ -411,6 +411,7 @@ class Generator {
     bool is_affine = false;
     bool owned = false;  ///< released when its block ends
     bool fixed = true;   ///< never assigned: `let`, a parameter, a loop variable
+    const Stmt* decl = nullptr;  ///< the `let` or `var` that declared it: see plan_moves
   };
 
   void line(const std::string& text) { out_ += std::string(static_cast<std::size_t>(indent_) * 2, ' ') + text + "\n"; }
@@ -895,7 +896,7 @@ class Generator {
       case Expr::Kind::List: {
         const Type item = elem_of(t);
         std::vector<Code> items;
-        for (const ExprPtr& arg : e.args) items.push_back(as(*arg, item));
+        for (const ExprPtr& arg : e.args) items.push_back(take(*arg, item));
         std::vector<std::string> texts;
         for (const Code& c : items) texts.push_back(c.text);
         const std::string list = is_vector(ctype(t)) ? ctype(t) : "std::vector<" + ctype(item) + ">";
@@ -1307,7 +1308,7 @@ class Generator {
     Type gives = make(K::Unit);
     // Another argument that can fail is evaluated before the place is checked.
     const auto other = [&](const Expr& arg, const Type& want) {
-      Code code = as(arg, want);
+      Code code = take(arg, want);
       if (!p.checked || !code.effect) return code.text;
       const std::string name = temp("a");
       lines.push_back("auto " + name + " = " + code.text + ";");
@@ -1453,27 +1454,27 @@ class Generator {
     const std::string built = info_.patterns.count(fn) != 0 ? t.name : fn;
     if (const auto* fields = struct_fields(built)) {
       std::vector<Code> args;
-      for (std::size_t i = 0; i < n && i < fields->size(); ++i) args.push_back(as(arg(i), (*fields)[i].second));
+      for (std::size_t i = 0; i < n && i < fields->size(); ++i) args.push_back(take(arg(i), (*fields)[i].second));
       return {type_name(built) + "{" + join(texts_of(args)) + "}", any_effect(args)};  // braces: left to right
     }
     if (const auto found = info_.variants.find(fn); found != info_.variants.end()) {
       const std::string owner = info_.patterns.count(found->second.first) != 0 ? t.name : found->second.first;
       const VariantInfo& variant = info_.enums.at(owner).variants[static_cast<std::size_t>(found->second.second)];
       std::vector<Code> args;
-      for (std::size_t i = 0; i < n && i < variant.fields.size(); ++i) args.push_back(as(arg(i), variant.fields[i]));
+      for (std::size_t i = 0; i < n && i < variant.fields.size(); ++i) args.push_back(take(arg(i), variant.fields[i]));
       return {type_name(owner) + "{" + variant_name(owner, variant.name) + "{" + join(texts_of(args)) + "}}", any_effect(args)};
     }
     if (fn == "Some" && n == 1 && t.kind == K::Option) {
-      const Code x = as(arg(0), t.elem ? *t.elem : make(K::Any));
+      const Code x = take(arg(0), t.elem ? *t.elem : make(K::Any));
       return {ctype(t) + "(std::in_place, " + x.text + ")", x.effect};
     }
     if (fn == "Ok" && t.kind == K::Result) {
       if (n == 0) return {ctype(t) + "::ok(cf::Unit{})", false};
-      const Code x = as(arg(0), t.elem ? *t.elem : make(K::Any));
+      const Code x = take(arg(0), t.elem ? *t.elem : make(K::Any));
       return {ctype(t) + "::ok(" + x.text + ")", x.effect};
     }
     if (fn == "Err" && n == 1 && t.kind == K::Result) {
-      const Code x = as(arg(0), t.elem2 ? *t.elem2 : make(K::Any));
+      const Code x = take(arg(0), t.elem2 ? *t.elem2 : make(K::Any));
       return {ctype(t) + "::err(" + x.text + ")", x.effect};
     }
     if (fn == "map" && n == 0 && t.kind == K::Map) return {ctype(t) + "()", false};
@@ -1886,15 +1887,18 @@ class Generator {
   std::string try_first(const Expr& e, bool by_reference) {
     const Code x = gen(*e.args[0]);
     const std::string name = temp("t");
-    line(std::string(by_reference && x.stable ? "const auto& " : "const auto ") + name + " = " + x.text + ";");
+    // A value of its own (what a call gave) is moved out, into the variable or out of the function.
+    const bool own = !(by_reference && x.stable);
+    line(std::string(own ? "auto " : "const auto& ") + name + " = " + x.text + ";");
+    const std::string held = own ? "std::move(" + name + ")" : name;
     line("if (!cf::holds(" + name + ")) {");
     ++indent_;
     release_all();
     settle();
-    line("return cf::leave<" + ctype(ret_) + ">(" + name + ");");
+    line("return cf::leave<" + ctype(ret_) + ">(" + held + ");");
     --indent_;
     line("}");
-    return "cf::held(" + name + ")";
+    return "cf::held(" + held + ")";
   }
 
   /// `xs[i] = v;`, `s.field = v;`, `m[key] = v;` and their `op=` forms. The indexes and
@@ -1920,7 +1924,7 @@ class Generator {
         line(slot + " = " + operate(s.op, {slot, false, true}, p.type, operand, type_of(v), p.type, s.span).text + ";");
       }
     } else {
-      Code value = tries ? convert({try_first(v, false), false}, type_of(v), p.type, s.span) : as(v, p.type);
+      Code value = tries ? convert({try_first(v, false), false}, type_of(v), p.type, s.span) : take(v, p.type);
       // A value that lives in a variable is copied out first: writing the place may move
       // what it is a part of (a map that grows), or replace what holds it.
       if (value.stable && !is_scalar(ctype(p.type)) && (p.entry || root_name(v) == root_name(*s.target))) {
@@ -1957,7 +1961,7 @@ class Generator {
         } else if (affine(type) && s.value->kind == Expr::Kind::Ident) {
           init = "cf::take(" + gen(*s.value).text + ")";  // the qubit moves: the old name holds nothing
         } else {
-          init = as(*s.value, type).text;
+          init = take(*s.value, type).text;
         }
         if (s.name == "_" && s.kind == Stmt::Kind::Let && !affine(type)) {  // evaluated and not kept
           line("(void)(" + init + ");");
@@ -1966,6 +1970,7 @@ class Generator {
         const std::string name = fresh(s.name);
         line(ctype(type) + " " + name + " = " + init + ";");
         bind(s.name, name, type, !global, s.kind == Stmt::Kind::Let);
+        scopes_.back()[s.name].decl = &s;
         break;
       }
       case Stmt::Kind::Assign: {
@@ -1989,7 +1994,7 @@ class Generator {
         if (v.kind == Expr::Kind::Call && v.text == "push" && info_.funcs.count("push") == 0 && v.args.size() == 2 &&
             v.args[0]->kind == Expr::Kind::Ident && v.args[0]->text == s.name && is_vector(ctype(type)) &&
             ctype(type_of(*v.args[0])) == ctype(type) && ctype(type_of(v)) == ctype(type)) {
-          line(target + ".push_back(" + as(*v.args[1], elem_of(type)).text + ");");
+          line(target + ".push_back(" + take(*v.args[1], elem_of(type)).text + ");");
           break;
         }
         if (v.kind == Expr::Kind::Try) {
@@ -2001,7 +2006,8 @@ class Generator {
           line("}");
           break;
         }
-        const Code value = as(v, type);
+        // `x = x;` keeps x as it is: a value moved into itself would be lost.
+        const Code value = v.kind == Expr::Kind::Ident && v.text == s.name ? as(v, type) : take(v, type);
         if (value.stable && v.kind != Expr::Kind::Ident && root_name(v) == s.name && !is_scalar(ctype(type))) {
           // A part of the variable becomes the variable: it is copied out before the old value goes.
           const std::string copy = temp("copy");
@@ -2181,8 +2187,11 @@ class Generator {
           break;
         }
         const bool moves = affine(type_of(*s.value)) && s.value->kind == Expr::Kind::Ident;
-        const std::string value = moves ? "cf::take(" + gen(*s.value).text + ")" : as(*s.value, ret_).text;
-        if (quiet_ && !holds_qubits()) {  // nothing to release, nothing waiting
+        const bool quiet = quiet_ && !holds_qubits();
+        // `return x;` of a variable of the function's own type: C++ moves it already.
+        const bool plain = quiet && s.value->kind == Expr::Kind::Ident && ctype(type_of(*s.value)) == ctype(ret_);
+        const std::string value = moves ? "cf::take(" + gen(*s.value).text + ")" : plain ? as(*s.value, ret_).text : take(*s.value, ret_).text;
+        if (quiet) {  // nothing to release, nothing waiting
           line("return " + value + ";");
           break;
         }
@@ -2278,6 +2287,376 @@ class Generator {
     return true;
   }
 
+  // --- moves at the last use ----------------------------------------------------------------
+  // Before a function is written its body is read once, to find each read of a variable after
+  // which nothing reads the variable again. Where such a read hands the value on to be kept
+  // (into a constructor, a list, `append`, a `let`, an assignment or a `return`) the value
+  // moves: a list, a string or a map changes owner and nothing is copied. Only a `let` or a
+  // `var` of the function moves; a parameter, a loop variable and a name a case of `match`
+  // gives are read where they are and never move. A read is the last one only when it is the
+  // only read of the variable in its statement, nothing reads the variable after the
+  // statement on any path, and no loop comes back to it: a variable declared outside a loop
+  // and read inside it is read again each time round. A name a case gives, or a loop
+  // variable, can be a reference into the variable the `match` or the loop looks into, so
+  // each read of it is a read of that variable too.
+
+  struct Use {
+    const Expr* at = nullptr;  ///< the read; null where the value never moves (lent `inout`, taken along by a `fn`, ...)
+    int decl = -1;             ///< the variable, by number
+  };
+  struct Plan {
+    std::vector<const Stmt*> decls;                 ///< by number: the `let` or `var` that declared it; null for any other name
+    std::vector<int> alias;                         ///< by number: the variable it may be a reference into, or -1
+    std::vector<std::map<std::string, int>> names;  ///< the names in scope, as the body is read
+    std::map<const void*, std::vector<Use>> units;  ///< the reads of a statement (of the head of one) or of a case's condition
+    std::map<const Stmt*, int> declares;            ///< `let` and `var`: the variable declared
+    std::map<const Stmt*, int> assigns;             ///< `x = v;`: x, whose old value ends there
+    std::map<const Stmt*, std::pair<int, int>> inside;  ///< a loop: the numbers of the variables declared within it
+    std::map<const Stmt*, std::set<int>> reads;     ///< a loop: every variable read within it
+    std::vector<const Stmt*> loops;                 ///< the loops being read
+  };
+  using Live = std::set<int>;
+  struct LoopLive {
+    Live out;   ///< what is read after the loop
+    Live head;  ///< what is read once the loop goes round again
+  };
+
+  int declare(const std::string& name, const Stmt* by, int alias) {
+    const int id = static_cast<int>(plan_.decls.size());
+    plan_.decls.push_back(by);
+    plan_.alias.push_back(alias);
+    plan_.names.back()[name] = id;
+    return id;
+  }
+
+  int resolve(const std::string& name) const {
+    for (auto it = plan_.names.rbegin(); it != plan_.names.rend(); ++it) {
+      const auto found = it->find(name);
+      if (found != it->end()) return found->second;
+    }
+    return -1;
+  }
+
+  int root_decl(const Expr& e) const {
+    const std::string root = root_name(e);
+    return root.empty() ? -1 : resolve(root);
+  }
+
+  void note(std::vector<Use>& unit, const Expr* at, int decl) {
+    for (int d = decl; d >= 0; d = plan_.alias[static_cast<std::size_t>(d)]) {
+      unit.push_back({d == decl ? at : nullptr, d});
+      for (const Stmt* loop : plan_.loops) plan_.reads[loop].insert(d);
+    }
+  }
+
+  /// Every name written anywhere in these: read where no move is planned (the body of a `fn`, ...).
+  static void names_in(const Expr& e, std::set<std::string>& out) {
+    if (e.kind == Expr::Kind::Ident) out.insert(e.text);
+    for (const ExprPtr& a : e.args) {
+      if (a) names_in(*a, out);
+    }
+    if (e.written) names_in(*e.written, out);
+    if (e.block) names_in(*e.block, out);
+    if (e.lambda) names_in(e.lambda->body, out);
+    for (const MatchArm& arm : e.arms) names_in(arm, out);
+  }
+  static void names_in(const MatchArm& arm, std::set<std::string>& out) {
+    if (arm.guard) names_in(*arm.guard, out);
+    if (arm.value) names_in(*arm.value, out);
+    if (arm.body) names_in(*arm.body, out);
+  }
+  static void names_in(const Block& b, std::set<std::string>& out) {
+    for (const auto& s : b.stmts) {
+      out.insert(s->name);
+      for (const ExprPtr* e : {&s->value, &s->value2, &s->target}) {
+        if (*e) names_in(**e, out);
+      }
+      for (const ExprPtr& a : s->args) names_in(*a, out);
+      for (const ExprPtr& a : s->operands) names_in(*a, out);
+      for (const Modifier& m : s->mods) {
+        if (m.arg) names_in(*m.arg, out);
+      }
+      if (s->body) names_in(*s->body, out);
+      if (s->orelse) names_in(*s->orelse, out);
+      for (const MatchArm& arm : s->arms) names_in(arm, out);
+    }
+  }
+
+  void read_names(const std::set<std::string>& names, std::vector<Use>& unit) {
+    for (const std::string& name : names) {
+      if (const int d = resolve(name); d >= 0) note(unit, nullptr, d);
+    }
+  }
+
+  /// The names a case gives: each may be a reference into the variable the `match` looks into.
+  void case_names(const MatchArm& arm, int root) {
+    for (const std::string& name : arm.names()) declare(name, nullptr, root);
+  }
+
+  void read(const Expr& e, std::vector<Use>& unit, bool moves = true) {
+    if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) {
+      for (const std::string& name : made->second.taken) {
+        if (const int d = resolve(name); d >= 0) note(unit, nullptr, d);
+      }
+    }
+    switch (e.kind) {
+      case Expr::Kind::Ident:
+        if (const int d = resolve(e.text); d >= 0) note(unit, moves ? &e : nullptr, d);
+        return;
+      case Expr::Kind::InOut:
+        for (const ExprPtr& a : e.args) read(*a, unit, false);
+        return;
+      case Expr::Kind::Lambda:
+      case Expr::Kind::DurationOf: {
+        std::set<std::string> names;
+        names_in(e, names);
+        read_names(names, unit);
+        return;
+      }
+      case Expr::Kind::Match: {
+        read(*e.args[0], unit, moves);
+        const int root = root_decl(*e.args[0]);
+        for (const MatchArm& arm : e.arms) {
+          plan_.names.emplace_back();
+          case_names(arm, root);
+          if (arm.guard) read(*arm.guard, unit, moves);
+          if (arm.value) read(*arm.value, unit, moves);
+          if (arm.body) {
+            std::set<std::string> names;
+            names_in(*arm.body, names);
+            read_names(names, unit);
+          }
+          plan_.names.pop_back();
+        }
+        return;
+      }
+      default: break;
+    }
+    for (const ExprPtr& a : e.args) {
+      if (a) read(*a, unit, moves);
+    }
+    std::set<std::string> names;
+    if (e.written) names_in(*e.written, names);
+    if (e.block) names_in(*e.block, names);
+    read_names(names, unit);
+  }
+
+  void read_stmts(const Block& b) {
+    for (const auto& s : b.stmts) read_stmt(*s);
+  }
+
+  void read_block(const Block& b) {
+    plan_.names.emplace_back();
+    read_stmts(b);
+    plan_.names.pop_back();
+  }
+
+  void read_stmt(const Stmt& s) {
+    std::vector<Use>& unit = plan_.units[&s];
+    const auto loop_begin = [&] {
+      plan_.loops.push_back(&s);
+      plan_.inside[&s].first = static_cast<int>(plan_.decls.size());
+    };
+    const auto loop_end = [&] {
+      plan_.inside[&s].second = static_cast<int>(plan_.decls.size());
+      plan_.loops.pop_back();
+    };
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var:
+        if (s.value) read(*s.value, unit);
+        plan_.declares[&s] = declare(s.name, &s, -1);
+        return;
+      case Stmt::Kind::Assign:
+        if (s.value) read(*s.value, unit);
+        if (s.target) {
+          read(*s.target, unit, false);  // the variable is changed where it is
+        } else if (const int d = resolve(s.name); d >= 0) {
+          if (s.op.empty()) {
+            plan_.assigns[&s] = d;
+          } else {
+            note(unit, nullptr, d);
+          }
+        }
+        return;
+      case Stmt::Kind::If:
+        read(*s.value, unit);
+        read_block(*s.body);
+        if (s.orelse) read_block(*s.orelse);
+        return;
+      case Stmt::Kind::While:
+        loop_begin();
+        read(*s.value, unit);  // read each time round
+        read_block(*s.body);
+        loop_end();
+        return;
+      case Stmt::Kind::ForRange:
+      case Stmt::Kind::ForIn: {
+        read(*s.value, unit);  // read once, before the loop
+        if (s.value2) read(*s.value2, unit);
+        const int root = s.kind == Stmt::Kind::ForIn ? root_decl(*s.value) : -1;
+        loop_begin();
+        plan_.names.emplace_back();
+        declare(s.name, nullptr, root);
+        read_stmts(*s.body);
+        plan_.names.pop_back();
+        loop_end();
+        return;
+      }
+      case Stmt::Kind::Match: {
+        read(*s.value, unit);
+        const int root = root_decl(*s.value);
+        for (const MatchArm& arm : s.arms) {
+          plan_.names.emplace_back();
+          case_names(arm, root);
+          if (arm.guard) read(*arm.guard, plan_.units[&arm]);
+          if (arm.body) read_stmts(*arm.body);
+          plan_.names.pop_back();
+        }
+        return;
+      }
+      case Stmt::Kind::Box:
+        if (s.value) read(*s.value, unit);
+        plan_.names.emplace_back();
+        read_stmts(*s.body);
+        plan_.names.pop_back();
+        return;
+      case Stmt::Kind::Break:
+      case Stmt::Kind::Continue: return;
+      default: break;  // return, an expression, tell, the quantum statements
+    }
+    if (s.value) read(*s.value, unit);
+    if (s.value2) read(*s.value2, unit);
+    if (s.target) read(*s.target, unit, false);
+    for (const ExprPtr& a : s.args) read(*a, unit);
+    for (const ExprPtr& a : s.operands) read(*a, unit, false);
+    for (const Modifier& m : s.mods) {
+      if (m.arg) read(*m.arg, unit);
+    }
+    if (s.body) {
+      std::set<std::string> names;
+      names_in(*s.body, names);
+      read_names(names, unit);
+    }
+  }
+
+  /// The reads of one statement, with `after` read after it: each that is the last read of
+  /// its variable moves. Adds the variables read to `in`.
+  void settle_unit(const void* key, const Live& after, Live& in) {
+    const auto found = plan_.units.find(key);
+    if (found == plan_.units.end()) return;
+    std::map<int, int> count;
+    for (const Use& u : found->second) ++count[u.decl];
+    for (const Use& u : found->second) {
+      const Stmt* by = plan_.decls[static_cast<std::size_t>(u.decl)];
+      if (u.at != nullptr && by != nullptr && count[u.decl] == 1 && after.count(u.decl) == 0) moves_[u.at] = by;
+      in.insert(u.decl);
+    }
+  }
+
+  Live live_stmts(const Block& b, Live live) {
+    for (auto it = b.stmts.rbegin(); it != b.stmts.rend(); ++it) live = live_stmt(**it, std::move(live));
+    return live;
+  }
+
+  /// What is read before the statement, given what is read after it (`out`).
+  Live live_stmt(const Stmt& s, Live out) {
+    switch (s.kind) {
+      case Stmt::Kind::Let:
+      case Stmt::Kind::Var:
+      case Stmt::Kind::Assign: {
+        const auto& ends = s.kind == Stmt::Kind::Assign ? plan_.assigns : plan_.declares;
+        if (const auto found = ends.find(&s); found != ends.end()) out.erase(found->second);
+        Live in = out;
+        settle_unit(&s, out, in);
+        return in;
+      }
+      case Stmt::Kind::Return: {
+        Live in;
+        settle_unit(&s, Live{}, in);
+        return in;
+      }
+      case Stmt::Kind::Break: return loop_live_.empty() ? Live{} : loop_live_.back().out;
+      case Stmt::Kind::Continue: return loop_live_.empty() ? Live{} : loop_live_.back().head;
+      case Stmt::Kind::If: {
+        Live after = live_stmts(*s.body, out);
+        const Live other = s.orelse ? live_stmts(*s.orelse, out) : out;
+        after.insert(other.begin(), other.end());
+        Live in = after;
+        settle_unit(&s, after, in);
+        return in;
+      }
+      case Stmt::Kind::While:
+      case Stmt::Kind::ForRange:
+      case Stmt::Kind::ForIn: {
+        // Going round again reads every variable from outside the loop that the loop reads.
+        Live head = out;
+        const auto [first, last] = plan_.inside[&s];
+        for (const int d : plan_.reads[&s]) {
+          if (d < first || d >= last) head.insert(d);
+        }
+        loop_live_.push_back({out, head});
+        Live after = live_stmts(*s.body, head);
+        loop_live_.pop_back();
+        after.insert(head.begin(), head.end());
+        Live in = after;
+        settle_unit(&s, after, in);
+        return in;
+      }
+      case Stmt::Kind::Match: {
+        // After a case's condition comes its body or a later case: any of them, to be sure.
+        Live after = out;
+        for (const MatchArm& arm : s.arms) {
+          if (arm.body) {
+            const Live body = live_stmts(*arm.body, out);
+            after.insert(body.begin(), body.end());
+          }
+        }
+        Live conditions = after;
+        for (const MatchArm& arm : s.arms) {
+          if (arm.guard) settle_unit(&arm, after, conditions);
+        }
+        Live in = conditions;
+        settle_unit(&s, conditions, in);
+        return in;
+      }
+      case Stmt::Kind::Box: {
+        Live in = live_stmts(*s.body, out);
+        settle_unit(&s, in, in);
+        return in;
+      }
+      default: {
+        Live in = out;
+        settle_unit(&s, out, in);
+        return in;
+      }
+    }
+  }
+
+  /// Finds the reads of `fn`'s body where a variable's value moves (moves_).
+  void plan_moves(const FuncDecl& fn) {
+    plan_ = Plan{};
+    moves_.clear();
+    loop_live_.clear();
+    plan_.names.emplace_back();
+    for (const Param& p : fn.params) declare(p.name, nullptr, -1);
+    plan_.names.emplace_back();
+    read_stmts(fn.body);
+    (void)live_stmts(fn.body, Live{});
+    plan_ = Plan{};
+  }
+
+  /// The value of `e`, to be kept. Where `e` is a variable read for the last time, its value moves.
+  Code take(const Expr& e, const Type& want) {
+    if (const auto found = moves_.find(&e); found != moves_.end() && e.kind == Expr::Kind::Ident) {
+      const Local* local = lookup(e.text);
+      if (local != nullptr && local->decl == found->second && local->owned && !local->is_affine && !is_scalar(ctype(local->type))) {
+        return convert({"std::move(" + local->cpp + ")", false}, type_of(e), want, e.span);
+      }
+    }
+    return as(e, want);
+  }
+
   void function(const FuncDecl& fn, const FuncSig& sig, const std::string& name, Body body) {
     body_ = body;
     ret_ = sig.ret;
@@ -2300,6 +2679,7 @@ class Generator {
     }
     needs_leave_ = false;
     loop_depths_.clear();
+    plan_moves(fn);
     const std::string text = capture([&] {
       scopes_.emplace_back();
       for (const auto& s : fn.body.stmts) stmt(*s);
@@ -2324,6 +2704,7 @@ class Generator {
     --indent_;
     line("}");
     scopes_.clear();
+    moves_.clear();
   }
 
   void actor(const ActorDecl& decl) {
@@ -2446,6 +2827,9 @@ class Generator {
   std::string out_;
   int indent_ = 0;
   std::vector<std::map<std::string, Local>> scopes_;
+  Plan plan_;                                  ///< while plan_moves reads a body
+  std::vector<LoopLive> loop_live_;            ///< while plan_moves reads a body
+  std::map<const Expr*, const Stmt*> moves_;   ///< the reads where a value moves: the `let` or `var` it moves out of
   std::map<std::string, int> used_;
   int temps_ = 0;
   Body body_ = Body::Main;

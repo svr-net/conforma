@@ -799,7 +799,9 @@ compiled program passes a reference.
 
 Reading never copies the container either: `m[k]`, `has(m, k)`, `len(xs)`, `xs[i].field`
 and a value passed to a function that only reads it are served where the value sits.
-What is copied is what the program asks for: `let ys = xs;`.
+What is copied is what the program asks for: `let ys = xs;`. A compiled program copies
+even that only when `xs` is read again afterwards (see [Compiling ahead of
+time](#compiling-ahead-of-time)).
 
 ## Functions of a type
 
@@ -2188,9 +2190,10 @@ A value is written as Python's `json.dumps` writes it - `json_text` as with
 digits that give the same Float back, always with a point or an exponent so that it is
 read back as a `Number`. A Float that is not finite, which JSON cannot write, is written
 `null`. Compiled, it read 18.3 MB of JSON lines (10,000 records, each with a text of about
-1,700 bytes) and took each record's text in 133 ms, and read an array of 100,000 small
-objects (6.4 MB) in 470 ms and wrote it back in 175 ms; Python's `json`, which is written
-in C, took 41, 98 and 68 ms (in docker, on the machine these lines were written on).
+1,700 bytes) and took each record's text in 122-130 ms, and read an array of 100,000 small
+objects (6.4 MB) in 162-175 ms and wrote it back in 177-199 ms (three runs each); Python's
+`json`, which is written in C, took 41, 98 and 68 ms (in docker, on the machine these
+lines were written on).
 
 | Function | Gives |
 |---|---|
@@ -2460,6 +2463,23 @@ the next into one multiply-add (which rounds once, and so can give another numbe
 interpreter and no program text in the executable; it starts in `main` (or at the first
 statement), takes its arguments from the command line, and exits with the status `main`
 returns.
+
+A value is moved, not copied, where a variable is read for the last time. When a `let`,
+an assignment, a `return`, `append`, a list or a constructor (`Some`, `Ok`, `Err`, a
+variant, a struct) keeps the value of a variable declared with `let` or `var`, and
+nothing reads that variable again on any path, the list, string or map changes owner and
+nothing is copied. The value inside a `try`'s result moves out of it too. Everywhere else
+the value is copied, as the language says:
+
+- a variable declared outside a loop and read inside it is read again each time round;
+- a name a case of `match` gives, and a loop variable, can look into the value the
+  `match` or the loop looks into, so that value stays as long as the name is read;
+- a variable read twice in one statement (`[row, row]`) is copied;
+- a parameter belongs to the caller and is never moved.
+
+The program does the same either way: only copies are left out. Reading the 6.4 MB
+document of the `std:json` measurement in [the library](#the-library) took 436-459 ms
+when these values were copied and takes 162-175 ms now.
 
 The compiler needs a C++20 compiler on the machine that builds (`--cxx`, `$CXX` or
 `c++`) and the runtime (`--runtime DIR`, `$CONFORMA_HOME`, or beside the `conforma`

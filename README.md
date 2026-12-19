@@ -16,7 +16,7 @@ The language is built around what a data engine keeps running into:
 | the same loops written again in every program | functions with type parameters, functions handed to functions, and a library written in Conforma itself (`import "std:list";`): sorting, searching, folding, splitting. All of it is settled before the program runs, into direct calls of typed functions. `par_collect(xs, f)` shares a loop out among the threads of a compiled program, with no lock, and gives the results in list order |
 | copies of large values | a function changes the caller's own value with `inout`; reads never copy the container |
 | answers that differ from run to run | maps keep insertion order, a seed replays a run, and effects in a signature say whether a function is exact, approximate, random, or does I/O |
-| speed | ahead-of-time compilation to native code: 19x to 338x the interpreter on eight programs of `bench/`, between 0.73x and 1.65x the time of the same program written by hand in C++ ([measured](#measured)) |
+| speed | ahead-of-time compilation to native code: 18x to 270x the interpreter on eight programs of `bench/`, between 0.83x and 1.93x the time of the same program written by hand in C++ ([measured](#measured)) |
 
 Three things are built in beyond that:
 
@@ -290,10 +290,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 308 of 308 tests pass in each of the four builds |
-| command-line checks (`tests/cli.sh`) | 64 of 64 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 121 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 120 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 309 of 309 tests pass in each of the four builds |
+| command-line checks (`tests/cli.sh`) | 67 of 67 pass |
+| compiled programs against the interpreter (`tests/native.sh`) | 122 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 121 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
@@ -303,23 +303,23 @@ of three runs, wall-clock time of the whole process; peak resident memory.
 
 | Program | Interpreter | Compiled | Hand-written C++ | Compiled against interpreter | Compiled against hand-written | Peak memory: interpreter / compiled / hand-written |
 |---|---|---|---|---|---|---|
-| `fib` - recursion, fib(35) | 9,461 ms | 28 ms | 17 ms | 338x | 1.65x | 5.3 / 4.7 / 1.5 MiB |
-| `loops` - arithmetic in nested loops | 7,035 ms | 157 ms | 117 ms | 45x | 1.34x | 5.5 / 4.7 / 2.0 MiB |
-| `lists` - 300,000 items appended, changed, summed | 1,079 ms | 9 ms | 9 ms | 120x | 1.00x | 108.0 / 8.6 / 7.2 MiB |
-| `maps` - 400,000 inserts, 800,000 lookups, erases, a word count | 1,508 ms | 78 ms | 107 ms | 19x | 0.73x | 275.0 / 24.4 / 24.4 MiB |
-| `records` - 400,000 enum values matched ten times, struct fields changed in place | 6,953 ms | 34 ms | 32 ms | 205x | 1.06x | 592.4 / 20.6 / 19.1 MiB |
-| `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 57 ms | 3 ms | 2 ms | 19x | 1.50x | 39.3 / 5.5 / 4.2 MiB |
-| `byvalue` - the same work without `inout`: a new list each call | 13,484 ms | 142 ms | 136 ms | 95x | 1.04x | 50.8 / 6.2 / 5.3 MiB |
-| `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 7,089 ms | 52 ms | 47 ms | 136x | 1.11x | 5.5 / 5.0 / 3.7 MiB |
-| `hello` - start and stop | 1 ms | 2 ms | 1 ms | - | - | 5.0 / 4.7 / 1.4 MiB |
+| `fib` - recursion, fib(35) | 7,820 ms | 29 ms | 15 ms | 270x | 1.93x | 5.8 / 5.0 / 1.5 MiB |
+| `loops` - arithmetic in nested loops | 6,816 ms | 126 ms | 126 ms | 54x | 1.00x | 6.1 / 5.2 / 2.0 MiB |
+| `lists` - 300,000 items appended, changed, summed | 1,025 ms | 7 ms | 7 ms | 146x | 1.00x | 115.4 / 8.8 / 7.2 MiB |
+| `maps` - 400,000 inserts, 800,000 lookups, erases, a word count | 1,582 ms | 88 ms | 106 ms | 18x | 0.83x | 298.1 / 24.8 / 24.4 MiB |
+| `records` - 400,000 enum values matched ten times, struct fields changed in place | 5,927 ms | 26 ms | 25 ms | 228x | 1.04x | 638.8 / 20.8 / 19.2 MiB |
+| `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 52 ms | 2 ms | 2 ms | 26x | 1.00x | 42.2 / 5.8 / 4.1 MiB |
+| `byvalue` - the same work without `inout`: a new list each call | 11,490 ms | 114 ms | 122 ms | 101x | 0.93x | 54.3 / 6.8 / 5.3 MiB |
+| `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 6,374 ms | 45 ms | 44 ms | 142x | 1.02x | 6.0 / 5.3 / 3.6 MiB |
+| `hello` - start and stop | 1 ms | 1 ms | 1 ms | - | - | 5.5 / 4.9 / 1.5 MiB |
 
 The compiled `scan` on files of growing size - the memory does not grow with the file:
 
 | File | Time | Peak memory |
 |---|---|---|
-| 32 MiB | 54 ms | 5.0 MiB |
-| 256 MiB | 383 ms | 5.1 MiB |
-| 1 GiB | 1,609 ms | 5.0 MiB |
+| 32 MiB | 46 ms | 5.4 MiB |
+| 256 MiB | 343 ms | 5.3 MiB |
+| 1 GiB | 1,335 ms | 5.3 MiB |
 
 `docker build --target bench`:
 

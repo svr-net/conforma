@@ -990,6 +990,15 @@ template <class T, class E>
 const T& held(const Result<T, E>& x) {
   return x.value();
 }
+/// The value inside a result of its own, which nothing reads again: it moves out.
+template <class T>
+T held(Option<T>&& x) {
+  return std::move(*x);
+}
+template <class T, class E>
+T held(Result<T, E>&& x) {
+  return std::move(*std::get_if<0>(&x.v));
+}
 /// What the function returns when `try` found no value: its own None, or its own Err of the same error.
 template <class R, class T>
 R leave(const Option<T>&) {
@@ -999,6 +1008,10 @@ template <class R, class T, class E>
 R leave(const Result<T, E>& x) {
   return R::err(x.error());
 }
+template <class R, class T, class E>
+R leave(Result<T, E>&& x) {
+  return R::err(std::move(*std::get_if<1>(&x.v)));
+}
 /// Carries the result out of the middle of an expression.
 template <class R>
 struct Leave {
@@ -1006,12 +1019,12 @@ struct Leave {
 };
 /// `try` inside a larger expression: `before` gives back the qubits the function holds.
 template <class R, class X, class F>
-auto pass(const X& x, F&& before) {
+auto pass(X&& x, F&& before) {
   if (!holds(x)) {
     before();
-    throw Leave<R>{leave<R>(x)};
+    throw Leave<R>{leave<R>(std::forward<X>(x))};
   }
-  return held(x);
+  return held(std::forward<X>(x));  // a result of its own (what a call gave) moves out
 }
 
 // --- bytes, text and slices ----------------------------------------------------------------------

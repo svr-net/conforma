@@ -4,9 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 29 (JSON in the new module `std:json`, and two
-fixes it needed: a variant named as a type, and `conforma fmt` on bytes that only look like
-UTF-8).
+Last edited on 2026-12-19, in pull request 30 (a compiled program moves a value where a
+variable is read for the last time, instead of copying it).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -110,7 +109,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 29 once it is merged. Merged so far:
+`main` is at the merge of pull request 30 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -143,13 +142,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 27 | `std:sign`: `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (RFC 8032), written in Conforma (item 4 below) |
 | 28 | `std:deflate`: `deflate`, `deflate_piece`, `inflate`, `inflate_after`, `Inflate`, `adler32`, `zlib_compress`, `zlib_decompress`, `gzip`, `gunzip`, written in Conforma (item 4 below) |
 | 29 | `std:json`: `Json`, `parse_json`, `json_text`, `json_pretty`, `json_quote`, `field`, `item`, `as_text` and the others, written in Conforma; a variant named as a type no longer hides the type; `conforma fmt` writes bytes that only look like UTF-8 as `\xHH` (item 4 below) |
+| 30 | the C++ back end moves a value where a variable is read for the last time (item 8 below); reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-29 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+30 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 308 of 308 unit tests, 67 of 67 command-line checks.
-- `native`: 121 programs give the same standard output, standard error and exit status
+- `test`: 309 of 309 unit tests, 67 of 67 command-line checks.
+- `native`: 122 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -387,16 +387,18 @@ come before a network transport, in this order:
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
-8. **Take this one next, before 5.** The C++ back end copies a value where it is used for
-   the last time. Found while measuring `std:json` (below): in the code `conforma
-   emit-cpp` writes for `value()`, `let item = try value(...); items.append(item);` is
-   `T_Json v_item = cf::held(t22); v_items.push_back(v_item);` (two copies of the whole
-   subtree), `Ok(Array(items))` copies the list again, and `fields[name] = item` copies
-   once more, so each value of a document is copied a few times for every level it is
-   nested in. Moving instead of copying where a variable is not read again (a `try`'s
-   temporary always; a local in a `return`; a `let` read once in the rest of its block, not
-   in a loop that comes back to it) would serve every program that builds values, the
-   engine's most of all. Measure it on the JSON benchmark below (470 ms to read 6.4 MB).
+8. Moves at the last use in the C++ back end: **done in pull request 30** (below).
+   Reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms. **Take 9 next, then 5.**
+9. Copies left in the compiled program, found by reading what `conforma emit-cpp`
+   writes for `std:json`'s writer (177-199 ms to write 6.4 MB; Python's C writer: 68 ms):
+   `for c in bytes(s)` makes a copy of the string as a list of bytes before the loop, and
+   there is no built-in that adds a string's bytes to a `Bytes` (`out.append` takes one
+   byte); `for name in m.keys()` copies every key, and `m[name]` then looks each one up
+   again (a loop over a map's entries where they are would do neither). Also not moved
+   yet: a part of a variable read for the last time (`node = node.next` copies `next` out
+   first), the value a `match` looks into, into the names its case gives, when the
+   variable is not read again, and the left side of a String `+` (`s + t` could reuse
+   `s`'s buffer).
 
 After them: a network transport for actors and a module for the network. The
 write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
@@ -867,7 +869,8 @@ built:
   in 132-135 ms over three runs; an array of 100,000 small objects (6.4 MB) read in 463-490
   ms and written back in 174-180 ms, the same bytes. Python 3.13's `json` (C): 41, 98 and
   68 ms. In the interpreter: 1.87 MB of the lines in 814 ms, a 297 KB array read in 701 ms
-  and written in 291 ms. Most of the compiled reading time is copies (item 8 above).
+  and written in 291 ms. Most of the compiled reading time was copies (item 8 above, done
+  in pull request 30: 162-175 ms now).
 - Tests: `library.json_reads_and_writes_as_python_does`,
   `library.parse_json_says_what_is_wrong_and_where`,
   `library.a_json_value_is_read_by_its_names_and_items`,
@@ -881,6 +884,45 @@ built:
 - Not done: a reader that streams (a document is read whole; JSON lines are read a line at
   a time with `read_line`), `\u` escapes on output (`ensure_ascii`), a nesting limit the
   program chooses, and integers past 64 bits (they are read as Floats).
+
+**Moves at the last use: done in pull request 30.** As it was built:
+
+- `src/codegen.cpp`, "moves at the last use": before a function is written,
+  `plan_moves` reads its body twice. Forward, it gives each variable a number (scopes as
+  the back end keeps them: a block, a loop with its variable, a case of `match` with its
+  names) and notes, for each statement, the variables it reads, the variable a `let` or
+  `var` declares and the one `x = v` ends. A name a case gives, and a loop variable, is
+  noted as a reference into the variable the `match` or loop looks into (`root_name`), so
+  a read of it is a read of that variable too. Names inside a `fn`, the variables a `fn`
+  value takes along, and `inout` arguments are reads that never move. Backward, it works
+  out what is read after each statement: `return` reads nothing after it, `break` what
+  follows the loop, `continue` the loop's head; a loop's head reads every variable from
+  outside the loop that the loop reads (more than the exact answer, never less). A read
+  moves (`moves_`) when it is the only read of its variable in its statement and nothing
+  reads the variable after it, and the variable was declared by `let` or `var`.
+- `take(e, type)` writes `std::move(v_x)` for such a read where the value is kept: the
+  value of a `let` or `var`, an assignment to a variable or a place (`m[k] = v`, which
+  then needs no copy first), `append` and `xs = push(xs, v)`, a list's items, the values
+  of a struct, a variant, `Some`, `Ok` and `Err`, and `return` (a plain `return x;` of
+  the function's own type is left to C++, which moves it already). It checks that the
+  variable in scope is the one planned (`Local::decl`), owned (not the top level of a
+  program), not a qubit and not a plain number. `x = x;` is never moved (a vector moved
+  into itself is emptied: the native test caught that).
+- `try`: the result of a call is held in a variable of its own (`auto tN`) and its value
+  or error moves out (`cf::held(std::move(tN))`, `cf::leave<R>(std::move(tN))`);
+  `native.hpp` has `held` and `leave` for a value that moves, and `cf::pass` (a `try`
+  inside an expression) forwards what it is given.
+- Measured in docker, the JSON program of item 4 built by the compiler before and after,
+  three runs each: the 6.4 MB array read in 436-459 ms before, 162-175 ms after; written
+  in 172-177 and 177-199 ms (nothing there was moved: item 9); the 18.3 MB of lines in
+  129-140 and 122-130 ms. Python 3.13 (C): 98, 68 and 41 ms. `emit-cpp` of the program
+  has 33 `std::move` against 1 before.
+- Tests: `codegen.a_variable_read_for_the_last_time_moves_and_is_copied_everywhere_else`
+  (`test_language.cpp`: the C++ written for a program, where each `std::move` is and is
+  not), `tests/native/moves.conforma` (values read after every place a move would be
+  wrong: a loop, a case's name, a `fn` that took the value along, a branch, `break` and
+  `continue`, `x = x`, `t = Node([t])`, a name declared again in a block). No test was
+  rewritten.
 
 ### 5. Moving the meaning engine onto Conforma
 

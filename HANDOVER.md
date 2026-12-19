@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 37 (a WebAssembly library called from a page in Chromium; smaller docker stages).
+Last edited on 2026-12-19, in pull request 38 (release 0.3.0).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -86,8 +86,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0 and 0.2.1 are released (0.2.1 by pull request 12); everything since is
-  under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
+  0.1.0, 0.2.0, 0.2.1 and 0.3.0 are released (0.3.0 by pull request 38: pull requests 13
+  to 37); everything since is under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
   built in the same run (`conforma-<version>-linux-x86_64.tar.gz`). **This repository's
   releases are immutable once published**: GitHub refuses a file sent to a published
   release ("gh: Cannot upload assets to an immutable release. (HTTP 422)"). So the script
@@ -159,20 +159,22 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 35 | calling C++: `extern "h.hpp", "f.cpp" { def f(...) -> T = "ns::f"; }`, compiled and linked by `conforma build` (native and WebAssembly), `--link`; `conforma run` builds such a program and runs it compiled; E0216, E0329, E0802 (item 6 below) |
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
+| 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-36 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+38 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 335 of 335 unit tests, 84 of 84 command-line checks.
-- `native`: 130 programs give the same standard output, standard error and exit status
+- `test`: 351 of 351 unit tests, 84 of 84 command-line checks.
+- `native`: 135 programs give the same standard output, standard error and exit status
   compiled as in the interpreter; the 2 programs of `tests/native/compiled/` (a recursion
   without an end, and calls to C++) give the output their `.expected` holds, natively and
   in WebAssembly; the library of `tests/native/exported/`, called from C natively and
   from JavaScript in Node.js, gives the output its `.expected` holds.
-- `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
+- `wasm`: the same programs but two, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
-  is left out (it sets `threads: 4`, and a WebAssembly program has no pool of threads).
+  and `tests/native/vectors_threads.conforma` are left out (they set `threads: 4`, and a
+  WebAssembly program has no pool of threads).
 - `par_collect`, compiled, in docker on 4 cores: the Collatz steps of 1 to 3,000,000 took
   665 ms with `threads: 1` and 203 ms with `threads: 4` (3.3x), best of three, the same
   output (`counts = par_collect(range(1, 3000001), steps)`, then its length, `largest` and
@@ -426,8 +428,14 @@ come before a network transport, in this order:
    `match` looks into, into the names its case gives, when the variable is not read
    again, nor the left side of a String `+` (`s + t` could reuse `s`'s buffer). Reading
    the 6.4 MB takes 162-175 ms against Python's 98 ms.
-10. **Take this next.** The owner's instruction of 2026-12-19: "Any math goes to
-   optimised fused kernels with Injectable CPU, GPU and QPU backends." What is there:
+10. **Part one done in pull request 38** (see "Fused math kernels" below); **take part
+   two next**: a GPU backend and a QPU backend on `include/conforma/math.h`, then the
+   math of the spaces and of the conformal algebra on the same kernels. The owner's
+   instructions of 2026-12-19: "Any math goes to optimised fused kernels with Injectable
+   CPU, GPU and QPU backends", and "Optimise fused kernels by using vector enroll and
+   matrix tailing and make fuused kernels shearable across backends" (read as: unrolled
+   vector lanes, tiled matrices, one description of a kernel for every backend). What was
+   there before part one:
    the quantum machine already takes a backend registered by name through the C ABI
    (`conforma_backend_vtable` in `include/conforma/interop.hpp`; built in: `statevector`,
    `density`), and so do a space's metric and embedding; `par_collect` shares a loop out
@@ -1270,6 +1278,73 @@ was built:
   the same lines under Node.js (the `wasm` target compares them).
 - Not verified: Firefox and Safari; a page served from another origin than its library;
   a library in a worker.
+
+### Nothing blocks: done in pull request 38
+
+The owner's instruction of 2026-12-19: "Make sure no locks / blocks have been used for
+paralle actors and parallel fused kernels only spin-wait and compare-exchange."
+- `include/conforma/common.hpp`, `src/common.cpp`: `spin_while(word, seen, at_most)`
+  spins (`backoff`: 64 `spin_pause`, then `std::this_thread::yield()`); no futex wait or
+  wake (`park`/`unpark` are gone). `Signal::raise()` is a `fetch_add`; a waiter spins until
+  the count moves.
+- `src/value.cpp`: `Reply::wait_for` spins until the answer or the deadline (no
+  `kParked` state).
+- `src/actor.cpp`, `src/kernel.cpp`: no timed sleep and no `join`. A pool counts its
+  `running` threads; on shutdown it raises the stop word, spins until `running` is 0 and
+  detaches the threads.
+- What it costs: an idle thread of a pool spins and yields, so it keeps asking for a core.
+- Tests changed: `common.a_parked_thread_sleeps_until_the_word_changes` was rewritten as
+  `common.a_spinning_thread_waits_until_the_word_changes`; `common.a_signal_never_loses_a_wake_up`
+  now raises the signal with `raise()`; `actor.a_thread_asleep_on_a_reply_is_woken_by_the_answer`
+  was renamed `actor.a_thread_spinning_on_a_reply_sees_the_answer` (same body).
+- Measured: `test` 335 of 335, `tsan` 335 of 335 (ThreadSanitizer), `native` 130 programs,
+  on that change alone.
+
+### Fused math kernels: done in pull request 38 (item 10, part one)
+
+- `include/conforma/math.h`: the C description of a kernel, the same for every backend:
+  inputs (`VECTOR` `data[i]`, `BY_ROW` `rows[r][i]`, `BY_COL` `rows[c][i]`), scalars, the
+  operations on one item in postfix order (`INPUT k`, `SCALAR k`, `ADD`, `SUB`, `MUL`,
+  `DIV`, `NEG`), the shape (`MAP`, `SUM`, `SUM_SQRT`), `n`, `rows`, `cols`; the order of
+  a sum written down (blocks of 4096 in order, 8 lanes, lanes added in pairs, no FMA);
+  `conforma_register_math`, `conforma_math_cpu`.
+- `include/conforma/math.hpp`: the CPU loops the compiled code and the interpreter call:
+  `math::sum` (8 lanes unrolled), `math::map` (4 a step), `math::grid` (tiles of 4 x 4
+  results by 256 items), shared out through a `Split` above `kParallelItems` (65,536)
+  items, by blocks.
+- `src/math.cpp`: the registry (a list grown by compare-exchange; `cpu` and `shared`
+  reserved), `check` (a description that is not well formed is refused, with the reason),
+  and the machine that runs a description (a stack of at most 64 places, tiles of 256).
+- `src/fuse.hpp`: the planner the IR and the C++ back end share. An expression whose type
+  is `Vec` made of `+ - * /` and unary `-` is a `MAP`; `dot` is a `SUM` of `x * y`, `norm`
+  a `SUM_SQRT` of `x * x`; `matvec(m, x)`, `dots(a, b)`, `distances(m, q)` are sums over a
+  grid. Its leaves (anything else) are evaluated once, left to right; the size checks
+  (`joins`) run in postfix order, each at its operation's span.
+- Interpreter: `OpCode::Fused` (`Module::kernels`), run by `run_kernel` in
+  `src/engine.cpp`, which offers the kernel to the program's backend and else runs the
+  CPU loops. The built-ins `dot`, `norm`, `matvec`, `dots`, `distances` go the same way.
+- C++ back end: `kernel()` in `src/codegen.cpp` writes a lambda per kernel that checks
+  the sizes, holds the description as constants (`static constexpr` code), and calls
+  `cf::fused_map` / `fused_sum` / `fused_grid` / `fused_rows` (`include/conforma/native.hpp`)
+  with the item written out as C++ (`p[i] * s0 + r[1][i]`), so the CPU loop is compiled,
+  not interpreted. Compound `v += w` etc. go through `vector_operate`.
+- `math { backend: name }`: parser, checker (E0306), engine (`Shared::math`; an unknown name
+  is E0900 at the start).
+- Behaviour changed: `v / s` divides each item (it multiplied by `1 / s`); `dot` and
+  `norm` (and `kernels::dot` of the spaces) sum in the lane order; `-DCONFORMA_SIMD=ON`
+  only adds `-mavx2` (the AVX2/FMA `dot` is gone).
+- Measured (`docker build --target native-bench` with only `bench/vectors` in `bench/`, 4
+  cores, best of three): compiled 240 ms (before, on `88779fc`: 4,778 ms), interpreted
+  704 ms (before: 2,538 ms), hand-written C++ 176 ms; the same output, 402.881. On GitHub,
+  pull request 38: `test`, `clang`, `sanitize` and `tsan` 351 of 351 each.
+- New tests: `tests/test_math.cpp` (15), `codegen.arithmetic_on_vectors_is_a_fused_kernel_in_compiled_code`,
+  `tests/native/vectors.conforma`, `vector_sizes_error.conforma`, `vectors_threads.conforma`
+  (`threads: 4`; left out of the WebAssembly comparison like `par_collect.conforma`). No
+  existing test was changed by this part.
+- Part two, not done: a GPU backend (WebGPU in a page or a native GPU API; no GPU is in
+  the docker stages, so it can be run only on a CPU stand-in here), a QPU backend (the
+  quantum machine's backends are separate, `conforma_backend_vtable`), and the conformal
+  algebra's products as kernels.
 
 ### 5. Moving the meaning engine onto Conforma
 

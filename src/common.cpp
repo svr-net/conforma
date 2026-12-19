@@ -11,12 +11,6 @@
 #include <limits>
 #include <thread>
 
-#if defined(__linux__)
-#include <linux/futex.h>
-#include <sys/syscall.h>
-#include <time.h>
-#include <unistd.h>
-#endif
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #endif
@@ -45,63 +39,17 @@ void Backoff::pause() noexcept {
   }
 }
 
-#if defined(__linux__)
-namespace {
-// The kernel reads the word as a plain 32-bit integer.
-static_assert(sizeof(std::atomic<std::uint32_t>) == sizeof(std::uint32_t));
-long futex(const std::atomic<std::uint32_t>& word, int op, std::uint32_t value, const timespec* timeout) noexcept {
-  return ::syscall(SYS_futex, reinterpret_cast<const std::uint32_t*>(&word), op, value, timeout, nullptr, 0);
-}
-}  // namespace
-
-void park(const std::atomic<std::uint32_t>& word, std::uint32_t seen, std::chrono::nanoseconds at_most) noexcept {
-  if (at_most.count() <= 0) return;
-  if (at_most == kForever) {
-    (void)futex(word, FUTEX_WAIT_PRIVATE, seen, nullptr);
-    return;
-  }
-  timespec ts{};
-  ts.tv_sec = static_cast<time_t>(at_most.count() / 1000000000);
-  ts.tv_nsec = static_cast<long>(at_most.count() % 1000000000);
-  (void)futex(word, FUTEX_WAIT_PRIVATE, seen, &ts);
-}
-
-void unpark_one(const std::atomic<std::uint32_t>& word) noexcept { (void)futex(word, FUTEX_WAKE_PRIVATE, 1, nullptr); }
-
-void unpark_all(const std::atomic<std::uint32_t>& word) noexcept {
-  (void)futex(word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr);
-}
-#else
-void park(const std::atomic<std::uint32_t>& word, std::uint32_t seen, std::chrono::nanoseconds at_most) noexcept {
-  // No futex here: look at the word between short sleeps.
+bool spin_while(const std::atomic<std::uint32_t>& word, std::uint32_t seen, std::chrono::nanoseconds at_most) noexcept {
+  if (word.load(std::memory_order_acquire) != seen) return true;
+  if (at_most.count() <= 0) return false;
   const bool bounded = at_most != kForever;
-  const auto start = std::chrono::steady_clock::now();
-  std::chrono::microseconds slice(20);
-  while (word.load(std::memory_order_acquire) == seen) {
-    if (bounded && std::chrono::steady_clock::now() - start >= at_most) return;
-    std::this_thread::sleep_for(slice);
-    if (slice < std::chrono::microseconds(1000)) slice *= 2;
+  const auto deadline = bounded ? std::chrono::steady_clock::now() + at_most : std::chrono::steady_clock::time_point::max();
+  Backoff backoff;
+  for (;;) {
+    backoff.pause();
+    if (word.load(std::memory_order_acquire) != seen) return true;
+    if (bounded && std::chrono::steady_clock::now() >= deadline) return false;
   }
-}
-
-void unpark_one(const std::atomic<std::uint32_t>&) noexcept {}
-void unpark_all(const std::atomic<std::uint32_t>&) noexcept {}
-#endif
-
-void Signal::raise_one() noexcept {
-  word_.fetch_add(1, std::memory_order_seq_cst);
-  if (sleepers_.load(std::memory_order_seq_cst) != 0) unpark_one(word_);
-}
-
-void Signal::raise_all() noexcept {
-  word_.fetch_add(1, std::memory_order_seq_cst);
-  if (sleepers_.load(std::memory_order_seq_cst) != 0) unpark_all(word_);
-}
-
-void Signal::wait(std::uint32_t seen, std::chrono::nanoseconds at_most) noexcept {
-  sleepers_.fetch_add(1, std::memory_order_seq_cst);
-  if (word_.load(std::memory_order_seq_cst) == seen) park(word_, seen, at_most);
-  sleepers_.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 void SpinWord::take() noexcept {

@@ -268,7 +268,9 @@ interpreter and no program text.
 | ahead-of-time compiler: C++ generation and what generated code calls | `src/codegen.hpp`, `src/codegen.cpp`, `include/conforma/native.hpp` |
 | typed binary records (`pack`, `unpack`) | `src/pack.hpp`, `src/pack.cpp` |
 | the library, written in Conforma: `std:list`, `std:text`, `std:map`, `std:set`, `std:num`, `std:time`, `std:hash`, `std:sign`, `std:deflate`, `std:json` | `src/stdlib.cpp` |
-| spin-wait, parked wait, wake-up signal | `include/conforma/common.hpp`, `src/common.cpp` |
+| fused math kernels: the description every backend reads (C), the CPU loops, the registry of backends | `include/conforma/math.h`, `include/conforma/math.hpp`, `src/math.cpp` |
+| the planner that makes one kernel of an expression on vectors (interpreter and C++ back end) | `src/fuse.hpp` |
+| spin-wait, the signal threads spin on | `include/conforma/common.hpp`, `src/common.cpp` |
 | the pool of threads that runs a loop shared out (`par_collect`) | `include/conforma/kernel.hpp`, `src/kernel.cpp` |
 | plugins (metrics, embeddings, quantum backends) and the C ABI | `include/conforma/interop.hpp`, `src/interop.cpp` |
 | command line | `src/main.cpp` |
@@ -294,10 +296,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 335 of 335 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 351 of 351 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 84 of 84 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 130 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 129 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| compiled programs against the interpreter (`tests/native.sh`) | 135 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 133 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; two left out, `tests/native/par_collect.conforma` and `tests/native/vectors_threads.conforma`, which set `threads: 4` (a WebAssembly program has no pool of threads) |
 | a WebAssembly library in a browser (`docker build --target browser`) | `tests/native/exported/exported.conforma`, built with `--target wasm --lib` and called from a page in Chromium 156 (the headless shell of Debian 13): the page shows the lines of `exported.expected`, as the C program and Node.js print them |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
@@ -316,7 +318,12 @@ of three runs, wall-clock time of the whole process; peak resident memory.
 | `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 52 ms | 2 ms | 2 ms | 26x | 1.00x | 42.2 / 5.8 / 4.1 MiB |
 | `byvalue` - the same work without `inout`: a new list each call | 11,490 ms | 114 ms | 122 ms | 101x | 0.93x | 54.3 / 6.8 / 5.3 MiB |
 | `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 6,374 ms | 45 ms | 44 ms | 142x | 1.02x | 6.0 / 5.3 / 3.6 MiB |
+| `vectors` - a map of four operations and a dot over a million items, 100 times (fused kernels) | 704 ms | 240 ms | 176 ms | 2.9x | 1.36x | 51.7 / 35.4 / 26.1 MiB |
 | `hello` - start and stop | 1 ms | 1 ms | 1 ms | - | - | 5.5 / 4.9 / 1.5 MiB |
+
+`vectors` before the fused kernels (the tree of `88779fc`, the same machine, the same
+program): 2,538 ms interpreted and 4,778 ms compiled, 82.0 / 88.7 MiB. The compiled program
+made a list for each operation, through the boxed operators of the runtime.
 
 The compiled `scan` on files of growing size - the memory does not grow with the file:
 
@@ -404,8 +411,11 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - The simulators are the only quantum backends. `export-qasm` writes the instructions
   that ran, with the branches that were taken - not the program with its `if`s.
 - A `defcal` sets a gate's duration and noise; pulses are not simulated.
-- The AVX2 kernel (`-DCONFORMA_SIMD=ON`) and the CMake option `-DCONFORMA_WASM=ON` of the
-  library exist as build options and have not been verified. (`--target wasm` does not
+- `-DCONFORMA_SIMD=ON` (the library built with `-mavx2`) and the CMake option
+  `-DCONFORMA_WASM=ON` of the library exist as build options and have not been verified.
+- Math backends: only the CPU ones (`cpu`, `shared`) are built in. A GPU or a QPU backend is
+  registered through `include/conforma/math.h`; none is in this repository, and no GPU is in
+  the docker stages. (`--target wasm` does not
   use that option: its runtime is built by the two commands of the `wasm` docker target.)
 - Not measured: recall after large changes to the field, message overhead per search,
   fairness of the pool under load.

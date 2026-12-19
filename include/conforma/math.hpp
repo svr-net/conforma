@@ -1,0 +1,187 @@
+// Conforma - fused math kernels on the CPU, and the backends a program may name instead.
+//
+// A kernel's description (math.h) is the same for every backend. The CPU runs it in two
+// ways that give the same digits:
+//  - a compiled program runs its own compiled loop: the code generator writes, next to the
+//    description, the item as a C++ expression (`p0[i] + s0 * p1[i]`), which the templates
+//    below run over the items, unrolled by the number of lanes so that the C++ compiler
+//    keeps the lanes in vector registers;
+//  - the interpreter, and any backend that hands a kernel back, runs the description:
+//    each operation is one loop over a tile of kTile items (`run_described`).
+// A sum over a grid (the rows of one matrix against the rows of another, or against a
+// vector) is tiled: kGridTile rows by kGridTile columns of the result at a time, and kTile
+// items of each at a time, so that what a tile reads stays in the first-level cache; each
+// result keeps its own lanes, so tiling does not change its digits.
+//
+// No lock: the registry of backends is a list that only grows, by compare-exchange.
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "conforma/math.h"
+
+namespace conforma::math {
+
+inline constexpr std::size_t kLanes = 8;
+inline constexpr std::size_t kBlock = CONFORMA_MATH_BLOCK;
+/// Items a tile holds: each operation of a description is one loop over them.
+inline constexpr std::size_t kTile = 256;
+/// Rows and columns of a grid's result walked together.
+inline constexpr std::size_t kGridTile = 4;
+/// Below this many items (summed over the grid) a kernel runs on the thread that asks.
+inline constexpr std::size_t kParallelItems = 16 * kBlock;
+
+static_assert(kLanes == CONFORMA_MATH_LANES, "math.h and math.hpp name one number of lanes");
+static_assert(kBlock % kTile == 0 && kTile % kLanes == 0, "a tile starts on a lane 0 and ends with a block");
+
+/// A backend a program names in `math { backend: name }`.
+struct Backend {
+  std::string name;
+  conforma_math_vtable vtable{};
+  void* user = nullptr;
+  bool described = false;  ///< the built-in `shared`: the description, run on the CPU
+};
+
+/// The backend of that name: null for `cpu` (the compiled loops) with *known true, the
+/// built-in `shared`, or a registered one; null with *known false for any other name.
+const Backend* find_backend(const std::string& name, bool* known);
+/// False if the name is not a name, is built in or is taken.
+bool register_backend(const std::string& name, const conforma_math_vtable& vtable, void* user);
+
+/// Empty when the kernel is well formed, else what is wrong with it.
+std::string check(const conforma_math_kernel& kernel);
+/// Runs a well-formed kernel from its description, on this thread.
+void run_described(const conforma_math_kernel& kernel, double* out);
+/// Offers the kernel to `backend` (null: to none, false). True when it ran it: `shared`
+/// always does; a registered backend may hand it back.
+bool offer(const Backend* backend, const conforma_math_kernel& kernel, double* out);
+
+/// The running sums of one result: item i goes to lane i mod kLanes.
+struct Lanes {
+  double l0 = 0.0, l1 = 0.0, l2 = 0.0, l3 = 0.0, l4 = 0.0, l5 = 0.0, l6 = 0.0, l7 = 0.0;
+
+  /// Adds f(i) for i in [begin, end); begin is a multiple of kLanes.
+  template <class F>
+  void add(std::size_t begin, std::size_t end, F&& f) {
+    std::size_t i = begin;
+    for (; i + kLanes <= end; i += kLanes) {
+      l0 += f(i);
+      l1 += f(i + 1);
+      l2 += f(i + 2);
+      l3 += f(i + 3);
+      l4 += f(i + 4);
+      l5 += f(i + 5);
+      l6 += f(i + 6);
+      l7 += f(i + 7);
+    }
+    double* lane[kLanes] = {&l0, &l1, &l2, &l3, &l4, &l5, &l6, &l7};
+    for (std::size_t k = 0; i < end; ++i, ++k) *lane[k] += f(i);
+  }
+  double total() const noexcept { return ((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7)); }
+};
+
+/// The sum of f(i) over the block [begin, end), begin a multiple of kBlock.
+template <class F>
+double block_sum(std::size_t begin, std::size_t end, F&& f) {
+  Lanes lanes;
+  lanes.add(begin, end, f);
+  return lanes.total();
+}
+
+/// Calls body(first, last) for ranges of the blocks [0, blocks): `split` runs them on
+/// threads (split(count, body) must call body over ranges covering [0, count)).
+inline std::size_t blocks_of(std::size_t n) noexcept { return (n + kBlock - 1) / kBlock; }
+
+/// out[i] = f(i), i < n.
+template <class F, class Split>
+void map(std::size_t n, double* out, F&& f, Split&& split) {
+  const auto run = [&](std::size_t begin, std::size_t end) {
+    std::size_t i = begin;
+    for (; i + 4 <= end; i += 4) {
+      out[i] = f(i);
+      out[i + 1] = f(i + 1);
+      out[i + 2] = f(i + 2);
+      out[i + 3] = f(i + 3);
+    }
+    for (; i < end; ++i) out[i] = f(i);
+  };
+  if (n < kParallelItems) return run(0, n);
+  split(blocks_of(n), [&](std::size_t b0, std::size_t b1) { run(b0 * kBlock, std::min(n, b1 * kBlock)); });
+}
+
+/// The sum of f(i), i < n, in the order of math.h.
+template <class F, class Split>
+double sum(std::size_t n, F&& f, Split&& split) {
+  const std::size_t blocks = blocks_of(n);
+  if (blocks <= 1) return block_sum(0, n, f);
+  std::vector<double> parts(blocks, 0.0);
+  const auto run = [&](std::size_t b0, std::size_t b1) {
+    for (std::size_t b = b0; b < b1; ++b) parts[b] = block_sum(b * kBlock, std::min(n, (b + 1) * kBlock), f);
+  };
+  if (n < kParallelItems) {
+    run(0, blocks);
+  } else {
+    split(blocks, run);
+  }
+  double total = 0.0;
+  for (const double part : parts) total += part;
+  return total;
+}
+
+/// out[r * cols + c] = the sum of f(r, c, i), i < n, for each r < rows and c < cols, in the
+/// order of math.h; then its square root if `root`. Tiled: kGridTile by kGridTile results
+/// at a time, kTile items at a time.
+template <class F, class Root, class Split>
+void grid(std::size_t rows, std::size_t cols, std::size_t n, double* out, F&& f, Root&& root, Split&& split) {
+  const std::size_t blocks = blocks_of(n);
+  const std::size_t row_tiles = (rows + kGridTile - 1) / kGridTile;
+  const std::size_t col_tiles = (cols + kGridTile - 1) / kGridTile;
+  const auto tile = [&](std::size_t t) {
+    const std::size_t r0 = (t / col_tiles) * kGridTile;
+    const std::size_t c0 = (t % col_tiles) * kGridTile;
+    const std::size_t r1 = std::min(rows, r0 + kGridTile);
+    const std::size_t c1 = std::min(cols, c0 + kGridTile);
+    double total[kGridTile][kGridTile] = {};
+    for (std::size_t b = 0; b < blocks; ++b) {
+      const std::size_t b_end = std::min(n, (b + 1) * kBlock);
+      Lanes lanes[kGridTile][kGridTile];
+      for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
+        const std::size_t i1 = std::min(b_end, i0 + kTile);
+        for (std::size_t r = r0; r < r1; ++r) {
+          for (std::size_t c = c0; c < c1; ++c) {
+            lanes[r - r0][c - c0].add(i0, i1, [&](std::size_t i) { return f(r, c, i); });
+          }
+        }
+      }
+      for (std::size_t r = r0; r < r1; ++r) {
+        for (std::size_t c = c0; c < c1; ++c) total[r - r0][c - c0] += lanes[r - r0][c - c0].total();
+      }
+    }
+    for (std::size_t r = r0; r < r1; ++r) {
+      for (std::size_t c = c0; c < c1; ++c) out[r * cols + c] = root(total[r - r0][c - c0]);
+    }
+  };
+  const std::size_t tiles = row_tiles * col_tiles;
+  const auto run = [&](std::size_t t0, std::size_t t1) {
+    for (std::size_t t = t0; t < t1; ++t) tile(t);
+  };
+  if (rows * cols * n < kParallelItems) {
+    run(0, tiles);
+  } else {
+    split(tiles, run);
+  }
+}
+
+/// Runs everything on the calling thread.
+struct OneThread {
+  template <class Body>
+  void operator()(std::size_t count, Body&& body) const {
+    body(std::size_t{0}, count);
+  }
+};
+
+}  // namespace conforma::math

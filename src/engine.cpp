@@ -45,6 +45,7 @@
 #include "conforma/geometry.hpp"
 #include "conforma/interop.hpp"
 #include "conforma/kernel.hpp"
+#include "conforma/math.hpp"
 #include "conforma/native.hpp"
 
 #if defined(__GLIBC__)
@@ -318,6 +319,113 @@ Vec to_vec(const RuntimeValue& v) {
   throw std::runtime_error(std::string("a vector is needed here, found ") + v.type_name());
 }
 
+/// Runs a fused kernel (src/fuse.hpp) over its leaves, worked out already and in order: on
+/// the backend the program names (`math { backend: ... }`), or from its description on the
+/// CPU. The sizes are checked first, in the order the program does its operations.
+RuntimeValue run_kernel(const fuse::Kernel& k, const std::vector<const RuntimeValue*>& leaves, const math::Backend* backend) {
+  std::vector<std::unique_ptr<Vec>> made;  // a leaf that is not a Vec of doubles already, made one
+  const auto numbers = [&](const RuntimeValue& v) -> const Vec& {
+    if (const auto* p = std::get_if<Vec>(&v.v)) return *p;
+    made.push_back(std::make_unique<Vec>(to_vec(v)));
+    return *made.back();
+  };
+  struct Matrix {
+    std::vector<const double*> rows;
+    std::vector<std::size_t> sizes;
+  };
+  const std::size_t n_inputs = fuse::inputs_of(k);
+  std::vector<conforma_math_input> inputs;
+  std::vector<std::size_t> sizes;  // of each input that is a vector
+  std::vector<Matrix> matrices;    // of each input that is a list of vectors
+  std::vector<double> scalars;
+  inputs.reserve(n_inputs);
+  sizes.reserve(n_inputs);
+  matrices.reserve(n_inputs);
+  for (std::size_t j = 0; j < k.leaves.size(); ++j) {
+    const RuntimeValue& v = *leaves[j];
+    if (k.leaves[j] == fuse::Leaf::Scalar) {
+      scalars.push_back(to_double(v));
+      continue;
+    }
+    Matrix m;
+    std::size_t size = 0;
+    conforma_math_input in{CONFORMA_MATH_VECTOR, nullptr, nullptr};
+    if (k.leaves[j] == fuse::Leaf::Vector) {
+      const Vec& x = numbers(v);
+      in.data = x.data();
+      size = x.size();
+    } else {
+      in.axis = k.leaves[j] == fuse::Leaf::Rows ? CONFORMA_MATH_BY_ROW : CONFORMA_MATH_BY_COL;
+      if (const auto* list = std::get_if<ValueList>(&v.v)) {
+        for (const RuntimeValue& row : *list) {
+          const Vec& x = numbers(row);
+          m.rows.push_back(x.data());
+          m.sizes.push_back(x.size());
+        }
+      } else if (!(v.is<Vec>() && v.as<Vec>().empty())) {
+        throw std::runtime_error(std::string("a list of vectors is needed here, found ") + v.type_name());
+      }
+    }
+    inputs.push_back(in);
+    sizes.push_back(size);
+    matrices.push_back(std::move(m));
+  }
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    if (inputs[i].axis != CONFORMA_MATH_VECTOR) inputs[i].rows = matrices[i].rows.data();
+  }
+  for (const fuse::Join& join : k.joins) {
+    if (sizes[join.left] != sizes[join.right]) throw RuntimeError("the two vectors have different sizes", join.span);
+  }
+  std::size_t n = 0;
+  std::size_t rows = 1;
+  std::size_t cols = 1;
+  if (k.name == "matvec" || k.name == "distances") {
+    n = sizes[k.first];
+    const Matrix& m = matrices[0];
+    rows = m.rows.size();
+    for (std::size_t r = 0; r < rows; ++r) {
+      if (m.sizes[r] != n) {
+        throw RuntimeError("row " + std::to_string(r) + " of the matrix has " + std::to_string(m.sizes[r]) + " items, the " +
+                               (k.name == "matvec" ? "vector " : "point ") + std::to_string(n),
+                           k.span);
+      }
+    }
+  } else if (k.name == "dots") {
+    const Matrix& a = matrices[0];
+    const Matrix& b = matrices[1];
+    rows = a.rows.size();
+    cols = b.rows.size();
+    n = rows > 0 ? a.sizes[0] : cols > 0 ? b.sizes[0] : 0;
+    for (std::size_t side = 0; side < 2; ++side) {
+      const Matrix& m = side == 0 ? a : b;
+      for (std::size_t r = 0; r < m.sizes.size(); ++r) {
+        if (m.sizes[r] != n) {
+          throw RuntimeError("row " + std::to_string(r) + " of the " + (side == 0 ? "first" : "second") + " matrix has " +
+                                 std::to_string(m.sizes[r]) + " items, not " + std::to_string(n),
+                             k.span);
+        }
+      }
+    }
+  } else {
+    n = sizes[k.first];
+  }
+  const conforma_math_kernel kernel{k.shape,         k.code.data(), k.code.size(), inputs.data(), inputs.size(), scalars.data(),
+                                    scalars.size(), n,             rows,          cols};
+  Vec out(k.shape == CONFORMA_MATH_MAP ? n : rows * cols);
+  if (!math::offer(backend, kernel, out.data())) math::run_described(kernel, out.data());
+  switch (k.gives) {
+    case fuse::Gives::Float: return out[0];
+    case fuse::Gives::Vec: return out;
+    case fuse::Gives::Matrix: break;
+  }
+  ValueList result;
+  result.reserve(rows);
+  for (std::size_t r = 0; r < rows; ++r) {
+    result.emplace_back(Vec(out.begin() + static_cast<std::ptrdiff_t>(r * cols), out.begin() + static_cast<std::ptrdiff_t>((r + 1) * cols)));
+  }
+  return result;
+}
+
 const std::string& to_text(const RuntimeValue& v) {
   if (const auto* p = std::get_if<std::string>(&v.v)) return *p;
   throw std::runtime_error(std::string("a string is needed here, found ") + v.type_name());
@@ -368,6 +476,9 @@ struct Shared {
   /// without a pool of threads, and in the interpreter, which runs each loop on one thread.
   KernelPool* kernels = nullptr;
   double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
+  /// The backend `math { backend: ... }` names; null for `cpu`, the compiled loops (and, in
+  /// the interpreter, the descriptions run on the CPU).
+  const math::Backend* math = nullptr;
   std::vector<std::string> args;  ///< the program's own arguments (`args()`)
   // What `main` returned. Written by the top level only, read when the run is over.
   mutable int exit_status = 0;
@@ -1499,7 +1610,16 @@ class Vm {
     const bool scalable_b = b.is<AngleV>() || b.is<DurationV>() || b.is<std::vector<double>>();
     if (c == '*' && scalable_a && b.is_number()) return scale(a, to_double(b));
     if (c == '*' && scalable_b && a.is_number()) return scale(b, to_double(a));
-    if (c == '/' && scalable_a && b.is_number()) return scale(a, 1.0 / to_double(b));
+    if (c == '/' && scalable_a && b.is_number()) {
+      // Each item divided, as a fused kernel divides it (not multiplied by 1 / b).
+      const double by = to_double(b);
+      if (const auto* x = std::get_if<std::vector<double>>(&a.v)) {
+        Vec out = *x;
+        for (double& item : out) item /= by;
+        return out;
+      }
+      return scale(a, 1.0 / by);
+    }
     if (c == '/' && a.v.index() == b.v.index() && (a.is<AngleV>() || a.is<DurationV>())) return to_double(a) / to_double(b);
     throw std::runtime_error("`" + op + "` is not defined for " + a.type_name() + " and " + b.type_name());
   }
@@ -1885,13 +2005,14 @@ class Vm {
       return out;
     }
     if (fn == "len") return length(a.at(0));
-    if (fn == "dot") {
-      const Vec x = to_vec(a.at(0));
-      const Vec y = to_vec(a.at(1));
-      if (x.size() != y.size()) throw std::runtime_error("the two vectors have different sizes");
-      return dot(x, y);
+    if (fn == "dot" || fn == "norm" || fn == "matvec" || fn == "dots" || fn == "distances") {
+      // The fused kernel of the call, on the values it is handed.
+      fuse::Kernel k;
+      if (!fuse::leaf_call(fn, a.size(), span, k)) throw std::runtime_error("`" + fn + "` was called with the wrong number of arguments");
+      std::vector<const RuntimeValue*> leaves;
+      for (std::size_t i = 0; i < a.size(); ++i) leaves.push_back(&a[i]);
+      return run_kernel(k, leaves, shared_.math);
     }
-    if (fn == "norm") return norm(to_vec(a.at(0)));
     if (fn == "normalize") return normalize(to_vec(a.at(0)));
     if (fn == "push") {
       if (const auto* v = std::get_if<std::vector<double>>(&a.at(0).v)) {
@@ -2541,6 +2662,14 @@ class Vm {
         dst() = std::move(value);
         break;
       }
+      case OpCode::Fused: {
+        std::vector<const RuntimeValue*> leaves;
+        leaves.reserve(op.args.size());
+        for (const ir::Reg r : op.args) leaves.push_back(&regs[reg(r)]);
+        RuntimeValue value = run_kernel(module.kernels[static_cast<std::size_t>(op.index)], leaves, shared_.math);
+        dst() = std::move(value);
+        break;
+      }
       case OpCode::List: {
         if (op.tag > 0) {  // [x; N]: N copies of the one value
           const RuntimeValue& item = regs[reg(op.args[0])];
@@ -2927,6 +3056,8 @@ class NativeCtx final : public native::Ctx {
     stack_limit = stack_floor();
   }
 
+  const math::Backend* math_backend() const override { return shared_.math; }
+
   /// Each thread of the pool runs its ranges with a NativeCtx of its own, made on that thread
   /// (its stack is the one `stack_limit` guards) the first time it gets a range of this loop.
   void parallel(std::size_t n, const std::function<void(native::Ctx&, std::size_t, std::size_t)>& body) override {
@@ -3244,6 +3375,17 @@ struct Engine::Impl {
     }
   }
 
+  /// `math { backend: name }`: the backend every fused kernel is offered first.
+  void read_math(const ast::ConfigDecl& decl) {
+    for (const ast::KeyValue& kv : decl.props) {
+      if (kv.key != "backend") continue;
+      bool known = false;
+      const math::Backend* backend = math::find_backend(kv.value->text, &known);
+      if (!known) throw RuntimeError("no math backend named `" + kv.value->text + "` is registered", kv.value->span);
+      shared.math = backend;
+    }
+  }
+
   void read_quantum(const ast::ConfigDecl& decl) {
     quantum::MachineConfig& config = quantum.config;
     for (const ast::KeyValue& kv : decl.props) {
@@ -3446,6 +3588,8 @@ struct Engine::Impl {
       if (item.kind != ast::Item::Kind::Config) continue;
       if (item.config->section == "system") {
         read_system(*item.config);
+      } else if (item.config->section == "math") {
+        read_math(*item.config);
       } else {
         read_quantum(*item.config);
         quantum_changed = true;
@@ -3494,6 +3638,15 @@ struct Engine::Impl {
     for (const ast::Item& item : program.items) {
       if (item.kind == ast::Item::Kind::Config && item.config->section == "system" && system) {
         throw RuntimeError("the actor system is already running; `system { }` belongs to the first chunk", item.config->span);
+      }
+      if (item.kind == ast::Item::Kind::Config && item.config->section == "math") {
+        for (const ast::KeyValue& kv : item.config->props) {
+          bool known = false;
+          if (kv.key == "backend") (void)math::find_backend(kv.value->text, &known);
+          if (kv.key == "backend" && !known) {
+            throw RuntimeError("no math backend named `" + kv.value->text + "` is registered", kv.value->span);
+          }
+        }
       }
       if (item.kind != ast::Item::Kind::Space) continue;
       for (const ast::KeyValue& kv : item.space->props) {

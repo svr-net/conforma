@@ -1,0 +1,32 @@
+// Arithmetic on vectors and matrices: each expression below is one fused kernel, in the
+// interpreter and in a compiled program alike, and both print the same digits.
+def step(x: Vec, v: Vec, dt: Float) -> Vec {
+  return x + v * dt;
+}
+
+def centre(points: List<Vec>) -> Vec {
+  var sum = points[0] * 0.0;
+  for p in points {
+    sum += p;
+  }
+  return sum / float(len(points));
+}
+
+let a = [1.0, 2.0, 3.0];
+let b = [0.5, -1.0, 4.0];
+print(a + b, a - b, -a, a * 2.0, 3 * b, a / 4.0);
+print(step(a, b, 0.25));
+print(dot(a, b), norm([3.0, 4.0]), dot(a + b, a - b));
+
+let m = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 1.0, 1.0]];
+print(matvec(m, a));
+print(dots(m, [a, b]));
+print(distances([[0.0, 0.0], [3.0, 4.0], [6.0, 8.0]], [0.0, 0.0]));
+print(centre([[0.0, 0.0], [2.0, 4.0], [4.0, 2.0]]));
+
+// Long enough to take several blocks of 4096 items.
+var ones: Vec = [];
+for i in 0 .. 102400 {
+  ones = push(ones, 1.0);
+}
+print(dot(ones, ones * 0.25), norm(ones), len(ones / 2.0 - ones * 0.5));

@@ -102,7 +102,7 @@ struct ReplyCell;  // defined below, once RuntimeValue is complete
 /// The reading end of one reply: the value an `ask` will be answered with,
 /// or the error it failed with. Copies share the same reply, and it is taken
 /// once. No lock stands behind it: the cell is a state word changed by
-/// compare-exchange, and a thread that waits sleeps on that word.
+/// compare-exchange, and a thread that waits spins on that word.
 class Reply {
  public:
   Reply() = default;

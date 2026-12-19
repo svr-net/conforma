@@ -943,7 +943,7 @@ TEST(actor, a_reply_is_answered_once_and_taken_once) {
   CHECK_EQ(Reply::of(int_value(3)).get().as<std::int64_t>(), std::int64_t{3});
 }
 
-TEST(actor, a_thread_asleep_on_a_reply_is_woken_by_the_answer) {
+TEST(actor, a_thread_spinning_on_a_reply_sees_the_answer) {
   for (int round = 0; round < 200; ++round) {
     auto cell = std::make_shared<ReplyCell>();
     std::atomic<int> got{0};
@@ -954,7 +954,7 @@ TEST(actor, a_thread_asleep_on_a_reply_is_woken_by_the_answer) {
         if (reply.wait_for(std::chrono::seconds(20))) got.fetch_add(1);
       });
     }
-    // Some rounds answer while the waiters still spin, others once they sleep.
+    // Some rounds answer while the waiters still pause, others once they give their time away.
     if (round % 4 == 0) std::this_thread::sleep_for(1ms);
     std::atomic<int> winners{0};
     std::vector<std::thread> answerers;

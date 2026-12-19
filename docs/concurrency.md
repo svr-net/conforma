@@ -42,12 +42,12 @@ whole of its mutual exclusion. Which of two independent senders is served first 
 reproducible. What one client does in sequence still is: `tests/cli.sh` runs an example
 with `--threads 2` and compares its output with the replay run.
 
-## No locks
+## No locks, no blocking
 
-The library holds no mutex, no condition variable and no `std::promise` / `std::future`.
-Threads coordinate through atomics alone: a thing is claimed by compare-exchange, a short
-wait spins, and a thread with nothing to do sleeps on a 32-bit word until another thread
-changes it.
+The library holds no mutex, no condition variable and no `std::promise` / `std::future`,
+and no thread blocks: none sleeps in the kernel (no futex, no timed sleep) and none joins
+another. Threads coordinate through atomics alone: a thing is claimed by compare-exchange,
+and a thread that waits spins on a 32-bit word until another thread changes it.
 
 | Shared thing | How it is shared |
 |---|---|
@@ -59,7 +59,8 @@ changes it.
 | the in-memory write-ahead log, the list of root failures | lists that only grow at their head by compare-exchange |
 | the file write-ahead log | a file opened once with `O_APPEND`; a record is one `write`, which the operating system places whole at the end |
 | the in-memory snapshot store | the same kind of trie, one slot per actor; the slot's pointer to the bytes is swapped under a spin word |
-| idle workers, `run_until_idle`, a thread waiting for a reply | sleep on a word (`Signal`, or the reply's own state word) |
+| idle workers, `run_until_idle`, a thread waiting for a reply, the idle sweep | spin on a word (`Signal`, or the reply's own state word), or on the clock |
+| the threads of the actor pool and of the kernel pool at shutdown | each counts itself out as its last step; shutdown spins until the count is 0 and then lets the threads end on their own (no join) |
 
 Two places spin for another thread, and both are a few instructions long: the slot of
 one actor's snapshot while one pointer is copied or swapped (the bytes are copied and
@@ -67,14 +68,17 @@ freed outside it), and the output buffer of a C-ABI engine handle while a printe
 appended. Nothing that can wait - no allocation of unknown size, no system call, no
 handler - runs while such a word is held.
 
-Sleeping (`park` in `common.hpp`) is the Linux futex wait: the kernel compares the word
-with the value the thread saw and puts the thread to sleep only if they are still equal,
-in one step. On a system without it the thread looks at the word between short sleeps.
-A waker makes the system call only when a sleeper has announced itself: `Signal` counts
-sleepers, a `Reply` carries a mark in its state word. The waiter announces itself first
-and then compares; the waker changes the word first and then looks for the announcement.
-One of the two always sees the other, so a wake-up cannot be lost
-(`common.a_signal_never_loses_a_wake_up`, `actor.a_thread_asleep_on_a_reply_is_woken_by_the_answer`).
+Waiting (`spin_while` and `Backoff` in `common.hpp`) is a spin: 64 processor pauses
+(`pause` on x86, `isb` on ARM), then the thread gives the rest of its time slice away
+(`std::this_thread::yield`) and looks at the word again, for as long as it waits. A
+waiter reads the word before it looks for work; a waker changes the word after the work
+is there. A waiter that read the word before the work came sees it change, so a wake-up
+cannot be lost, and there is nobody to wake: no system call is made
+(`common.a_signal_never_loses_a_wake_up`, `actor.a_thread_spinning_on_a_reply_sees_the_answer`).
+The price of never blocking: a thread with nothing to do keeps asking for its processor.
+An actor pool of N threads with no messages uses up to N processors, handing each back at
+once when another thread of the machine wants it; the kernel pool's threads do the same
+between loops.
 
 Nothing in the directory, the type list or the plugin registry is ever removed, which is
 what lets a lookup run without a guard: what it found stays where it is until the system
@@ -174,7 +178,7 @@ registering one type name (`actor.one_type_name_is_registered_once_even_by_threa
 answer and wait racing on one reply, the snapshot store and both logs written by six
 threads (`actor.the_snapshot_store_serves_many_threads`,
 `actor.the_logs_keep_every_record_of_many_threads`), and the primitives themselves
-(`common.a_parked_thread_sleeps_until_the_word_changes`,
+(`common.a_spinning_thread_waits_until_the_word_changes`,
 `common.a_spin_word_admits_one_thread_at_a_time`).
 
 Not covered: fairness between actors under load, and behaviour with more runnable actors

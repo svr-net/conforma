@@ -17,7 +17,7 @@
 
 namespace conforma {
 
-inline constexpr const char* kVersion = "0.2.1";
+inline constexpr const char* kVersion = "0.3.0";
 
 /// xoshiro256** seeded through SplitMix64. Not cryptographic.
 class Rng {
@@ -45,11 +45,14 @@ class Rng {
   std::array<std::uint64_t, 4> s_{};
 };
 
-// --- waiting without locks -------------------------------------------------------
-// The library holds no mutex, no condition variable and no lock of the
-// standard library. Threads coordinate through atomics alone: a value is
-// claimed by compare-exchange, a short wait spins, and a thread with nothing to
-// do sleeps on a 32-bit word until another thread changes that word.
+// --- waiting without locks and without blocking -----------------------------------
+// The library holds no mutex, no condition variable and no lock of the standard
+// library, and no thread blocks: none sleeps in the kernel (no futex, no timed
+// sleep) and none joins another. Threads coordinate through atomics alone: a value
+// is claimed by compare-exchange, and a thread that waits spins on a word until
+// another thread changes it - processor pauses first, then it gives the rest of its
+// time slice away and looks again. A thread with nothing to do therefore keeps its
+// processor busy until there is work (the price of never blocking).
 
 /// One step of a spin-wait: tells the processor that this thread is waiting.
 void spin_pause() noexcept;
@@ -67,32 +70,27 @@ class Backoff {
 
 inline constexpr std::chrono::nanoseconds kForever = std::chrono::nanoseconds::max();
 
-/// Sleeps while `word` holds `seen`, at most for `at_most`. It may return
-/// early, so the caller looks at the word again. Linux: the kernel's futex
-/// wait, which compares and sleeps in one step. Elsewhere: short sleeps.
-void park(const std::atomic<std::uint32_t>& word, std::uint32_t seen,
-          std::chrono::nanoseconds at_most = kForever) noexcept;
-/// Wakes threads parked on `word`. The word must have been changed before.
-void unpark_one(const std::atomic<std::uint32_t>& word) noexcept;
-void unpark_all(const std::atomic<std::uint32_t>& word) noexcept;
+/// Spins while `word` holds `seen`, at most for `at_most`, backing off as Backoff does.
+/// Returns true once the word has changed, false when the time is over.
+bool spin_while(const std::atomic<std::uint32_t>& word, std::uint32_t seen,
+                std::chrono::nanoseconds at_most = kForever) noexcept;
 
-/// A counter that threads sleep on until it moves. The system call that wakes
-/// is made only when a thread is asleep.
+/// A counter that threads spin on until it moves.
 ///
-/// A waiter reads `seen()`, looks for work, and calls `wait(seen)` if there
-/// is none. `raise` first moves the counter and then looks for sleepers; the
-/// waiter first announces itself and then compares the counter. One of the two
-/// always sees the other, so a wake-up is never lost.
+/// A waiter reads `seen()`, looks for work, and calls `wait(seen)` if there is none;
+/// `raise` moves the counter after the work is there. A waiter that read the counter
+/// before the work came sees it move, so a wake-up is never lost.
 class Signal {
  public:
   std::uint32_t seen() const noexcept { return word_.load(std::memory_order_acquire); }
-  void raise_one() noexcept;
-  void raise_all() noexcept;
-  void wait(std::uint32_t seen, std::chrono::nanoseconds at_most = kForever) noexcept;
+  void raise() noexcept { word_.fetch_add(1, std::memory_order_acq_rel); }
+  /// Spins until the counter is no longer `seen`, at most for `at_most`.
+  void wait(std::uint32_t seen, std::chrono::nanoseconds at_most = kForever) const noexcept {
+    (void)spin_while(word_, seen, at_most);
+  }
 
  private:
   std::atomic<std::uint32_t> word_{0};
-  std::atomic<std::uint32_t> sleepers_{0};
 };
 
 /// One word that a thread takes by compare-exchange and others spin for. It

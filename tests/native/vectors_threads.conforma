@@ -1,0 +1,23 @@
+// Kernels long enough to be shared out among a pool of four threads in a compiled program
+// (the interpreter runs them on one): the blocks of a sum are added in their order, so both
+// print the same digits.
+system {
+  threads: 4,
+}
+
+var xs: Vec = [];
+var ys: Vec = [];
+for i in 0 .. 300000 {
+  let t = float(i);
+  xs = push(xs, sin(t * 0.001) * 1000.0 + t * 1e-7);
+  ys = push(ys, cos(t * 0.37) / (1.0 + t));
+}
+print(str(dot(xs, ys), 17), str(norm(xs - ys * 3.0), 17));
+let zs = xs * 0.5 + ys / 3.0 - -xs;
+print(str(zs[0], 17), str(zs[150000], 17), str(zs[299999], 17), len(zs));
+var rows: List<Vec> = [];
+for r in 0 .. 3 {
+  rows = push(rows, xs * float(r + 1));
+}
+let d = distances(rows, ys);
+print(str(d[0], 17), str(d[1], 17), str(d[2], 17));

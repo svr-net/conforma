@@ -11,7 +11,7 @@
 //   struct   := "struct" NAME "{" (NAME ":" type [","])* "}"
 //   enum     := "enum" NAME "{" (NAME ["(" type {"," type} ")"] [","])* "}"
 //   space    := "space" NAME "{" (KEY ":" expr [","|";"])* "}"
-//   config   := ("quantum" | "system") "{" (KEY ":" expr [","|";"])* "}"
+//   config   := ("quantum" | "system" | "math") "{" (KEY ":" expr [","|";"])* "}"
 //   actor    := "actor" NAME ["[" KEY ":" expr {"," ...} "]"] "{" member* "}"
 //   member   := "state" NAME ":" type "=" expr ";"
 //             | "on" NAME "(" params ")" ["->" type] ["with" effects] block
@@ -320,7 +320,7 @@ class Parser {
     } else if (is_word("defcal")) {
       item.kind = Item::Kind::Defcal;
       item.defcal = parse_defcal();
-    } else if ((is_word("quantum") || is_word("system")) && is_punct("{", 1)) {
+    } else if ((is_word("quantum") || is_word("system") || is_word("math")) && is_punct("{", 1)) {
       item.kind = Item::Kind::Config;
       item.config = std::make_unique<ConfigDecl>();
       item.config->span = peek().span;

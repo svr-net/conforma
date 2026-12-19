@@ -504,8 +504,8 @@ std::vector<std::optional<RuntimeValue>> load_state(std::string_view bytes, cons
 // ---------------------------------------------------------------------------
 // Reply
 // ---------------------------------------------------------------------------
-// The low byte of the state word is the phase of the reply; kParked says that
-// a thread sleeps on the word and wants to be woken when the phase changes.
+// The low byte of the state word is the phase of the reply. A thread that waits for the
+// reply spins on the word until the phase is a value or an error.
 namespace {
 
 constexpr std::uint32_t kEmpty = 0;    ///< nobody has answered
@@ -514,24 +514,22 @@ constexpr std::uint32_t kValue = 2;    ///< the value is there
 constexpr std::uint32_t kError = 3;    ///< the error is there
 constexpr std::uint32_t kTaken = 4;    ///< `get` has handed the answer out
 constexpr std::uint32_t kPhase = 0xFF;
-constexpr std::uint32_t kParked = 0x100;
 
 /// Empty -> writing: true for exactly one answerer.
 bool claim(std::atomic<std::uint32_t>& state) noexcept {
   std::uint32_t s = state.load(std::memory_order_acquire);
   for (;;) {
     if ((s & kPhase) != kEmpty) return false;
-    if (state.compare_exchange_weak(s, (s & kParked) | kWriting, std::memory_order_acq_rel,
+    if (state.compare_exchange_weak(s, kWriting, std::memory_order_acq_rel,
                                     std::memory_order_acquire)) {
       return true;
     }
   }
 }
 
-/// Writing -> value / error, and wakes whoever sleeps on the word.
+/// Writing -> value / error: whoever spins on the word sees it.
 void publish(std::atomic<std::uint32_t>& state, std::uint32_t phase) noexcept {
-  const std::uint32_t before = state.exchange(phase, std::memory_order_acq_rel);
-  if ((before & kParked) != 0) unpark_all(state);
+  state.store(phase, std::memory_order_release);
 }
 
 bool is_ready(std::uint32_t s) noexcept { return (s & kPhase) >= kValue; }
@@ -577,31 +575,14 @@ bool Reply::wait_for(std::chrono::nanoseconds at_most) const noexcept {
   std::atomic<std::uint32_t>& state = cell_->state;
   if (is_ready(state.load(std::memory_order_acquire))) return true;
   if (at_most.count() <= 0) return false;
-  // Most replies arrive within microseconds: look again a few times before sleeping.
-  for (int i = 0; i < 96; ++i) {
-    if (i < 64) {
-      spin_pause();
-    } else {
-      std::this_thread::yield();
-    }
-    if (is_ready(state.load(std::memory_order_acquire))) return true;
-  }
+  // Spin on the word: processor pauses first, then the rest of the time slice is given away.
   const bool bounded = at_most != kForever;
-  const auto start = std::chrono::steady_clock::now();
+  const auto deadline = bounded ? std::chrono::steady_clock::now() + at_most : std::chrono::steady_clock::time_point::max();
+  Backoff backoff;
   for (;;) {
-    std::uint32_t s = state.load(std::memory_order_acquire);
-    if (is_ready(s)) return true;
-    std::chrono::nanoseconds left = kForever;
-    if (bounded) {
-      left = at_most - std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
-      if (left.count() <= 0) return false;
-    }
-    if ((s & kParked) == 0) {
-      // Announce the sleeper first: the answerer wakes only a word that carries the mark.
-      if (!state.compare_exchange_weak(s, s | kParked, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
-      s |= kParked;
-    }
-    park(state, s, left);
+    backoff.pause();
+    if (is_ready(state.load(std::memory_order_acquire))) return true;
+    if (bounded && std::chrono::steady_clock::now() >= deadline) return false;
   }
 }
 

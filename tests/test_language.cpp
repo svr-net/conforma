@@ -2991,3 +2991,28 @@ export def is_even(n: I32) -> Bool {
   CHECK(js.find("close: function () { m._conforma_close(); check(); }") != std::string::npos);
   CHECK(js.find("module.exports = conformaLoad;") != std::string::npos);
 }
+
+TEST(codegen, arithmetic_on_vectors_is_a_fused_kernel_in_compiled_code) {
+  // One loop for the whole expression, its item written out as C++, and its description
+  // beside it for a math backend; no boxed operator of the interpreter, no list in between.
+  const std::string cpp = cpp_of(R"(def step(x: Vec, v: Vec, dt: Float) -> Vec {
+  return x + v * dt - x / 2.0;
+}
+def len2(a: Vec, b: Vec) -> Float {
+  return dot(a - b, a - b);
+}
+def nearest(m: List<Vec>, q: Vec) -> Vec {
+  return distances(m, q);
+}
+print(step([1.0], [2.0], 0.5), len2([1.0], [2.0]), nearest([[1.0]], [0.0]));
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  CHECK(has("step", "cf::fused_map(ctx, "));
+  CHECK(has("step", "CONFORMA_MATH_MAP"));
+  CHECK(!has("step", "ctx.binary("));
+  CHECK(has("len2", "cf::fused_sum(ctx, "));
+  CHECK(!has("len2", "ctx.binary("));
+  CHECK(has("nearest", "cf::fused_grid(ctx, "));
+  CHECK(has("nearest", "CONFORMA_MATH_SUM_SQRT"));
+  CHECK(has("nearest", "cf::math_check_rows("));
+}

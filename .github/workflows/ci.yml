@@ -31,7 +31,8 @@ jobs:
     # the unit tests run as one process for each processor (tests/run_tests.sh).
     name: ${{ matrix.target }}${{ matrix.part && format(' (part {0} of 2)', matrix.part) || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # coverage runs everything unoptimised (38 minutes on 4 busy processors where it was measured).
+    timeout-minutes: ${{ matrix.target == 'coverage' && 90 || 60 }}
     permissions:
       contents: read
       packages: write  # the layer cache, ghcr.io/svr-net/conforma-cache

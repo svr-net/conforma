@@ -264,6 +264,28 @@ double float_from_bits(std::uint64_t bits) noexcept {
   return value;
 }
 
+double f32_rounded(double value) noexcept {
+  // From the largest F32 and half a step up (2^128 - 2^103), the nearest is an infinity: said
+  // here, since the standard leaves a conversion out of range undefined.
+  constexpr double kOver = 340282356779733661637539395458142568448.0;  // 2^128 - 2^103
+  if (value >= kOver) return std::numeric_limits<double>::infinity();
+  if (value <= -kOver) return -std::numeric_limits<double>::infinity();
+  return static_cast<double>(static_cast<float>(value));
+}
+
+std::uint32_t f32_bits(double value) noexcept {
+  const float f = static_cast<float>(f32_rounded(value));
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &f, sizeof bits);
+  return bits;
+}
+
+double f32_from_bits(std::uint32_t bits) noexcept {
+  float f = 0;
+  std::memcpy(&f, &bits, sizeof f);
+  return static_cast<double>(f);
+}
+
 std::string json_escape(std::string_view text) {
   std::string out;
   out.reserve(text.size() + 8);

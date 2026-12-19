@@ -925,6 +925,38 @@ TEST(checker, the_number_functions_take_the_numbers_they_work_on) {
   CHECK_REJECTS("let x: Float = parse_float(\"1\");", "E0302");
 }
 
+TEST(checker, an_f32_works_with_f32_values_and_literals_only) {
+  // A literal beside an F32 is an F32; so is each part of an expression of literals.
+  CHECK_ACCEPTS("let a: F32 = 0.1;\nlet b: F32 = 2;\nlet c: F32 = a * 2.0 + 1 / 3.0 - b;\nvar d = -c;\nd += 0.5;\nd *= 3;\nprint(a < b, 1.5 > a, d == 0.25, c);");
+  CHECK_ACCEPTS("let x: F32 = 2.0;\nlet r: F32 = sqrt(x) + abs(-x) + min(x, 1.0) + max(0.5, x) + pow(x, 3.0) + atan2(x, 1.0) + hypot(x, x) + fmod(x, 1.5);\n"
+                "let i: Int = floor(x) + ceil(x) + round(x) + int(x) + exponent(x);\nlet m: F32 = mantissa(x) + ldexp(x, 2) + round(x, 2);\nprint(r, i, m, is_nan(x), is_finite(x), str(x, 3), fixed(x, 2));");
+  CHECK_ACCEPTS("let f: F32 = f32(1) + f32(2.5) + f32(true) + f32(u8(3));\nlet g: Float = float(f);\nlet bits: U32 = f32_bits(f);\nlet back: F32 = f32_from_bits(bits);\nprint(g, back);");
+  CHECK_ACCEPTS("const HALF: F32 = 0.5;\nstruct S {\n  v: F32,\n}\nlet xs: List<F32> = [1.0, 2, HALF];\nlet o: Option<F32> = Some(1.5);\nvar s = S(1.0);\ns.v += 1.0;\nprint(xs, o, s);");
+  CHECK_ACCEPTS("def total<T: Number>(xs: List<T>) -> T {\n  var s: T = 0;\n  for x in xs {\n    s = s + x;\n  }\n  return s;\n}\nlet xs: List<F32> = [1.5, 2.5];\nprint(total(xs));");
+  CHECK_ACCEPTS("let b: Bytes = pack(f32(1.5));\nlet back: Result<F32, String> = unpack(b);\nlet f: F64 = 1.5;\nprint(back, f + 1.0);");  // F64 is Float
+  // Never mixed with another number by itself.
+  CHECK_REJECTS("let a: F32 = 1.0;\nlet x = 2.0;\nprint(a + x);", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(a * 3 + len([1]));", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nlet u: U8 = 2;\nprint(a < u);", "E0302");
+  CHECK_REJECTS("let x = 1.5;\nlet a: F32 = x;", "E0302");
+  CHECK_REJECTS("let n = 3;\nlet a: F32 = n;", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nlet x: Float = a;", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(a % a);", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(a & a);", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(atan2(a, 1.5 + float(a)));", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(min(a, 2.0 * float(a)));", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(u8(a));", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(count_ones(a));", "E0302");
+  CHECK_REJECTS("let a: F32 = 1.0;\nprint(float_bits(a));", "E0302");
+  CHECK_REJECTS("print(f32_bits(1.5 * float(2)));", "E0302");
+  CHECK_REJECTS("print(f32_from_bits(-1));", "E0102");  // -1 is no U32
+  CHECK_REJECTS("print(f32(\"1.5\"));", "E0302");
+  // A literal is the nearest F32, which is to be finite.
+  CHECK_REJECTS("let a: F32 = 1.0e39;", "E0102");
+  CHECK_REJECTS("let a: F32 = -4e38 + 1;", "E0102");
+  CHECK_REJECTS("var m: Map<F32, Int> = map();", "E0302");  // not a key, as a Float is not
+}
+
 TEST(checker, a_key_is_made_of_integers_strings_and_bools_all_the_way_down) {
   const std::string decls =
       "struct Cell {\n  row: Int,\n  col: Int,\n}\n"

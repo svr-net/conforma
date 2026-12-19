@@ -1,0 +1,80 @@
+// The 32-bit float: arithmetic rounds to 32 bits after each step, a literal beside an F32 is
+// one, and math on an F32 is worked out as a Float and rounded. The interpreter and the
+// compiled program must agree on each line.
+struct Sample {
+  x: F32,
+  w: F32,
+}
+
+const HALF: F32 = 0.5;
+
+def scaled(v: F32, k: F32) -> F32 {
+  return v * k;
+}
+
+def total<T: Number>(xs: List<T>) -> T {
+  var s: T = 0;
+  for x in xs {
+    s = s + x;
+  }
+  return s;
+}
+
+def pick(k: Int) -> F32 {
+  return match (k) {
+    0 => 0.25,
+    1 => -1.5,
+    _ => HALF,
+  };
+}
+
+def show(r: Result<List<F32>, String>) -> String {
+  return match (r) {
+    Ok(back) => str(back),
+    Err(why) => why,
+  };
+}
+
+// Arithmetic and literals.
+let a: F32 = 0.1;
+let b: F32 = 0.2;
+let c = a + b;
+print(c, str(c, 9), c == 0.3, str(float(a) + float(b), 17), f32_bits(c), a < b, -a < 0.0, a * 3 > 0.3);
+let third: F32 = 1 / 3.0;
+print(str(third, 9), scaled(third, 3.0), str(2.0 * third, 9), -third, str(pick(0) + pick(1) + pick(2), 9));
+var acc: F32 = 0;
+for i in 0 .. 10 {
+  acc += 0.1;
+}
+var sum: F32 = 0;
+var n = 0;
+while (n < 1000) {
+  sum += 0.001;
+  n += 1;
+}
+print(str(acc, 9), acc == 1.0, str(sum, 9));
+let big: F32 = 16777216;
+print(str(big + 1.0, 9), str(big + 2.0, 9), str(f32(16777217), 9), str(f32(9007199254740993), 9), f32(true));
+let tiny: F32 = 1.0e-45;
+let huge: F32 = 3.0e38;
+print(str(tiny, 9), str(tiny / 2.0, 9), f32_bits(tiny), huge * 10.0, -huge * 10.0, is_nan(huge * 10.0 - huge * 10.0));
+// Math, worked out as a Float and rounded.
+print(str(sqrt(f32(2.0)), 9), abs(-third), min(a, b), max(a, b), str(pow(f32(2.0), 0.5), 9), str(exp(third), 9));
+print(str(atan2(b, a), 9), hypot(f32(3.0), 4.0), fmod(f32(7.5), 2.0), floor(third), ceil(third), round(f32(2.5)));
+print(str(round(third, 3), 9), mantissa(third), exponent(third), ldexp(third, 2), is_finite(c), int(f32(3.99)));
+print(float(third), fixed(third, 4), str(third, 4), f32_bits(f32_from_bits(1065353216)), str(f32(0.1), 17));
+// In places: fields, lists, maps, options, functions kept as values.
+var s = Sample(1.0, 0.5);
+s.x += 0.1;
+s.w *= 3;
+var xs: List<F32> = [1.5, 2.25, 0.125];
+xs[1] -= 0.1;
+append(xs, 7);
+var m: Map<String, F32> = map();
+m["k"] = 1.5;
+m["k"] += 0.25;
+let o: Option<F32> = Some(0.5);
+let f = fn(x: F32) => x * 2.0 + 1.0;
+print(s, str(s.x * s.w, 9), xs, total(xs), total([1, 2, 3]), m, o, str(f(0.1), 9));
+// Packed: four bytes, low byte first.
+print(show(unpack(pack(xs))), len(pack(xs)), pack(f32(1.0)), pack(-huge));

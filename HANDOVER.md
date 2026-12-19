@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 22 (number functions: Float math, bits, text). Work that is not
+Last edited on 2026-12-19, in pull request 23 (the type F32, the 32-bit float). Work that is not
 on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -134,14 +134,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 20 | `par_collect(xs, f)` of `std:list`: a compiled program shares the calls out among its threads, on a pool without locks; the checker sees that `f` gives a value and does nothing else (E0327) (item 4 below) |
 | 21 | a map's key may be a struct, an enum, an Option, a Result or a List made of integers, Strings and Bools; the trait `Key`; `std:set` (`Set<T: Key>`, written in Conforma) (item 4 below) |
 | 22 | number functions built into the language: `atan2`, `log2`, `fmod`, `frexp`/`ldexp` (`mantissa`, `exponent`, `ldexp`), the bits of a Float and of an integer, `str(x, digits)`, `fixed`, `parse_float` (item 4 below) |
+| 23 | the type `F32`, the 32-bit float (C++'s `float` in a compiled program), `f32(x)`, `f32_bits`, `f32_from_bits`; `F64` is another name of `Float` (item 4 below) |
 
-Measured through `docker build`: `test` and `native` on the tree of pull request 22;
-`wasm` on the tree of pull request 10 (on 13 to 22 it ran only on GitHub, whose job log
-gives the count); `dist` on the tree of
+Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
+23 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 287 of 287 unit tests, 64 of 64 command-line checks.
-- `native`: 107 programs give the same standard output, standard error and exit status
+- `test`: 289 of 289 unit tests, 64 of 64 command-line checks.
+- `native`: 109 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -210,6 +210,14 @@ read that one first**, and continue from its commits.
   `std::bit_cast` (found in pull request 22: `float_bits` copies the bytes with `memcpy`,
   `conforma::float_bits` in `src/common.cpp`). Local `test` and `native` do not see
   these; `docker build --target wasm-build` does, in a few minutes.
+- Fused multiply-add (found in pull request 23): clang contracts `a * b - c` into one
+  multiply-add by default (`-ffp-contract=on`), which rounds once. Emscripten's did so
+  where it worked a constant out: `big * 10.0 - big * 10.0` with `big = 1e308` gave -inf
+  in WebAssembly and not a number in the interpreter. g++'s default (`-ffp-contract=fast`)
+  allows the same where the machine has the instruction (`-mfma`, ARM; not measured). Everything is now compiled with `-ffp-contract=off`:
+  a program by `conforma build` (`src/main.cpp`), the library and the interpreter by CMake
+  (`conforma_configure`), and the `direct` and `wasm-build` targets of the Dockerfile.
+  `tests/native/number_functions.conforma` has the case that showed it.
 - Not verified: other versions of Emscripten and Node.js, a browser (there is no loader
   for one), a pool of threads, speed against native beyond `bench/`.
 
@@ -360,8 +368,8 @@ come before a network transport, in this order:
 2. Containers: structs as keys of a map and a set: **done in pull request 21** (below).
    Still missing: a map sorted by its keys (with range reads: first, last, the keys
    between two), which needs a list insert or a tree in the library.
-3. Numbers: the functions are **done in pull request 22** (below). Still missing: the
-   types I128 and U128 (the engine's `__int128`, 75 places) and F32 (`float`, 124
+3. Numbers: the functions are **done in pull request 22**, the type F32 **in pull request
+   23** (below). Still missing: the types I128 and U128 (the engine's `__int128`, 75
    places).
 4. The library: SHA-256 and SHA-512, HMAC, Ed25519, CRC-32, DEFLATE, random bytes,
    directories, `stat`, environment variables, JSON (the engine's `crypto.cpp`,
@@ -628,6 +636,38 @@ built:
   and C (`frexp`, `printf`, `strtod`).
 - Also: the row of `Map<K, V>` in the table of types in `docs/language.md` still said a
   key is an integer, a `Bool` or a `String` (pull request 21 had not changed it).
+
+**The type F32: done in pull request 23.** As it was built:
+- `Type::Kind::F32` is the last kind (after `Fn`); `F32` and `F64` (= `Float`) are type
+  names. An F32 is held as the double of the same value in the interpreter (no new kind
+  of runtime value, so nothing stored changes), and as a `float` in a compiled program
+  (`ctype`, `Boxer<float>` in `native.hpp`: boxed, it is that double).
+- Rounding: the IR rounds each new F32 value with `Wrap` index 0 (`narrowed` and `wrap`
+  in `ir.cpp`, beside the wrapping of `U8` .. `I32`): after `+ - * /` and unary `-`, after
+  a compound assignment, after every built-in call whose type is F32, and literals are
+  rounded where they are made. `f32_rounded` (`common.cpp`) is `static_cast<float>` with
+  the overflow to an infinity said explicitly. A compiled program does the arithmetic on
+  two `float`s, and math as `static_cast<float>(std::f(static_cast<double>(x)))`, so both
+  give the same bits: for `+ - * /` and `sqrt` a double rounded to a float is the float
+  result (53 >= 2 * 24 + 2), and for the rest both do the same double call and rounding.
+  A literal is written `static_cast<float>(<the double>)`, never `1.5f`, since the
+  interpreter also rounds the double.
+- The checker: `operator_type` lets two F32 values meet and nothing else (E0302 with a
+  hint naming `f32(...)` and `float(...)`); `number_literal_only` and `flow_f32_literals`
+  give a literal, or an expression of literals, beside an F32 the type F32, and refuse
+  one whose nearest F32 is an infinity (E0102); `pair_types` also does it when the
+  literal stands on the left (`1.5 * x`). `numeric_arg` takes an F32, and `f32_pair`
+  types the two numbers of `atan2`, `hypot`, `fmod`, `min`, `max`, `pow` together. F32
+  has `Number` and `Ordered`; it is no map key.
+- Packed: four bytes, low byte first; its layout letter is `g` (`pack.cpp`).
+- Tests: `checker.an_f32_works_with_f32_values_and_literals_only`,
+  `engine.an_f32_rounds_to_32_bits_after_every_step`, `tests/native/f32_type.conforma`
+  (arithmetic, literals, rounding cases such as 0.1 + 0.2, sums of 0.1 and 0.001, 2^24 + 1,
+  the smallest subnormal and half of it, overflow to an infinity, math, places: fields,
+  list items, map values, Option, functions kept as values, generic functions, `std:num`,
+  `pack`), and the program of the new section "32-bit floats: F32" of
+  `docs/language.md`. No test was rewritten. The values were checked by hand against
+  IEEE 754 single precision.
 
 ### 5. Moving the meaning engine onto Conforma
 

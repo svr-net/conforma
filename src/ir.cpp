@@ -319,19 +319,20 @@ class Lowerer {
     return dst;
   }
 
-  /// An integer of a fixed width narrower than 64 bits is kept in range after every operation.
+  /// An integer of a fixed width narrower than 64 bits is kept in range after every operation,
+  /// and an F32 is rounded to 32 bits.
   Reg narrowed(Reg value, const Type& t, Span span) {
-    if (!t.fixed() || t.bits() == 64) return value;
+    if (t.kind != Type::Kind::F32 && (!t.fixed() || t.bits() == 64)) return value;
     return wrap(value, t, span);
   }
 
-  /// `value` as an integer of the type `t`: the low bits are kept.
+  /// `value` as an integer of the type `t`: the low bits are kept; as an F32: the nearest one.
   Reg wrap(Reg value, const Type& t, Span span) {
     const Reg dst = fresh();
     Op& op = emit(OpCode::Wrap, span);
     op.dst = dst;
     op.a = value;
-    op.index = t.is_unsigned() ? t.bits() : -t.bits();
+    op.index = t.kind == Type::Kind::F32 ? 0 : t.is_unsigned() ? t.bits() : -t.bits();
     return dst;
   }
 
@@ -822,6 +823,8 @@ class Lowerer {
     op.name = fn;
     op.args = std::move(args);
     op.seen = std::move(seen);
+    // A function of numbers works on Floats: an F32 it gives is rounded to 32 bits here.
+    if (type_of(e).kind == Type::Kind::F32) return narrowed(dst, type_of(e), e.span);
     if (fn == "keys" || fn == "values") {
       // A list of bytes and a list of numbers have their own compact forms.
       const Type t = type_of(e);
@@ -880,8 +883,11 @@ class Lowerer {
     switch (e.kind) {
       case Expr::Kind::Int:
         if (type_of(e).kind == Type::Kind::U64) return constant(static_cast<std::uint64_t>(e.integer), e.span);
+        if (type_of(e).kind == Type::Kind::F32) return constant(f32_rounded(static_cast<double>(e.integer)), e.span);
         return constant(e.integer, e.span);
-      case Expr::Kind::Float: return constant(e.number, e.span);
+      case Expr::Kind::Float:
+        if (type_of(e).kind == Type::Kind::F32) return constant(f32_rounded(e.number), e.span);
+        return constant(e.number, e.span);
       case Expr::Kind::String: return constant(e.text, e.span);
       case Expr::Kind::Bool: return constant(e.boolean, e.span);
       case Expr::Kind::Duration: return constant(DurationV{duration_seconds(e, options_.dt)}, e.span);
@@ -1436,7 +1442,7 @@ void print_function(const Function& fn, const Module& module, const std::string&
         break;
       case OpCode::QAlloc: line += op.index == 1 ? " register of " + reg_name(op.a) : " qubit"; break;
       case OpCode::Wrap:
-        line += " " + reg_name(op.a) + " as " + (op.index < 0 ? "i" : "u") + std::to_string(op.index < 0 ? -op.index : op.index);
+        line += " " + reg_name(op.a) + " as " + (op.index == 0 ? "f32" : (op.index < 0 ? "i" : "u") + std::to_string(op.index < 0 ? -op.index : op.index));
         break;
       case OpCode::Record: {
         const RecordType& type = *module.records[static_cast<std::size_t>(op.index)];

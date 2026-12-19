@@ -146,6 +146,12 @@ double float_scaled(double value, std::int64_t power) noexcept;
 /// `float_bits(x)` and `float_from_bits(b)`: the 64 bits of a double as they are, and back.
 std::uint64_t float_bits(double value) noexcept;
 double float_from_bits(std::uint64_t bits) noexcept;
+/// An F32 is held as the double of the same value. `f32_rounded(x)`: the nearest 32-bit float
+/// (IEEE 754, ties to even; past the largest, an infinity), as C++'s `static_cast<float>` does.
+double f32_rounded(double value) noexcept;
+/// `f32_bits(x)` and `f32_from_bits(b)`: the 32 bits of an F32, and back.
+std::uint32_t f32_bits(double value) noexcept;
+double f32_from_bits(std::uint32_t bits) noexcept;
 
 /// Escapes a string for inclusion inside a JSON string literal (no quotes added).
 std::string json_escape(std::string_view text);

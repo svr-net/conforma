@@ -66,7 +66,7 @@ enum class OpCode {
   BoxEnd,     ///< schedule and run the box
   DurBegin,   ///< start collecting instructions for durationof
   DurEnd,     ///< dst = scheduled length of the collected instructions (nothing is run)
-  Wrap,       ///< dst = a as an integer of `index` bits (negative: signed): the low bits are kept
+  Wrap,       ///< dst = a as an integer of `index` bits (negative: signed): the low bits are kept; index 0: a rounded to an F32
   Record,     ///< dst = a value of records[index] with the tag `tag` holding args (a struct, a variant, Some, Ok, ...)
   Tag,        ///< dst = the tag of the record a (an Int)
   Part,       ///< dst = value number `index` of the record a (a field of a struct, what a variant holds)

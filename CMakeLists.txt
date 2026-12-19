@@ -75,6 +75,9 @@ set(CONFORMA_TEST_SOURCES
 
 function(conforma_configure target)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  # Each `*`, `+` and `-` of a Float rounds on its own, as in a compiled program (see `build`
+  # in src/main.cpp): no multiply-add fused by the compiler.
+  target_compile_options(${target} PRIVATE -ffp-contract=off)
   if(CONFORMA_WERROR)
     target_compile_options(${target} PRIVATE -Werror)
   endif()

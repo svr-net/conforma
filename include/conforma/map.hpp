@@ -71,6 +71,13 @@ class OrderedMap {
     }
   }
 
+  /// The entries by position, for a walk that does not copy them: positions 0 to
+  /// `positions()` - 1 in insertion order, those that are `gone` skipped.
+  std::size_t positions() const noexcept { return entries_.size(); }
+  bool gone(std::size_t at) const noexcept { return entries_[at].removed; }
+  const K& key_at(std::size_t at) const noexcept { return entries_[at].key; }
+  const V& value_at(std::size_t at) const noexcept { return entries_[at].value; }
+
   std::vector<K> keys() const {
     std::vector<K> out;
     out.reserve(live_);

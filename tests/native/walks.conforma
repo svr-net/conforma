@@ -1,0 +1,101 @@
+// Loops over bytes(s), keys(m) and values(m): a compiled program walks the string or the map
+// where it is, or a copy when the body changes it. And `shortest`, the fewest digits of a Float.
+def total(s: String) -> Int {
+  var n = 0;
+  for c in bytes(s) {
+    n = n + int(c);
+  }
+  return n;
+}
+
+def changed(s: String) -> String {
+  var t = s;
+  for c in bytes(t) {
+    t = t + "!";
+    if (c == 98) {
+      break;
+    }
+  }
+  return t;
+}
+
+def wide(s: String) -> List<Int> {
+  var out: List<Int> = [];
+  for c in bytes(s + "z") {
+    if (c == 97) {
+      continue;
+    }
+    out.append(int(c));
+  }
+  return out;
+}
+
+def sums(m: Map<String, Int>) -> Int {
+  var n = 0;
+  for k in keys(m) {
+    n = n + m[k] * len(k);
+  }
+  return n;
+}
+
+def grows(m: Map<String, Int>) -> Map<String, Int> {
+  var g = m;
+  for k in g.keys() {
+    g[k + k] = g[k] + 1;
+  }
+  return g;
+}
+
+def removed(m: Map<String, Int>) -> List<String> {
+  var g = m;
+  g.erase("b");
+  var out: List<String> = [];
+  for k in keys(g) {
+    out.append(k + "=" + str(g[k]));
+  }
+  for v in values(g) {
+    out.append(str(v));
+  }
+  return out;
+}
+
+def shadow(m: Map<String, Int>) -> Int {
+  var n = 0;
+  for k in keys(m) {
+    var other: Map<String, Int> = map();
+    other[k] = 100;
+    n = n + other[k] + m[k];
+    if (true) {
+      let k = "a";
+      n = n + m[k];
+    }
+  }
+  return n;
+}
+
+def lists(m: Map<String, List<Int>>) -> Int {
+  var n = 0;
+  for k in keys(m) {
+    for x in m[k] {
+      n = n + x;
+    }
+  }
+  for v in values(m) {
+    n = n + len(v);
+  }
+  return n;
+}
+
+def main() -> Int {
+  var m: Map<String, Int> = map();
+  m["a"] = 1;
+  m["b"] = 2;
+  m["cc"] = 3;
+  var l: Map<String, List<Int>> = map();
+  l["x"] = [1, 2];
+  l["y"] = [3];
+  print(total("abc"), changed("abc"), wide("abac"));
+  print(sums(m), grows(m), removed(m), shadow(m), lists(l));
+  print(shortest(0.1), shortest(1.0 / 3.0), shortest(100.0), shortest(f32(0.1)), shortest(7), shortest(-2.5e-8));
+  return 0;
+}

@@ -3847,14 +3847,7 @@ private def float_text(x: Float) -> String {
   if (!is_finite(x)) {
     return "null";
   }
-  var s = str(x, 17);
-  for d in 1 .. 17 {
-    let t = str(x, d);
-    if (parse_float(t) == Some(x)) {
-      s = t;
-      break;
-    }
-  }
+  var s = shortest(x);
   let bs = bytes(s);
   var mark = -1;
   for i in 0 .. len(bs) {

@@ -925,6 +925,12 @@ class Generator {
         if (base.kind == K::Map) {
           const Type held = base.elem2 ? *base.elem2 : make(K::Any);
           const Code entries = gen(*e.args[0]);
+          if (e.args[1]->kind == Expr::Kind::Ident && !entries.effect) {
+            const Local* key = lookup(e.args[1]->text);
+            for (const EntryAt& walk : entries_at_) {
+              if (key != nullptr && key->cpp == walk.key && entries.text == walk.map) return convert({walk.value, false, true}, held, t, e.span);
+            }
+          }
           const Code key = as(*e.args[1], base.elem ? *base.elem : make(K::Any));
           Code out{ordered({entries, key}, ctype(held), [&](const std::vector<std::string>& o) { return "cf::map_at(" + o[0] + ", " + o[1] + ", " + sp + ")"; }),
                    true, entries.stable};
@@ -1679,6 +1685,10 @@ class Generator {
       return {ordered({x, d}, "std::string", [&](const std::vector<std::string>& o) { return callee + "(" + o[0] + ", " + o[1] + ")"; }),
               x.effect || d.effect};
     }
+    if (fn == "shortest" && n == 1 && (numeric(arg_type(0)) || arg_type(0).kind == K::F32)) {
+      const Code x = as(arg(0), make(K::Float));
+      return {"conforma::shortest_text(" + x.text + ")", x.effect};
+    }
     if (fn == "abs" && one_number) {
       const Code x = gen(arg(0));
       return {(arg_type(0).kind == K::Int ? "cf::iabs(" : "std::fabs(") + x.text + ")", x.effect};
@@ -2141,13 +2151,56 @@ class Generator {
         const std::string name = fresh(s.name);
         line("{");
         ++indent_;
-        if (is_vector(ctype(list_type))) {
+        std::set<std::string> written;
+        written_roots(*s.body, written);
+        const std::size_t walks = entries_at_.size();
+        // A place the body never changes is walked where it is.
+        const auto unchanged = [&](const Expr& place, const Code& walked) {
+          const std::string root = root_name(place);
+          return walked.stable && !root.empty() && lookup(root) != nullptr && written.count(root) == 0;
+        };
+        // `bytes(s)`, `keys(m)` and `values(m)` make a list only to walk it: the loop walks the string or the map instead.
+        const Expr& over = *s.value;
+        const bool built_in = over.kind == Expr::Kind::Call && over.args.size() == 1 && over.args[0]->kind != Expr::Kind::InOut &&
+                              info_.funcs.count(over.text) == 0 && lookup(over.text) == nullptr;
+        const Type first = built_in ? type_of(*over.args[0]) : make(K::Error);
+        if (built_in && over.text == "bytes" && first.kind == K::String && is_vector(ctype(list_type))) {
+          const Code walked = as(*over.args[0], first);
+          line(std::string(unchanged(*over.args[0], walked) ? "const std::string& " : "const std::string ") + list + " = " + walked.text + ";");
+          line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".size(); " + at + " < " + count + "; ++" + at + ") {");
+          ++indent_;
+          const std::string read = "static_cast<std::uint8_t>(" + list + "[" + at + "])";
+          const std::string c = ctype(elem_of(list_type));
+          line("const " + ctype(item) + " " + name + " = " + (c == ctype(item) ? read : convert({read, false}, elem_of(list_type), item, s.span).text) + ";");
+        } else if (built_in && (over.text == "keys" || over.text == "values") && first.kind == K::Map && ctype(first).rfind("cf::Map<", 0) == 0) {
+          const Code walked = gen(*over.args[0]);
+          const bool in_place = unchanged(*over.args[0], walked);
+          const bool keys = over.text == "keys";
+          const std::string c = ctype(elem_of(list_type));
+          std::string read;
+          if (walked.stable && !in_place) {  // the body changes the map: the loop walks a copy of its keys or values, as it is now
+            line("const auto " + list + " = (" + walked.text + ")." + over.text + "();");
+            line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".size(); " + at + " < " + count + "; ++" + at + ") {");
+            ++indent_;
+            read = list + "[" + at + "]";
+          } else {  // a map in a place the body never changes, or one made for the loop
+            line(std::string(in_place ? "const auto& " : "const auto ") + list + " = " + walked.text + ";");
+            line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".positions(); " + at + " < " + count + "; ++" + at + ") {");
+            ++indent_;
+            line("if (" + list + ".gone(" + at + ")) continue;");
+            read = list + (keys ? ".key_at(" : ".value_at(") + at + ")";
+          }
+          if (c == ctype(item)) {
+            line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + read + ";");
+          } else {
+            line("const " + ctype(item) + " " + name + " = " + convert({read, false}, elem_of(list_type), item, s.span).text + ";");
+          }
+          // `m[k]` in the body, with `k` this key and `m` this map, is the entry the walk is at.
+          if (keys && in_place && c == ctype(item)) entries_at_.push_back({walked.text, name, list + ".value_at(" + at + ")"});
+        } else if (is_vector(ctype(list_type))) {
           // The loop walks the list as it is now. A list in a variable the body never changes is walked in place.
           const Code walked = gen(*s.value);
-          std::set<std::string> written;
-          written_roots(*s.body, written);
-          const std::string root = root_name(*s.value);
-          const bool in_place = walked.stable && !root.empty() && lookup(root) != nullptr && written.count(root) == 0;
+          const bool in_place = unchanged(*s.value, walked);
           line(std::string(in_place ? "const auto& " : "const auto ") + list + " = " + walked.text + ";");
           line("for (std::size_t " + at + " = 0, " + count + " = " + list + ".size(); " + at + " < " + count + "; ++" + at + ") {");
           ++indent_;
@@ -2173,6 +2226,7 @@ class Generator {
         release_scope(scopes_.back(), s.span);
         scopes_.pop_back();
         loop_depths_.pop_back();
+        entries_at_.resize(walks);
         --indent_;
         line("}");
         --indent_;
@@ -2829,7 +2883,14 @@ class Generator {
   std::vector<std::map<std::string, Local>> scopes_;
   Plan plan_;                                  ///< while plan_moves reads a body
   std::vector<LoopLive> loop_live_;            ///< while plan_moves reads a body
-  std::map<const Expr*, const Stmt*> moves_;   ///< the reads where a value moves: the `let` or `var` it moves out of
+  std::map<const Expr*, const Stmt*> moves_;
+  /// The maps whose keys a loop walks in place: `m[k]` with `k` the loop's key is the entry it is at.
+  struct EntryAt {
+    std::string map;    // the map, as the loop reads it
+    std::string key;    // the loop variable
+    std::string value;  // the entry's value
+  };
+  std::vector<EntryAt> entries_at_;   ///< the reads where a value moves: the `let` or `var` it moves out of
   std::map<std::string, int> used_;
   int temps_ = 0;
   Body body_ = Body::Main;

@@ -100,6 +100,11 @@ notes of a release are its section here (see `.github/release.sh`).
   the character needs, a value past U+10FFFF - into a string as they are, so the file was
   no longer UTF-8. Such a string is written with `\xHH` now, as any string that is not
   UTF-8.
+- `shortest(x)`: a number as text with the fewest significant digits that give the same
+  Float back through `parse_float`, as `str(x, digits)` writes them. It starts from the
+  shortest digits C++'s `to_chars` finds, where the C++ library has it, and otherwise
+  tries one count of digits after another. `std:json` writes its numbers with it:
+  writing a 6.4 MB document went from 154-172 ms to 66-75 ms.
 
 **Actors**
 
@@ -177,6 +182,10 @@ notes of a release are its section here (see `.github/release.sh`).
   162-175 ms. The program does the same: the native suite compares every program with
   the interpreter, and `tests/native/moves.conforma` reads values after each place where
   a move would be wrong.
+- A compiled loop over `bytes(s)`, `keys(m)` or `values(m)` makes no list: it walks the
+  string or the map where it is, and `m[k]` with `k` the loop's key is the entry the loop
+  is at, found without a lookup. A body that changes `s` or `m` walks a copy made before
+  the loop, as before. Writing a 6.4 MB JSON document went from 177-199 ms to 154-172 ms.
 
 ## 0.2.1
 

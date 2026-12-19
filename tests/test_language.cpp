@@ -955,6 +955,13 @@ TEST(checker, the_number_functions_take_the_numbers_they_work_on) {
   CHECK_REJECTS("let x: Float = parse_float(\"1\");", "E0302");
 }
 
+TEST(checker, shortest_takes_one_number_and_gives_a_string) {
+  CHECK_ACCEPTS("let t: String = shortest(1.5) + shortest(3) + shortest(f32(0.1));\nprint(t);");
+  CHECK_REJECTS("print(shortest(\"1.5\"));", "E0302");
+  CHECK_REJECTS("print(shortest(1.5, 3));", "E0303");
+  CHECK_REJECTS("let x: Float = shortest(1.5);", "E0302");
+}
+
 TEST(checker, an_f32_works_with_f32_values_and_literals_only) {
   // A literal beside an F32 is an F32; so is each part of an expression of literals.
   CHECK_ACCEPTS("let a: F32 = 0.1;\nlet b: F32 = 2;\nlet c: F32 = a * 2.0 + 1 / 3.0 - b;\nvar d = -c;\nd += 0.5;\nd *= 3;\nprint(a < b, 1.5 > a, d == 0.25, c);");
@@ -2409,4 +2416,56 @@ def table(names: List<String>) -> Map<String, List<String>> {
   CHECK(body_of(cpp, "walk").find("v_seen = v_all;") != std::string::npos);
   CHECK(body_of(cpp, "walk").find("v_last = std::move(v_all);") != std::string::npos);
   CHECK(moves("table", "v_entry"));
+}
+
+TEST(codegen, a_loop_walks_a_string_or_a_map_where_it_is_unless_the_body_changes_it) {
+  // tests/native/walks.conforma runs these and more, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(def total(s: String) -> Int {
+  var n = 0;
+  for c in bytes(s) {
+    n = n + int(c);
+  }
+  return n;
+}
+def changed(s: String) -> String {
+  var t = s;
+  for c in bytes(t) {
+    t = t + "!";
+  }
+  return t;
+}
+def sums(m: Map<String, Int>) -> Int {
+  var n = 0;
+  for k in keys(m) {
+    n = n + m[k] * len(k);
+  }
+  for v in m.values() {
+    n = n + v;
+  }
+  return n;
+}
+def grows(m: Map<String, Int>) -> Map<String, Int> {
+  var g = m;
+  for k in g.keys() {
+    g[k + k] = g[k] + 1;
+  }
+  return g;
+}
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // `bytes(s)` makes no list: the loop reads the string's bytes, where the string is when the body leaves it alone.
+  CHECK(has("total", "const std::string& list"));
+  CHECK(!has("total", "cf::bytes("));
+  CHECK(has("changed", "const std::string list"));
+  CHECK(!has("changed", "const std::string& list"));
+  // `keys(m)` and `values(m)` make no list either, and `m[k]` is the entry the loop is at, not a lookup.
+  CHECK(has("sums", ".positions()"));
+  CHECK(has("sums", ".key_at("));
+  CHECK(has("sums", ".value_at("));
+  CHECK(!has("sums", ".keys()"));
+  CHECK(!has("sums", ".values()"));
+  CHECK(!has("sums", "cf::map_at("));
+  // A body that changes the map walks a copy of its keys, as before.
+  CHECK(has("grows", "(v_g).keys()"));
+  CHECK(has("grows", "cf::map_at("));
 }

@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 30 (a compiled program moves a value where a
-variable is read for the last time, instead of copying it).
+Last edited on 2026-12-19, in pull request 31 (a compiled loop walks a string or a map
+where it is; `shortest(x)`, the fewest digits that give a Float back).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -143,13 +143,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 28 | `std:deflate`: `deflate`, `deflate_piece`, `inflate`, `inflate_after`, `Inflate`, `adler32`, `zlib_compress`, `zlib_decompress`, `gzip`, `gunzip`, written in Conforma (item 4 below) |
 | 29 | `std:json`: `Json`, `parse_json`, `json_text`, `json_pretty`, `json_quote`, `field`, `item`, `as_text` and the others, written in Conforma; a variant named as a type no longer hides the type; `conforma fmt` writes bytes that only look like UTF-8 as `\xHH` (item 4 below) |
 | 30 | the C++ back end moves a value where a variable is read for the last time (item 8 below); reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms |
+| 31 | a compiled loop over `bytes(s)`, `keys(m)` or `values(m)` walks the string or the map where it is; `shortest(x)`; `std:json` writes numbers with it (item 9 below); writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-30 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+31 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 309 of 309 unit tests, 67 of 67 command-line checks.
-- `native`: 122 programs give the same standard output, standard error and exit status
+- `test`: 312 of 312 unit tests, 67 of 67 command-line checks.
+- `native`: 123 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -388,17 +389,17 @@ come before a network transport, in this order:
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`).
 8. Moves at the last use in the C++ back end: **done in pull request 30** (below).
-   Reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms. **Take 9 next, then 5.**
-9. Copies left in the compiled program, found by reading what `conforma emit-cpp`
-   writes for `std:json`'s writer (177-199 ms to write 6.4 MB; Python's C writer: 68 ms):
-   `for c in bytes(s)` makes a copy of the string as a list of bytes before the loop, and
+   Reading 6.4 MB of JSON went from 436-459 ms to 162-175 ms.
+9. Copies left in the compiled program: **done in pull request 31** for loops over
+   `bytes(s)`, `keys(m)` and `values(m)`, and for the digits of a Float (`shortest`,
+   below). Writing 6.4 MB of JSON went from 177-199 ms to 66-75 ms (Python's C writer:
+   68 ms). **Take 5 next.** Still open, found by reading what `conforma emit-cpp` writes:
    there is no built-in that adds a string's bytes to a `Bytes` (`out.append` takes one
-   byte); `for name in m.keys()` copies every key, and `m[name]` then looks each one up
-   again (a loop over a map's entries where they are would do neither). Also not moved
-   yet: a part of a variable read for the last time (`node = node.next` copies `next` out
-   first), the value a `match` looks into, into the names its case gives, when the
-   variable is not read again, and the left side of a String `+` (`s + t` could reuse
-   `s`'s buffer).
+   byte, so `std:json`'s `put` appends byte by byte); a part of a variable read for the
+   last time is not moved (`node = node.next` copies `next` out first), nor the value a
+   `match` looks into, into the names its case gives, when the variable is not read
+   again, nor the left side of a String `+` (`s + t` could reuse `s`'s buffer). Reading
+   the 6.4 MB takes 162-175 ms against Python's 98 ms.
 
 After them: a network transport for actors and a module for the network. The
 write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
@@ -922,6 +923,40 @@ built:
   not), `tests/native/moves.conforma` (values read after every place a move would be
   wrong: a loop, a case's name, a `fn` that took the value along, a branch, `break` and
   `continue`, `x = x`, `t = Node([t])`, a name declared again in a block). No test was
+  rewritten.
+
+**Loops that walk where the value is, and `shortest`: done in pull request 31.** As it
+was built:
+
+- `src/codegen.cpp`, the `ForIn` case: a loop over a call of the built-in `bytes` with a
+  String, or `keys` or `values` with a `Map` (no function or variable of that name in
+  scope), makes no list. `bytes(s)` binds the string (`const std::string&` when `s` is a
+  place the body does not change, by `written_roots`; a copy when it does, or the
+  temporary the expression gives) and reads `static_cast<std::uint8_t>(s[i])`. A map the
+  body does not change, or one the expression makes for the loop, is walked by position
+  (`positions()`, `gone(i)`, `key_at(i)`, `value_at(i)`, added to `OrderedMap` in
+  `include/conforma/map.hpp`); a map in a place the body changes walks `keys()` or
+  `values()` as before. In a walk of `keys(m)` in place, `entries_at_` remembers the
+  map's C++ text, the loop variable and the entry's value, and the `Index` case writes
+  `m[k]`, with `k` that loop variable (compared by its C++ name, so a `k` declared again
+  in a block is not it), as that value instead of `cf::map_at`.
+- `shortest(x)` (`typecheck.cpp`, `engine.cpp`, `codegen.cpp`; `shortest_text` in
+  `src/common.cpp`): `str(x, d)` for the least `d` from 1 to 17 that `parse_float` reads
+  back as `x`, infinities and not-a-number as 17 digits write them. The search starts at
+  the digits of `std::to_chars(..., std::chars_format::scientific)`, which is the
+  shortest that reads back, so no fewer can do (when the library defines
+  `__cpp_lib_to_chars`; otherwise it starts at 1). `std:json`'s `float_text` calls it
+  instead of trying `str(x, d)` itself.
+- Measured in docker, the JSON program of item 4 (its copy of the module changed the same
+  way), three runs each: written in 177-199 ms before, 154-172 ms with the loops alone,
+  66-75 ms with `shortest`; the bytes are the same (`back == s`). `float_text` alone, for
+  100,000 halves, took 114-117 ms before. Reading: 167-171 ms (162-175 before).
+- Tests: `codegen.a_loop_walks_a_string_or_a_map_where_it_is_unless_the_body_changes_it`
+  (the C++ written for each loop), `engine.shortest_gives_the_fewest_digits_that_read_back_as_the_number`
+  (2,999 random finite Floats and 3,000 decimals give what trying each count of digits
+  gives), `checker.shortest_takes_one_number_and_gives_a_string`,
+  `tests/native/walks.conforma` (a body that changes the string or the map, `break`,
+  `continue`, a removed entry, a key declared again in a block, nested walks). No test was
   rewritten.
 
 ### 5. Moving the meaning engine onto Conforma

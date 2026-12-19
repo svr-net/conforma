@@ -131,6 +131,9 @@ std::string float_text(double value, std::int64_t digits);
 /// `fixed(x, decimals)`: `decimals` digits after the point, held within 0 .. 40; a value
 /// that rounds to zero is written without a minus sign.
 std::string fixed_text(double value, std::int64_t decimals);
+/// `shortest(x)`: the fewest significant digits that give `value` back through
+/// `parse_float`, as `float_text` writes them (an infinity or not a number as 17 digits write it).
+std::string shortest_text(double value);
 /// `parse_float(s)`: the nearest double to a number written in decimal - an optional sign,
 /// digits with an optional point (a digit on at least one side), an optional exponent
 /// `e` or `E` with an optional sign and digits - or `inf`, `infinity` or `nan` in any case

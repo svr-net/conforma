@@ -363,3 +363,51 @@ TEST(cov_b_value, payloads_describe_themselves) {
   CHECK(atomic_cell(RuntimeValue(OpaqueV{std::make_shared<AtomicCell>(1, false)})) != nullptr);
   CHECK(atomic_cell(RuntimeValue(std::int64_t{1})) == nullptr);
 }
+
+TEST(cov_b_value, a_stored_state_splits_into_its_entries) {
+  // An entry is four values one after another (name, type, shape, value).
+  const auto entry = [](const std::string& name, std::int64_t value) {
+    std::string out;
+    serialize(RuntimeValue(name), out);
+    serialize(RuntimeValue(std::string("Int")), out);
+    serialize(RuntimeValue(std::string("")), out);
+    serialize(RuntimeValue(value), out);
+    return out;
+  };
+  const std::vector<std::string> entries{entry("a", 1), entry("b", 2)};
+  const std::string joined = join_state(entries);
+  CHECK(split_state(joined) == entries);
+  CHECK(split_state(join_state({})).empty());
+  CHECK_EQ(state_entry_name(entries[1]), std::string("b"));
+  std::string nameless;
+  serialize(RuntimeValue(std::int64_t{3}), nameless);
+  CHECK_THROWS((void)state_entry_name(nameless));
+
+  // Bytes join_state did not write are refused.
+  const std::string refused = "a stored state is not one this program can read";
+  const auto failure = [](std::string_view bytes) {
+    try {
+      (void)split_state(bytes);
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string("<nothing thrown>");
+  };
+  std::string wrong_form;
+  serialize(RuntimeValue(std::string("another form")), wrong_form);
+  CHECK_EQ(failure(wrong_form), refused);
+  std::string not_text;
+  serialize(RuntimeValue(std::int64_t{0}), not_text);  // a number where the form belongs
+  CHECK_EQ(failure(not_text), refused);
+  const std::string empty = join_state({});
+  std::string_view rest = empty;
+  const RuntimeValue form = deserialize(rest);  // the form join_state writes, then a count below 0
+  std::string negative;
+  serialize(form, negative);
+  serialize(RuntimeValue(std::int64_t{-1}), negative);
+  CHECK_EQ(failure(negative), refused);
+  std::string bad_count = join_state({});
+  bad_count.resize(bad_count.size() - 1);  // cut inside the count
+  CHECK(failure(bad_count) != "<nothing thrown>");
+  CHECK_EQ(failure(joined + "x"), refused);
+}

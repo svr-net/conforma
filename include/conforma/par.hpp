@@ -8,16 +8,20 @@
 // - An entry holds what identifies it (a map's key, a set's value) and what it holds (a map's
 //   value). Each order of a store - the first by the key itself, the others by a key function
 //   of the entry ("indexes") - is a skip list of headers. A header holds a chunk: up to
-//   kChunkMax cells in key order, each the first 8 bytes of a key (compared as one word) and
-//   an item that holds the whole key. A chunk is never changed: a put or a removal makes a
-//   copy and installs it by one compare-exchange on the header's `entry` word; readers walk
-//   a chunk as an array. The skip list's links carry the first key word of the header they
-//   point to, so a search compares without loading the header.
+//   kChunkMax cells in key order, each the first 8 bytes of a key (in Z order the first 64
+//   bits of the interleaved coordinates; compared as one word) and an item that holds the
+//   whole key. The header's `entry` word holds the chunk and how many of its cells are in
+//   use. A cell in use is never changed: a put at the end of a chunk with room writes the
+//   next cell and counts it in by one compare-exchange on the word (an append); any other
+//   put, and a removal, makes a copy and installs it by one compare-exchange on the word.
+//   Readers walk the cells the word they read counts, as an array. The skip list's links
+//   carry the first key word of the header they point to, so a search compares without
+//   loading the header.
 // - A full chunk is split: the splitter links a header for the upper half (a redirect, which
 //   searches pass over), freezes the chunk (the low bit of the word: no copy is installed
-//   over it any more), agrees the halves by one compare-exchange, and then installs them,
-//   each step a compare-exchange that any thread can do and none can do twice. An emptied
-//   chunk's header is unlinked.
+//   over it and nothing is appended to it any more), agrees the halves by one
+//   compare-exchange, and then installs them, each step a compare-exchange that any thread
+//   can do and none can do twice. An emptied chunk's header is unlinked.
 // - The first order has one item per key, a slot, whose `entry` word names the entry that is
 //   current for that key: nullptr when none is, tomb() once the slot is being taken out.
 //   An entry is live while its slot names it. So a new entry is linked into every other order
@@ -257,6 +261,17 @@ inline int z_compare(const std::uint64_t* a, const std::uint64_t* b, unsigned d)
   if (high == 0) return 0;
   return a[top] < b[top] ? -1 : 1;
 }
+/// The first 64 bits of the interleaved key of a point of `d` coordinates (the highest bit of
+/// each coordinate, the first coordinate first, then the next bit of each): z_compare orders
+/// points as their interleaved keys, so two points whose heads differ are ordered by them.
+inline std::uint64_t z_head(const std::uint64_t* a, unsigned d) noexcept {
+  std::uint64_t h = 0;
+  unsigned got = 0;
+  for (int bit = 63; bit >= 0 && got < 64; --bit) {
+    for (unsigned i = 0; i < d && got < 64; ++i, ++got) h = (h << 1) | ((a[i] >> bit) & 1);
+  }
+  return h;
+}
 inline bool inside(const std::uint64_t* p, const std::uint64_t* lo, const std::uint64_t* hi, unsigned d) noexcept {
   for (unsigned i = 0; i < d; ++i) {
     if (p[i] < lo[i] || p[i] > hi[i]) return false;
@@ -416,20 +431,63 @@ inline void free_item(void* p) noexcept {
 }
 
 struct Plan;
-/// The cells of a header: `count` heads, then `count` items. Only `plan` changes once it is
-/// published (set once, by compare-exchange, after the chunk is frozen).
+/// The cells of a header: room for `cap` heads, then room for `cap` items. How many of them
+/// are in use is in the header's word (see chunk_word), not here: a put at the end of a chunk
+/// with room writes the next cell in place and publishes it by one compare-exchange of that
+/// word (an append), so a reader holds the cells the word it read counts, and those never
+/// change. The items past the count are null until an append claims one (by compare-exchange,
+/// so that one thread writes each cell). Only `plan` changes once a chunk is published (set
+/// once, by compare-exchange, after the chunk is frozen).
 struct Chunk {
   std::atomic<Plan*> plan{nullptr};
-  std::uint32_t count = 0;
-  std::uint32_t spare = 0;
+  std::uint32_t cap = 0;   ///< cells it has room for
+  std::uint32_t made = 0;  ///< cells it was made with: its count when it is first put in place
   std::uint64_t* heads() noexcept { return reinterpret_cast<std::uint64_t*>(this + 1); }
-  Item** items() noexcept { return reinterpret_cast<Item**>(heads() + count); }
+  Item** items() noexcept { return reinterpret_cast<Item**>(heads() + cap); }
+  /// The item of cell `i`. A cell is read by an atomic load (a plain one on the machines this
+  /// runs on), since an append's compare-exchange on an empty cell may meet it: a thread that
+  /// found the cell published reads it after the thread that published it, never after one
+  /// that failed to claim it.
+  Item* cell(std::uint32_t i) noexcept { return __atomic_load_n(items() + i, __ATOMIC_RELAXED); }
+  /// Cells [from, to) into `out` (of a chunk not published yet).
+  void copy_cells(std::uint32_t from, std::uint32_t to, Item** out) noexcept {
+    for (std::uint32_t i = from; i < to; ++i) *out++ = cell(i);
+  }
 };
 /// Chunks are made in sizes of 8 cells, and a thread keeps up to kChunksKept freed blocks of
 /// each size to make its next chunks of: a change makes a chunk and frees one, and malloc is
 /// left out of it (and of freeing on one thread what another made).
 inline constexpr unsigned kChunkSizes = kChunkMax / 8 + 1;
 inline constexpr std::uint32_t kChunksKept = 64;
+/// Where a header's word keeps the count of its chunk (7 bits). With 64-bit pointers, bits 48
+/// to 54, which no address a program is given uses (the top byte is left alone: some systems
+/// keep a tag there); a chunk is then aligned as malloc aligns. With 32-bit pointers
+/// (WebAssembly), bits 1 to 7, and a chunk starts on a multiple of 256.
+#if UINTPTR_MAX > 0xffffffffu
+inline constexpr unsigned kCountShift = 48;
+inline constexpr std::size_t kChunkAlign = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+#else
+inline constexpr unsigned kCountShift = 1;
+inline constexpr std::size_t kChunkAlign = 256;
+#endif
+inline constexpr std::uintptr_t kCountBits = std::uintptr_t{0x7f} << kCountShift;
+inline void* chunk_block(std::size_t bytes) {
+  void* raw = nullptr;
+  if constexpr (kChunkAlign > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+    raw = ::operator new(bytes, std::align_val_t{kChunkAlign});
+  } else {
+    raw = ::operator new(bytes);
+  }
+  if ((reinterpret_cast<std::uintptr_t>(raw) & (kCountBits | 1)) != 0) throw std::bad_alloc();  // no address of this system does
+  return raw;
+}
+inline void free_chunk_block(void* p) noexcept {
+  if constexpr (kChunkAlign > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+    ::operator delete(p, std::align_val_t{kChunkAlign});
+  } else {
+    ::operator delete(p);
+  }
+}
 struct ChunkCache {
   void* blocks[kChunkSizes] = {};
   std::uint32_t kept[kChunkSizes] = {};
@@ -446,13 +504,14 @@ inline ChunkCache::~ChunkCache() {
   for (void*& b : blocks) {
     while (b != nullptr) {
       void* next = *static_cast<void**>(b);
-      ::operator delete(b);
+      free_chunk_block(b);
       b = next;
     }
   }
 }
-inline Chunk* make_chunk(std::uint32_t count) {
-  const std::uint32_t size = (count + 7) / 8;
+/// A chunk for `count` cells (filled in by the caller), with room for at least `room`.
+inline Chunk* make_chunk(std::uint32_t count, std::uint32_t room = 0) {
+  const std::uint32_t size = (std::max(count, room) + 7) / 8;
   void* raw = nullptr;
   if (!t_chunk_cache_gone) {
     ChunkCache& cache = t_chunk_cache;
@@ -462,14 +521,15 @@ inline Chunk* make_chunk(std::uint32_t count) {
       --cache.kept[size];
     }
   }
-  if (raw == nullptr) raw = ::operator new(sizeof(Chunk) + size * 8 * (sizeof(std::uint64_t) + sizeof(Item*)));
+  if (raw == nullptr) raw = chunk_block(sizeof(Chunk) + size * 8 * (sizeof(std::uint64_t) + sizeof(Item*)));
   Chunk* c = new (raw) Chunk;
-  c->count = count;
-  c->spare = size;
+  c->cap = size * 8;
+  c->made = count;
+  std::fill(c->items() + count, c->items() + c->cap, nullptr);
   return c;
 }
 inline void free_chunk(void* p) noexcept {
-  const std::uint32_t size = static_cast<Chunk*>(p)->spare;
+  const std::uint32_t size = static_cast<Chunk*>(p)->cap / 8;
   static_cast<Chunk*>(p)->~Chunk();
   if (!t_chunk_cache_gone) {
     ChunkCache& cache = t_chunk_cache;
@@ -480,21 +540,51 @@ inline void free_chunk(void* p) noexcept {
       return;
     }
   }
-  ::operator delete(p);
+  free_chunk_block(p);
 }
 
-/// What becomes of a frozen chunk: the chunk `lower` takes its place, and, when the chunk is
-/// split, the redirect `upper` after its header takes `upper_chunk` frozen (it names this plan
-/// for the threads that find it there), then `upper_final`, the same cells naming no plan, so
-/// that no chunk in place ever names a plan that is done. `dropped` are the slots it held that
-/// were going: they leave with it.
+/// A header's word: its chunk, the number of cells in use (kCountBits) and the frozen bit
+/// (bit 0); or redirect() while it holds no chunk yet.
+inline void* chunk_word(Chunk* c, std::uint32_t count) noexcept {
+  return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(c) | (std::uintptr_t{count} << kCountShift));
+}
+inline void* chunk_word(Chunk* c) noexcept { return chunk_word(c, c->made); }
+inline Chunk* chunk_of(void* w) noexcept { return reinterpret_cast<Chunk*>(reinterpret_cast<std::uintptr_t>(w) & ~(kCountBits | 1)); }
+inline std::uint32_t count_of(void* w) noexcept { return static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(w) & kCountBits) >> kCountShift); }
+inline bool is_frozen(void* w) noexcept { return (reinterpret_cast<std::uintptr_t>(w) & 1) != 0; }
+inline void* frozen(void* w) noexcept { return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(w) | 1); }
+inline void* thawed(void* w) noexcept { return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(w) & ~std::uintptr_t{1}); }
+/// The word of a header that holds no chunk yet (a redirect): no chunk, and a count no chunk has.
+inline void* redirect() noexcept { return reinterpret_cast<void*>(kCountBits); }
+static_assert(kChunkMax < 0x7f, "a header's word counts the cells of its chunk in 7 bits");
+/// A header's chunk and the cells of it in use, as one load of its word saw them.
+struct View {
+  Chunk* c = nullptr;
+  std::uint32_t n = 0;
+};
+inline View view(void* w) noexcept { return View{chunk_of(w), count_of(w)}; }
+inline View view(Node* h) noexcept { return view(h->entry.load(std::memory_order_acquire)); }
+/// Takes the empty cell `cell` for `it`; false when another thread took it first.
+inline bool claim_cell(Item** cell, Item* it) noexcept {
+  Item* none = nullptr;
+  return __atomic_compare_exchange_n(cell, &none, it, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+/// What becomes of a frozen chunk (`frozen`, its frozen word): the chunk of `lower` takes its
+/// place, and, when the chunk is split, the redirect `upper` after its header takes the chunk of
+/// `upper_chunk` frozen (it names this plan for the threads that find it there), then
+/// `upper_final`, the same cells naming no plan, so that no chunk in place ever names a plan
+/// that is done. `dropped` are the slots it held that were going: they leave with it.
+/// `frozen`, `lower` and `upper_final` are header words, with their counts; `upper_chunk` is
+/// kept as a plain pointer, since the plan alone holds it until it frees it, and a word with
+/// a count in its high bits does not look like a pointer to a leak checker.
 struct Plan {
   Node* header = nullptr;
-  Chunk* frozen = nullptr;
-  Chunk* lower = nullptr;
+  void* frozen = nullptr;
+  void* lower = nullptr;
   Node* upper = nullptr;
   Chunk* upper_chunk = nullptr;
-  Chunk* upper_final = nullptr;
+  void* upper_final = nullptr;
   std::vector<Item*> dropped;
 };
 /// The plan of an emptied chunk: its header goes.
@@ -507,14 +597,6 @@ inline void free_plan(void* p) noexcept {
   delete plan;
 }
 
-/// The word of a header that holds no chunk yet (a redirect).
-inline void* redirect() noexcept { return reinterpret_cast<void*>(std::uintptr_t{2}); }
-inline bool is_frozen(void* w) noexcept { return (reinterpret_cast<std::uintptr_t>(w) & 1) != 0; }
-inline void* frozen_word(Chunk* c) noexcept { return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(c) | 1); }
-inline Chunk* chunk_of(void* w) noexcept { return reinterpret_cast<Chunk*>(reinterpret_cast<std::uintptr_t>(w) & ~std::uintptr_t{1}); }
-/// The chunk a header holds now (frozen or not).
-inline Chunk* content(Node* h) noexcept { return chunk_of(h->entry.load(std::memory_order_acquire)); }
-
 /// A key looked for.
 struct Probe {
   const unsigned char* bytes = nullptr;
@@ -522,6 +604,9 @@ struct Probe {
   std::uint64_t head = 0;
 };
 inline Probe header_probe(Node* n) noexcept { return Probe{n->key(), n->klen, n->head}; }
+
+/// The last slot this thread put in new: a key put in right after it is taken for a rising run.
+inline thread_local const Item* t_last_slot = nullptr;
 
 /// A height of 1 + k with chance 1/2^k: about 2 links a header (headers are few: one for
 /// 32 to 64 keys; with the hints, a search reads about one header a level).
@@ -583,9 +668,10 @@ class Store final : public MessagePayload {
       while (h != nullptr) {
         Node* next = ptr(h->link(0).next.load(std::memory_order_acquire));
         if (h->entry.load(std::memory_order_acquire) != redirect()) {
-          Chunk* c = content(h);
-          for (std::uint32_t j = 0; j < c->count; ++j) {
-            Item* it = c->items()[j];
+          const View v = view(h);
+          Chunk* c = v.c;
+          for (std::uint32_t j = 0; j < v.n; ++j) {
+            Item* it = c->cell(j);
             if (i == 0) {
               void* e = it->entry.load(std::memory_order_acquire);
               if (e != nullptr && e != tomb()) free_entry(e);
@@ -621,7 +707,7 @@ class Store final : public MessagePayload {
       void* w = h->entry.load(std::memory_order_acquire);
       if (w == redirect() || removed(h)) continue;
       ++headers;
-      cells += chunk_of(w)->count;
+      cells += count_of(w);
     }
     return {headers, cells};
   }
@@ -870,7 +956,7 @@ class Store final : public MessagePayload {
     l.order = order;
     l.dims = dims;
     l.secondary = secondary;
-    l.head = make_node(kMaxHeight, std::string_view(), 0, make_chunk(0));
+    l.head = make_node(kMaxHeight, std::string_view(), 0, chunk_word(make_chunk(0)));
     l.key = std::move(key);
   }
 
@@ -880,10 +966,17 @@ class Store final : public MessagePayload {
     return out;
   }
 
-  /// The head of a key in an order: its first eight bytes, the highest first; in Z-order none
-  /// (every cell is compared by its whole key).
+  /// The head of a key in an order: its first eight bytes, the highest first; in Z-order the
+  /// first 64 bits of its interleaved coordinates (as many as compare_keys compares).
   static std::uint64_t list_head(const List& l, const unsigned char* bytes, std::size_t len) noexcept {
-    return l.order == Order::Lex ? head_of(bytes, len) : 0;
+    if (l.order == Order::Lex) return head_of(bytes, len);
+    const unsigned words = static_cast<unsigned>(len / 8);
+    unsigned d = l.dims != 0 ? l.dims : words - (l.secondary && words > 0 ? 1 : 0);
+    d = std::min({d, words, kMaxDims});
+    if (d == 0) return 0;
+    std::uint64_t a[kMaxDims];
+    std::memcpy(a, bytes, 8 * d);
+    return z_head(a, d);
   }
   static Probe probe_of(const List& l, std::string_view key) noexcept {
     const auto* b = reinterpret_cast<const unsigned char*>(key.data());
@@ -924,17 +1017,16 @@ class Store final : public MessagePayload {
     if (head != p.head) return head < p.head ? -1 : 1;
     return compare_keys(l, it->key(), it->klen(), head, p);
   }
-  /// The first cell of a chunk not below `p` (`upper`: above `p`).
-  static std::uint32_t bound(const List& l, Chunk* c, const Probe& p, bool upper) noexcept {
+  /// The first of the `n` cells of a chunk not below `p` (`upper`: above `p`).
+  static std::uint32_t bound(const List& l, Chunk* c, std::uint32_t n, const Probe& p, bool upper) noexcept {
     std::uint32_t lo = 0;
-    std::uint32_t hi = c->count;
+    std::uint32_t hi = n;
     const std::uint64_t* heads = c->heads();
-    Item* const* items = c->items();
     // Every line of heads asked for at once: the search then waits for memory about once.
     for (std::uint32_t at = 0; at < hi; at += 8) __builtin_prefetch(heads + at);
     while (lo < hi) {
       const std::uint32_t mid = (lo + hi) / 2;
-      const int k = cmp_cell(l, heads[mid], items[mid], p);
+      const int k = cmp_cell(l, heads[mid], c->cell(mid), p);
       if (k < 0 || (upper && k == 0)) {
         lo = mid + 1;
       } else {
@@ -995,7 +1087,7 @@ class Store final : public MessagePayload {
   /// A header and the chunk it held last.
   static void free_header(void* p) noexcept {
     auto* n = static_cast<Node*>(p);
-    free_chunk(chunk_of(n->entry.load(std::memory_order_relaxed)));
+    if (Chunk* c = chunk_of(n->entry.load(std::memory_order_relaxed)); c != nullptr) free_chunk(c);
     free_node(n);
   }
 
@@ -1150,37 +1242,55 @@ class Store final : public MessagePayload {
 
   // --- chunks ---------------------------------------------------------------------------
 
-  static Chunk* inserted(Chunk* a, std::uint32_t i, std::uint64_t head, Item* it) {
-    const std::uint32_t n = a->count;
-    Chunk* b = make_chunk(n + 1);
+  /// The `n` cells of `a` with `it` put in at `i`. A cell put in at the end leaves room for
+  /// the next ones to be appended in place (a rising run of keys).
+  static Chunk* inserted(Chunk* a, std::uint32_t n, std::uint32_t i, std::uint64_t head, Item* it) {
+    Chunk* b = make_chunk(n + 1, i == n ? kChunkMax : 0);
     std::copy(a->heads(), a->heads() + i, b->heads());
     b->heads()[i] = head;
     std::copy(a->heads() + i, a->heads() + n, b->heads() + i + 1);
-    std::copy(a->items(), a->items() + i, b->items());
+    a->copy_cells(0, i, b->items());
     b->items()[i] = it;
-    std::copy(a->items() + i, a->items() + n, b->items() + i + 1);
+    a->copy_cells(i, n, b->items() + i + 1);
     return b;
   }
-  static Chunk* replaced(Chunk* a, std::uint32_t i, Item* it) {
-    const std::uint32_t n = a->count;
+  static Chunk* replaced(Chunk* a, std::uint32_t n, std::uint32_t i, Item* it) {
     Chunk* b = make_chunk(n);
     std::copy(a->heads(), a->heads() + n, b->heads());
-    std::copy(a->items(), a->items() + n, b->items());
+    a->copy_cells(0, n, b->items());
     b->items()[i] = it;
     return b;
   }
-  static Chunk* without(Chunk* a, std::uint32_t i) {
-    const std::uint32_t n = a->count;
+  static Chunk* without(Chunk* a, std::uint32_t n, std::uint32_t i) {
     Chunk* b = make_chunk(n - 1);
     std::copy(a->heads(), a->heads() + i, b->heads());
     std::copy(a->heads() + i + 1, a->heads() + n, b->heads() + i);
-    std::copy(a->items(), a->items() + i, b->items());
-    std::copy(a->items() + i + 1, a->items() + n, b->items() + i);
+    a->copy_cells(0, i, b->items());
+    a->copy_cells(i + 1, n, b->items() + i);
     return b;
   }
 
-  /// For a writer: the header whose keys `p` belongs among, and its chunk, not frozen (a frozen
-  /// one is finished first). While that chunk stays in place the header's keys can only grow:
+  /// Puts `it` after the last of the cells of `h`'s word `raw` without copying them: claims
+  /// the next empty cell, writes its head and counts it in the word by one compare-exchange.
+  /// kIn when it is in; kCopy when there is no room or another thread holds that cell (the
+  /// caller copies the chunk instead, so no thread waits for another); kAgain when the word
+  /// changed meanwhile (the cell taken stays unpublished, and `it` with the caller).
+  enum class Append { kIn, kCopy, kAgain };
+  static Append append(Node* h, void* raw, std::uint64_t head, Item* it) noexcept {
+    const View v = view(raw);
+    Chunk* a = v.c;
+    if (v.n >= a->cap || a->plan.load(std::memory_order_acquire) != nullptr) return Append::kCopy;
+    if (a->cell(v.n) != nullptr || !claim_cell(a->items() + v.n, it)) return Append::kCopy;
+    a->heads()[v.n] = head;
+    void* expect = raw;
+    if (h->entry.compare_exchange_strong(expect, chunk_word(a, v.n + 1), std::memory_order_acq_rel, std::memory_order_acquire)) {
+      return Append::kIn;
+    }
+    return Append::kAgain;
+  }
+
+  /// For a writer: the header whose keys `p` belongs among, and its word, not frozen (a frozen
+  /// one is finished first). While that word stays in place the header's keys can only grow:
   /// a header comes after it only by its own split, which freezes it first.
   std::pair<Node*, void*> locate(const List& l, const Probe& p) const {
     for (;;) {
@@ -1196,7 +1306,7 @@ class Store final : public MessagePayload {
     }
   }
 
-  /// Finishes what the frozen chunk of `h` waits for.
+  /// Finishes what the frozen word `raw` of `h` waits for.
   void help(const List& l, Node* h, void* raw) const {
     Chunk* c = chunk_of(raw);
     Plan* p = c->plan.load(std::memory_order_acquire);
@@ -1205,7 +1315,7 @@ class Store final : public MessagePayload {
       return;
     }
     if (p == nullptr) {
-      Plan* mine = make_plan(l, h, c);
+      Plan* mine = make_plan(l, h, raw);
       if (c->plan.compare_exchange_strong(p, mine, std::memory_order_acq_rel, std::memory_order_acquire)) {
         p = mine;
       } else {
@@ -1215,26 +1325,38 @@ class Store final : public MessagePayload {
     finish_split(l, p);
   }
 
-  /// Splits the full chunk `raw` of `h`: a redirect at the middle key (or at `hint`, the key
-  /// about to go in, when it comes after every key: a rising run of keys fills each chunk),
-  /// then the chunk frozen and the plan finished.
-  void split(const List& l, Node* h, void* raw, const Probe* hint) const {
-    Chunk* a = chunk_of(raw);
-    const std::uint32_t n = a->count;
-    Probe at;
-    if (hint != nullptr && cmp_cell(l, a->heads()[n - 1], a->items()[n - 1], *hint) < 0) {
-      at = *hint;
-    } else {
-      Item* mid = a->items()[n / 2];
-      at = Probe{mid->key(), mid->klen(), a->heads()[n / 2]};
+  /// Splits the full chunk of `h`'s word `raw`: a redirect at the middle key; at the key of
+  /// cell `cut` when one is given (a rising run of keys goes in before it: the run then goes on
+  /// at the end of the lower half, by appends); or at `hint`, the key about to go in, when it
+  /// comes after every key (a rising run fills each chunk). When a redirect already follows
+  /// `h` (another split links it, or linked it and found the chunk changed), the split is at
+  /// that one: the plan splits at the first redirect after its header, so one linked now would
+  /// wait behind it and the chunks after would be split short of full. Then the chunk is
+  /// frozen and the plan finished.
+  void split(const List& l, Node* h, void* raw, const Probe* hint, std::uint32_t cut) const {
+    const View v = view(raw);
+    Chunk* a = v.c;
+    const std::uint32_t n = v.n;
+    Node* r = ptr(h->link(0).next.load(std::memory_order_acquire));
+    while (r != nullptr && removed(r)) r = ptr(r->link(0).next.load(std::memory_order_acquire));
+    if (r == nullptr || r->entry.load(std::memory_order_acquire) != redirect()) {
+      Probe at;
+      if (cut > 0 && cut < n) {
+        Item* c = a->cell(cut);
+        at = Probe{c->key(), c->klen(), a->heads()[cut]};
+      } else if (hint != nullptr && cmp_cell(l, a->heads()[n - 1], a->cell(n - 1), *hint) < 0) {
+        at = *hint;
+      } else {
+        Item* mid = a->cell(n / 2);
+        at = Probe{mid->key(), mid->klen(), a->heads()[n / 2]};
+      }
+      if (!insert_redirect(l, at)) return;  // a header holds that key: the caller looks again
     }
-    if (!insert_redirect(l, at)) return;  // a header holds that key: the caller looks again
     void* expect = raw;
-    if (!h->entry.compare_exchange_strong(expect, frozen_word(a), std::memory_order_acq_rel, std::memory_order_acquire) &&
-        expect != frozen_word(a)) {
+    if (!h->entry.compare_exchange_strong(expect, frozen(raw), std::memory_order_acq_rel, std::memory_order_acquire) && expect != frozen(raw)) {
       return;  // changed meanwhile: the caller looks again (the redirect serves a later split)
     }
-    help(l, h, frozen_word(a));
+    help(l, h, frozen(raw));
   }
 
   /// Links a redirect with the key `at` into the skip list (one thread links it, as a node of
@@ -1265,16 +1387,18 @@ class Store final : public MessagePayload {
     }
   }
 
-  /// A plan for the frozen chunk `a` of `h`: the slots going are left out; when a redirect
+  /// A plan for the frozen word `raw` of `h`: the slots going are left out; when a redirect
   /// follows `h`, the cells from its key on go to it.
-  Plan* make_plan(const List& l, Node* h, Chunk* a) const {
+  Plan* make_plan(const List& l, Node* h, void* raw) const {
+    const View v = view(raw);
+    Chunk* a = v.c;
     auto* p = new Plan();
     p->header = h;
-    p->frozen = a;
+    p->frozen = raw;
     std::vector<std::uint32_t> kept;
-    kept.reserve(a->count);
-    for (std::uint32_t i = 0; i < a->count; ++i) {
-      Item* it = a->items()[i];
+    kept.reserve(v.n);
+    for (std::uint32_t i = 0; i < v.n; ++i) {
+      Item* it = a->cell(i);
       if (!l.secondary && it->entry.load(std::memory_order_acquire) == tomb()) {
         p->dropped.push_back(it);
       } else {
@@ -1285,7 +1409,7 @@ class Store final : public MessagePayload {
       Chunk* c = make_chunk(to - from);
       for (std::uint32_t j = from; j < to; ++j) {
         c->heads()[j - from] = a->heads()[kept[j]];
-        c->items()[j - from] = a->items()[kept[j]];
+        c->items()[j - from] = a->cell(kept[j]);
       }
       return c;
     };
@@ -1293,45 +1417,47 @@ class Store final : public MessagePayload {
     Node* r = ptr(h->link(0).next.load(std::memory_order_acquire));
     while (r != nullptr && removed(r)) r = ptr(r->link(0).next.load(std::memory_order_acquire));
     if (r == nullptr || r->entry.load(std::memory_order_acquire) != redirect()) {
-      p->lower = build(0, k);
+      p->lower = chunk_word(build(0, k));
       return p;
     }
     const Probe low = header_probe(r);
     std::uint32_t s = 0;
-    while (s < k && cmp_cell(l, a->heads()[kept[s]], a->items()[kept[s]], low) < 0) ++s;
-    p->lower = build(0, s);
-    p->upper_chunk = build(s, k);
-    p->upper_chunk->plan.store(p, std::memory_order_relaxed);
-    p->upper_final = build(s, k);
+    while (s < k && cmp_cell(l, a->heads()[kept[s]], a->cell(kept[s]), low) < 0) ++s;
+    p->lower = chunk_word(build(0, s));
+    Chunk* upper = build(s, k);
+    upper->plan.store(p, std::memory_order_relaxed);
+    p->upper_chunk = upper;
+    p->upper_final = chunk_word(build(s, k));
     p->upper = r;
     return p;
   }
   /// A plan that lost the compare-exchange: nothing of it was published.
   static void discard_plan(Plan* p) noexcept {
-    free_chunk(p->lower);
-    if (p->upper_final != nullptr) free_chunk(p->upper_final);
+    free_chunk(chunk_of(p->lower));
+    if (p->upper_final != nullptr) free_chunk(chunk_of(p->upper_final));
     free_plan(p);
   }
 
   /// The steps of a plan, each one compare-exchange, the same for every thread that finishes
   /// it, each failing once it is done: the upper half into the redirect, frozen; the lower half
   /// into the header (the old chunk is retired: no reader can find it any more); the upper half
-  /// unfrozen (its frozen chunk is retired with the plan).
+  /// unfrozen (its frozen chunk is retired with the plan). A word installed unfrozen may be
+  /// appended to at once, so a step compares with the frozen words only.
   void finish_split(const List&, Plan* p) const {
     Node* h = p->header;
     Node* r = p->upper;
     if (r != nullptr) {
       void* waiting = redirect();
-      (void)r->entry.compare_exchange_strong(waiting, frozen_word(p->upper_chunk), std::memory_order_acq_rel, std::memory_order_acquire);
+      (void)r->entry.compare_exchange_strong(waiting, frozen(chunk_word(p->upper_chunk)), std::memory_order_acq_rel, std::memory_order_acquire);
     }
-    void* frozen = frozen_word(p->frozen);
-    if (h->entry.compare_exchange_strong(frozen, p->lower, std::memory_order_acq_rel, std::memory_order_acquire)) {
-      epoch::retire(p->frozen, &free_chunk);
+    void* old = p->frozen;
+    if (h->entry.compare_exchange_strong(old, p->lower, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      epoch::retire(chunk_of(p->frozen), &free_chunk);
       for (Item* it : p->dropped) drop_item(it);
       if (r == nullptr) epoch::retire(p, &free_plan);
     }
     if (r != nullptr) {
-      void* upper = frozen_word(p->upper_chunk);
+      void* upper = frozen(chunk_word(p->upper_chunk));
       if (r->entry.compare_exchange_strong(upper, p->upper_final, std::memory_order_acq_rel, std::memory_order_acquire)) {
         epoch::retire(p, &free_plan);
       }
@@ -1342,15 +1468,21 @@ class Store final : public MessagePayload {
   void insert_item(const List& l, Item* it, const Probe& p) const {
     for (;;) {
       auto [h, raw] = locate(l, p);
-      Chunk* a = chunk_of(raw);
-      if (a->count >= kChunkMax) {
-        split(l, h, raw, &p);
+      const View v = view(raw);
+      const std::uint32_t i = bound(l, v.c, v.n, p, false);
+      if (i == v.n) {
+        const Append got = append(h, raw, p.head, it);
+        if (got == Append::kIn) return;
+        if (got == Append::kAgain) continue;
+      }
+      if (v.n >= kChunkMax) {
+        split(l, h, raw, &p, 0);
         continue;
       }
-      Chunk* b = inserted(a, bound(l, a, p, false), p.head, it);
+      Chunk* b = inserted(v.c, v.n, i, p.head, it);
       void* expect = raw;
-      if (h->entry.compare_exchange_strong(expect, b, std::memory_order_acq_rel, std::memory_order_acquire)) {
-        epoch::retire(a, &free_chunk);
+      if (h->entry.compare_exchange_strong(expect, chunk_word(b), std::memory_order_acq_rel, std::memory_order_acquire)) {
+        epoch::retire(v.c, &free_chunk);
         return;
       }
       free_chunk(b);
@@ -1358,23 +1490,24 @@ class Store final : public MessagePayload {
   }
 
   /// Takes an item out of its chunk, once: the thread whose chunk leaves it out gives up its
-  /// place's count. An emptied chunk takes its header out.
+  /// place's count. An emptied chunk takes its header out (a chunk of no cells has no room, so
+  /// no append goes into it).
   void remove_item(const List& l, Item* it) const {
     const Probe p = probe_of(l, it);
     for (;;) {
       auto [h, raw] = locate(l, p);
-      Chunk* a = chunk_of(raw);
-      const std::uint32_t i = bound(l, a, p, false);
-      if (i >= a->count || a->items()[i] != it) return;  // gone already
-      Chunk* b = without(a, i);
-      const bool emptied = b->count == 0 && h != l.head;
+      const View v = view(raw);
+      const std::uint32_t i = bound(l, v.c, v.n, p, false);
+      if (i >= v.n || v.c->cell(i) != it) return;  // gone already
+      Chunk* b = without(v.c, v.n, i);
+      const bool emptied = b->made == 0 && h != l.head;
       if (emptied) b->plan.store(removal_plan(), std::memory_order_relaxed);
       void* expect = raw;
-      if (h->entry.compare_exchange_strong(expect, b, std::memory_order_acq_rel, std::memory_order_acquire)) {
-        epoch::retire(a, &free_chunk);
+      if (h->entry.compare_exchange_strong(expect, chunk_word(b), std::memory_order_acq_rel, std::memory_order_acquire)) {
+        epoch::retire(v.c, &free_chunk);
         drop_item(it);
-        void* empty = b;
-        if (emptied && h->entry.compare_exchange_strong(empty, frozen_word(b), std::memory_order_acq_rel, std::memory_order_acquire)) {
+        void* empty = chunk_word(b, 0);
+        if (emptied && h->entry.compare_exchange_strong(empty, frozen(empty), std::memory_order_acq_rel, std::memory_order_acquire)) {
           mark_node(l, h);
         }
         return;
@@ -1386,34 +1519,47 @@ class Store final : public MessagePayload {
   /// The slot of a key in the first order, found or put in new (naming no entry), with one
   /// count held for the entry about to be put in it. A slot that is going is replaced in its
   /// cell by the new one. A new slot is made in a block with room for an entry with `nsec`
-  /// indexes (`made`).
+  /// indexes (`made`). A key after the last of its chunk is appended in place when it can be.
   Item* slot_for(const Probe& p, std::string_view key, unsigned nsec, bool& made) const {
     made = false;
     const List& l = lists_[0];
     Item* fresh = nullptr;
     for (;;) {
       auto [h, raw] = locate(l, p);
-      Chunk* a = chunk_of(raw);
-      const std::uint32_t i = bound(l, a, p, false);
-      const bool hit = i < a->count && cmp_cell(l, a->heads()[i], a->items()[i], p) == 0;
-      Item* was = hit ? a->items()[i] : nullptr;
+      const View v = view(raw);
+      Chunk* a = v.c;
+      const std::uint32_t i = bound(l, a, v.n, p, false);
+      const bool hit = i < v.n && cmp_cell(l, a->heads()[i], a->cell(i), p) == 0;
+      Item* was = hit ? a->cell(i) : nullptr;
       if (was != nullptr && was->entry.load(std::memory_order_acquire) != tomb() && hold(was)) {
         if (fresh != nullptr) release_part(block_entry(fresh));  // never published
         return was;
-      }
-      if (!hit && a->count >= kChunkMax) {
-        split(l, h, raw, &p);
-        continue;
       }
       if (fresh == nullptr) {
         fresh = make_block(nsec, key);
         fresh->refs.store(2, std::memory_order_relaxed);  // its place, and the entry
       }
-      Chunk* b = hit ? replaced(a, i, fresh) : inserted(a, i, p.head, fresh);
+      if (i == v.n) {
+        const Append got = append(h, raw, p.head, fresh);
+        if (got == Append::kAgain) continue;
+        if (got == Append::kIn) {
+          t_last_slot = fresh;
+          made = true;
+          return fresh;
+        }
+      }
+      if (!hit && v.n >= kChunkMax) {
+        // Right after this thread's last new key: a rising run, which goes on in the lower half.
+        const bool run = i > 0 && i < v.n && a->cell(i - 1) == t_last_slot;
+        split(l, h, raw, &p, run ? i : 0);
+        continue;
+      }
+      Chunk* b = hit ? replaced(a, v.n, i, fresh) : inserted(a, v.n, i, p.head, fresh);
       void* expect = raw;
-      if (h->entry.compare_exchange_strong(expect, b, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      if (h->entry.compare_exchange_strong(expect, chunk_word(b), std::memory_order_acq_rel, std::memory_order_acquire)) {
         epoch::retire(a, &free_chunk);
         if (was != nullptr) drop_item(was);
+        t_last_slot = fresh;
         made = true;
         return fresh;
       }
@@ -1433,12 +1579,12 @@ class Store final : public MessagePayload {
       has_floor_ = from != nullptr;
       if (from != nullptr) floor_ = *from;
       h_ = from != nullptr ? s_.below(l_, from, true) : l_.head;
-      c_ = content(h_);
-      i_ = from != nullptr ? bound(l_, c_, *from, false) : 0;
+      load();
+      i_ = from != nullptr ? bound(l_, c_, n_, *from, false) : 0;
       settle();
     }
     bool done() const noexcept { return h_ == nullptr; }
-    Item* item() const noexcept { return c_->items()[i_]; }
+    Item* item() const noexcept { return c_->cell(i_); }
     std::uint64_t head() const noexcept { return c_->heads()[i_]; }
     void next() {
       last_ = item();
@@ -1448,15 +1594,20 @@ class Store final : public MessagePayload {
     }
 
    private:
+    void load() noexcept {
+      const View v = view(h_);
+      c_ = v.c;
+      n_ = v.n;
+    }
     void settle() {
-      while (i_ >= c_->count) {
+      while (i_ >= n_) {
         h_ = after(h_);
         if (h_ == nullptr) return;
-        c_ = content(h_);
+        load();
         if (last_ != nullptr) {
-          i_ = bound(l_, c_, Probe{last_->key(), last_->klen(), last_head_}, true);
+          i_ = bound(l_, c_, n_, Probe{last_->key(), last_->klen(), last_head_}, true);
         } else {
-          i_ = has_floor_ ? bound(l_, c_, floor_, false) : 0;
+          i_ = has_floor_ ? bound(l_, c_, n_, floor_, false) : 0;
         }
       }
     }
@@ -1464,6 +1615,7 @@ class Store final : public MessagePayload {
     const List& l_;
     Node* h_ = nullptr;
     Chunk* c_ = nullptr;
+    std::uint32_t n_ = 0;
     std::uint32_t i_ = 0;
     Item* last_ = nullptr;
     std::uint64_t last_head_ = 0;
@@ -1478,12 +1630,12 @@ class Store final : public MessagePayload {
       has_ceil_ = from != nullptr;
       if (from != nullptr) ceil_ = *from;
       h_ = s_.below(l_, from, true);
-      c_ = content(h_);
-      i_ = from != nullptr ? bound(l_, c_, *from, true) : c_->count;
+      load();
+      i_ = from != nullptr ? bound(l_, c_, n_, *from, true) : n_;
       settle();
     }
     bool done() const noexcept { return h_ == nullptr; }
-    Item* item() const noexcept { return c_->items()[i_ - 1]; }
+    Item* item() const noexcept { return c_->cell(i_ - 1); }
     std::uint64_t head() const noexcept { return c_->heads()[i_ - 1]; }
     void next() {
       last_ = item();
@@ -1501,18 +1653,24 @@ class Store final : public MessagePayload {
         }
         const Probe low = header_probe(h_);
         h_ = s_.below(l_, &low, false);
-        c_ = content(h_);
+        load();
         if (last_ != nullptr) {
-          i_ = bound(l_, c_, Probe{last_->key(), last_->klen(), last_head_}, false);
+          i_ = bound(l_, c_, n_, Probe{last_->key(), last_->klen(), last_head_}, false);
         } else {
-          i_ = has_ceil_ ? bound(l_, c_, ceil_, true) : c_->count;
+          i_ = has_ceil_ ? bound(l_, c_, n_, ceil_, true) : n_;
         }
       }
+    }
+    void load() noexcept {
+      const View v = view(h_);
+      c_ = v.c;
+      n_ = v.n;
     }
     const Store& s_;
     const List& l_;
     Node* h_ = nullptr;
     Chunk* c_ = nullptr;
+    std::uint32_t n_ = 0;
     std::uint32_t i_ = 0;
     Item* last_ = nullptr;
     std::uint64_t last_head_ = 0;

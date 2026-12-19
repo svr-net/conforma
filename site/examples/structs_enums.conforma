@@ -1,0 +1,31 @@
+struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int
+}
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+def area(s: Shape) -> Float {
+  match (s) {
+    Circle(r) => {
+      return pi * r * r;
+    }
+    Rect(w, h) => {
+      return w * h;
+    }
+    Empty => {
+      return 0;
+    }
+  }
+}
+
+var f = Fact("water", 3, 5);
+f.weight += 10;
+let g = Fact(subject: "ice", relation: 3, weight: 9);
+print(f, g.subject, f == g);
+print(area(Rect(3, 4.5)), round(area(Circle(1)), 3), Empty);

@@ -1,0 +1,4 @@
+let quarter = 90deg;
+let wait = 1us + 500ns;
+print(quarter / 1deg, wait, 10ns / 5ns, int(2us));
+print([1, 2, 3], len("abc"), "a" + "b", 7 / 2, 7.0 / 2, 7 % 3);

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling C++, and being called from C and JavaScript — Conforma</title>
+<meta name="description" content="extern blocks to call C++, export def for C and JavaScript, and the WebAssembly library in a browser.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html" aria-current="page">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Interop: C++, C, JavaScript and the browser</h1>
+<p class="lead">A Conforma program calls C++ through an <code>extern</code> block, and offers its own functions to C and JavaScript with <code>export def</code>. What crosses, crosses as it is: no conversion layer and, from C++, no copy.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#cpp">Calling C++</a>
+</li>
+<li><a href="#export">Calling Conforma from C and JavaScript</a>
+</li>
+<li><a href="#browser">In the browser</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="cpp">Calling C++</h2>
+<p>An <code>extern</code> block names a header, and the C++ files to compile with the program, if any; each <code>def</code> in it says how the program calls a function, and the C++ name it has, after <code>=</code>, when that is not the same name:</p>
+<figure class="code">
+<figcaption><a href="examples/extern.conforma">extern.conforma</a><span>conforma check extern.conforma; it runs compiled, with geo.hpp and geo.cpp beside it</span></figcaption>
+<pre data-example="extern"><code>extern "&lt;cmath&gt;" {
+  def root(x: Float) -&gt; Float = "std::sqrt";
+}
+
+extern "geo.hpp", "geo.cpp" {
+  // Changes the caller's list in place.
+  def scale(inout xs: List&lt;Float&gt;, by: Float) = "geo::scale";
+  def shout(text: String) -&gt; String = "geo::shout";
+  def checked(x: Int) -&gt; Int with io = "geo::checked";
+}
+
+def main() -&gt; Int with io {
+  var xs: List&lt;Float&gt; = [1.0, 2.0, 3.0];
+  scale(inout xs, root(4.0));
+  print(xs, shout("done"), checked(4));
+  return 0;
+}
+</code></pre>
+</figure>
+<p>with <code>geo.hpp</code>:</p>
+<pre data-lang="cpp"><code>#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+namespace geo {
+void scale(std::vector&lt;double&gt;&amp; xs, double by);
+std::string shout(const std::string&amp; text);
+std::int64_t checked(std::int64_t x);  // throws std::invalid_argument when x &lt; 0
+}
+</code></pre>
+<p>A header in angle brackets is one of the system's; any other header, and each C++ file, is a path from the directory of the file that holds the block. <code>conforma build</code> compiles the C++ files with the program, with the same compiler and options, and links them in; <code>--link ARG</code> hands the linker a library (<code>--link -lz</code>) or an object file. With <code>--target wasm</code> the C++ files are compiled by <code>em++</code> as the program is.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Conforma</th><th>C++</th></tr></thead>
+<tbody>
+<tr><td><code>Bool</code>, <code>Int</code>, <code>Float</code></td><td><code>bool</code>, <code>std::int64_t</code>, <code>double</code></td></tr>
+<tr><td><code>F32</code>, <code>U8</code> - <code>U64</code>, <code>I8</code> - <code>I32</code></td><td><code>float</code>, <code>std::uint8_t</code> - <code>std::uint64_t</code>, <code>std::int8_t</code> - <code>std::int32_t</code></td></tr>
+<tr><td><code>U128</code>, <code>I128</code></td><td><code>unsigned __int128</code>, <code>__int128</code></td></tr>
+<tr><td><code>String</code></td><td><code>std::string</code></td></tr>
+<tr><td><code>Vec</code></td><td><code>std::vector&lt;double&gt;</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code>, <code>Bytes</code></td><td><code>std::vector&lt;T&gt;</code>, <code>std::vector&lt;std::uint8_t&gt;</code></td></tr>
+<tr><td><code>Array&lt;T, N&gt;</code></td><td><code>std::array&lt;T, N&gt;</code></td></tr>
+</tbody></table></div>
+<p>A parameter is the C++ type the program has for it, a <code>const&amp;</code> for a string, a list or an array, and a reference for an <code>inout</code> one, which the C++ function changes in place. Other types - an <code>Option</code>, a <code>Result</code>, a map, a struct, a function, a qubit - do not cross (E0329). A function written in C++ has the effects its <code>def</code> says: one that reads or writes files, or prints, is declared <code>with io</code>. An exception it throws is an error of the program, reported at the <code>def</code> (E0900 "the C++ function <code>geo::checked</code> failed: ...").</p>
+<p>The interpreter has no C++ to call, so a program with an <code>extern</code> block runs compiled: <code>conforma run</code> builds it in a directory of its own, runs it with the same arguments and returns its exit status; <code>explain</code>, <code>export-qasm</code> and the <code>repl</code> refuse it (E0802).</p>
+
+<h2 id="export">Calling Conforma from C and JavaScript</h2>
+<p>A program offers functions with <code>export def</code>. <code>conforma build --lib</code> builds it as a library: natively <code>geo.a</code> and <code>geo.h</code>, which a C or C++ program includes and links, and with <code>--target wasm</code> <code>geo.wasm</code> and <code>geo.js</code>, which a page, a worker or Node.js loads.</p>
+<figure class="code">
+<figcaption><a href="examples/geo.conforma">geo.conforma</a><span>conforma build --lib geo.conforma</span></figcaption>
+<pre data-example="geo"><code>// geo.conforma
+print("geo is ready");  // once, at the first call
+
+export def add(a: Int, b: Int) -&gt; Int {
+  return a + b;
+}
+
+export def greet(name: String) -&gt; String {
+  return "hello, " + name + "!";
+}
+
+export def scaled(xs: List&lt;F32&gt;, by: F32) -&gt; List&lt;F32&gt; {
+  var out: List&lt;F32&gt; = [];
+  for x in xs {
+    out.append(x * by);
+  }
+  return out;
+}
+</code></pre>
+</figure>
+<p>From C, each is a function of its name, declared in <code>geo.h</code>:</p>
+<pre data-lang="c"><code>// conforma build --lib geo.conforma
+// cc -c main.c &amp;&amp; c++ main.o geo.a -pthread -o main
+#include &lt;stdio.h&gt;
+#include "geo.h"
+
+int main(void) {
+  printf("%lld\n", (long long)add(40, 2));
+  size_t n = greet("C", 1);
+  printf("%.*s\n", (int)n, (const char*)conforma_result());
+  if (conforma_error() != NULL) fputs(conforma_error(), stderr);
+  conforma_close();
+  return 0;
+}
+</code></pre>
+<p>From JavaScript, <code>conformaLoad()</code> gives a promise of an object with a function for each:</p>
+<pre data-lang="js"><code>// conforma build --target wasm --lib geo.conforma
+const conformaLoad = require('./geo.js');  // or a &lt;script src="geo.js"&gt;
+conformaLoad().then((geo) =&gt; {
+  console.log(geo.add(40n, 2n));             // 42n
+  console.log(geo.greet('JavaScript'));      // hello, JavaScript!
+  console.log(geo.scaled([0.5, 1.5], 2));    // Float32Array [ 1, 3 ]
+});
+</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Conforma</th><th>C</th><th>JavaScript</th></tr></thead>
+<tbody>
+<tr><td><code>Bool</code></td><td><code>bool</code></td><td>a boolean</td></tr>
+<tr><td><code>Int</code>, <code>U64</code></td><td><code>int64_t</code>, <code>uint64_t</code></td><td>a BigInt (a number is taken too)</td></tr>
+<tr><td><code>Float</code>, <code>F32</code></td><td><code>double</code>, <code>float</code></td><td>a number</td></tr>
+<tr><td><code>U8</code> - <code>U32</code>, <code>I8</code> - <code>I32</code></td><td><code>uint8_t</code> - <code>uint32_t</code>, <code>int8_t</code> - <code>int32_t</code></td><td>a number</td></tr>
+<tr><td><code>String</code></td><td><code>const char* s, size_t s_size</code>: the bytes, in UTF-8</td><td>a string</td></tr>
+<tr><td><code>Bytes</code></td><td><code>const uint8_t* b, size_t b_count</code></td><td>a <code>Uint8Array</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code> of numbers, <code>Vec</code></td><td><code>const T* xs, size_t xs_count</code></td><td>a typed array; an array is taken too</td></tr>
+</tbody></table></div>
+<p>A function that gives a String, Bytes or a list gives C its length and leaves what it gave at <code>conforma_result()</code>, until the next call on the thread; JavaScript gets the string or a typed array of its own. Other types do not cross (E0330), and neither does an <code>inout</code> parameter, since C and JavaScript hand over copies.</p>
+<p>The first call starts the program: its declarations are applied and its statements outside functions run, once. Then the program stays, with its actors, for the calls that follow, until <code>conforma_close()</code> (JavaScript: <code>close()</code>) passivates the actors and writes their state. Calls run one at a time: a call made while another runs, from another thread, waits for it by spinning on an atomic flag - no lock. An error in a call makes the function give 0 (nothing, a <code>false</code>, an empty result) and leaves the message at <code>conforma_error()</code>; in JavaScript the function throws an <code>Error</code> with that message.</p>
+
+<h2 id="browser">In the browser</h2>
+<p>A WebAssembly library's files are in memory (Emscripten's), not the machine's, so that it loads in a browser as well as in Node.js; its program has no pool of threads. A page loads it with <code>&lt;script src="geo.js"&gt;</code> and calls <code>conformaLoad()</code> as above. The repository tests this path: <code>tests/native/exported/exported.conforma</code> is built as a library and called from C natively, and from JavaScript in Node.js and in a page that Chromium shows (<code>tests/browser.sh</code>), with every type above, an actor, an error and a <code>close()</code>.</p>
+<p>A whole program compiled with <code>conforma build --target wasm</code> is two files, <code>program.wasm</code> and <code>program.js</code>, run by <code>node program.js [arguments]</code>; see <a href="start.html#wasm">getting started</a>. It runs on one thread, its actors taking their messages in the order the seed gives.</p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="library.html"><span class="pager-label">Previous</span><span class="pager-title">Standard library</span></a>
+<a class="next" href="binary.html"><span class="pager-label">Next</span><span class="pager-title">Binary data and files</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

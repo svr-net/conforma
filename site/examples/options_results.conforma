@@ -1,0 +1,38 @@
+def digit(c: String) -> Result<Int, String> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for i in 0 .. 10 {
+    if (digits[i] == c) {
+      return Ok(i);
+    }
+  }
+  return Err("not a digit: " + c);
+}
+
+def number(cs: List<String>) -> Result<Int, String> {
+  var n = 0;
+  for c in cs {
+    let d = try digit(c);
+    n = n * 10 + d;
+  }
+  return Ok(n);
+}
+
+def first_even(ns: List<Int>) -> Option<Int> {
+  for n in ns {
+    if (n % 2 == 0) {
+      return Some(n);
+    }
+  }
+  return None;
+}
+
+print(number(["4", "0", "7"]), number(["4", "x"]));
+print(first_even([3, 8, 5]), unwrap_or(first_even([3, 5]), -1));
+match (number(["1", "2"])) {
+  Ok(n) => {
+    print("twice:", n * 2);
+  }
+  Err(why) => {
+    print(why);
+  }
+}

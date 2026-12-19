@@ -1,0 +1,34 @@
+enum Shape {
+  Circle(Float),
+  Ring(Float, Float),
+  Dot,
+}
+
+def outer(s: Shape) -> Float {
+  return match (s) {
+    Circle(r) | Ring(_, r) => r,
+    Dot => 0.0,
+  };
+}
+
+def kind(o: Option<Shape>) -> String {
+  return match (o) {
+    Some(Circle(r) | Ring(_, r)) if r > 2.0 => "big",
+    Some(Circle(_) | Ring(_, _)) => "round",
+    Some(Dot) | None => "none",
+  };
+}
+
+def size(r: Result<Int, String>) -> String {
+  return match (r) {
+    Ok(0 | 1 | 2) => "few",
+    Ok(3 .. 10 | 100) => "some",
+    Ok(_) => "many",
+    Err("" | "none") => "no message",
+    Err(message) => message,
+  };
+}
+
+print(outer(Circle(1.5)), outer(Ring(1.0, 3.0)), outer(Dot));
+print(kind(Some(Ring(1.0, 3.0))), kind(Some(Circle(1.0))), kind(None));
+print(size(Ok(2)), size(Ok(100)), size(Ok(40)), size(Err("none")), size(Err("no file")));

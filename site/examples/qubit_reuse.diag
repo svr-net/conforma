@@ -1,0 +1,15 @@
+qubit_reuse.conforma:5:3: error[E0501]: `q` was measured and not reset, so the gate `x` cannot use it
+ 5 | x q;
+   |   ^
+   = hint: add `reset q;` before this, or keep the measurement for last
+qubit_reuse.conforma:8:3: error[E0502]: `a` was moved away and no longer names a qubit
+ 8 | h a;
+   |   ^
+qubit_reuse.conforma:10:7: error[E0503]: `c` appears twice in one gate; a qubit cannot be both of its own operands
+ 10 | cx c, c;
+    |       ^
+    = hint: no-cloning: every operand must be a different qubit
+qubit_reuse.conforma:15:3: error[E0505]: `d` may have been measured on another path (a branch or an earlier loop pass), so the gate `h` cannot use it
+ 15 | h d;
+    |   ^
+    = hint: add `reset d;` before this, or keep the measurement for last

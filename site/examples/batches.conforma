@@ -1,0 +1,19 @@
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+var names: List<String> = [];
+var places: List<Vec> = [];
+for i in 0 .. 1000 {
+  let t = float(i);
+  names = push(names, "p" + str(i));
+  places = push(places, [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+}
+print(insert_all(S, names, places), size(S));
+
+let queries: List<Vec> = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.3, 0.5, -0.2, 0.7]];
+let all = nearest_all(S, queries, 10);
+var hits = 0.0;
+for i in 0 .. len(queries) {
+  hits += recall(all[i], exact(S, queries[i], 10));
+}
+print(len(all), hits / float(len(queries)) >= 0.9, all[2][0].name == nearest(S, queries[2], 1)[0].name);
+print(space_bytes(S) / size(S) > 4 * 8);

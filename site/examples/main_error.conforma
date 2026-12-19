@@ -1,0 +1,17 @@
+// main returns a Result: an Err is reported on standard error, and the exit status is 1.
+def port(text: String) -> Result<Int, String> {
+  var n = 0;
+  for b in bytes(text) {
+    if (b < 48 || b > 57) {
+      return Err("not a port: " + text);
+    }
+    n = n * 10 + int(b) - 48;
+  }
+  return Ok(n);
+}
+
+def main() -> Result<Unit, String> {
+  print(try port("8080"));
+  print(try port("http"));
+  return Ok();
+}

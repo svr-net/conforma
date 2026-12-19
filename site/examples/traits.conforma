@@ -1,0 +1,81 @@
+trait Shape {
+  def area(s: Self) -> Float;
+  def scaled(s: Self, by: Float) -> Self;
+}
+
+trait Named {
+  def name(x: Self) -> String;
+}
+
+struct Circle {
+  r: Float,
+}
+
+struct Square {
+  side: Float,
+}
+
+def Circle.area(c: Circle) -> Float {
+  return 3.0 * c.r * c.r;
+}
+
+def Circle.scaled(c: Circle, by: Float) -> Circle {
+  return Circle(c.r * by);
+}
+
+def Circle.name(c: Circle) -> String {
+  return "circle";
+}
+
+def Square.area(s: Square) -> Float {
+  return s.side * s.side;
+}
+
+def Square.scaled(s: Square, by: Float) -> Square {
+  return Square(s.side * by);
+}
+
+def Square.name(s: Square) -> String {
+  return "square";
+}
+
+def total<T: Shape>(xs: List<T>) -> Float {
+  var sum = 0.0;
+  for x in xs {
+    sum += x.area();
+  }
+  return sum;
+}
+
+def describe<T: Shape + Named>(x: T) -> String {
+  return x.name() + " of area " + str(x.scaled(2.0).area());
+}
+
+def largest_of<T: Ordered>(xs: List<T>, least: T) -> T {
+  var best = least;
+  for x in xs {
+    if (x > best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sum_of<T: Number>(xs: List<T>, zero: T) -> T {
+  var all = zero;
+  for x in xs {
+    all = all + x;
+  }
+  return all;
+}
+
+struct Sorted<T: Ordered> {
+  items: List<T>,
+}
+
+print(total([Circle(1.0), Circle(2.0)]), total([Square(2.0)]));
+print(describe(Circle(1.0)), describe(Square(1.5)));
+let ns: List<Int> = [3, 9, 4];
+print(largest_of(ns, 0), largest_of(["pear", "apple"], ""), sum_of(ns, 0), sum_of([1.5, 2.25], 0.0));
+let kept: Sorted<Int> = Sorted(ns);
+print(kept.items.len());

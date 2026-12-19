@@ -1,0 +1,17 @@
+system {
+  store: "accounts.state",
+  durability: "sync",
+  log_bytes: 16777216,
+}
+
+actor Account {
+  state balance: Int = 0;
+
+  on Deposit(amount: Int) -> Int {
+    balance += amount;
+    return balance;
+  }
+}
+
+// The answer comes back once the change is on the device.
+print(await Account("ada") ? Deposit(25));

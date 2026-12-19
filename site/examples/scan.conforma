@@ -1,0 +1,39 @@
+// A stream: the file named on the command line is read 64 KiB at a time. One pass
+// gives its size, its lines and the FNV-1a hash of its bytes; the memory in use is
+// one piece, whatever the size of the file.
+const CHUNK = 65536;
+
+struct Scan {
+  bytes: Int,
+  lines: Int,
+  hash: U64,
+}
+
+def scan(path: String) -> Result<Scan, String> with io {
+  let f = try open(path);
+  var s = Scan(0, 0, 0xcbf29ce484222325);
+  while (true) {
+    let chunk = try read(f, CHUNK);
+    if (len(chunk) == 0) {
+      break;
+    }
+    s.bytes += len(chunk);
+    for b in chunk {
+      if (b == 10) {
+        s.lines += 1;
+      }
+      s.hash = (s.hash ^ u64(b)) * 0x100000001b3;
+    }
+  }
+  try close(f);
+  return Ok(s);
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) != 1) {
+    return Err("usage: scan <file>");
+  }
+  let s = try scan(args[0]);
+  print(s.bytes, s.lines, s.hash);
+  return Ok();
+}

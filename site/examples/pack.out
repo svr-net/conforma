@@ -1,0 +1,2 @@
+25 true Fact(subject: water, relation: 3, weight: -5, shape: Rect(1.5, 2))
+Err(cannot unpack: the data ends inside a Float (it is 10 bytes long))

@@ -1,0 +1,24 @@
+space Map { dim: 3 }
+
+def halfway(a: Point<Map>, b: Point<Map>) -> Float {
+  return dist(a, b) / 2;
+}
+
+def closest(q: Point<Map>) -> String with approx_route {
+  return nearest(Map, q, 1)[0].name;
+}
+
+def coin() -> Int with quantum_stochastic {
+  let q = qubit();
+  h q;
+  return int(measure q);
+}
+
+def place(name: String, v: Vec) -> Int with actor_io {
+  return insert(Map, name, v);
+}
+
+place("x", [1.0, 0.0, 0.0]);
+place("y", [0.0, 1.0, 0.0]);
+let p = point(Map, [0.9, 0.2, 0.0]);
+print(round(halfway(p, lookup(Map, "x")), 3), closest(p), coin() < 2);

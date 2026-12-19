@@ -67,7 +67,7 @@ notes of a release are its section here (see `.github/release.sh`).
   fall below `tests/coverage-floor.txt` (`tests/coverage_floor.sh`), set to what was measured,
   rounded down to a tenth: @FLOOR@. The floor is raised as tests are added, up to 100.
 - `tests/native.sh` takes the seconds a program may run from `CONFORMA_TIMEOUT` (120 by
-  default; the coverage target gives 900).
+  default; the coverage target gives 3600).
 - `conforma fmt --write` writes the canonical form beside the file and renames it into
   place, with the file's permissions: a write that failed (no room, a file too large) left
   the file emptied and exited 0. It now says `cannot write`, exits 2 and leaves the file as it

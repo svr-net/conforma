@@ -38,6 +38,9 @@ if [ "${1:-}" = "--one" ]; then
   name=$(sed -n 2p "$job/spec")
   file=$(sed -n 3p "$job/spec")
   exec > "$job/report.txt" 2>&1
+  # What was built and the program's files are removed when the job ends: only its report is
+  # read after it (a build for coverage makes programs of tens of megabytes).
+  trap 'rm -rf "$job/prog" "$job/prog.js" "$job/prog.wasm" "$job/host" "$job/host.o" "$job/lib" "$job/work"' EXIT
   fail() {
     echo "FAIL  $*"
     echo "$*" >> "$job/failed"

@@ -206,7 +206,8 @@ def main():
             f.write("Marked in the sources (GCOVR_EXCL_LINE, GCOVR_EXCL_START ... GCOVR_EXCL_STOP): %d\n" % len(marked))
             for relative, first, last, kind, reason in marked:
                 where = "%s:%d" % (relative, first) if first == last else "%s:%d-%d" % (relative, first, last)
-                f.write("  %-40s %-9s %s\n" % (where, kind, reason or "(no reason given)"))
+                what = {"LINE": "line", "START": "lines", "BR_LINE": "branches", "BR_START": "branches"}.get(kind, kind)
+                f.write("  %-40s %-9s %s\n" % (where, what, reason or "(no reason given)"))
 
 
 if __name__ == "__main__":

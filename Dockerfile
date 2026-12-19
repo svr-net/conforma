@@ -223,7 +223,7 @@ RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache date +%s > 
 
 # Only what the runs read, so that a change to the reports does not run them again.
 FROM coverage-build AS coverage-run
-ARG CONFORMA_TIMEOUT=900
+ARG CONFORMA_TIMEOUT=3600
 COPY tests/run_tests.sh tests/cli.sh tests/native.sh tests/coverage_cxx.sh tests/
 COPY tests/native/ tests/native/
 COPY examples/ examples/

@@ -35,8 +35,10 @@ set(CMAKE_CXX_FLAGS_TSAN "${_conforma_san_common} -fsanitize=thread"
     CACHE STRING "Flags for ThreadSanitizer builds" FORCE)
 # Coverage (the docker target `coverage`): no optimisation, so that each line is counted where
 # it is written; the counters are updated atomically, because the actor runtime and the
-# kernels run on several threads; the paths in the notes are absolute, for gcovr.
-set(CMAKE_CXX_FLAGS_COVERAGE "-O0 -g --coverage -fprofile-update=atomic -fprofile-abs-path"
+# kernels run on several threads; the paths in the notes are absolute, for gcovr. No debug
+# information: gcov does not read it, and the programs compiled against the library would be
+# tens of megabytes each.
+set(CMAKE_CXX_FLAGS_COVERAGE "-O0 --coverage -fprofile-update=atomic -fprofile-abs-path"
     CACHE STRING "Flags for coverage builds" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_COVERAGE "--coverage" CACHE STRING "" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_ASAN "-fsanitize=address" CACHE STRING "" FORCE)

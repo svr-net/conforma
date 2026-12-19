@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "conforma/math.h"
@@ -179,6 +180,25 @@ inline void dot_rows(const double* u, std::size_t n, const double* const* rows, 
 /// threads (split(count, body) must call body over ranges covering [0, count)).
 inline std::size_t blocks_of(std::size_t n) noexcept { return (n + kBlock - 1) / kBlock; }
 
+/// The split of library code: everything on the calling thread (the geometry of a space
+/// and an index are each one actor's; a multivector is one call's). It is never called: the
+/// templates below run the whole range at once when they are given it.
+struct OneThread {};
+
+/// True when `Split` may hand the ranges of a kernel to other threads.
+template <class Split>
+inline constexpr bool kSplits = !std::is_same_v<std::remove_cvref_t<Split>, OneThread>;
+
+/// body(0, count) on this thread, or body over ranges of [0, count) on the threads of `split`
+/// when the kernel has `items` items (summed over its grid) or more.
+template <class Split, class Body>
+void run_split(std::size_t count, std::size_t items, Split&& split, Body&& body) {
+  if constexpr (kSplits<Split>) {
+    if (items >= kParallelItems) return split(count, body);
+  }
+  body(std::size_t{0}, count);
+}
+
 /// out[i] = f(i), i < n.
 template <class F, class Split>
 void map(std::size_t n, double* out, F&& f, Split&& split) {
@@ -192,27 +212,52 @@ void map(std::size_t n, double* out, F&& f, Split&& split) {
     }
     for (; i < end; ++i) out[i] = f(i);
   };
-  if (n < kParallelItems) return run(0, n);
-  split(blocks_of(n), [&](std::size_t b0, std::size_t b1) { run(b0 * kBlock, std::min(n, b1 * kBlock)); });
+  run_split(blocks_of(n), n, split, [&](std::size_t b0, std::size_t b1) { run(b0 * kBlock, std::min(n, b1 * kBlock)); });
 }
 
 /// The sum of f(i), i < n, in the order of math.h.
 template <class F, class Split>
 double sum(std::size_t n, F&& f, Split&& split) {
-  const std::size_t blocks = blocks_of(n);
-  if (blocks <= 1) return block_sum(0, n, f);
-  std::vector<double> parts(blocks, 0.0);
+  // One block (or none) is summed into `one`, with no allocation; 0.0 + its sum is its sum
+  // (a block's sum is never -0.0).
+  const std::size_t blocks = std::max<std::size_t>(blocks_of(n), 1);
+  double one = 0.0;
+  std::vector<double> many(blocks > 1 ? blocks : 0, 0.0);
+  double* parts = blocks > 1 ? many.data() : &one;
   const auto run = [&](std::size_t b0, std::size_t b1) {
     for (std::size_t b = b0; b < b1; ++b) parts[b] = block_sum(b * kBlock, std::min(n, (b + 1) * kBlock), f);
   };
-  if (n < kParallelItems) {
-    run(0, blocks);
-  } else {
-    split(blocks, run);
-  }
+  run_split(blocks, n, split, run);
   double total = 0.0;
-  for (const double part : parts) total += part;
+  for (std::size_t b = 0; b < blocks; ++b) total += parts[b];
   return total;
+}
+
+/// out[r] = the sum of f(r, 0, i), i < n, for each r < rows, then its square root if `root`:
+/// one column (a matrix by a vector: the distances of an index), kGridTile rows at a time,
+/// each result's lanes and blocks in the order of grid's tiles, so the same digits.
+template <class F, class Root, class Split>
+void grid_column(std::size_t rows, std::size_t n, double* out, F&& f, Root&& root, Split&& split) {
+  const std::size_t blocks = blocks_of(n);
+  const std::size_t row_tiles = (rows + kGridTile - 1) / kGridTile;
+  const auto run = [&](std::size_t t0, std::size_t t1) {
+    for (std::size_t t = t0; t < t1; ++t) {
+      const std::size_t r0 = t * kGridTile;
+      const std::size_t r1 = std::min(rows, r0 + kGridTile);
+      double total[kGridTile] = {};
+      for (std::size_t b = 0; b < blocks; ++b) {
+        const std::size_t b_end = std::min(n, (b + 1) * kBlock);
+        Lanes lanes[kGridTile];
+        for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
+          const std::size_t i1 = std::min(b_end, i0 + kTile);
+          for (std::size_t r = r0; r < r1; ++r) lanes[r - r0].add(i0, i1, [&](std::size_t i) { return f(r, std::size_t{0}, i); });
+        }
+        for (std::size_t r = r0; r < r1; ++r) total[r - r0] += lanes[r - r0].total();
+      }
+      for (std::size_t r = r0; r < r1; ++r) out[r] = root(total[r - r0]);
+    }
+  };
+  run_split(row_tiles, rows * n, split, run);
 }
 
 /// out[r * cols + c] = the sum of f(r, c, i), i < n, for each r < rows and c < cols, in the
@@ -220,31 +265,9 @@ double sum(std::size_t n, F&& f, Split&& split) {
 /// at a time, kTile items at a time.
 template <class F, class Root, class Split>
 void grid(std::size_t rows, std::size_t cols, std::size_t n, double* out, F&& f, Root&& root, Split&& split) {
+  if (cols == 1) return grid_column(rows, n, out, f, root, split);
   const std::size_t blocks = blocks_of(n);
   const std::size_t row_tiles = (rows + kGridTile - 1) / kGridTile;
-  if (cols == 1) {
-    // One column (a matrix by a vector: the distances of an index): kGridTile rows at a time,
-    // each result's lanes and blocks in the same order as below, so the same digits.
-    const auto run = [&](std::size_t t0, std::size_t t1) {
-      for (std::size_t t = t0; t < t1; ++t) {
-        const std::size_t r0 = t * kGridTile;
-        const std::size_t r1 = std::min(rows, r0 + kGridTile);
-        double total[kGridTile] = {};
-        for (std::size_t b = 0; b < blocks; ++b) {
-          const std::size_t b_end = std::min(n, (b + 1) * kBlock);
-          Lanes lanes[kGridTile];
-          for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
-            const std::size_t i1 = std::min(b_end, i0 + kTile);
-            for (std::size_t r = r0; r < r1; ++r) lanes[r - r0].add(i0, i1, [&](std::size_t i) { return f(r, std::size_t{0}, i); });
-          }
-          for (std::size_t r = r0; r < r1; ++r) total[r - r0] += lanes[r - r0].total();
-        }
-        for (std::size_t r = r0; r < r1; ++r) out[r] = root(total[r - r0]);
-      }
-    };
-    if (rows * n < kParallelItems) return run(0, row_tiles);
-    return split(row_tiles, run);
-  }
   const std::size_t col_tiles = (cols + kGridTile - 1) / kGridTile;
   const auto tile = [&](std::size_t t) {
     const std::size_t r0 = (t / col_tiles) * kGridTile;
@@ -275,11 +298,7 @@ void grid(std::size_t rows, std::size_t cols, std::size_t n, double* out, F&& f,
   const auto run = [&](std::size_t t0, std::size_t t1) {
     for (std::size_t t = t0; t < t1; ++t) tile(t);
   };
-  if (rows * cols * n < kParallelItems) {
-    run(0, tiles);
-  } else {
-    split(tiles, run);
-  }
+  run_split(tiles, rows * cols * n, split, run);
 }
 
 // --- the accurate sums (math.h: CONFORMA_MATH_SUM_ACCURATE) -----------------------------------
@@ -367,49 +386,53 @@ Pair accurate_sum(std::size_t n, F&& f, Split&& split) {
     lanes.add(b * kBlock, std::min(n, (b + 1) * kBlock), f);
     return lanes.total();
   };
-  if (blocks <= 1) return join(Pair{}, block(0));
-  std::vector<Pair> parts(blocks);
+  // One block (or none) is summed into `one`, with no allocation.
+  const std::size_t count = std::max<std::size_t>(blocks, 1);
+  Pair one;
+  std::vector<Pair> many(count > 1 ? count : 0);
+  Pair* parts = count > 1 ? many.data() : &one;
   const auto run = [&](std::size_t b0, std::size_t b1) {
     for (std::size_t b = b0; b < b1; ++b) parts[b] = block(b);
   };
-  if (n < kParallelItems) {
-    run(0, blocks);
-  } else {
-    split(blocks, run);
-  }
+  run_split(count, n, split, run);
   Pair total;
-  for (const Pair& part : parts) total = join(total, part);
+  for (std::size_t b = 0; b < count; ++b) total = join(total, parts[b]);
   return total;
+}
+
+/// out[r] = root(the accurate sum of f(r, 0, i) (a Two), i < n), for each r < rows: one column
+/// (the rows of a product of multivectors), with accurate_grid's digits.
+template <class F, class Root, class Split>
+void accurate_column(std::size_t rows, std::size_t n, double* out, F&& f, Root&& root, Split&& split) {
+  const std::size_t blocks = blocks_of(n);
+  const std::size_t row_tiles = (rows + kGridTile - 1) / kGridTile;
+  const auto run = [&](std::size_t t0, std::size_t t1) {
+    for (std::size_t t = t0; t < t1; ++t) {
+      const std::size_t r0 = t * kGridTile;
+      const std::size_t r1 = std::min(rows, r0 + kGridTile);
+      Pair total[kGridTile] = {};
+      for (std::size_t b = 0; b < blocks; ++b) {
+        const std::size_t b_end = std::min(n, (b + 1) * kBlock);
+        AccurateLanes lanes[kGridTile] = {};
+        for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
+          const std::size_t i1 = std::min(b_end, i0 + kTile);
+          for (std::size_t r = r0; r < r1; ++r) lanes[r - r0].add(i0, i1, [&](std::size_t i) { return f(r, std::size_t{0}, i); });
+        }
+        for (std::size_t r = r0; r < r1; ++r) total[r - r0] = join(total[r - r0], lanes[r - r0].total());
+      }
+      for (std::size_t r = r0; r < r1; ++r) out[r] = root(value_of(total[r - r0]));
+    }
+  };
+  run_split(row_tiles, rows * n, split, run);
 }
 
 /// out[r * cols + c] = the accurate sum of f(r, c, i) (a Two), i < n, then root(value); tiled
 /// as grid is.
 template <class F, class Root, class Split>
 void accurate_grid(std::size_t rows, std::size_t cols, std::size_t n, double* out, F&& f, Root&& root, Split&& split) {
+  if (cols == 1) return accurate_column(rows, n, out, f, root, split);
   const std::size_t blocks = blocks_of(n);
   const std::size_t row_tiles = (rows + kGridTile - 1) / kGridTile;
-  if (cols == 1) {
-    // One column (the rows of a product of multivectors): as grid's, the same digits.
-    const auto run = [&](std::size_t t0, std::size_t t1) {
-      for (std::size_t t = t0; t < t1; ++t) {
-        const std::size_t r0 = t * kGridTile;
-        const std::size_t r1 = std::min(rows, r0 + kGridTile);
-        Pair total[kGridTile] = {};
-        for (std::size_t b = 0; b < blocks; ++b) {
-          const std::size_t b_end = std::min(n, (b + 1) * kBlock);
-          AccurateLanes lanes[kGridTile] = {};
-          for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
-            const std::size_t i1 = std::min(b_end, i0 + kTile);
-            for (std::size_t r = r0; r < r1; ++r) lanes[r - r0].add(i0, i1, [&](std::size_t i) { return f(r, std::size_t{0}, i); });
-          }
-          for (std::size_t r = r0; r < r1; ++r) total[r - r0] = join(total[r - r0], lanes[r - r0].total());
-        }
-        for (std::size_t r = r0; r < r1; ++r) out[r] = root(value_of(total[r - r0]));
-      }
-    };
-    if (rows * n < kParallelItems) return run(0, row_tiles);
-    return split(row_tiles, run);
-  }
   const std::size_t col_tiles = (cols + kGridTile - 1) / kGridTile;
   const auto tile = [&](std::size_t t) {
     const std::size_t r0 = (t / col_tiles) * kGridTile;
@@ -440,20 +463,8 @@ void accurate_grid(std::size_t rows, std::size_t cols, std::size_t n, double* ou
   const auto run = [&](std::size_t t0, std::size_t t1) {
     for (std::size_t t = t0; t < t1; ++t) tile(t);
   };
-  if (rows * cols * n < kParallelItems) {
-    run(0, tiles);
-  } else {
-    split(tiles, run);
-  }
+  run_split(tiles, rows * cols * n, split, run);
 }
-
-/// Runs everything on the calling thread.
-struct OneThread {
-  template <class Body>
-  void operator()(std::size_t count, Body&& body) const {
-    body(std::size_t{0}, count);
-  }
-};
 
 // --- operations on one value (math part three) -------------------------------------------
 /// clip(a, -1, 1): -1 below -1, 1 above 1; a NaN stays NaN.
@@ -489,20 +500,28 @@ void offer_map(const Backend* backend, const conforma_math_kernel& k, double* ou
   if (!offer(backend, k, out)) map(k.n, out, f, OneThread{});
 }
 
-/// A SUM or SUM_SQRT kernel over its grid: out[r * k.cols + c] from f(r, c, i).
-template <class F>
-void offer_grid(const Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
-  if (offer(backend, k, out)) return;
-  const bool root = k.shape == CONFORMA_MATH_SUM_SQRT;
-  grid(k.rows, k.cols, k.n, out, f, [root](double t) { return root ? std::sqrt(t) : t; }, OneThread{});
-}
-
 /// A SUM kernel of one result: the sum of f(i), i < k.n.
 template <class F>
 double offer_sum(const Backend* backend, const conforma_math_kernel& k, F&& f) {
   double out = 0.0;
   if (offer(backend, k, &out)) return out;
   return sum(k.n, f, OneThread{});
+}
+
+/// A SUM or SUM_SQRT kernel of one column (k.cols == 1): out[r] from f(r, 0, i).
+template <class F>
+void offer_column(const Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  if (offer(backend, k, out)) return;
+  const bool root = k.shape == CONFORMA_MATH_SUM_SQRT;
+  grid_column(k.rows, k.n, out, f, [root](double t) { return root ? std::sqrt(t) : t; }, OneThread{});
+}
+
+/// A SUM_ACCURATE or SUM_ACCURATE_SQRT kernel of one column (k.cols == 1): f(r, 0, i) gives a Two.
+template <class F>
+void offer_accurate_column(const Backend* backend, const conforma_math_kernel& k, double* out, F&& f) {
+  if (offer(backend, k, out)) return;
+  const bool root = rooted(k.shape);
+  accurate_column(k.rows, k.n, out, f, [root](double t) { return root ? std::sqrt(t) : t; }, OneThread{});
 }
 
 /// A SUM_ACCURATE or SUM_ACCURATE_SQRT kernel over its grid: f(r, c, i) gives a Two.

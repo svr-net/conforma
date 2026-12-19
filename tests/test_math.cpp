@@ -221,9 +221,16 @@ TEST(math, a_described_grid_gives_the_digits_of_the_tiled_loop) {
   std::vector<double> described(rows, 0.0);
   math::run_described(k, described.data());
   std::vector<double> tiled(rows, 0.0);
-  math::grid(
-      rows, 1, n, tiled.data(), [&](std::size_t r, std::size_t, std::size_t i) { return (pm[r][i] - q[i]) * (pm[r][i] - q[i]); },
-      [](double t) { return std::sqrt(t); }, Backwards{});
+  const auto square = [&](std::size_t r, std::size_t, std::size_t i) { return (pm[r][i] - q[i]) * (pm[r][i] - q[i]); };
+  const auto root = [](double t) { return std::sqrt(t); };
+  math::grid(rows, 1, n, tiled.data(), square, root, Backwards{});
+  // Two columns of the same distances, by the loop of tiles of rows and columns (items
+  // enough for the split): each column the digits of one.
+  std::vector<double> two(rows * 2, 0.0);
+  math::grid(rows, 2, n, two.data(), square, root, Backwards{});
+  for (std::size_t r = 0; r < rows; ++r) {
+    CHECK_MSG(same_bits(two[r * 2], tiled[r]) && same_bits(two[r * 2 + 1], tiled[r]), "row " << r << ", two columns");
+  }
   for (std::size_t r = 0; r < rows; ++r) {
     std::vector<double> squares(n);
     for (std::size_t i = 0; i < n; ++i) squares[i] = (m[r][i] - q[i]) * (m[r][i] - q[i]);
@@ -654,6 +661,26 @@ TEST(math, qpu_falls_back_to_the_gpu_and_the_gpu_to_the_cpu) {
   CHECK_EQ(level("gpu"), std::string("gpu (the host's device)"));
   test_gpu.up.store(0);
   CHECK_EQ(level("gpu"), std::string("gpu simulated on the CPU"));
+}
+
+TEST(math, the_hosts_gpu_runs_a_kernel_offered_to_the_chain_gpu) {
+  register_test_devices();
+  const ChainsAsBefore restore;
+  test_gpu.up.store(1);
+  bool known = false;
+  const math::Backend* gpu = math::find_backend("gpu", &known);
+  CHECK(known);
+  CHECK_EQ(math::level_of(gpu), std::string("gpu (the host's device)"));
+  const std::vector<double> a = {1.0, 2.0, 3.0};
+  const std::vector<double> b = {4.0, 5.0, 6.0};
+  static constexpr std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, a.data(), nullptr}, {CONFORMA_MATH_VECTOR, b.data(), nullptr}};
+  const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, a.size(), 1, 1};
+  const int ran = test_gpu.ran.load();
+  double out = 0.0;
+  CHECK(math::offer(gpu, k, &out));
+  CHECK_EQ(out, 32.0);
+  CHECK_EQ(test_gpu.ran.load() - ran, 1);
 }
 
 TEST(math, a_program_and_the_report_say_which_level_ran) {

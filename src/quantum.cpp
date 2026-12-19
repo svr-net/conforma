@@ -1,6 +1,7 @@
 #include "conforma/quantum.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,9 +29,9 @@ const char* unit_name(TimeUnit unit) noexcept {
     case TimeUnit::us: return "us";
     case TimeUnit::ms: return "ms";
     case TimeUnit::s: return "s";
-    case TimeUnit::dt: return "dt";
+    case TimeUnit::dt: break;
   }
-  return "ns";
+  return "dt";
 }
 
 bool parse_time_unit(std::string_view text, TimeUnit& unit) noexcept {
@@ -49,9 +50,9 @@ double Duration::seconds(double dt_seconds) const noexcept {
     case TimeUnit::us: return value * 1e-6;
     case TimeUnit::ms: return value * 1e-3;
     case TimeUnit::s: return value;
-    case TimeUnit::dt: return value * dt_seconds;
+    case TimeUnit::dt: break;
   }
-  return value;
+  return value * dt_seconds;
 }
 
 // ---------------------------------------------------------------------------
@@ -320,15 +321,14 @@ std::optional<Matrix> builtin_gate(std::string_view name, std::span<const double
   if (name == "iswap") {
     return Matrix(4, {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, kI, 0.0, 0.0, kI, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0});
   }
-  if (name == "ccx") {
-    Matrix m = Matrix::identity(8);
-    m(6, 6) = 0.0;
-    m(7, 7) = 0.0;
-    m(6, 7) = 1.0;
-    m(7, 6) = 1.0;
-    return m;
-  }
-  return std::nullopt;
+  // Every other name of the table (builtin_gates) has its matrix above: the last is ccx.
+  assert(name == "ccx");
+  Matrix m = Matrix::identity(8);
+  m(6, 6) = 0.0;
+  m(7, 7) = 0.0;
+  m(6, 7) = 1.0;
+  m(7, 6) = 1.0;
+  return m;
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +633,10 @@ namespace {
 struct Sink {
   virtual ~Sink() = default;
   virtual void apply(const Matrix& u, std::span<const std::uint32_t> targets, std::span<const Control> controls) = 0;
+};
+
+/// A sink that also plays calibrations (a machine's backend); a unitary ignores them.
+struct CalibratedSink : Sink {
   virtual void begin_calibrated(const std::string& name, std::span<const std::uint32_t> qubits,
                                 const Calibration& cal) = 0;
   virtual void end_calibrated(const std::string& name, std::span<const std::uint32_t> qubits,
@@ -660,8 +664,6 @@ struct MatrixSink final : Sink {
     }
     for (auto& column : columns_) apply_matrix(column, u, bits, mask, value);
   }
-  void begin_calibrated(const std::string&, std::span<const std::uint32_t>, const Calibration&) override {}
-  void end_calibrated(const std::string&, std::span<const std::uint32_t>, const Calibration&) override {}
   Matrix result() const {
     Matrix m(columns_.size());
     for (std::size_t c = 0; c < columns_.size(); ++c) {
@@ -678,6 +680,7 @@ struct MatrixSink final : Sink {
 struct Expander {
   const GateTable* table;
   Sink* sink;
+  CalibratedSink* calibrated = nullptr;  ///< the same sink when it plays calibrations, else null
 
   void run_body(const GateDef& def, std::span<const double> args, std::span<const std::uint32_t> qubits,
                 const std::vector<Control>& controls, bool inverse, bool allow_cal, int depth) const {
@@ -743,8 +746,9 @@ struct Expander {
       }
     }
     const std::string canon = canonical_gate_name(name);
-    const Calibration* cal = (allow_cal && table != nullptr) ? table->calibration(canon) : nullptr;
-    if (cal != nullptr) sink->begin_calibrated(canon, qubits, *cal);
+    const Calibration* cal =
+        (allow_cal && calibrated != nullptr && table != nullptr) ? table->calibration(canon) : nullptr;
+    if (cal != nullptr) calibrated->begin_calibrated(canon, qubits, *cal);
     if (cal != nullptr && cal->body.has_value()) {
       if (cal->body->arity() != qubits.size() || cal->body->nparams() != params.size()) {
         throw std::invalid_argument("defcal '" + canon + "': operand or parameter count mismatch");
@@ -770,7 +774,7 @@ struct Expander {
       }
       run_body(*def, params, qubits, controls, inverse, allow_cal && cal == nullptr, depth);
     }
-    if (cal != nullptr) sink->end_calibrated(canon, qubits, *cal);
+    if (cal != nullptr) calibrated->end_calibrated(canon, qubits, *cal);
   }
 };
 
@@ -870,7 +874,7 @@ std::vector<Matrix> kraus_operators(std::string_view name, double p) {
 // ---------------------------------------------------------------------------
 // QuantumMachine
 // ---------------------------------------------------------------------------
-struct QuantumMachine::BackendSink final : Sink {
+struct QuantumMachine::BackendSink final : CalibratedSink {
   explicit BackendSink(QuantumMachine* machine) : m(machine) {}
   void apply(const Matrix& u, std::span<const std::uint32_t> targets, std::span<const Control> controls) override {
     m->backend_->apply(u, targets, controls);
@@ -1012,7 +1016,7 @@ void QuantumMachine::gate(std::string_view name, std::span<const double> params,
   const std::size_t n_ctrl = control_count(mods);
   if (n_ctrl > qubits.size()) throw std::invalid_argument("not enough operands for the control modifiers");
   BackendSink sink(this);
-  const Expander expander{gates_.get(), &sink};
+  const Expander expander{gates_.get(), &sink, &sink};
   expander.expand(canon, params, mods, qubits, {}, false, mods.empty(), 0);
   const double duration = gate_duration(gates_.get(), config_.timing, canon, n_ctrl, qubits.size());
   const double t0 = advance(qubits, duration);
@@ -1208,7 +1212,7 @@ double QuantumMachine::swap_test(std::span<const std::uint32_t> a, std::span<con
   check_operands(all, true);
   const std::uint32_t ancilla = allocate();
   BackendSink sink(this);
-  const Expander expander{gates_.get(), &sink};
+  const Expander expander{gates_.get(), &sink, &sink};
   const Modifier ctrl{Modifier::Kind::Ctrl, 1.0, 1};
   const auto run = [&]() {
     // H, controlled swaps, H. The sequence is its own inverse.
@@ -1282,7 +1286,7 @@ void QuantumMachine::prepare_real_amplitudes(const std::vector<double>& amps, st
     }
   }
   BackendSink sink(this);
-  const Expander expander{gates_.get(), &sink};
+  const Expander expander{gates_.get(), &sink, &sink};
   for (std::size_t s = 0; s < steps.size(); ++s) {
     const Step& step = steps[inverse ? steps.size() - 1 - s : s];
     std::vector<Modifier> mods;
@@ -1360,7 +1364,7 @@ double QuantumMachine::hadamard_kernel(const std::vector<double>& u, const std::
   std::vector<std::uint32_t> reg;
   for (std::size_t i = 0; i < n; ++i) reg.push_back(allocate());
   BackendSink sink(this);
-  const Expander expander{gates_.get(), &sink};
+  const Expander expander{gates_.get(), &sink, &sink};
   const std::uint32_t anc[1] = {ancilla};
   expander.expand("h", {}, {}, anc, {}, false, false, 0);
   prepare_real_amplitudes(amps_u, reg, false, &ancilla, false);
@@ -1512,9 +1516,9 @@ std::string modifier_prefix(Modifier::Kind kind, std::uint32_t n, const std::str
     case Modifier::Kind::Ctrl: return n == 1 ? "ctrl @ " : "ctrl(" + std::to_string(n) + ") @ ";
     case Modifier::Kind::NegCtrl: return n == 1 ? "negctrl @ " : "negctrl(" + std::to_string(n) + ") @ ";
     case Modifier::Kind::Inv: return "inv @ ";
-    case Modifier::Kind::Pow: return "pow(" + k_text + ") @ ";
+    case Modifier::Kind::Pow: break;
   }
-  return "";
+  return "pow(" + k_text + ") @ ";
 }
 
 bool needs_definition(std::string_view canonical_name) noexcept { return canonical_name == "iswap"; }

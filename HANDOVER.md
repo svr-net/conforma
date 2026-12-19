@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 43 (the rest of elliptic conformal geometric algebra in the language: objects and relations, conformal maps, every grade, inverses, exp and log).
+Last edited on 2026-12-19, in pull request 44 (spaces as the basis of a meaning engine: tags and filtered search, concepts as caps, the graph, batches on threads, save and load).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -116,7 +116,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0 and 0.5.0 are released (0.5.0 by pull request
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0 and 0.6.0 are released (0.6.0 by pull request
+  44: the geometric algebra in full and spaces as the basis of a meaning engine; 0.5.0 by pull request
   41: elliptic conformal geometry on the fused kernels; 0.4.0 by pull request 40: the math
   backends `gpu` and `qpu`; 0.3.0 by pull request 38: pull
   requests 13 to 37; 0.3.1 by pull request 39, which made CI faster); everything since is
@@ -151,7 +152,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 43 once it is merged. Merged so far:
+`main` is at the merge of pull request 44 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -193,6 +194,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 44 | release 0.6.0: spaces as the basis of a meaning engine (part C after 0.5.0, `src/geometry.cpp`, `include/conforma/space_file.hpp`, `src/space_file.cpp`): tags at insert or later and `nearest_where` (a scan of the tag's entries when that costs fewer distances, otherwise the filter inside the beam on layer 0), `exact_where`; concepts as caps (`insert_cap`, `set_radius`, `cap_relation`: equal, contains, inside, overlaps, touches, disjoint; gap, depth, lens; `caps_containing`, `caps_over`, `caps_under`, `caps_overlapping`, `caps_disjoint`); the graph (`neighbors`, `expand`, `graph_path`); `insert_all` and `nearest_all` on the program's threads (thread-local search state, fetch-add claims, a spin until done); `save` and `load` of a binary file of CRC-32 records with a commit record per save, a save appending what changed; `space_bytes` |
 | 43 | the rest of elliptic conformal geometric algebra in the language (part B after 0.5.0, `include/conforma/ecga_ops.hpp`, `src/ecga_ops.cpp`): objects and relations a meaning engine reads (caps of the unit sphere, rounds and flats with their centre, radius, direction and location, `ga_relation` of two regions: equal, inside, contains, overlap, cover, disjoint, touching; lens, radical plane, signed distance, gap, angle); the conformal maps (sandwich, dilation about a centre, inversion, reflection, transversion, motors, rotors and boosts of the unit sphere); every grade and involution, right contraction, scalar, commutator and regressive products; inverses (of versors, and of any multivector by LU on its product matrix); exp, log, sqrt and interpolation of versors; projection and rejection. 48 `ga_` built-ins, each in the docs' table |
 | 42 | the geometric algebra's kernels: sparse products (only nonzero coordinates and the result blades that can be nonzero), the compensated sums `CONFORMA_MATH_SUM_ACCURATE` / `_ACCURATE_SQRT` in `math.h` (`dot_accurate`, `norm_accurate`), base dimensions up to 10, batches `ga_apply_all` and `ga_gp_all` (part A of the geometric algebra after 0.5.0) |
 | 41 | release 0.5.0: elliptic conformal geometry on the fused kernels: the operations on one value `ABS`, `SQRT`, `EXP`, `ACOS`, `ASIN` in `math.h` on every level (Vulkan runs `ABS` and hands back the others); the geometry of the spaces and the index in batches of kernels; the `ga_` built-ins of elliptic conformal geometric algebra (item 10 below, part three) |
@@ -341,7 +343,12 @@ boosts of the unit sphere). Look for them under "Where the work stands" first.
 (A) merged in pull request 42 and (B) in pull request 43. Left of (B): the logarithm of a
 versor of more than two planes, the half turn (refused), and the general inverse above n = 6
 (an LU of 2^(n+2) rows: not measured there). (C), the EC-HNSW index with everything around it,
-is next.
+merged in pull request 44. Its measurements (100000 entries of 32 coordinates, on 4 shared
+cores, rough) are in `CHANGELOG.md`: one insert after another 273 s, recall@10 0.851,
+519 us a query; `insert_all` 177 s on four threads; `nearest_all` 0.315 s for 1000 queries
+on four. Left: inserts are slow (about 2.7 ms each at that size) and the query time before
+and after this change was measured at different loads (769 and 932 us); the scan of a
+rare tag was not timed at that size. Released as 0.6.0 with pull request 44.
 
 ### 1. Traits and bounds on type parameters
 

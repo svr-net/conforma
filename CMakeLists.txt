@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 0.5.0 LANGUAGES CXX)
+project(conforma VERSION 0.6.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -46,6 +46,7 @@ find_package(Threads REQUIRED)
 set(CONFORMA_SOURCES
   src/common.cpp
   src/geometry.cpp
+  src/space_file.cpp
   src/math.cpp
   src/math_gpu.cpp
   src/math_qpu.cpp
@@ -73,6 +74,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_conforma.cpp
   tests/test_common.cpp
   tests/test_geometry.cpp
+  tests/test_space.cpp
   tests/test_quantum.cpp
   tests/test_actor.cpp
   tests/test_language.cpp

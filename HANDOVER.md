@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 37 (a WebAssembly library called from a page in Chromium; smaller docker stages).
+Last edited on 2026-12-19, in pull request 38 (release 0.3.0).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -86,8 +86,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0 and 0.2.1 are released (0.2.1 by pull request 12); everything since is
-  under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
+  0.1.0, 0.2.0, 0.2.1 and 0.3.0 are released (0.3.0 by pull request 38: pull requests 13
+  to 37); everything since is under `## Unreleased`. A release carries the tarball and checksum that the `dist` target
   built in the same run (`conforma-<version>-linux-x86_64.tar.gz`). **This repository's
   releases are immutable once published**: GitHub refuses a file sent to a published
   release ("gh: Cannot upload assets to an immutable release. (HTTP 422)"). So the script
@@ -159,6 +159,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 35 | calling C++: `extern "h.hpp", "f.cpp" { def f(...) -> T = "ns::f"; }`, compiled and linked by `conforma build` (native and WebAssembly), `--link`; `conforma run` builds such a program and runs it compiled; E0216, E0329, E0802 (item 6 below) |
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
+| 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; no change to the language |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
 36 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of

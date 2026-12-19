@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.3.0
+
+The changes of pull requests 13 to 37. In the language: traits checked where a generic
+body is written; conditions, nested patterns and `|` in `match` cases; private fields;
+packages; the types `F32`, `I128` and `U128`; constant lists, map literals and constant
+maps; arrays of a fixed length; calling C++ (`extern`); and functions that C and
+JavaScript call (`export def`, `conforma build --lib`). For actors: state kept in a store
+between runs. In the library: `par_collect` on a pool of threads without locks; maps and
+sets keyed by structs; number functions; `std:hash`, `std:sign` (Ed25519),
+`std:deflate` and `std:json`, written in Conforma; directories and environment variables.
+Compiled programs now move values at their last use. The checks now include a
+WebAssembly library called from a page in Chromium.
+
 **Language**
 
 - The body of a function with type parameters is checked once, where it is written,

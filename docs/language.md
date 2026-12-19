@@ -4194,12 +4194,64 @@ and the second starts where the first ended:
   for `Tally("main")`. A relative path is taken from the directory the program runs in.
   `conforma run --store DIR`, and `--store DIR` given to a compiled program, name another
   directory for one run.
-- The file is written when the actor is passivated - when it has been idle for its
-  `idle` time, by `passivate(a)`, and for every active actor when the program ends - and
-  at `checkpoint()`. The next message to the actor reads it back, in the same run or a
-  later one. An actor's state is written whole, between two of its messages. A process
-  that is killed loses what changed after the last write; when a file cannot be written
-  at the end, the run ends with an error that names the actor (E0900) and exit status 1.
+- Every change a handled message makes to an actor's state is written to the store's log
+  before anything acknowledges the message: its answer (what `await` gets) and every
+  message its handler sends (`!` and `?`) wait until the log holds the fields it changed.
+  A handler that asks, or sends to an actor with a bounded `mailbox`, has what it changed
+  so far written first. A process that is killed - even with SIGKILL - loses nothing it
+  acknowledged. A message that changes nothing writes nothing; a handler that fails writes
+  nothing, and what it sent before it failed still goes out, as without a store.
+- The actor's own file is written when the actor is passivated - when it has been idle for
+  its `idle` time, by `passivate(a)`, and for every active actor when the program ends -
+  and at `checkpoint()`. The next message to the actor reads it back, in the same run or a
+  later one. When a file cannot be written at the end, the run ends with an error that
+  names the actor (E0900) and exit status 1.
+- When the program starts, each actor's state is its file with the log after it replayed:
+  the store writes the files and removes the log before the first message. A record of the
+  log that a killed process wrote only in part is told by its checksum and dropped (it was
+  not acknowledged); a wrong checksum before the last record is damage, and the program
+  stops with the name of the file. When the log grows past `log_bytes` (64 MiB if not
+  set) it is checkpointed: the file of every actor it changed is written and the log is
+  removed, a new one having started. So the disk the log takes and the time a start takes
+  are bounded by `log_bytes`.
+- With a log, a restart after a failure starts from the state after the last message the
+  actor handled (its last change in the log), not from the last `checkpoint()`.
+- `durability` says how far a change goes before the message is acknowledged:
+  `"flush"` (the default) - written to the operating system, so a killed process loses
+  nothing it acknowledged, and a machine that loses power may lose the last changes;
+  `"sync"` - written and on the device (fdatasync); `"none"` - no log, as in 0.7.0: the
+  files are written only when an actor is passivated, at `checkpoint()` and at the end,
+  and a killed process loses what changed since. The records of many actors that come in
+  while the log is being written go out in the next write, and with `"sync"` share one
+  fdatasync.
+
+```
+system {
+  store: "accounts.state",
+  durability: "sync",
+  log_bytes: 16777216,
+}
+```
+
+- A WebAssembly program keeps the store as before (`durability` is taken as `"none"`): its
+  files are written when an actor is passivated, at `checkpoint()` and at the end.
+- What a message changed is found by packing the actor's state after it and comparing each
+  field with the field the log holds, so a message costs a pack of the state (also a big
+  map in it), and a record holds the fields whose bytes changed, each whole (a map field
+  that gained an entry is written whole). The changed fields of one message, and one field
+  in the file, are at most 64 MiB.
+- The files of a store, all made of records each followed by its CRC-32 (one byte of type,
+  the length as four bytes, the payload, the CRC-32 of the three; integers little-endian),
+  after a header of 16 bytes (eight bytes of magic, the version 1 as four bytes, four
+  zero bytes). `log-<n>.wal` (magic `CFSTLOG` and a zero byte): FIELDS (1) holds the actor
+  type and key (each a length of four bytes and the bytes), the record's number (eight
+  bytes: the count of that actor's records), the number of fields and each field;
+  WHOLE (2) is the same with every field the program declares; EMPTIED (3), type, key and
+  number, empties the state (`restore: false` after a failure). `Type@key.snap` (magic
+  `CFSTATE`): HEAD (1), the number of the last record the file holds and the number of
+  fields, then FIELD (2) for each field. A field is its name, its type as the program
+  writes it, the hash of its shape and its value, in the binary form of snapshots (no
+  JSON, no text). A file of 0.7.0, the stored state without a header, is read as number 0.
 - An actor that is not in use need not be in memory: with `idle`, it is passivated and
   waits in its file until its next message.
 - Each field is stored with its type. A later version of the program reads back the
@@ -4211,7 +4263,7 @@ and the second starts where the first ended:
 - Only the actors the program declares are stored. Spaces and their entities, and the
   quantum machine, are built again by each run.
 - A store belongs to one process at a time: nothing stops two processes that share one
-  from writing the same actor's file.
+  from writing the same actor's file or the same log.
 
 ### The system
 
@@ -4230,7 +4282,8 @@ With `threads: 0` the same seed gives the same run: the same order of messages, 
 same index, the same measurement results. See [concurrency](concurrency.md).
 A compiled program also shares the calls of `par_collect`, `par_fold` and `par_for` out
 among the threads of the pool (see [the library](#the-library)).
-`store: "dir"` keeps the state of the actors in files: see
+`store: "dir"` keeps the state of the actors in files, `durability` (`"flush"`, `"sync"` or
+`"none"`) and `log_bytes` say how its log is kept: see
 [State that outlasts the program](#state-that-outlasts-the-program).
 
 ## Quantum operations

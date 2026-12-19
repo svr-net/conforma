@@ -134,8 +134,10 @@ class Reader {
   Reader(const Reader&) = delete;
   Reader& operator=(const Reader&) = delete;
 
-  /// Opens the file and checks its header.
-  bool open(const std::string& path, std::string& why);
+  /// Opens the file and checks its header: `magic` and `version` (a space's by default;
+  /// the actors' store has its own), `what` names the kind of file in `why`.
+  bool open(const std::string& path, std::string& why, const char* magic = kMagic, std::uint32_t version = kVersion,
+            const char* what = "a saved space");
   /// The next record: its type and payload (reusing the buffer). End at the end of the
   /// file; Cut for a record that runs past the end or a last record with a wrong checksum;
   /// Damaged for a wrong checksum or length before the last record.

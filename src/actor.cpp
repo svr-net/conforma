@@ -13,6 +13,7 @@
 //    lanes once more; a producer that pushed in between either sees the flag
 //    still set (the consumer will find the message) or wins the flag itself.
 #include "conforma/actor.hpp"
+#include "conforma/space_file.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -21,7 +22,9 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <filesystem>
@@ -437,6 +440,746 @@ void FileSnapshotStore::erase(const ActorId& id) {
 }
 
 // ---------------------------------------------------------------------------
+// The log of actor state
+// ---------------------------------------------------------------------------
+// The files, all records with a CRC-32 (the frame of include/conforma/space_file.hpp):
+//
+//   log-<n>.wal    header "CFSTLOG" 0x00, version 1 (u32), 0 (u32); then records:
+//                    FIELDS  (1)  type, key, number (u64), count (u32), entries: the fields
+//                                 a message changed, each a str (u32 length, bytes)
+//                    WHOLE   (2)  the same, holding every field: the state is these entries
+//                    EMPTIED (3)  type, key, number: the state is emptied
+//   Type@key.snap  header "CFSTATE" 0x00, version 1, 0; one HEAD record (number of the last
+//                  record included (u64), count of fields (u32)), then one FIELD record a field
+//                  (its entry, as is). A file without the header is a snapshot of 0.7.0 (the
+//                  stored state alone, number 0).
+//
+// An entry is a field of the stored-state form (state_entries in value.hpp): its name, type,
+// shape hash and value, serialized. A record number counts the records of one actor, so a
+// snapshot and the records after it never disagree about what comes first.
+const char* to_string(Durability durability) noexcept {
+  switch (durability) {
+    case Durability::None: return "none";
+    case Durability::Flush: return "flush";
+    case Durability::Sync: return "sync";
+  }
+  return "?";
+}
+
+std::optional<Durability> durability_named(std::string_view name) {
+  if (name == "none") return Durability::None;
+  if (name == "flush") return Durability::Flush;
+  if (name == "sync") return Durability::Sync;
+  return std::nullopt;
+}
+
+namespace {
+
+constexpr char kLogMagic[8] = {'C', 'F', 'S', 'T', 'L', 'O', 'G', '\0'};
+constexpr char kSnapMagic[8] = {'C', 'F', 'S', 'T', 'A', 'T', 'E', '\0'};
+constexpr std::uint32_t kStoreVersion = 1;
+enum LogRecord : std::uint8_t { kFields = 1, kWhole = 2, kEmptied = 3 };
+enum SnapRecord : std::uint8_t { kSnapHead = 1, kSnapField = 2 };
+/// Added to a buffer's reservation counter when it is sealed: a reservation that sees it
+/// goes to the next buffer.
+constexpr std::uint64_t kSealed = 1ull << 62;
+
+/// One record being written: its frame is filled in by `finish`.
+class RecordOut {
+ public:
+  explicit RecordOut(std::size_t reserve) { b_.reserve(reserve + spacefile::kFrameBytes); b_.resize(5); }
+  void u32(std::uint32_t x) {
+    for (int i = 0; i < 4; ++i) b_.push_back(static_cast<char>(x >> (8 * i)));
+  }
+  void u64(std::uint64_t x) {
+    for (int i = 0; i < 8; ++i) b_.push_back(static_cast<char>(x >> (8 * i)));
+  }
+  void str(std::string_view s) {
+    u32(static_cast<std::uint32_t>(s.size()));
+    b_.append(s.data(), s.size());
+  }
+  void raw(std::string_view s) { b_.append(s.data(), s.size()); }
+  /// The record: type, length, payload, CRC-32 of the three.
+  std::string finish(std::uint8_t type) {
+    const std::size_t n = b_.size() - 5;
+    if (n > spacefile::kMaxRecord) {
+      throw ActorError("a record of " + std::to_string(n) + " bytes is longer than a record of the store may be (" +
+                       std::to_string(spacefile::kMaxRecord) + ")");
+    }
+    b_[0] = static_cast<char>(type);
+    for (int i = 0; i < 4; ++i) b_[1 + static_cast<std::size_t>(i)] = static_cast<char>(n >> (8 * i));
+    const auto* p = reinterpret_cast<const std::uint8_t*>(b_.data());
+    const std::uint32_t crc = spacefile::crc32(p + 5, n, spacefile::crc32(p, 5));
+    u32(crc);
+    return std::move(b_);
+  }
+
+ private:
+  std::string b_;
+};
+
+std::string file_header(const char* magic) {
+  std::string h(spacefile::kHeaderBytes, '\0');
+  std::memcpy(h.data(), magic, 8);
+  h[8] = static_cast<char>(kStoreVersion);
+  return h;
+}
+
+std::string os_error(const std::string& what) { return what + ": " + std::strerror(errno); }
+
+bool write_all(int fd, const char* data, std::size_t n) {
+  while (n > 0) {
+    const ssize_t k = ::write(fd, data, n);
+    if (k < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    data += k;
+    n -= static_cast<std::size_t>(k);
+  }
+  return true;
+}
+
+void sync_directory(const std::string& dir) {
+  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) throw ActorError(os_error("cannot open the store " + dir));
+  const int r = ::fsync(fd);
+  ::close(fd);
+  if (r != 0) throw ActorError(os_error("cannot sync the store " + dir));
+}
+
+/// The snapshot file of one actor, written whole to a `.tmp` file and renamed over the old
+/// one (a reader sees the old file or the new one).
+void write_snapshot_file(const std::string& path, std::uint64_t number, const std::vector<std::string>& entries,
+                         bool sync) {
+  std::string out = file_header(kSnapMagic);
+  RecordOut head(12);
+  head.u64(number);
+  head.u32(static_cast<std::uint32_t>(entries.size()));
+  out += head.finish(kSnapHead);
+  for (const std::string& entry : entries) {
+    RecordOut field(entry.size());
+    field.raw(entry);
+    out += field.finish(kSnapField);
+  }
+  const std::string tmp = path + ".tmp";
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) throw ActorError(os_error("cannot write the snapshot file " + tmp));
+  const bool ok = write_all(fd, out.data(), out.size()) && (!sync || ::fdatasync(fd) == 0);
+  const std::string why = ok ? std::string() : os_error("cannot write the snapshot file " + tmp);
+  ::close(fd);
+  if (!ok) throw ActorError(why);
+  if (::rename(tmp.c_str(), path.c_str()) != 0) throw ActorError(os_error("cannot move the snapshot into place at " + path));
+}
+
+/// Reads a snapshot file: false when there is none.
+bool read_snapshot_file(const std::string& path, std::uint64_t& number, std::vector<std::string>& entries) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  char magic[8] = {};
+  in.read(magic, sizeof magic);
+  if (in.gcount() != 8 || std::memcmp(magic, kSnapMagic, 8) != 0) {
+    // The form of 0.7.0: the stored state alone.
+    in.clear();
+    in.seekg(0);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    number = 0;
+    entries = bytes.empty() ? std::vector<std::string>{} : split_state(bytes);
+    return true;
+  }
+  in.close();
+  spacefile::Reader reader;
+  std::string why;
+  if (!reader.open(path, why, kSnapMagic, kStoreVersion, "a stored state")) throw ActorError(why);
+  std::uint8_t type = 0;
+  std::vector<std::uint8_t> payload;
+  const auto damaged = [&](const char* what) { return ActorError("the stored state " + path + " is damaged: " + what); };
+  if (reader.next(type, payload) != spacefile::Reader::Next::Record || type != kSnapHead) throw damaged("no head record");
+  spacefile::In head(payload.data(), payload.size());
+  number = head.u64();
+  const std::uint32_t count = head.u32();
+  entries.clear();
+  entries.reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if (reader.next(type, payload) != spacefile::Reader::Next::Record || type != kSnapField) throw damaged("a field is missing");
+    entries.emplace_back(reinterpret_cast<const char*>(payload.data()), payload.size());
+  }
+  return true;
+}
+
+/// What the store knows of one actor.
+struct StateSlot {
+  ActorId id;
+  SpinWord word;  ///< held while the plain fields below are read or changed
+  std::shared_ptr<const std::vector<std::string>> latest;  ///< the state the log holds beyond the file
+  std::uint64_t number = 0;    ///< of the actor's last record
+  std::uint64_t in_file = 0;   ///< the number the snapshot file holds
+  bool known = false;          ///< the file has been looked at
+  bool emptied = false;        ///< the last record emptied the state
+  std::atomic<bool> writing{false};  ///< taken (compare-exchange) by whoever writes the file
+};
+
+/// One of the two buffers records gather in between two writes of the log.
+struct LogBuffer {
+  std::unique_ptr<char[]> data;
+  std::size_t cap = 0;
+  std::atomic<std::uint64_t> reserved{kSealed};
+  std::atomic<std::uint64_t> filled{0};
+  std::atomic<std::uint64_t> failed{0};
+  std::atomic<std::uint64_t> gen{0};
+};
+
+/// Takes a flag by compare-exchange, spinning with backoff while another thread holds it.
+void take_flag(std::atomic<bool>& flag) noexcept {
+  Backoff backoff;
+  bool expected = false;
+  while (!flag.compare_exchange_weak(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) {
+    expected = false;
+    backoff.pause();
+  }
+}
+
+}  // namespace
+
+struct StateLog::Impl {
+  std::string dir;
+  StateLogOptions options;
+  IdTrie<StateSlot> slots;
+
+  LogBuffer buffers[2];
+  std::atomic<LogBuffer*> current{nullptr};
+  std::atomic<std::uint64_t> done_gen{0};  ///< every buffer up to this one is written
+  std::atomic<bool> flushing{false};       ///< held by the one thread that writes the log
+  std::atomic<bool> compacting{false};     ///< held by the one thread that checkpoints
+  std::atomic<bool> breaking{false};  ///< taken by the first thread that finds the log cannot be written
+  std::atomic<bool> broken{false};
+  std::string broken_why;  ///< written before `broken` is raised
+  std::atomic<bool> closed{false};
+
+  // The log being written: changed only by the thread that holds `flushing`.
+  int fd = -1;
+  std::atomic<std::uint64_t> segment{0};  ///< its number
+  std::uint64_t segment_bytes = 0;
+  std::atomic<std::uint64_t> oldest{0};   ///< the oldest log not yet removed (held by `compacting`)
+
+  std::atomic<std::uint64_t> n_records{0}, n_bytes{0}, n_writes{0}, n_syncs{0}, n_snapshots{0}, n_checkpoints{0};
+  StateLogStats recovery;
+
+  bool logging() const noexcept { return options.durability != Durability::None; }
+  bool syncs() const noexcept { return options.durability == Durability::Sync; }
+
+  std::string snap_path(const ActorId& id) const {
+    return dir + "/" + escape_field(id.type) + "@" + escape_field(id.key) + ".snap";
+  }
+  std::string log_path(std::uint64_t number) const {
+    char name[32];
+    std::snprintf(name, sizeof name, "log-%08llu.wal", static_cast<unsigned long long>(number));
+    return dir + "/" + name;
+  }
+
+  [[noreturn]] void fail_log(const std::string& why) {
+    bool first = false;
+    if (breaking.compare_exchange_strong(first, true, std::memory_order_acq_rel)) {
+      broken_why = why;
+      broken.store(true, std::memory_order_release);
+    }
+    throw ActorError(why);
+  }
+  void check() const {
+    if (broken.load(std::memory_order_acquire)) throw ActorError("the log of the store cannot be written: " + broken_why);
+  }
+
+  StateSlot* slot(const ActorId& id) {
+    return slots.find_or_add(id, [](StateSlot&) {});
+  }
+
+  /// Reads the slot's snapshot file once; with `keep`, its entries become `latest`.
+  void know(StateSlot& s, bool keep) {
+    {
+      const SpinHold hold(s.word);
+      if (s.known) return;
+    }
+    std::uint64_t number = 0;
+    std::vector<std::string> entries;
+    const bool found = read_snapshot_file(snap_path(s.id), number, entries);
+    const SpinHold hold(s.word);
+    if (s.known) return;
+    s.known = true;
+    s.number = s.in_file = number;
+    if (keep && found) s.latest = std::make_shared<const std::vector<std::string>>(std::move(entries));
+  }
+
+  // --- the log ------------------------------------------------------------------------------
+  void open_segment(std::uint64_t number) {
+    const std::string path = log_path(number);
+    const int f = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
+    if (f < 0) fail_log(os_error("cannot create the log " + path));
+    const std::string header = file_header(kLogMagic);
+    if (!write_all(f, header.data(), header.size()) || (syncs() && ::fdatasync(f) != 0)) {
+      ::close(f);
+      fail_log(os_error("cannot write the log " + path));
+    }
+    if (fd >= 0) ::close(fd);
+    fd = f;
+    segment_bytes = header.size();
+    segment.store(number, std::memory_order_release);
+    if (syncs()) sync_directory(dir);
+  }
+
+  /// Takes room in the current buffer and copies the record there; gives the buffer's
+  /// generation, which `flush_through` makes durable. A record longer than a buffer is
+  /// written at once (and 0 is given).
+  std::uint64_t put(const std::string& record) {
+    Backoff backoff;
+    for (;;) {
+      check();
+      LogBuffer* buf = current.load(std::memory_order_acquire);
+      if (record.size() > buf->cap) return put_large(record);
+      const std::uint64_t at = buf->reserved.fetch_add(record.size(), std::memory_order_acq_rel);
+      if ((at & kSealed) != 0) {
+        backoff.pause();  // being written: the flusher installs the other buffer
+        continue;
+      }
+      const std::uint64_t gen = buf->gen.load(std::memory_order_relaxed);
+      if (at + record.size() <= buf->cap) {
+        std::memcpy(buf->data.get() + at, record.data(), record.size());
+        buf->filled.fetch_add(record.size(), std::memory_order_release);
+        return gen;
+      }
+      buf->failed.fetch_add(record.size(), std::memory_order_release);
+      flush_through(gen);  // full: it goes out, then the record goes into the next one
+    }
+  }
+
+  std::uint64_t put_large(const std::string& record) {
+    take_flag(flushing);
+    bool rotated = false;
+    try {
+      rotated = flush_current();
+      if (!write_all(fd, record.data(), record.size()) || (syncs() && ::fdatasync(fd) != 0)) {
+        fail_log(os_error("cannot write the log " + log_path(segment.load())));
+      }
+      n_writes.fetch_add(1, std::memory_order_relaxed);
+      if (syncs()) n_syncs.fetch_add(1, std::memory_order_relaxed);
+      n_bytes.fetch_add(record.size(), std::memory_order_relaxed);
+      segment_bytes += record.size();
+      if (!rotated && segment_bytes >= options.log_bytes) {
+        open_segment(segment.load(std::memory_order_relaxed) + 1);
+        rotated = true;
+      }
+    } catch (...) {
+      flushing.store(false, std::memory_order_release);
+      throw;
+    }
+    flushing.store(false, std::memory_order_release);
+    if (rotated) checkpoint_logs();
+    return 0;
+  }
+
+  /// Returns once the buffer of generation `gen` is written (and synced with Sync): the
+  /// caller becomes the flusher when nobody is, otherwise it spins until the flusher is done.
+  void flush_through(std::uint64_t gen) {
+    Backoff backoff;
+    while (done_gen.load(std::memory_order_acquire) < gen) {
+      check();
+      bool expected = false;
+      if (!flushing.compare_exchange_weak(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) {
+        backoff.pause();
+        continue;
+      }
+      bool rotated = false;
+      try {
+        if (done_gen.load(std::memory_order_acquire) < gen) rotated = flush_current();
+      } catch (...) {
+        flushing.store(false, std::memory_order_release);
+        throw;
+      }
+      flushing.store(false, std::memory_order_release);
+      if (rotated) checkpoint_logs();
+      backoff.reset();
+    }
+  }
+
+  /// Holder of `flushing`: seals the current buffer, installs the other one, waits for the
+  /// copies still going into the sealed one and writes it. True when the log was then long
+  /// enough that a new one was started.
+  bool flush_current() {
+    LogBuffer* buf = current.load(std::memory_order_acquire);
+    LogBuffer* next = buf == &buffers[0] ? &buffers[1] : &buffers[0];
+    next->filled.store(0, std::memory_order_relaxed);
+    next->failed.store(0, std::memory_order_relaxed);
+    next->gen.store(buf->gen.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    next->reserved.store(0, std::memory_order_release);
+    current.store(next, std::memory_order_release);
+    const std::uint64_t total = buf->reserved.fetch_add(kSealed, std::memory_order_acq_rel);
+    Backoff backoff;
+    while (buf->filled.load(std::memory_order_acquire) + buf->failed.load(std::memory_order_acquire) != total) backoff.pause();
+    const std::uint64_t size = buf->filled.load(std::memory_order_acquire);
+    if (size > 0) {
+      if (!write_all(fd, buf->data.get(), size) || (syncs() && ::fdatasync(fd) != 0)) {
+        fail_log(os_error("cannot write the log " + log_path(segment.load())));
+      }
+      n_writes.fetch_add(1, std::memory_order_relaxed);
+      if (syncs()) n_syncs.fetch_add(1, std::memory_order_relaxed);
+      n_bytes.fetch_add(size, std::memory_order_relaxed);
+      segment_bytes += size;
+    }
+    done_gen.store(buf->gen.load(std::memory_order_relaxed), std::memory_order_release);
+    if (segment_bytes >= options.log_bytes) {
+      open_segment(segment.load(std::memory_order_relaxed) + 1);
+      return true;
+    }
+    return false;
+  }
+
+  // --- snapshots and checkpoints ------------------------------------------------------------
+  /// Writes the slot's snapshot file when the log holds more than it. With `forget`, the
+  /// state then leaves memory (the file holds it).
+  void write_slot(StateSlot& s, bool forget) {
+    take_flag(s.writing);
+    try {
+      std::shared_ptr<const std::vector<std::string>> latest;
+      std::uint64_t number = 0;
+      std::uint64_t in_file = 0;
+      bool emptied = false;
+      {
+        const SpinHold hold(s.word);
+        latest = s.latest;
+        number = s.number;
+        in_file = s.in_file;
+        emptied = s.emptied;
+      }
+      if (number > in_file && (latest != nullptr || emptied)) {
+        write_snapshot_file(snap_path(s.id), number, latest != nullptr ? *latest : std::vector<std::string>{}, syncs());
+        n_snapshots.fetch_add(1, std::memory_order_relaxed);
+        const SpinHold hold(s.word);
+        if (s.in_file < number) s.in_file = number;
+      }
+      if (forget) {
+        const SpinHold hold(s.word);
+        if (s.number == number) s.latest.reset();
+      }
+    } catch (...) {
+      s.writing.store(false, std::memory_order_release);
+      throw;
+    }
+    s.writing.store(false, std::memory_order_release);
+  }
+
+  void write_changed_slots() {
+    std::vector<StateSlot*> changed;
+    slots.each([&](StateSlot& s) {
+      const SpinHold hold(s.word);
+      if (s.number > s.in_file) changed.push_back(&s);
+    });
+    for (StateSlot* s : changed) write_slot(*s, false);
+  }
+
+  void remove_logs_below(std::uint64_t limit) {
+    for (std::uint64_t k = oldest.load(std::memory_order_relaxed); k < limit; ++k) {
+      if (::unlink(log_path(k).c_str()) != 0 && errno != ENOENT) {
+        throw ActorError(os_error("cannot remove the log " + log_path(k)));
+      }
+    }
+    oldest.store(limit, std::memory_order_relaxed);
+    if (syncs()) sync_directory(dir);
+  }
+
+  /// After a new log has started: the snapshot of every actor changed since its last one is
+  /// written, then the logs before the current one go. One thread at a time; another that
+  /// finds it busy leaves the work to it (it looks again before it stops).
+  void checkpoint_logs() {
+    for (;;) {
+      bool expected = false;
+      if (!compacting.compare_exchange_strong(expected, true, std::memory_order_acquire, std::memory_order_relaxed)) return;
+      try {
+        for (;;) {
+          const std::uint64_t limit = segment.load(std::memory_order_acquire);
+          if (oldest.load(std::memory_order_relaxed) >= limit || closed.load(std::memory_order_acquire)) break;
+          check();
+          write_changed_slots();
+          remove_logs_below(limit);
+          n_checkpoints.fetch_add(1, std::memory_order_relaxed);
+        }
+      } catch (const std::exception& e) {
+        compacting.store(false, std::memory_order_release);
+        fail_log(e.what());
+      }
+      compacting.store(false, std::memory_order_release);
+      if (oldest.load(std::memory_order_acquire) >= segment.load(std::memory_order_acquire) ||
+          closed.load(std::memory_order_acquire)) {
+        return;
+      }
+    }
+  }
+
+  // --- recovery -----------------------------------------------------------------------------
+  /// Applies one record of a log to the state the store knows (recovery only).
+  void apply(std::uint8_t type, const std::vector<std::uint8_t>& payload) {
+    spacefile::In in(payload.data(), payload.size());
+    ActorId id;
+    id.type = in.str();
+    id.key = in.str();
+    const std::uint64_t number = in.u64();
+    StateSlot& s = *slot(id);
+    know(s, true);
+    if (number <= s.number) return;  // the snapshot file holds it already
+    std::vector<std::string> entries;
+    if (type == kFields || type == kWhole) {
+      const std::uint32_t count = in.u32();
+      entries.reserve(count);
+      for (std::uint32_t i = 0; i < count; ++i) entries.push_back(in.str());
+    }
+    if (type == kFields && s.latest != nullptr) {
+      std::vector<std::string> merged = *s.latest;
+      std::vector<std::string> names;
+      names.reserve(merged.size());
+      for (const std::string& entry : merged) names.push_back(state_entry_name(entry));
+      for (std::string& entry : entries) {
+        const std::string name = state_entry_name(entry);
+        const auto at = std::find(names.begin(), names.end(), name);
+        if (at == names.end()) {
+          names.push_back(name);
+          merged.push_back(std::move(entry));
+        } else {
+          merged[static_cast<std::size_t>(at - names.begin())] = std::move(entry);
+        }
+      }
+      entries = std::move(merged);
+    }
+    if (type == kEmptied) {
+      s.latest.reset();
+      s.emptied = true;
+    } else {
+      s.latest = std::make_shared<const std::vector<std::string>>(std::move(entries));
+      s.emptied = false;
+    }
+    s.number = number;
+    ++recovery.recovered_records;
+  }
+
+  void recover() {
+    std::vector<std::uint64_t> logs;
+    std::error_code ec;
+    for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
+      const std::string name = item.path().filename().string();
+      if (name.size() == 16 && name.compare(0, 4, "log-") == 0 && name.compare(12, 4, ".wal") == 0) {
+        logs.push_back(std::strtoull(name.c_str() + 4, nullptr, 10));
+      }
+    }
+    if (ec) throw ActorError("cannot read the store " + dir + ": " + ec.message());
+    std::sort(logs.begin(), logs.end());
+    std::uint8_t type = 0;
+    std::vector<std::uint8_t> payload;
+    for (const std::uint64_t k : logs) {
+      const std::string path = log_path(k);
+      std::error_code size_ec;
+      if (std::filesystem::file_size(path, size_ec) < spacefile::kHeaderBytes) continue;  // cut before its header was whole
+      spacefile::Reader reader;
+      std::string why;
+      if (!reader.open(path, why, kLogMagic, kStoreVersion, "a log of actor state")) throw ActorError(why);
+      for (;;) {
+        const std::uint64_t at = reader.offset();
+        const spacefile::Reader::Next next = reader.next(type, payload);
+        if (next == spacefile::Reader::Next::End || next == spacefile::Reader::Next::Cut) break;  // a torn last record: dropped
+        if (next == spacefile::Reader::Next::Damaged) {
+          throw ActorError(path + " is damaged: the record at byte " + std::to_string(at) + " does not match its checksum");
+        }
+        try {
+          apply(type, payload);
+        } catch (const std::exception& e) {
+          throw ActorError(path + " is damaged: the record at byte " + std::to_string(at) + ": " + e.what());
+        }
+      }
+    }
+    std::uint64_t actors = 0;
+    slots.each([&](StateSlot& s) {
+      if (s.number > s.in_file) ++actors;
+    });
+    recovery.recovered_actors = actors;
+    write_changed_slots();
+    // The files hold everything now: the recovered states leave memory, the logs go.
+    slots.each([](StateSlot& s) { s.latest.reset(); });
+    const std::uint64_t next = logs.empty() ? 1 : logs.back() + 1;
+    oldest.store(logs.empty() ? next : logs.front(), std::memory_order_relaxed);
+    remove_logs_below(next);
+    if (logging()) open_segment(next);
+  }
+};
+
+StateLog::StateLog(std::string directory, StateLogOptions options) : impl_(std::make_unique<Impl>()) {
+  const auto start = std::chrono::steady_clock::now();
+  impl_->dir = std::move(directory);
+  impl_->options = options;
+  if (impl_->options.buffer_bytes < 4096) impl_->options.buffer_bytes = 4096;
+  std::error_code ec;
+  std::filesystem::create_directories(impl_->dir, ec);
+  if (ec) throw ActorError("the store `" + impl_->dir + "` cannot be made: " + ec.message());
+  for (LogBuffer& buf : impl_->buffers) {
+    buf.cap = impl_->options.buffer_bytes;
+    buf.data = std::make_unique<char[]>(buf.cap);
+  }
+  impl_->buffers[0].gen.store(1, std::memory_order_relaxed);
+  impl_->buffers[0].reserved.store(0, std::memory_order_relaxed);
+  impl_->current.store(&impl_->buffers[0], std::memory_order_release);
+  impl_->recover();
+  impl_->recovery.recovery_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+StateLog::~StateLog() {
+  try {
+    close();
+  } catch (...) {
+    // A store that cannot be finished leaves its log: the next open replays it.
+  }
+  if (impl_->fd >= 0) ::close(impl_->fd);
+}
+
+const StateLogOptions& StateLog::options() const noexcept { return impl_->options; }
+
+StateLogStats StateLog::stats() const {
+  StateLogStats s = impl_->recovery;
+  s.records = impl_->n_records.load(std::memory_order_relaxed);
+  s.bytes = impl_->n_bytes.load(std::memory_order_relaxed);
+  s.writes = impl_->n_writes.load(std::memory_order_relaxed);
+  s.syncs = impl_->n_syncs.load(std::memory_order_relaxed);
+  s.snapshots = impl_->n_snapshots.load(std::memory_order_relaxed);
+  s.checkpoints = impl_->n_checkpoints.load(std::memory_order_relaxed);
+  return s;
+}
+
+std::string StateLog::snapshot_path(const ActorId& id) const { return impl_->snap_path(id); }
+std::string StateLog::log_path(std::uint64_t number) const { return impl_->log_path(number); }
+
+StateLog* StateLog::log_for(const ActorId& id) {
+  (void)id;
+  return impl_->logging() ? this : nullptr;
+}
+
+void StateLog::append_fields(const ActorId& id, std::shared_ptr<const std::vector<std::string>> latest,
+                             const std::vector<std::size_t>& changed) {
+  Impl& m = *impl_;
+  if (m.closed.load(std::memory_order_acquire)) throw ActorError("the store " + m.dir + " is closed");
+  m.check();
+  StateSlot& s = *m.slot(id);
+  m.know(s, false);
+  std::uint64_t number = 0;
+  {
+    const SpinHold hold(s.word);
+    number = s.number + 1;
+  }
+  std::size_t bytes = id.type.size() + id.key.size() + 24;
+  for (const std::size_t i : changed) bytes += (*latest)[i].size() + 4;
+  RecordOut out(bytes);
+  out.str(id.type);
+  out.str(id.key);
+  out.u64(number);
+  out.u32(static_cast<std::uint32_t>(changed.size()));
+  for (const std::size_t i : changed) out.str((*latest)[i]);
+  const std::string record = out.finish(changed.size() == latest->size() ? kWhole : kFields);
+  {
+    // The slot first: a checkpoint that starts now writes this state to the file before it
+    // removes the log the record lands in.
+    const SpinHold hold(s.word);
+    s.latest = std::move(latest);
+    s.number = number;
+    s.emptied = false;
+  }
+  m.n_records.fetch_add(1, std::memory_order_relaxed);
+  if (!m.logging()) return;
+  const std::uint64_t gen = m.put(record);
+  m.flush_through(gen);
+}
+
+void StateLog::snapshot(const ActorId& id, bool forget) {
+  StateSlot& s = *impl_->slot(id);
+  impl_->write_slot(s, forget);
+}
+
+void StateLog::save(const ActorId& id, std::string bytes) {
+  auto latest = std::make_shared<const std::vector<std::string>>(split_state(bytes));
+  std::vector<std::size_t> all(latest->size());
+  for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
+  append_fields(id, std::move(latest), all);
+  snapshot(id, true);  // the file holds it now: memory keeps none of it (a passivated actor's)
+}
+
+std::optional<std::string> StateLog::load(const ActorId& id) {
+  Impl& m = *impl_;
+  StateSlot& s = *m.slot(id);
+  m.know(s, false);
+  std::shared_ptr<const std::vector<std::string>> latest;
+  {
+    const SpinHold hold(s.word);
+    if (s.emptied) return std::nullopt;
+    latest = s.latest;
+  }
+  if (latest != nullptr) return join_state(*latest);
+  std::uint64_t number = 0;
+  std::vector<std::string> entries;
+  if (!read_snapshot_file(m.snap_path(id), number, entries) || entries.empty()) return std::nullopt;
+  return join_state(entries);
+}
+
+void StateLog::erase(const ActorId& id) {
+  Impl& m = *impl_;
+  StateSlot& s = *m.slot(id);
+  m.know(s, false);
+  if (!m.logging()) {
+    take_flag(s.writing);
+    std::error_code ec;
+    std::filesystem::remove(m.snap_path(id), ec);
+    {
+      const SpinHold hold(s.word);
+      s.latest.reset();
+      s.in_file = s.number;
+    }
+    s.writing.store(false, std::memory_order_release);
+    return;
+  }
+  m.check();
+  std::uint64_t number = 0;
+  {
+    const SpinHold hold(s.word);
+    number = s.number + 1;
+    s.latest.reset();
+    s.emptied = true;
+    s.number = number;
+  }
+  RecordOut out(id.type.size() + id.key.size() + 16);
+  out.str(id.type);
+  out.str(id.key);
+  out.u64(number);
+  m.n_records.fetch_add(1, std::memory_order_relaxed);
+  m.flush_through(m.put(out.finish(kEmptied)));
+}
+
+void StateLog::close() {
+  Impl& m = *impl_;
+  if (m.closed.exchange(true, std::memory_order_acq_rel)) return;
+  if (m.logging() && !m.broken.load(std::memory_order_acquire)) {
+    // What the buffers hold goes out, then every changed state goes to its file, and the
+    // logs go: a store that was closed is its snapshot files alone.
+    m.flush_through(m.current.load(std::memory_order_acquire)->gen.load(std::memory_order_acquire));
+    take_flag(m.compacting);
+    try {
+      m.write_changed_slots();
+      take_flag(m.flushing);
+      if (m.fd >= 0) ::close(m.fd);
+      m.fd = -1;
+      m.remove_logs_below(m.segment.load(std::memory_order_relaxed) + 1);
+      m.flushing.store(false, std::memory_order_release);
+    } catch (...) {
+      m.compacting.store(false, std::memory_order_release);
+      throw;
+    }
+    m.compacting.store(false, std::memory_order_release);
+  } else if (!m.logging()) {
+    m.write_changed_slots();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Write-ahead logs
 // ---------------------------------------------------------------------------
 // In memory: a list that only grows at its head, by compare-exchange.
@@ -636,8 +1379,11 @@ struct Cell {
   std::atomic<std::uint64_t> failures{0};
   std::atomic<std::uint64_t> handled{0};
   std::atomic<std::int64_t> last_active_ns{0};
+  StateLog* log = nullptr;  ///< the store's log of this actor's state, if it has one (set when the cell is made)
   // --- consumer-owned ---
   std::unique_ptr<Actor> actor;
+  /// With a log: the state as the log holds it (entries), to tell which fields a message changed.
+  std::shared_ptr<const std::vector<std::string>> logged;
   Rng rng;
   std::uint32_t restart_count = 0;
   bool suspended = false;  ///< waiting for a supervisor's decision: only the system lane runs
@@ -707,6 +1453,18 @@ class RunQueue {
 /// waits (await, backpressure) keeps running other actors instead of
 /// blocking a worker.
 thread_local const void* tl_pool_of = nullptr;
+
+/// The messages a handler of an actor whose state is logged has told and that wait until its
+/// state is committed: they acknowledge the message it handles, so they go out after the log
+/// holds what it changed. One for each handler on this thread's stack (a handler that waits
+/// runs others on top of it).
+struct Outbox {
+  const void* system = nullptr;
+  Cell* cell = nullptr;
+  std::vector<std::pair<ActorId, Envelope*>> held;
+  Outbox* outer = nullptr;
+};
+thread_local Outbox* tl_outbox = nullptr;
 
 constexpr int kBatch = 32;              ///< messages per scheduling of one actor
 constexpr std::uint32_t kMaxHops = 16;  ///< bound on an escalation chain
@@ -782,6 +1540,7 @@ struct ActorSystem::Impl {
     if (type == nullptr) return nullptr;
     return cells.find_or_add(id, [&](Cell& cell) {
       cell.type = type;
+      cell.log = snapshots->log_for(id);
       cell.rng.reseed(Rng::mix(self->config_.seed, Rng::hash(id.str())));
     });
   }
@@ -1036,9 +1795,16 @@ struct ActorSystem::Impl {
     try {
       std::unique_ptr<Actor> actor = cell.type->factory(cell.id);
       if (!actor) throw ActorError("the factory of " + cell.type->name + " returned no actor");
+      cell.logged.reset();
       if (const auto snapshot = snapshots->load(cell.id)) {
         actor->restore(*snapshot);
         restored = true;
+        if (cell.log != nullptr) {
+          // What the log holds: what on_activate changes (a new field's initialiser, the
+          // handler) is written by the next commit.
+          auto entries = std::make_shared<std::vector<std::string>>();
+          if (actor->state_entries(*entries)) cell.logged = std::move(entries);
+        }
       }
       cell.actor = std::move(actor);
       ActorContext ctx(self, &cell.id, &cell.rng, &cell);
@@ -1066,7 +1832,12 @@ struct ActorSystem::Impl {
     try {
       ActorContext ctx(self, &cell.id, &cell.rng, &cell);
       cell.actor->on_passivate(ctx);
-      snapshots->save(cell.id, cell.actor->snapshot());
+      if (cell.log != nullptr) {
+        commit_state(cell);
+        cell.log->snapshot(cell.id, true);
+      } else {
+        snapshots->save(cell.id, cell.actor->snapshot());
+      }
     } catch (const std::exception& e) {
       error = std::string("passivation failed: ") + e.what();
     } catch (...) {
@@ -1077,6 +1848,7 @@ struct ActorSystem::Impl {
       return false;
     }
     cell.actor.reset();
+    cell.logged.reset();
     cell.passivations.fetch_add(1, std::memory_order_relaxed);
     cell.state.store(ActorState::Passive, std::memory_order_release);
     emit(SystemEvent::Kind::Passivated, cell.id);
@@ -1085,6 +1857,7 @@ struct ActorSystem::Impl {
 
   void stop(Cell& cell, const std::string& reason) {
     cell.actor.reset();
+    cell.logged.reset();
     cell.suspended = false;
     cell.state.store(ActorState::Stopped, std::memory_order_release);
     emit(SystemEvent::Kind::Stopped, cell.id, reason);
@@ -1102,7 +1875,14 @@ struct ActorSystem::Impl {
     ++cell.restart_count;
     cell.restarts.fetch_add(1, std::memory_order_relaxed);
     cell.actor.reset();  // the bad state is discarded
-    if (!options.restore_snapshot_on_restart) snapshots->erase(cell.id);
+    cell.logged.reset();
+    if (!options.restore_snapshot_on_restart) {
+      try {
+        snapshots->erase(cell.id);
+      } catch (const std::exception& e) {
+        emit(SystemEvent::Kind::Failed, cell.id, std::string("the stored state was not emptied: ") + e.what());
+      }
+    }
     cell.state.store(ActorState::Passive, std::memory_order_release);
     emit(SystemEvent::Kind::Restarted, cell.id, error);
   }
@@ -1149,6 +1929,54 @@ struct ActorSystem::Impl {
     }
   }
 
+  // --- the log of state ---------------------------------------------------------------
+  /// Appends the fields of the actor's state that changed since the log last had them and
+  /// waits until the log holds them as durably as the store asks. Throws when it cannot.
+  void commit_state(Cell& cell) {
+    if (cell.log == nullptr || !cell.actor) return;
+    auto entries = std::make_shared<std::vector<std::string>>();
+    if (!cell.actor->state_entries(*entries)) return;
+    std::vector<std::size_t> changed;
+    const std::vector<std::string>* old = cell.logged.get();
+    for (std::size_t i = 0; i < entries->size(); ++i) {
+      if (old == nullptr || i >= old->size() || (*old)[i] != (*entries)[i]) changed.push_back(i);
+    }
+    if (changed.empty()) return;
+    std::shared_ptr<const std::vector<std::string>> latest = std::move(entries);
+    cell.log->append_fields(cell.id, latest, changed);
+    cell.logged = std::move(latest);
+  }
+
+  void release_held(Outbox& box) {
+    std::vector<std::pair<ActorId, Envelope*>> held;
+    held.swap(box.held);
+    for (auto& [to, env] : held) {
+      const SendStatus status = submit(to, env);
+      if (status != SendStatus::Accepted) {
+        emit(SystemEvent::Kind::DeadLetter, to, std::string(to_string(status)) + ": " + env->message.type);
+        delete env;
+      }
+    }
+  }
+
+  void drop_held(Outbox& box) {
+    for (auto& held : box.held) delete held.second;
+    box.held.clear();
+  }
+
+  /// Before anything leaves a handler of a logged actor (an ask, a message to a bounded
+  /// mailbox, the end of the handler): the state is committed, then what it told goes out.
+  /// When the commit fails, nothing it told goes: it would acknowledge what was not kept.
+  void settle(Outbox& box) {
+    try {
+      commit_state(*box.cell);
+    } catch (...) {
+      drop_held(box);
+      throw;
+    }
+    release_held(box);
+  }
+
   // --- message processing ----------------------------------------------------------
   void handle_user(Cell& cell, Envelope& env) {
     if (cell.state.load(std::memory_order_acquire) == ActorState::Stopped) {
@@ -1171,8 +1999,21 @@ struct ActorSystem::Impl {
       wal->append(record);
     }
     ActorContext ctx(self, &cell.id, &cell.rng, &cell);
+    // With a log, what the handler tells waits in `box` until its state is committed.
+    Outbox box;
+    const bool logs = cell.log != nullptr;
+    if (logs) {
+      box.system = this;
+      box.cell = &cell;
+      box.outer = tl_outbox;
+      tl_outbox = &box;
+    }
     try {
       RuntimeValue value = cell.actor->receive(ctx, env.message);
+      if (logs) {
+        tl_outbox = box.outer;
+        settle(box);  // the state is in the log before the reply and the messages go out
+      }
       cell.handled.fetch_add(1, std::memory_order_relaxed);
       cell.last_active_ns.store(now_ns(), std::memory_order_relaxed);
       if (env.reply) (void)env.reply->set_value(std::move(value));
@@ -1183,6 +2024,12 @@ struct ActorSystem::Impl {
     } catch (...) {
       error = "unknown exception";
       if (env.reply) (void)env.reply->set_error(std::current_exception());
+    }
+    if (logs) {
+      // A handler that failed: what it told goes, as without a store (a failed commit has
+      // dropped it already); its state is discarded by the restart.
+      tl_outbox = box.outer;
+      release_held(box);
     }
     cell.last_active_ns.store(now_ns(), std::memory_order_relaxed);
     fail(cell, error);
@@ -1309,6 +2156,21 @@ void ActorSystem::register_virtual_actor(std::string type, ActorFactory factory,
 bool ActorSystem::has_type(const std::string& type) const { return impl_->find_type(type) != nullptr; }
 
 SendStatus ActorSystem::tell(const ActorId& to, ActorMessage message) {
+  Outbox* box = tl_outbox;
+  if (box != nullptr && box->system == impl_.get() && !impl_->stopping.load(std::memory_order_acquire)) {
+    // A handler of a logged actor: the message waits until the handler's state is committed.
+    Cell* cell = impl_->find_or_create(to);
+    if (cell != nullptr && cell->state.load(std::memory_order_acquire) != ActorState::Stopped) {
+      if (cell->type->options.mailbox_capacity == 0) {
+        auto* held = new Envelope;
+        held->kind = Envelope::Kind::User;
+        held->message = std::move(message);
+        box->held.emplace_back(to, held);
+        return SendStatus::Accepted;
+      }
+      impl_->settle(*box);  // a bounded mailbox may make the sender wait: what came before goes first
+    }
+  }
   auto* env = new Envelope;
   env->kind = Envelope::Kind::User;
   env->message = std::move(message);
@@ -1321,6 +2183,8 @@ SendStatus ActorSystem::tell(const ActorId& to, ActorMessage message) {
 }
 
 Reply ActorSystem::ask(const ActorId& to, ActorMessage message) {
+  Outbox* box = tl_outbox;
+  if (box != nullptr && box->system == impl_.get()) impl_->settle(*box);  // the ask acknowledges what came before
   auto* env = new Envelope;
   env->kind = Envelope::Kind::User;
   env->message = std::move(message);
@@ -1526,7 +2390,12 @@ std::vector<RootFailure> ActorSystem::shutdown() {
       try {
         ActorContext ctx(this, &cell->id, &cell->rng, cell);
         cell->actor->on_passivate(ctx);
-        impl_->snapshots->save(cell->id, cell->actor->snapshot());
+        if (cell->log != nullptr) {
+          impl_->commit_state(*cell);
+          cell->log->snapshot(cell->id, true);
+        } else {
+          impl_->snapshots->save(cell->id, cell->actor->snapshot());
+        }
         cell->passivations.fetch_add(1, std::memory_order_relaxed);
         impl_->emit(SystemEvent::Kind::Passivated, cell->id, "shutdown");
       } catch (const std::exception& e) {
@@ -1536,8 +2405,14 @@ std::vector<RootFailure> ActorSystem::shutdown() {
         unsaved.push_back(RootFailure{cell->id, "unknown exception"});
       }
       cell->actor.reset();
+      cell->logged.reset();
       cell->state.store(ActorState::Passive, std::memory_order_release);
     }
+  }
+  try {
+    impl_->snapshots->close();
+  } catch (const std::exception& e) {
+    unsaved.push_back(RootFailure{ActorId{"store", "close"}, e.what()});
   }
   impl_->runnable.clear();
   impl_->pending.store(0, std::memory_order_release);
@@ -1548,6 +2423,11 @@ std::vector<RootFailure> ActorSystem::shutdown() {
 void ActorContext::checkpoint() {
   auto* cell = static_cast<Cell*>(cell_);
   if (cell == nullptr || !cell->actor) return;
+  if (cell->log != nullptr) {
+    system_->impl_->commit_state(*cell);
+    cell->log->snapshot(cell->id, false);
+    return;
+  }
   system_->impl_->snapshots->save(cell->id, cell->actor->snapshot());
 }
 

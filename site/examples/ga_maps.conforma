@@ -1,0 +1,10 @@
+let p = ga_point([1.0, 2.0, 0.5]);
+let mirror = ga_reflection([0.0, 0.0, 1.0], 1.0);
+let ball = ga_inversion([0.0, 0.0, 0.0], 3.0);
+print(ga_unpoint(ga_sandwich(mirror, p)), ga_unpoint(ga_sandwich(ball, p)));
+let turn = ga_motor([1.0, 1.0, 0.0], ga_outer(ga_blade(3, 1), ga_blade(3, 2)), pi / 2.0);
+let q = ga_unpoint(ga_sandwich(turn, p));
+let both = ga_unpoint(ga_sandwich(ga_gp(turn, mirror), p));
+print(round(q[0], 9), round(q[1], 9), round(q[2], 9), round(both[0], 9), round(both[1], 9), round(both[2], 9));
+let half = ga_interp(ga_translator([0.0, 0.0, 0.0]), ga_translator([2.0, 4.0, 6.0]), 0.5);
+print(ga_unpoint(ga_sandwich(half, ga_point([0.0, 0.0, 0.0]))), ga_log(ga_translator([2.0, 0.0, 0.0]))[9]);

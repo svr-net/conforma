@@ -1,0 +1,2 @@
+[apple, fig, pear] Node(Node(Leaf, apple, Node(Leaf, fig, Leaf)), pear, Leaf)
+Pair(first: fig, second: 7) 8 Pair(first: 1, second: Leaf) true

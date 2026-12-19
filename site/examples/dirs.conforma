@@ -1,0 +1,23 @@
+// A directory and everything in it, or a file.
+def remove_all(path: String) -> Result<Unit, String> with io {
+  if (!is_dir(path)) {
+    return remove_file(path);
+  }
+  let names = try list_dir(path);
+  for name in names {
+    try remove_all(path + "/" + name);
+  }
+  return remove_dir(path);
+}
+
+def main() -> Result<Unit, String> with io {
+  let root = "dir_example";
+  try make_dir(root + "/objects/ab");
+  for name in ["HEAD", "objects/ab/12", "objects/ab/03"] {
+    let f = try create(root + "/" + name);
+    try close(f);
+  }
+  print(try list_dir(root), try list_dir(root + "/objects/ab"), is_dir(root + "/HEAD"));
+  print(len(random_bytes(32)), env("DIR_EXAMPLE_UNSET"));
+  return remove_all(root);
+}

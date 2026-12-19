@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Functions — Conforma</title>
+<meta name="description" content="Functions in Conforma: inout parameters, functions of a type, type parameters, traits, functions handed to functions and kept as values.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html" aria-current="page">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Functions</h1>
+<p class="lead">Functions that change the caller's value in place, functions of a type, type parameters with traits, and functions handed around and kept as values. All of it is settled before the program runs: nothing is dispatched or boxed at run time.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#def">Functions and their effects</a>
+</li>
+<li><a href="#inout">Changing the caller's value: inout</a>
+</li>
+<li><a href="#methods">Functions of a type</a>
+</li>
+<li><a href="#generics">Type parameters</a>
+<ul>
+<li><a href="#generic-types">Structs and enums with type parameters</a></li>
+</ul></li>
+<li><a href="#traits">Traits</a>
+</li>
+<li><a href="#handed">Functions handed to functions</a>
+</li>
+<li><a href="#values">Functions kept as values</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="def">Functions and their effects</h2>
+<p>A function is declared with <code>def</code>, its parameters typed, its result after <code>-&gt;</code>. A function's effects are part of its signature: a <code>def</code> without <code>with</code> is pure, and one that does I/O, routes through an index, measures a qubit or sends messages says so (<code>with io</code>, <code>with approx_route</code>, <code>with quantum_stochastic</code>, <code>with actor_io</code>). The checker reports anything a function does beyond its effects (E0401). See <a href="programs.html#effects">effects</a>.</p>
+<figure class="code">
+<figcaption><a href="examples/effects_short.conforma">effects_short.conforma</a><span>conforma run effects_short.conforma</span></figcaption>
+<pre data-example="effects_short"><code>space Map { dim: 3 }
+
+def halfway(a: Point&lt;Map&gt;, b: Point&lt;Map&gt;) -&gt; Float {
+  return dist(a, b) / 2;
+}
+
+def closest(q: Point&lt;Map&gt;) -&gt; String with approx_route {
+  return nearest(Map, q, 1)[0].name;
+}
+
+def coin() -&gt; Int with quantum_stochastic {
+  let q = qubit();
+  h q;
+  return int(measure q);
+}
+
+def place(name: String, v: Vec) -&gt; Int with actor_io {
+  return insert(Map, name, v);
+}
+
+place("x", [1.0, 0.0, 0.0]);
+place("y", [0.0, 1.0, 0.0]);
+let p = point(Map, [0.9, 0.2, 0.0]);
+print(round(halfway(p, lookup(Map, "x")), 3), closest(p), coin() &lt; 2);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="effects_short.out"><code>0.109 x true
+</code></pre>
+</figure>
+<p>A function sees its parameters, its own variables, the constants, the declared spaces, functions and actors - not the variables of the top level. A pure function's answer therefore depends on its arguments alone.</p>
+
+<h2 id="inout">Changing the caller's value: inout</h2>
+<p>A function that should change the caller's value declares the parameter <code>inout</code>, and the call says <code>inout</code> too. The function then works on the caller's own list, map, struct or number: nothing is copied in, nothing is copied back.</p>
+<figure class="code">
+<figcaption><a href="examples/inout.conforma">inout.conforma</a><span>conforma run inout.conforma</span></figcaption>
+<pre data-example="inout"><code>struct Tally {
+  count: Int,
+  names: List&lt;String&gt;
+}
+
+def note(inout t: Tally, name: String) {
+  t.count += 1;
+  append(t.names, name);
+}
+
+var seen: Map&lt;String, Tally&gt; = map();
+for word in ["b", "a", "b"] {
+  if (!has(seen, word)) {
+    seen[word] = Tally(0, []);
+  }
+  note(inout seen[word], word);
+}
+print(seen["b"], len(seen), keys(seen), get(seen, "z"));
+let gone = erase(seen, "a");
+print(gone, has(seen, "a"));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="inout.out"><code>Tally(count: 2, names: [b, b]) 2 [b, a] None
+true false
+</code></pre>
+</figure>
+<p>The rules of <code>inout</code> (E0320) keep one owner at a time: the argument is a variable, a field, an item or an entry; one call does not hold the same variable twice; a call with an <code>inout</code> argument stands alone as a statement (or is the whole value of a <code>let</code>, an assignment, a <code>return</code> or a condition); messages never carry <code>inout</code>. The interpreter moves the value into the call and back; a compiled program passes a reference. Reading never copies the container either: <code>m[k]</code>, <code>len(xs)</code>, <code>xs[i].field</code> and a value passed to a function that only reads it are served where the value sits.</p>
+
+<h2 id="methods">Functions of a type</h2>
+<p><code>def Account.deposit(...)</code> is the function <code>deposit</code> of <code>Account</code>. It is called on a value, <code>a.deposit(1250)</code>, and the value in front is its first argument; when that parameter is <code>inout</code>, the call changes the value where it is. A function with nothing in front (<code>def Account.open(owner: String)</code>) is called on the type: <code>Account.open("ada")</code>. The types that own functions are structs, enums, and the built-in types that take no parameter (<code>Int</code>, <code>String</code>, <code>Bytes</code>, <code>Vec</code>, ...). <code>x.name(args)</code> is also a way to write <code>name(x, args)</code>, so <code>xs.len()</code> and <code>text.slice(0, 3).len()</code> read from left to right.</p>
+<figure class="code">
+<figcaption><a href="examples/methods.conforma">methods.conforma</a><span>conforma run methods.conforma</span></figcaption>
+<pre data-example="methods"><code>struct Account {
+  owner: String,
+  cents: Int,
+  log: List&lt;String&gt;
+}
+
+def Account.open(owner: String) -&gt; Account {
+  return Account(owner, 0, []);
+}
+
+def Account.deposit(inout a: Account, cents: Int) {
+  a.cents += cents;
+  a.log.append("in " + cents.str());
+}
+
+def Account.withdraw(inout a: Account, cents: Int) -&gt; Result&lt;Int, String&gt; {
+  if (cents &gt; a.cents) {
+    return Err(a.owner + " has only " + a.cents.str());
+  }
+  a.cents -= cents;
+  a.log.append("out " + cents.str());
+  return Ok(a.cents);
+}
+
+def Account.rich(a: Account) -&gt; Bool {
+  return a.cents &gt;= 1000;
+}
+
+def Int.euros(cents: Int) -&gt; String {
+  return (cents / 100).str() + "." + (cents % 100 + 100).str().slice(1, 3);
+}
+
+var a = Account.open("ada");
+a.deposit(1250);
+let left = a.withdraw(300);
+let refused = a.withdraw(5000);
+print(left, refused);
+print(a.cents.euros(), a.rich(), a.log.len(), a.log);
+
+var book: Map&lt;String, Account&gt; = map();
+book["bo"] = Account.open("bo");
+book["bo"].deposit(75);
+Account.deposit(inout book["bo"], 5);
+print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="methods.out"><code>Ok(950) Err(ada has only 950)
+9.50 false 2 [in 1250, out 300]
+0.80 true 1
+</code></pre>
+</figure>
+<p>Nothing is hidden in such a call: there is no implicit receiver, no inheritance and nothing looked up while the program runs.</p>
+
+<h2 id="generics">Type parameters</h2>
+<p><code>def largest&lt;T&gt;(xs: List&lt;T&gt;, least: T) -&gt; T</code> works on a list of anything. A call does not write the types: they are told from the arguments, or from the place the result goes to (<code>let xs: List&lt;Int&gt; = empty();</code>); a call that leaves a type open is an error (E0322). The body is checked once, where it is written: of a <code>T</code> it knows only what every type shares (copy, <code>==</code>, print, keep in a collection). Anything more - <code>&lt;</code>, <code>+</code>, a function of its type - is asked for with a trait, as <code>T: Ordered</code> below.</p>
+<figure class="code">
+<figcaption><a href="examples/generics.conforma">generics.conforma</a><span>conforma run generics.conforma</span></figcaption>
+<pre data-example="generics"><code>def largest&lt;T: Ordered&gt;(xs: List&lt;T&gt;, least: T) -&gt; T {
+  var best = least;
+  for x in xs {
+    if (x &gt; best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sort&lt;T: Ordered&gt;(inout xs: List&lt;T&gt;) {
+  var i = 1;
+  while (i &lt; xs.len()) {
+    var j = i;
+    while (j &gt; 0 &amp;&amp; xs[j] &lt; xs[j - 1]) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def get_or&lt;K, V&gt;(m: Map&lt;K, V&gt;, key: K, otherwise: V) -&gt; V {
+  if (m.has(key)) {
+    return m[key];
+  }
+  return otherwise;
+}
+
+var words = ["pear", "apple", "fig"];
+words.sort();
+var raw: Bytes = bytes("conforma");
+sort(inout raw);
+var ages: Map&lt;String, Int&gt; = map();
+ages["ada"] = 36;
+print(words, largest(words, ""), raw[0], largest(raw, 0), largest([2.5, 9.25], 0.0));
+print(ages.get_or("ada", 0), get_or(ages, "zed", -1));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="generics.out"><code>[apple, fig, pear] pear 97 114 9.25
+36 -1
+</code></pre>
+</figure>
+<p>For each set of types a function is used with, the checker makes one ordinary function (<code>largest&lt;U8&gt;</code>, <code>get_or&lt;String, Int&gt;</code>), and both back ends run or compile those: a compiled <code>largest&lt;U8&gt;</code> works on bytes, not on boxed values.</p>
+
+<h3 id="generic-types">Structs and enums with type parameters</h3>
+<p><code>struct Pair&lt;A, B&gt;</code> holds two values of any two types, <code>enum Tree&lt;T&gt;</code> is a tree of anything. A value is built without the types (<code>Pair(1, "one")</code>, <code>Node(Leaf, 3, Leaf)</code>); which one it is, the place it goes to says, or else its values. For each set of types the checker makes one ordinary struct or enum, laid out with no boxed values in a compiled program.</p>
+<figure class="code">
+<figcaption><a href="examples/generic_types.conforma">generic_types.conforma</a><span>conforma run generic_types.conforma</span></figcaption>
+<pre data-example="generic_types"><code>struct Pair&lt;A, B&gt; {
+  first: A,
+  second: B
+}
+
+enum Tree&lt;T&gt; {
+  Leaf,
+  Node(Tree&lt;T&gt;, T, Tree&lt;T&gt;)
+}
+
+def Tree.insert&lt;T: Ordered&gt;(tree: Tree&lt;T&gt;, value: T) -&gt; Tree&lt;T&gt; {
+  match (tree) {
+    Leaf =&gt; {
+      return Node(Leaf, value, Leaf);
+    }
+    Node(left, here, right) =&gt; {
+      if (value &lt; here) {
+        return Node(left.insert(value), here, right);
+      }
+      return Node(left, here, right.insert(value));
+    }
+  }
+}
+
+def Tree.walk&lt;T&gt;(tree: Tree&lt;T&gt;, inout out: List&lt;T&gt;) {
+  match (tree) {
+    Leaf =&gt; {
+    }
+    Node(left, here, right) =&gt; {
+      left.walk(inout out);
+      out.append(here);
+      right.walk(inout out);
+    }
+  }
+}
+
+def zip&lt;A, B&gt;(xs: List&lt;A&gt;, ys: List&lt;B&gt;) -&gt; List&lt;Pair&lt;A, B&gt;&gt; {
+  var out: List&lt;Pair&lt;A, B&gt;&gt; = [];
+  var i = 0;
+  while (i &lt; xs.len() &amp;&amp; i &lt; ys.len()) {
+    out.append(Pair(xs[i], ys[i]));
+    i += 1;
+  }
+  return out;
+}
+
+var words: Tree&lt;String&gt; = Leaf;
+for w in ["pear", "apple", "fig"] {
+  words = words.insert(w);
+}
+var sorted: List&lt;String&gt; = [];
+words.walk(inout sorted);
+let depths: List&lt;Int&gt; = [3, 7, 12];
+let table = zip(sorted, depths);
+let half: Pair&lt;Float, Tree&lt;Int&gt;&gt; = Pair(1, Leaf);
+print(sorted, words);
+print(table[1], table[1].second + 1, half, half.second == Leaf);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="generic_types.out"><code>[apple, fig, pear] Node(Node(Leaf, apple, Node(Leaf, fig, Leaf)), pear, Leaf)
+Pair(first: fig, second: 7) 8 Pair(first: 1, second: Leaf) true
+</code></pre>
+</figure>
+
+<h2 id="traits">Traits</h2>
+<p>A trait lists functions, with what each takes and gives; <code>Self</code> stands for the type that has the trait. A type has a trait when it has each of those functions as a function of its own - nothing more is written. <code>&lt;T: Shape&gt;</code> asks for a trait, <code>+</code> for several. A use with a type that does not have it is an error at that use, naming the function that is missing (E0324).</p>
+<figure class="code">
+<figcaption><a href="examples/traits.conforma">traits.conforma</a><span>conforma run traits.conforma</span></figcaption>
+<pre data-example="traits"><code>trait Shape {
+  def area(s: Self) -&gt; Float;
+  def scaled(s: Self, by: Float) -&gt; Self;
+}
+
+trait Named {
+  def name(x: Self) -&gt; String;
+}
+
+struct Circle {
+  r: Float,
+}
+
+struct Square {
+  side: Float,
+}
+
+def Circle.area(c: Circle) -&gt; Float {
+  return 3.0 * c.r * c.r;
+}
+
+def Circle.scaled(c: Circle, by: Float) -&gt; Circle {
+  return Circle(c.r * by);
+}
+
+def Circle.name(c: Circle) -&gt; String {
+  return "circle";
+}
+
+def Square.area(s: Square) -&gt; Float {
+  return s.side * s.side;
+}
+
+def Square.scaled(s: Square, by: Float) -&gt; Square {
+  return Square(s.side * by);
+}
+
+def Square.name(s: Square) -&gt; String {
+  return "square";
+}
+
+def total&lt;T: Shape&gt;(xs: List&lt;T&gt;) -&gt; Float {
+  var sum = 0.0;
+  for x in xs {
+    sum += x.area();
+  }
+  return sum;
+}
+
+def describe&lt;T: Shape + Named&gt;(x: T) -&gt; String {
+  return x.name() + " of area " + str(x.scaled(2.0).area());
+}
+
+def largest_of&lt;T: Ordered&gt;(xs: List&lt;T&gt;, least: T) -&gt; T {
+  var best = least;
+  for x in xs {
+    if (x &gt; best) {
+      best = x;
+    }
+  }
+  return best;
+}
+
+def sum_of&lt;T: Number&gt;(xs: List&lt;T&gt;, zero: T) -&gt; T {
+  var all = zero;
+  for x in xs {
+    all = all + x;
+  }
+  return all;
+}
+
+struct Sorted&lt;T: Ordered&gt; {
+  items: List&lt;T&gt;,
+}
+
+print(total([Circle(1.0), Circle(2.0)]), total([Square(2.0)]));
+print(describe(Circle(1.0)), describe(Square(1.5)));
+let ns: List&lt;Int&gt; = [3, 9, 4];
+print(largest_of(ns, 0), largest_of(["pear", "apple"], ""), sum_of(ns, 0), sum_of([1.5, 2.25], 0.0));
+let kept: Sorted&lt;Int&gt; = Sorted(ns);
+print(kept.items.len());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="traits.out"><code>15 4
+circle of area 12 square of area 9
+9 pear 16 3.75
+3
+</code></pre>
+</figure>
+<p>Four traits belong to the language:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Trait</th><th>What it allows</th><th>Types that have it</th></tr></thead>
+<tbody>
+<tr><td><code>Ordered</code></td><td><code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code></td><td>the whole numbers, <code>Float</code>, <code>F32</code>, <code>String</code>, <code>Duration</code>, <code>Angle</code></td></tr>
+<tr><td><code>Number</code></td><td>also <code>+ - * /</code> and <code>-x</code></td><td>the whole numbers, <code>Float</code>, <code>F32</code></td></tr>
+<tr><td><code>Integer</code></td><td>also <code>%</code>, <code>&amp; | ^ ~</code>, <code>&lt;&lt; &gt;&gt;</code></td><td><code>Int</code> and the integers of a fixed width</td></tr>
+<tr><td><code>Key</code></td><td>being a map's key</td><td>integers, <code>String</code>, <code>Bool</code>, and structs, enums, <code>Option</code>, <code>Result</code> and <code>List</code> made of them</td></tr>
+</tbody></table></div>
+<p>A trait is read by the checker and leaves nothing in the program: a value is not kept "as a <code>Shape</code>", a list holds one type of shape, and <code>x.area()</code> in a body made for <code>Circle</code> is a plain call of <code>Circle.area</code>.</p>
+
+<h2 id="handed">Functions handed to functions</h2>
+<p>A parameter can take a function: <code>def keep&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool)</code>. What is handed in is the name of a function (<code>is_high</code>, <code>Reading.place_of</code>), a <code>fn</code> written in place (<code>fn(r) =&gt; r.level &lt; floor</code>, or <code>fn(r: Reading) -&gt; Bool { ... }</code> with a body), or a function parameter handed on. A <code>fn</code> reads the variables around it, taking a copy, and may change a <code>var</code> around it, which is lent to it for the length of the call.</p>
+<figure class="code">
+<figcaption><a href="examples/fn_handed.conforma">fn_handed.conforma</a><span>conforma run fn_handed.conforma</span></figcaption>
+<pre data-example="fn_handed"><code>struct Reading {
+  place: String,
+  level: Int,
+}
+
+def keep&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; List&lt;T&gt; {
+  var out: List&lt;T&gt; = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+def collect&lt;T, U&gt;(xs: List&lt;T&gt;, f: Fn(T) -&gt; U) -&gt; List&lt;U&gt; {
+  var out: List&lt;U&gt; = [];
+  for x in xs {
+    out.append(f(x));
+  }
+  return out;
+}
+
+def fold&lt;T, A&gt;(xs: List&lt;T&gt;, start: A, step: Fn(A, T) -&gt; A) -&gt; A {
+  var acc = start;
+  for x in xs {
+    acc = step(acc, x);
+  }
+  return acc;
+}
+
+def each&lt;T&gt;(xs: List&lt;T&gt;, f: Fn(T)) {
+  for x in xs {
+    f(x);
+  }
+}
+
+def sort_by&lt;T&gt;(inout xs: List&lt;T&gt;, less: Fn(T, T) -&gt; Bool) {
+  var i = 1;
+  while (i &lt; xs.len()) {
+    var j = i;
+    while (j &gt; 0 &amp;&amp; less(xs[j], xs[j - 1])) {
+      let kept = xs[j];
+      xs[j] = xs[j - 1];
+      xs[j - 1] = kept;
+      j -= 1;
+    }
+    i += 1;
+  }
+}
+
+def Reading.place_of(r: Reading) -&gt; String {
+  return r.place;
+}
+
+def is_high(r: Reading) -&gt; Bool {
+  return r.level &gt; 40;
+}
+
+var readings = [Reading("dam", 71), Reading("weir", 18), Reading("lock", 44)];
+let floor = 20;
+print(readings.keep(is_high).collect(Reading.place_of), readings.keep(fn(r) =&gt; r.level &lt; floor).len());
+readings.sort_by(fn(a, b) =&gt; a.level &lt; b.level);
+print(readings.collect(fn(r) =&gt; r.place + ":" + r.level.str()));
+print(fold(readings, 0, fn(sum, r) =&gt; sum + r.level), fold(readings, "", fn(text: String, r: Reading) -&gt; String {
+  if (text == "") {
+    return r.place;
+  }
+  return text + "," + r.place;
+}));
+var above = 0;
+var places: List&lt;String&gt; = [];
+readings.each(fn(r) {
+  if (r.level &gt; 40) {
+    above += 1;
+    places.append(r.place);
+  }
+});
+print(above, places);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="fn_handed.out"><code>[dam, lock] 1
+[weir:18, lock:44, dam:71]
+133 weir,lock,dam
+2 [lock, dam]
+</code></pre>
+</figure>
+<p>Functions handed in are settled before the program runs: the checker makes one copy of the function that takes it, with every call of the parameter turned into a direct call, so a compiled program calls typed C++ functions the compiler can put in line.</p>
+
+<h2 id="values">Functions kept as values</h2>
+<p><code>Fn(A, B) -&gt; R</code> is also the type of a value: a variable, a field, an item of a list or a map, the result of a function. Such a value is a function and a copy of each variable it reads, taken when it is made. Effects are part of the type: <code>Fn(String) with io</code> may do <code>io</code>, and calling it needs <code>io</code>.</p>
+<figure class="code">
+<figcaption><a href="examples/fn_values.conforma">fn_values.conforma</a><span>conforma run fn_values.conforma</span></figcaption>
+<pre data-example="fn_values"><code>struct Button {
+  label: String,
+  on_click: Fn(Int) -&gt; Int,
+}
+
+def double(x: Int) -&gt; Int {
+  return x * 2;
+}
+
+def adder(n: Int) -&gt; Fn(Int) -&gt; Int {
+  return fn(x) =&gt; x + n;
+}
+
+def run_all(fs: List&lt;Fn(Int) -&gt; Int&gt;, start: Int) -&gt; Int {
+  var acc = start;
+  for f in fs {
+    acc = f(acc);
+  }
+  return acc;
+}
+
+def keep(xs: List&lt;Int&gt;, test: Fn(Int) -&gt; Bool) -&gt; List&lt;Int&gt; {
+  var out: List&lt;Int&gt; = [];
+  for x in xs {
+    if (test(x)) {
+      out.append(x);
+    }
+  }
+  return out;
+}
+
+let k = 10;
+let steps = [double, adder(3), fn(x) =&gt; x * k];
+print(run_all(steps, 1), steps[1](1), adder(1)(2));
+let b = Button("ok", fn(x) =&gt; x - 1);
+print(b.label, b.on_click(5), b);
+var table: Map&lt;String, Fn(Int, Int) -&gt; Int&gt; = map();
+table["add"] = fn(a, b) =&gt; a + b;
+table["max"] = fn(a, b) =&gt; match (a &gt; b) {
+  true =&gt; a,
+  false =&gt; b,
+};
+print(table["add"](2, 3), table["max"](2, 3));
+let even = fn(x: Int) =&gt; x % 2 == 0;
+let xs: List&lt;Int&gt; = [1, 2, 3, 4];
+print(keep(xs, even), xs.keep(fn(x) =&gt; x &gt; 2));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="fn_values.out"><code>50 4 3
+ok 4 Button(label: ok, on_click: &lt;fn&gt;)
+5 3
+[2, 4] [3, 4]
+</code></pre>
+</figure>
+<p>What cannot be kept is E0325: a <code>fn</code> that changes a <code>var</code> around it, a function with <code>inout</code> parameters, one that takes or gives a qubit or a file. A value that holds a function does not travel in a message, is not actor state, is not packed, is not a map key and is not compared. In a compiled program it is a small object holding a pointer to the code and the copied values; calling it is a call through that pointer.</p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="types.html"><span class="pager-label">Previous</span><span class="pager-title">Structs, enums and match</span></a>
+<a class="next" href="programs.html"><span class="pager-label">Next</span><span class="pager-title">Modules, effects and I/O</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

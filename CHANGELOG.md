@@ -5,6 +5,24 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A website
+
+- `site/`: the website of the language, static pages written by hand (HTML, CSS and a small
+  script that colours code, with nothing loaded from another site), to be published at
+  https://svr-net.github.io/conforma/. Sixteen pages: what Conforma is, getting started, a
+  tour of the language (values and types, structs and enums, functions, modules and effects),
+  concurrency, math and geometric algebra, spaces, quantum operations, the library, interop,
+  binary formats, the measurements, what it is not yet, and the releases.
+- Every program a page shows is a file of `site/examples/` with what it prints beside it.
+  `tests/site.sh` runs each one with the interpreter (or checks it, where it calls C++ or
+  needs a file), compares what it prints, writes, traces or rejects with the files, compares
+  every block of code and output on the pages with its file byte for byte, and checks every
+  internal link and anchor. It runs in the Dockerfile's `test` target, with `site/` copied
+  in last; no other image holds the site.
+- `.github/workflows/pages.yml`: a pull request that touches `site/` builds the Pages
+  artifact; a push to `main` builds and deploys it with GitHub Pages (Settings > Pages >
+  Source: GitHub Actions). Every action is pinned to a commit.
+
 ## 0.8.0
 
 Ordered maps, sets and indexes shared by threads and actors without a lock (ParMap, ParSet,

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Performance, as measured — Conforma</title>
+<meta name="description" content="The measured numbers of Conforma, each with how it was measured: compiled against interpreted and hand-written C++, memory, the index, the simulators, ParMap and the write-ahead log.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html" aria-current="page">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Performance, as measured</h1>
+<p class="lead">Every number on this page is copied from the repository's README or CHANGELOG, with the conditions it was measured under. They were measured on the machine Conforma was developed on, a shared machine with 4 cores, through the Dockerfile's targets; times move by some per cent from run to run. This site has not measured anything itself.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#compiled">Compiled against the interpreter and against hand-written C++</a>
+</li>
+<li><a href="#streams">Streams in bounded memory</a>
+</li>
+<li><a href="#parallel">Parallel loops</a>
+</li>
+<li><a href="#search">Search and the quantum simulators</a>
+</li>
+<li><a href="#math">Math backends</a>
+</li>
+<li><a href="#log">The actor store's write-ahead log</a>
+</li>
+<li><a href="#parmap">ParMap</a>
+</li>
+<li><a href="#tests">How it is tested</a>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="compiled">Compiled against the interpreter and against hand-written C++</h2>
+<p><code>docker build --target native-bench</code> runs each program of <code>bench/</code> by the interpreter, as a compiled executable, and as the same program written by hand in C++ (<code>g++ -O2</code>). Best of three runs, wall-clock time of the whole process; peak resident memory. From the README:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Program</th><th>Interpreter</th><th>Compiled</th><th>Hand-written C++</th><th>Compiled vs interpreter</th><th>Compiled vs hand-written</th><th>Peak memory: interpreter / compiled / hand-written</th></tr></thead>
+<tbody>
+<tr><td><code>fib</code> - recursion, fib(35)</td><td>7,820 ms</td><td>29 ms</td><td>15 ms</td><td>270x</td><td>1.93x</td><td>5.8 / 5.0 / 1.5 MiB</td></tr>
+<tr><td><code>loops</code> - arithmetic in nested loops</td><td>6,816 ms</td><td>126 ms</td><td>126 ms</td><td>54x</td><td>1.00x</td><td>6.1 / 5.2 / 2.0 MiB</td></tr>
+<tr><td><code>lists</code> - 300,000 items appended, changed, summed</td><td>1,025 ms</td><td>7 ms</td><td>7 ms</td><td>146x</td><td>1.00x</td><td>115.4 / 8.8 / 7.2 MiB</td></tr>
+<tr><td><code>maps</code> - 400,000 inserts, 800,000 lookups, erases, a word count</td><td>1,582 ms</td><td>88 ms</td><td>106 ms</td><td>18x</td><td>0.83x</td><td>298.1 / 24.8 / 24.4 MiB</td></tr>
+<tr><td><code>records</code> - 400,000 enum values matched ten times, struct fields changed in place</td><td>5,927 ms</td><td>26 ms</td><td>25 ms</td><td>228x</td><td>1.04x</td><td>638.8 / 20.8 / 19.2 MiB</td></tr>
+<tr><td><code>inout</code> - a list of 100,000 changed through <code>inout</code>, 5,000 calls</td><td>52 ms</td><td>2 ms</td><td>2 ms</td><td>26x</td><td>1.00x</td><td>42.2 / 5.8 / 4.1 MiB</td></tr>
+<tr><td><code>byvalue</code> - the same work without <code>inout</code>: a new list each call</td><td>11,490 ms</td><td>114 ms</td><td>122 ms</td><td>101x</td><td>0.93x</td><td>54.3 / 6.8 / 5.3 MiB</td></tr>
+<tr><td><code>scan</code> - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a</td><td>6,374 ms</td><td>45 ms</td><td>44 ms</td><td>142x</td><td>1.02x</td><td>6.0 / 5.3 / 3.6 MiB</td></tr>
+<tr><td><code>vectors</code> - a map of four operations and a dot over a million items, 100 times (fused kernels)</td><td>704 ms</td><td>240 ms</td><td>176 ms</td><td>2.9x</td><td>1.36x</td><td>51.7 / 35.4 / 26.1 MiB</td></tr>
+<tr><td><code>hello</code> - start and stop</td><td>1 ms</td><td>1 ms</td><td>1 ms</td><td>-</td><td>-</td><td>5.5 / 4.9 / 1.5 MiB</td></tr>
+</tbody></table></div>
+<p><code>vectors</code> before the fused kernels (the same machine, the same program): 2,538 ms interpreted and 4,778 ms compiled, 82.0 / 88.7 MiB; the compiled program made a list for each operation.</p>
+
+<h2 id="streams">Streams in bounded memory</h2>
+<p>The <code>scan</code> program of <code>bench/</code> reads the file named on the command line 64 KiB at a time:</p>
+<figure class="code">
+<figcaption><a href="examples/scan.conforma">scan.conforma</a><span>bench/scan.conforma; checked by the site's tests, not run here (it needs a file)</span></figcaption>
+<pre data-example="scan"><code>// A stream: the file named on the command line is read 64 KiB at a time. One pass
+// gives its size, its lines and the FNV-1a hash of its bytes; the memory in use is
+// one piece, whatever the size of the file.
+const CHUNK = 65536;
+
+struct Scan {
+  bytes: Int,
+  lines: Int,
+  hash: U64,
+}
+
+def scan(path: String) -&gt; Result&lt;Scan, String&gt; with io {
+  let f = try open(path);
+  var s = Scan(0, 0, 0xcbf29ce484222325);
+  while (true) {
+    let chunk = try read(f, CHUNK);
+    if (len(chunk) == 0) {
+      break;
+    }
+    s.bytes += len(chunk);
+    for b in chunk {
+      if (b == 10) {
+        s.lines += 1;
+      }
+      s.hash = (s.hash ^ u64(b)) * 0x100000001b3;
+    }
+  }
+  try close(f);
+  return Ok(s);
+}
+
+def main(args: List&lt;String&gt;) -&gt; Result&lt;Unit, String&gt; with io {
+  if (len(args) != 1) {
+    return Err("usage: scan &lt;file&gt;");
+  }
+  let s = try scan(args[0]);
+  print(s.bytes, s.lines, s.hash);
+  return Ok();
+}
+</code></pre>
+</figure>
+<p>Compiled, on files of growing size - the memory does not grow with the file:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>File</th><th>Time</th><th>Peak memory</th></tr></thead>
+<tbody>
+<tr><td>32 MiB</td><td>46 ms</td><td>5.4 MiB</td></tr>
+<tr><td>256 MiB</td><td>343 ms</td><td>5.3 MiB</td></tr>
+<tr><td>1 GiB</td><td>1,335 ms</td><td>5.3 MiB</td></tr>
+</tbody></table></div>
+
+<h2 id="parallel">Parallel loops</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>What</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td><code>par_fold</code> compiled, the sum of the squares of 0 .. 10^8 over <code>range(0, n)</code> (4 cores, shared)</td><td>44.0 ms on one thread, 18.6 ms on four, the plain loop <code>for i in 0 .. n</code> 36.1 ms, best of three, the same value; peak resident memory 6.8 MiB, against 1,031 MiB when the list <code>range(0, n)</code> is made and folded</td></tr>
+<tr><td><code>par_collect</code> compiled, one thread against four (4 cores)</td><td>the Collatz steps of 1 to 3,000,000: 665 ms with <code>threads: 1</code>, 203 ms with <code>threads: 4</code> (3.3x), best of three, the same output</td></tr>
+</tbody></table></div>
+
+<h2 id="search">Search and the quantum simulators</h2>
+<p><code>docker build --target bench</code>, from the README:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>What</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>EC-HNSW, 20,000 points, 32 dimensions, k = 10, elliptic</td><td>recall@10 0.9324; 330.1 us per query against 2,272 us for the exact scan; 71.84 node expansions per query</td></tr>
+<tr><td>the same, spherical</td><td>recall@10 0.9624; 349.6 us per query against 2,377 us; 71.28 node expansions per query</td></tr>
+<tr><td>search through the language and the actors, 3,000 points, 200 queries</td><td>recall@10 of 1</td></tr>
+<tr><td>statevector simulator, 8 / 12 / 16 / 20 qubits</td><td>587,015 / 46,750 / 3,518 / 193 gates per second</td></tr>
+<tr><td>density-matrix simulator, 4 / 6 / 8 / 10 qubits</td><td>390,027 / 26,616 / 2,009 / 102 gates per second</td></tr>
+<tr><td>swap-test kernel, vectors of dimension 8 / 32 / 128</td><td>29.9 / 483.8 / 14,375.1 us each; value equal to cos^2 to six digits</td></tr>
+</tbody></table></div>
+<p>The repository's <code>docs/tradeoffs.md</code> reports another run of the same kind, with other numbers: 329.4 and 354.5 us per query against 2,289 and 2,510 us for the exact scan, and the statevector backend at 60,982 gates per second on 12 qubits, 3,838 on 16 and 211 on 20. The two are different runs; the table above is the README's.</p>
+
+<h2 id="math">Math backends</h2>
+<p><code>docker build --target gpu</code>, on Mesa's lavapipe (a Vulkan device in software on the CPU): the Vulkan level and the GPU simulated on the CPU give the CPU's digits bit for bit on 25 kernels; the simulated QPU's levels give the same digits as each other, the CPU's for <code>norm</code> and <code>distances</code>, at most 2.3 x 2^-52 of the product of the lengths away for <code>dot</code>, <code>matvec</code>, <code>dots</code>. A dot of 2^20 items takes 0.83 ms on <code>cpu</code>, 5.2 ms on the GPU simulated on the CPU, and 21.9 ms on lavapipe.</p>
+<p>Geometric algebra, measured on one core (from the language reference): a point by a point, a rotor applied to a point and the meet of two spheres take 0.6, 1.0 and 0.8 microseconds at n = 3, and 10, 24 and 33 at n = 10.</p>
+
+<h2 id="log">The actor store's write-ahead log</h2>
+<p>From the CHANGELOG of 0.8.0: compiled in the docker dev image on 4 shared cores, three runs each; one actor answering 10^6 asks one after another, and 64 actors told 10^6 messages from the top level on 4 threads.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Store</th><th>One actor, 10^6 asks</th><th>64 actors, 10^6 messages</th></tr></thead>
+<tbody>
+<tr><td>no store</td><td>327-344 ms</td><td>818-1876 ms</td></tr>
+<tr><td>the store of 0.7.0</td><td>311-382 ms</td><td>1148-2020 ms</td></tr>
+<tr><td><code>durability: "none"</code></td><td>311-504 ms</td><td>627-1064 ms</td></tr>
+<tr><td><code>durability: "flush"</code> (the default)</td><td>1135-1271 ms (0.79-0.88 million messages a second)</td><td>2199-3212 ms</td></tr>
+<tr><td><code>durability: "sync"</code></td><td>20000 asks in 2738-2951 ms (6800-7300 a second, an fdatasync each)</td><td>10^5 messages in 7632-10536 ms (9500-13100 a second, records sharing fdatasyncs)</td></tr>
+</tbody></table></div>
+<p>A record of that actor is 80 bytes. Killed after 10^6 messages: with <code>log_bytes</code> of 1 GiB, 80,000,016 bytes of log, and opening the store and one ask took 324-392 ms (6 ms for a store that was closed); with the default 64 MiB, 12.9 MB of log and 68-86 ms; with 1 MiB, 309,456 bytes and 11-16 ms. Not measured: a store on a real disk with <code>"sync"</code> (the docker overlay was used), and many actors with big states.</p>
+
+<h2 id="parmap">ParMap</h2>
+<p>From the CHANGELOG of 0.8.0, the chunked store that release ended with: compiled, inside the docker image on the shared 4-core machine (load average 8 to 12 from other builds), three runs each, the range of the three, nanoseconds per operation.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>10^6 Int keys</th><th>One thread</th><th><code>par_for</code> on four threads (wall time over all)</th></tr></thead>
+<tbody>
+<tr><td>put, scattered order</td><td>683 to 724</td><td>1,253 to 1,549</td></tr>
+<tr><td>get, in that order</td><td>684 to 768</td><td>610 to 751</td></tr>
+<tr><td>get, ascending order</td><td>165 to 187</td><td>154 to 189</td></tr>
+<tr><td>put, ascending order</td><td>157 to 189</td><td>608 to 661 (each put copies a chunk)</td></tr>
+<tr><td>a <code>Map</code> in the same runs</td><td>put 75 to 101, get 38 to 66</td><td></td></tr>
+</tbody></table></div>
+<p>Walks, per entry: 10^5 keys of 10^6 forwards 17 to 59 ns, backwards 13 to 37; the whole map 31 to 44 and 43 to 72. Boxes in 10^6 points, microseconds a box: 100 x 100 of a 1000 x 1000 grid by <code>within</code> in Z order 2,743 to 2,809, by <code>within</code> on the order of the keys 11,648 to 11,746, a walk over every point 66,916 to 82,220. Peak resident memory for 10^6 entries, less a run of the same loop without them: 87.5 to 87.7 bytes an entry for a <code>ParMap&lt;Int, Int&gt;</code>, 170.1 to 170.4 with one index (a <code>Map&lt;Int, Int&gt;</code> 33.3 to 33.5).</p>
+
+<h2 id="tests">How it is tested</h2>
+<p>From the README (as of the versions it names): 351 of 351 tests pass in each of four builds - g++, clang++, ASan+UBSan and TSan - at 0.3.1, and 357 of 357 with g++ after the math backends <code>gpu</code> and <code>qpu</code> (the other three builds not yet run on them); 86 of 86 command-line checks; 136 programs compiled and compared with the interpreter (standard output, standard error and exit status), and 133 of them compiled to WebAssembly and run under Node.js. This site's own examples are run by <code>tests/site.sh</code> in the Dockerfile's <code>test</code> target.</p>
+<p class="note">Not measured, as the README says: the throughput of the actor runtime before and after it lost its locks; recall after large changes to the field, message overhead per search, fairness of the pool under load.</p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="binary.html"><span class="pager-label">Previous</span><span class="pager-title">Binary data and files</span></a>
+<a class="next" href="limits.html"><span class="pager-label">Next</span><span class="pager-title">Limits</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

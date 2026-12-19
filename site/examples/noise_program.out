@@ -1,0 +1,8 @@
+Bell pair with gate noise: <ZZ> = 0.9474 <XX> = 0.9474
+after 20us of idling:      <ZZ> = 0.5033 <XX> = 0.4117
+after x: P(1) = 0.9867
+after amplitude_damping(0.3): P(1) = 0.6907
+after h and phase_damping(0.5): <X> = -0.2625
+after depolarizing(0.75): <X> = 0 P(1) = 0.5
+|0> read as 1: 35 of 2000 (readout_p01 = 0.02)
+|1> read as 0: 153 of 2000 (readout_p10 = 0.06 plus the gate noise of x)

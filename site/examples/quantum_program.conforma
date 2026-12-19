@@ -1,0 +1,97 @@
+// Quantum operations in the style of OpenQASM 3: gates and gate definitions, the
+// modifiers ctrl @, negctrl @, inv @ and pow(k) @, mid-circuit measurement with
+// classical feed-forward, timing (delay, box, stretch, durationof) and calibrations.
+//
+// Qubits are affine values: a qubit is used by one owner, cannot be copied, and cannot
+// be used again after it was measured until it is reset. Measurement is stochastic; the
+// seed below makes this run repeatable.
+quantum {
+  backend: statevector,
+  seed: 3,
+  max_qubits: 8,
+}
+
+gate bell(a, b) {
+  h a;
+  cx a, b;
+}
+
+gate rot(theta: Angle, q) {
+  rz(theta) q;
+  ry(theta / 2) q;
+}
+
+// A calibration gives a gate its duration on this device (the pulse itself is a plugin's job).
+defcal h [duration: 30ns];
+
+defcal cx(a, b) [duration: 220ns];
+
+// --- 1. Entanglement ---------------------------------------------------------------
+let pair = qreg(2);
+bell pair[0], pair[1];
+print("Bell pair: <ZZ> =", expect("ZZ", pair), "<XX> =", expect("XX", pair), "<ZI> =", expect("ZI", pair));
+let bits = measure pair;
+print("measured:", bits, "- the two bits agree:", bits[0] == bits[1]);
+// --- 2. Modifiers ------------------------------------------------------------------
+let c = qubit();
+let t = qubit();
+x c;
+ctrl @ x c, t;
+print("ctrl @ x with the control at 1: P(t = 1) =", prob(t));
+negctrl @ x c, t;
+print("negctrl @ x with the control at 1 does nothing: P(t = 1) =", prob(t));
+reset t;
+rot(40deg) t;
+inv @ rot(40deg) t;
+print("rot then inv @ rot is the identity: P(t = 1) =", round(prob(t), 9));
+pow(0.5) @ x t;
+pow(0.5) @ x t;
+print("pow(0.5) @ x twice is x: P(t = 1) =", round(prob(t), 9));
+reset pair;
+ctrl(2) @ x c, t, pair[0];
+print("ctrl(2) @ x with both controls at 1: P(1) =", prob(pair[0]));
+barrier c, t;
+
+// --- 3. Teleportation: mid-circuit measurement and classical feed-forward ------------
+def teleport(theta: Angle) -> Float with quantum_stochastic {
+  let message = qubit();
+  let here = qubit();
+  let there = qubit();
+  ry(theta) message;
+  bell here, there;
+  cx message, here;
+  h message;
+  let m1 = measure message;
+  let m2 = measure here;
+  if (m2 == 1) {
+    x there;
+  }
+  if (m1 == 1) {
+    z there;
+  }
+  return prob(there);
+}
+
+print("teleported ry(60deg): P(1) =", round(teleport(60deg), 9), "- expected sin^2(30deg) =", round(sin(pi / 6) * sin(pi / 6), 9));
+print("teleported ry(180deg): P(1) =", round(teleport(180deg), 9));
+// --- 4. Measurement statistics -------------------------------------------------------
+var ones = 0;
+for shot in 0 .. 400 {
+  let q = qubit();
+  ry(60deg) q;
+  if (measure q == 1) {
+    ones = ones + 1;
+  }
+}
+print("ry(60deg), 400 shots:", ones, "ones (expected about 100)");
+// --- 5. Timing ---------------------------------------------------------------------
+let d = qubit();
+print("h takes", durationof({ h d; }), "and h then cx takes", durationof({ h d; cx d, t; }));
+let pad: Stretch;
+box [duration: 400ns] {
+  delay[pad] d;
+  h d;
+  delay[pad] d;
+}
+delay[100ns] d, t;
+print("after the box: P(d = 1) =", round(prob(d), 9));

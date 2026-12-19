@@ -1,0 +1,15 @@
+defcal h [duration: 30ns];
+
+let q = qubit();
+let p = qubit();
+print(durationof({ h q; }), durationof({ h q; cx q, p; }));
+
+let pad: Stretch;
+box [duration: 400ns] {
+  delay[pad] q;
+  h q;
+  delay[pad] q;
+}
+delay[100ns] q;
+barrier q, p;
+print("scheduled");

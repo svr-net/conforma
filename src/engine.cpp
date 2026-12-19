@@ -996,9 +996,9 @@ class LayerRouterActor final : public Actor {
     if (t == "Update") return index.update_vec(label_of(m.args.at(0)), to_vec(m.args.at(1)));
     if (t == "Remove") return index.remove(label_of(m.args.at(0)));
     if (t == "Vector") {
-      const Vec* v = index.vector_of(label_of(m.args.at(0)));
-      if (v == nullptr) throw std::runtime_error("the index of `" + name_ + "` holds no such point");
-      return *v;
+      Vec v;
+      if (!index.point_of(label_of(m.args.at(0)), v)) throw std::runtime_error("the index of `" + name_ + "` holds no such point");
+      return v;
     }
     if (t == "Level") return static_cast<std::int64_t>(index.level_of(label_of(m.args.at(0))));
     if (t == "Layers") return static_cast<std::int64_t>(index.max_level() + 1);

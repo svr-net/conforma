@@ -44,6 +44,23 @@ The owner's own words, in the order they were given. They are the task.
 - "Do you need to run all checks every single time you change something." - answered
   with the check policy in `CLAUDE.md`: two targets locally before a push, all of them on the
   pull request.
+- "Any math goes to optimised fused kernels with Injectable CPU, GPU and QPU backends";
+  "Optimise fused kernels by using vector enroll and matrix tailing and make fuused kernels
+  shearable across backends" (pull request 38).
+- "When QPU backend is not available fallback on GPU simulated QPU and further if GPU
+  backend is not available fallback to CPU simulated GPU" (pull request 40).
+- "Extend test coverage to 100%" (started, then paused by the next instruction: see
+  "Work that is not on `main`").
+- "btw I presume we have elliptic conformal geometric algebra math in the fused kernels as
+  well"; "Did I instruct you that all math goes to fused kernel? Can we accelerate work
+  please!" (pull request 41).
+- "After release focus solely hot to utilise full functionality of ecga with all grades and
+  conformal mappings on multiple dimensions in order to have the best accurate and
+  performing programmatic language code." - read as: after release 0.5.0, only the
+  elliptic conformal geometric algebra, until it is complete: every grade and involution,
+  inverses, exponentials and logarithms, conformal objects and their readouts, every
+  conformal map (Euclidean and of the sphere), in every dimension the kernels allow, as fast
+  and as accurate as the kernels can be made.
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
 (repository `svr-net/meaning`) is built on. So a limit of Conforma that the engine would
@@ -212,7 +229,32 @@ measured" in the README.
 
 ### Work that is not on `main`
 
-None known when this was written. **Where to look** anyway: the earlier session could
+**Test coverage to 100% (paused by the owner's instruction to work on the geometric algebra
+only).** On `main` there is nothing of it yet. What was learned, so it can be picked up:
+- A coverage target (CMake build type `Coverage`: `-O0 -g --coverage
+  -fprofile-update=atomic`; gcovr from Ubuntu's packages) measured 91.1% of the lines of
+  `src/` and `include/` (19,315 of 21,196), 88.0% of functions, 55.6% of branches, before
+  any test was added. The most lines left: `engine.cpp` 562, `typecheck.cpp` 391,
+  `value.cpp` 129, `ir.cpp` 116, `main.cpp` 102, `codegen.cpp` 84, `quantum.cpp` 79,
+  `pack.cpp` 78, `actor.cpp` 77, `parser.cpp` 74.
+- Compiled programs must not link the instrumented library unless they are compiled with
+  `--coverage` too (else `__gcov_init` is undefined). To count `native.hpp`, compile them
+  through a wrapper: `g++ "$@" -O0 --coverage -fprofile-update=atomic -dumpdir <a fresh
+  directory>/`, set as `CXX` for `cli.sh` and `native.sh`, and run gcovr with that directory
+  as a search path and `--gcov-ignore-errors=source_not_found
+  --gcov-ignore-errors=no_working_dir_found` (the generated `.cpp` is deleted). One more
+  file that only includes `native.hpp`, compiled with `-fkeep-inline-functions`, makes the
+  inline functions no program calls count as missing.
+- At `-O0` the crypto programs of `tests/native` need more than 120 s: `native.sh` should
+  take its time limit from a variable.
+- About 130 of the missing lines are a lone `}` reached only when an exception unwinds;
+  gcovr's `--exclude-noncode-lines` drops them.
+- Bugs found in `src/main.cpp` while writing the tests (fixed in a branch that was never
+  run, so fix them again): `fmt --write` truncates the file when the write fails and still
+  exits 0; `export-qasm -o` does not check its write; a directory given as the program is
+  read as an empty program; `build` leaves its `.cpp` and `.h` behind when it stops early.
+
+**Where to look** for other work: the earlier session could
 push to one branch only, `ccr-775d47c4-dq9w4i`:
 
     git fetch origin ccr-775d47c4-dq9w4i && git log --oneline origin/main..FETCH_HEAD
@@ -271,6 +313,19 @@ imported by name, its plain functions are not reachable as `x.name()`.
 
 Each item removes a limit listed in `README.md` under "What it is not yet"; when an item
 merges, that list is edited in the same pull request.
+
+**First, by the owner's instruction after release 0.5.0: the elliptic conformal geometric
+algebra, and nothing else, until it is complete** (see "What the owner asked for"). Two
+parts were started at once after 0.5.0: (A) the kernels: sparse products (only the nonzero
+coordinates and the result blades that can be nonzero), more dimensions than 6, batches
+(one versor applied to many points in one kernel), and a compensated sum in `math.h` for
+the sums that cancel (the inner product of close points); (B) the functions: every grade
+and involution, right contraction, scalar, commutator and regressive products, inverses,
+exp, log and sqrt of versors, projection and rejection, the sandwich with the grade
+involution, conformal objects from points and their readouts (centre, radius, direction,
+location, the points of a point pair, the angle between objects), and the conformal maps
+(dilation about a centre, inversion, reflection, transversion, motors; rotations and
+boosts of the unit sphere). Look for them under "Where the work stands" first.
 
 ### 1. Traits and bounds on type parameters
 

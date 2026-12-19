@@ -1,6 +1,8 @@
 // The library side of compiled programs (conforma/native.hpp), driven by programs written
 // here by hand as `conforma build` would generate them: a program's files, its actors and
 // its first statements. What a compiled program reaches only when something fails.
+#include <pthread.h>
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -202,6 +204,67 @@ TEST(cov_b_native, compiled_code_writes_a_list_of_numbers_as_bytes) {
   CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
 }
 
+TEST(cov_b_native, compiled_code_hands_vectors_and_lists_to_the_runtime) {
+  static std::string seen;
+  seen.clear();
+  native::Program program;
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx& ctx) {
+    const RuntimeValue v(std::vector<double>{4.0, 9.0});
+    const auto text = [](const RuntimeValue& x) { return x.to_string(); };
+    seen += text(ctx.binary("*", v, RuntimeValue(2.0), Span{})) + " ";
+    seen += text(ctx.binary("*", RuntimeValue(2.0), v, Span{})) + " ";
+    seen += text(ctx.unary("-", v, Span{})) + " ";
+    seen += text(ctx.builtin("sqrt", {v}, Span{})) + " ";
+    seen += text(ctx.builtin("dot", {v, v}, Span{})) + " ";
+    try {
+      (void)ctx.builtin("dot", {v}, Span{});
+    } catch (const std::exception& e) {
+      seen += std::string(e.what()) + " ";
+    }
+    // unpack takes the bytes as a list of numbers too
+    ValueList bytes{RuntimeValue(std::int64_t{7})};
+    seen += text(ctx.builtin("unpack", {RuntimeValue(std::move(bytes)), native::layout("B")}, Span{}));
+  };
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+  CHECK_EQ(seen, std::string("[8, 18] [8, 18] [-4, -9] [2, 3] 97 `dot` was called with the wrong number of arguments Ok(7)"));
+}
+
+namespace {
+std::atomic<int> g_small_stack{0};
+void build_actors_for_stack(native::Program& program) {
+  add_source(program, "print(0);\n");
+  program.main = [](native::Ctx&) {};
+}
+void* call_on_a_small_stack(void*) {
+  {
+    native::ExportCall call(&build_actors_for_stack);
+    g_small_stack.store(call.ctx() != nullptr ? 1 : 2);
+  }
+  g_small_stack.store(g_small_stack.load() + 10);
+  return nullptr;
+}
+}  // namespace
+
+TEST(cov_b_native, an_exported_call_from_a_thread_with_a_small_stack) {
+  // A stack too small to keep the usual reserve below: the limit is set one megabyte
+  // below the frame instead... (the call itself needs little)
+  { native::ExportCall opening(&build_actors_for_stack); CHECK(opening.ctx() != nullptr); }
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 320 * 1024);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  g_small_stack.store(0);
+  CHECK_EQ(pthread_create(&thread, &attr, &call_on_a_small_stack, nullptr), 0);
+  pthread_attr_destroy(&attr);
+  while (g_small_stack.load() < 10) spin_pause();
+  CHECK_EQ(g_small_stack.load(), 11);
+  conforma_close();
+}
+
 namespace {
 
 void build_actors(native::Program& program) {
@@ -233,25 +296,29 @@ TEST(cov_b_native, exported_calls_in_the_wrong_order) {
     call.failed(native::Failure("placed", Span{2, 1, 0}));
     CHECK(std::string(conforma_error()).find("placed") != std::string::npos);
   }
-  // Another thread's conforma_close waits, spinning, while a call runs; then a call of it starts the program again.
+  // Another thread's call waits, spinning, while a call runs; so does its conforma_close.
   {
     std::atomic<int> stage{0};
     std::thread other([&] {
-      while (stage.load() == 0) spin_pause();
-      conforma_close();  // waits for the call that runs, then ends the program
+      while (stage.load() != 1) spin_pause();
       { native::ExportCall waiting(&build_actors); }
-      stage.store(3);
+      stage.store(2);
+      while (stage.load() != 3) spin_pause();
+      conforma_close();
+      stage.store(4);
     });
-    {
+    const auto hold = [&stage](int now) {
       native::ExportCall holding(&build_actors);
-      stage.store(1);
+      stage.store(now);
       const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
       while (std::chrono::steady_clock::now() < until) spin_pause();  // the other thread spins meanwhile
-    }
-    while (stage.load() != 3) spin_pause();
+    };
+    hold(1);
+    while (stage.load() != 2) spin_pause();
+    hold(3);
+    while (stage.load() != 4) spin_pause();
     other.detach();  // it has stored its last word and returns
   }
-  conforma_close();  // the other thread's call started the program again
   // A program that does not start: every call says why.
   {
     native::ExportCall call(&build_broken);

@@ -86,7 +86,7 @@ std::size_t ValueKeyHash::operator()(const RuntimeValue& key) const {
 }
 
 const std::shared_ptr<const RecordType>& option_type() {
-  static const std::shared_ptr<const RecordType> type = [] {
+  static const std::shared_ptr<const RecordType> type = [] {  // GCOVR_EXCL_LINE: the count here is the abort path of the static guard, taken only when an allocation fails
     auto t = std::make_shared<RecordType>();
     t->name = "Option";
     t->is_enum = true;
@@ -97,7 +97,7 @@ const std::shared_ptr<const RecordType>& option_type() {
 }
 
 const std::shared_ptr<const RecordType>& result_type() {
-  static const std::shared_ptr<const RecordType> type = [] {
+  static const std::shared_ptr<const RecordType> type = [] {  // GCOVR_EXCL_LINE: the count here is the abort path of the static guard, taken only when an allocation fails
     auto t = std::make_shared<RecordType>();
     t->name = "Result";
     t->is_enum = true;

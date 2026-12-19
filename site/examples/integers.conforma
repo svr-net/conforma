@@ -1,0 +1,13 @@
+def fnv1a(data: Bytes) -> U64 {
+  var h: U64 = 0xcbf29ce484222325;
+  for b in data {
+    h = (h ^ u64(b)) * 0x100000001b3;
+  }
+  return h;
+}
+
+var small: U8 = 250;
+small += 10;
+let wide: U32 = 0xdeadbeef;
+print(small, wide >> 16, wide & 0xff, ~u8(1), 1 << 40);
+print(fnv1a(bytes("hello")), text(slice(bytes("conformal"), 0, 4)));

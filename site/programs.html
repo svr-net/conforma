@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modules, effects and I/O — Conforma</title>
+<meta name="description" content="Programs of several files, private names, packages, constants, main and its exit status, effects, files and streams, and the diagnostics with their codes.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html" aria-current="page">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Modules, effects and I/O</h1>
+<p class="lead">Programs of several files and packages, constants, <code>main</code> and its exit status, the effects a signature declares, files read a piece at a time, and the diagnostics the checker gives.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#modules">Several files</a>
+<ul>
+<li><a href="#private">Private names and fields</a></li>
+</ul></li>
+<li><a href="#packages">Packages</a>
+</li>
+<li><a href="#constants">Constants</a>
+</li>
+<li><a href="#main">main and the exit status</a>
+</li>
+<li><a href="#effects">Effects</a>
+</li>
+<li><a href="#files">Files and streams</a>
+</li>
+<li><a href="#diagnostics">Diagnostics</a>
+<ul>
+<li><a href="#codes">The codes</a></li>
+</ul></li>
+</ul>
+</nav>
+<article>
+<h2 id="modules">Several files</h2>
+<p><code>import "path.conforma";</code> joins another file's declarations to the program; the path is taken from the directory of the file that holds the import, and a file imported from several places is read once. An imported file holds declarations only (E0212). <code>import "path.conforma" as name;</code> reaches the file's declarations by that name - <code>name.area(...)</code>, <code>name.LIMIT</code>, the type <code>name.Circle</code> - without joining them to the names every file knows, so they clash with no other file's.</p>
+<figure class="code">
+<figcaption><a href="examples/modules_main.conforma">modules_main.conforma</a><span>conforma run modules_main.conforma</span></figcaption>
+<pre data-example="modules_main"><code>import "shapes.conforma" as shapes;
+
+// This file has its own `area`: the module's is reached by its name.
+def area(w: Float, h: Float) -&gt; Float {
+  return w * h;
+}
+
+def main() {
+  let s = shapes.Square(side: 1.5);
+  print(shapes.area(s), shapes.perimeter(s), shapes.SIDES, area(2.0, 3.0));
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="modules_main.out"><code>2.25 6 4 6
+</code></pre>
+</figure>
+<p>with <code>shapes.conforma</code> beside it:</p>
+<figure class="code">
+<figcaption><a href="examples/shapes.conforma">shapes.conforma</a><span>imported by modules_main.conforma</span></figcaption>
+<pre data-example="shapes"><code>// A module: what it marks private stays in this file.
+const SIDES = 4;
+
+struct Square {
+  side: Float,
+}
+
+def area(s: Square) -&gt; Float {
+  return s.side * s.side;
+}
+
+private def twice(x: Float) -&gt; Float {
+  return 2.0 * x;
+}
+
+def perimeter(s: Square) -&gt; Float {
+  return twice(s.side) * 2.0;
+}
+</code></pre>
+</figure>
+<p>A file offers the files it imports by name: when <code>geo.conforma</code> holds <code>import "shapes.conforma" as shapes;</code>, a file that imports it as <code>geo</code> reaches <code>geo.shapes.area(c)</code>. <code>private import "words.conforma" as words;</code> keeps the name to its own file. Actors, spaces and gates are the program's: each has one name in every file.</p>
+
+<h3 id="private">Private names and fields</h3>
+<p><code>private</code> in front of a <code>def</code>, a <code>const</code>, a <code>struct</code> or an <code>enum</code> makes it known in its own file only. <code>private</code> in front of a field keeps the field to the file that declares the struct: there it is read, changed and built like any other; elsewhere reading it, changing it or building the struct is E0326. A file keeps what holds its values together this way:</p>
+<figure class="code">
+<figcaption><a href="examples/private_fields.conforma">private_fields.conforma</a><span>conforma run private_fields.conforma</span></figcaption>
+<pre data-example="private_fields"><code>struct Tally {
+  private counts: Map&lt;String, Int&gt;,
+  private total: Int,
+}
+
+def Tally.new() -&gt; Tally {
+  return Tally(counts: map(), total: 0);
+}
+
+def Tally.note(inout t: Tally, word: String) {
+  if (has(t.counts, word)) {
+    t.counts[word] += 1;
+  } else {
+    t.counts[word] = 1;
+  }
+  t.total += 1;
+}
+
+def Tally.share(t: Tally, word: String) -&gt; Float {
+  if (t.total == 0 || !has(t.counts, word)) {
+    return 0.0;
+  }
+  return float(t.counts[word]) / float(t.total);
+}
+
+var tally = Tally.new();
+for word in ["a", "b", "a", "c"] {
+  tally.note(word);
+}
+print(tally.share("a"), tally.share("z"));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="private_fields.out"><code>0.5 0
+</code></pre>
+</figure>
+<p>The library is imported the same way: with <code>import "std:list" as list;</code> the module keeps its names to itself, and the program may have a <code>sort</code> of its own.</p>
+<figure class="code">
+<figcaption><a href="examples/import_named.conforma">import_named.conforma</a><span>conforma run import_named.conforma</span></figcaption>
+<pre data-example="import_named"><code>import "std:list" as list;
+
+private def sort(n: Int) -&gt; Int {
+  return n * 2;
+}
+
+def main() -&gt; Int {
+  var ns: List&lt;Int&gt; = [3, 1, 2];
+  list.sort(inout ns);
+  print(sort(4), ns, list.keep(ns, fn(n) =&gt; n &gt; 1));
+  return 0;
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="import_named.out"><code>8 [1, 2, 3] [2, 3]
+</code></pre>
+</figure>
+
+<h2 id="packages">Packages</h2>
+<p>A package is a directory with a file <code>conforma.package</code>, one line for each thing it says:</p>
+<pre data-lang="text"><code># the application: `#` starts a note
+name app
+version 0.1.0
+needs geometry 1.2
+needs text =0.3.1
+</code></pre>
+<ul>
+<li><code>name</code>: letters, digits and <code>_</code> (<code>std</code> is the library's); <code>version</code>: three whole numbers.</li>
+<li><code>needs NAME VERSIONS</code>: <code>1.2</code> takes 1.2.0 and the later versions before 2.0.0; before 1.0 the second number is the one that may change what a package offers (<code>0.3</code> takes 0.3.0 up to before 0.4.0); <code>0.0.3</code> and <code>=1.2.3</code> take that one version only.</li>
+<li><code>import "geometry:shapes" as shapes;</code> imports <code>shapes.conforma</code> of the package <code>geometry</code>; what follows the <code>:</code> is a path inside the package's directory.</li>
+<li>The package of a program is the nearest directory with a <code>conforma.package</code> from its first file upwards; the packages it needs are the directories <code>packages/NAME</code> beside that manifest. Nothing fetches them from a network, and a program holds one version of each; every <code>needs</code> line of every package is checked against it.</li>
+<li>Refused (E0215): a version a <code>needs</code> line does not take, a package the importing file's own package does not need, a path that leaves the package, a manifest that says what it may not.</li>
+</ul>
+<pre data-lang="text"><code>app/
+  conforma.package            name app, version 0.1.0, needs geometry 1.2
+  main.conforma               import "geometry:lib" as geo;  ...  geo.shapes.area(c)
+  packages/geometry/
+    conforma.package          name geometry, version 1.4.0, needs text 0.3
+    lib.conforma              import "shapes.conforma" as shapes;
+                              private import "text:words" as words;
+    shapes.conforma
+  packages/text/
+    conforma.package          name text, version 0.3.2
+    words.conforma
+</code></pre>
+<p>A compiled program carries its files with it: it reads neither the manifests nor the packages' directories when it runs.</p>
+
+<h2 id="constants">Constants</h2>
+<p><code>const NAME = value;</code> names a number, a Bool, a String, an angle, a duration, or a list, an array or a map of them, that never changes. Its value is built from literals, lists, maps, other constants, operators and number conversions (E0318), and it is known in every function, handler and file. Nothing changes a constant (E0307); <code>var xs = K;</code> makes a copy that can change. A list or a map constant is built once, when the program starts, and read where it is: <code>K[i]</code> and <code>f(K)</code> copy nothing.</p>
+<figure class="code">
+<figcaption><a href="examples/consts.conforma">consts.conforma</a><span>conforma run consts.conforma</span></figcaption>
+<pre data-example="consts"><code>const KIB = 1024;
+const CHUNK = 64 * KIB;
+const ROWS: List&lt;List&lt;Int&gt;&gt; = [[1, 2], [3], []];
+const PORTS: Map&lt;String, Int&gt; = ["http": 80, "https": 443];
+const ZERO: Array&lt;Float, 4&gt; = [0.0; 4];
+
+def chunks(bytes: Int) -&gt; Int {
+  return (bytes + CHUNK - 1) / CHUNK;
+}
+
+def main() {
+  print(chunks(1), chunks(CHUNK + 1), ROWS[0], len(ROWS), PORTS["https"], ZERO);
+  var copy = ROWS;
+  copy[2] = [4, 5];
+  print(copy, ROWS);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="consts.out"><code>1 2 [1, 2] 3 443 [0, 0, 0, 0]
+[[1, 2], [3], [4, 5]] [[1, 2], [3], []]
+</code></pre>
+</figure>
+
+<h2 id="main">main and the exit status</h2>
+<p>A program that declares <code>main</code> starts there and has no statements of its own. <code>main</code> takes nothing or the program's arguments (<code>args: List&lt;String&gt;</code>), and returns nothing, an <code>Int</code> - the exit status, 0 .. 255 - or a <code>Result&lt;Unit, String&gt;</code>: an <code>Err</code> is reported on standard error and the status is 1. <code>args()</code> gives the arguments anywhere.</p>
+<figure class="code">
+<figcaption><a href="examples/exit_status.conforma">exit_status.conforma</a><span>conforma run exit_status.conforma</span></figcaption>
+<pre data-example="exit_status"><code>// main returns an Int: the exit status of the program, 0 .. 255.
+def main(args: List&lt;String&gt;) -&gt; Int {
+  if (len(args) &lt; 2) {
+    print("usage: copy &lt;from&gt; &lt;to&gt;");
+    return 2;
+  }
+  return 0;
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="exit_status.out"><code>usage: copy &lt;from&gt; &lt;to&gt;
+</code></pre>
+<div class="code-label">and ends with exit status 2</div>
+</figure>
+<figure class="code">
+<figcaption><a href="examples/main_error.conforma">main_error.conforma</a><span>conforma run main_error.conforma</span></figcaption>
+<pre data-example="main_error"><code>// main returns a Result: an Err is reported on standard error, and the exit status is 1.
+def port(text: String) -&gt; Result&lt;Int, String&gt; {
+  var n = 0;
+  for b in bytes(text) {
+    if (b &lt; 48 || b &gt; 57) {
+      return Err("not a port: " + text);
+    }
+    n = n * 10 + int(b) - 48;
+  }
+  return Ok(n);
+}
+
+def main() -&gt; Result&lt;Unit, String&gt; {
+  print(try port("8080"));
+  print(try port("http"));
+  return Ok();
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="main_error.out"><code>8080
+</code></pre>
+<div class="code-label">and on standard error, with exit status 1</div>
+<pre data-output="main_error.err"><code>error: not a port: http
+</code></pre>
+</figure>
+
+<h2 id="effects">Effects</h2>
+<p>A function's effects are part of its signature. A function may only do what its effects allow, including through the functions it calls; the checker reports the first thing that goes beyond them (E0401) and says what to add. A handler of an actor has <code>actor_io</code> unless it declares its own list. The top level may do everything.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Effect</th><th>What needs it</th></tr></thead>
+<tbody>
+<tr><td>(none: the function is pure)</td><td>arithmetic, exact geometry (<code>dist</code>, <code>angle</code>, <code>point</code>), gates, <code>qubit()</code>, <code>print</code></td></tr>
+<tr><td><code>approx_route</code></td><td>anything that reads the conformal field or routes through the index: <code>~</code>, <code>cdist</code>, <code>pathdist</code>, <code>omega</code>, <code>hop</code>, <code>refine</code>, <code>take</code>, <code>nearest</code>, <code>within</code>, <code>arc</code></td></tr>
+<tr><td><code>quantum_stochastic</code></td><td>a random draw: <code>measure</code>, <code>reset</code>, <code>expect</code>, <code>prob</code>, <code>channel</code>, <code>q_angle_sim</code>, <code>q_swap_kernel</code></td></tr>
+<tr><td><code>actor_io</code></td><td>messages (<code>!</code>, <code>?</code>, <code>await</code>) and everything owned by an actor: <code>insert</code>, <code>update</code>, <code>remove</code>, <code>lookup</code>, <code>exact</code>, <code>embed</code>, <code>anchor</code>, <code>zoom</code>, <code>adapt</code>, <code>size</code>, ...</td></tr>
+<tr><td><code>io</code></td><td>files, directories, the standard streams, the clocks, the environment and random bytes</td></tr>
+</tbody></table></div>
+<figure class="code">
+<figcaption><a href="examples/effects.conforma">effects.conforma</a><span>conforma run effects.conforma</span></figcaption>
+<pre data-example="effects"><code>// Effects: what a function may do is part of its signature.
+//
+//   (nothing)            pure: exact values only; the same arguments give the same result
+//   approx_route         reads the conformal field or routes through the index: the answer
+//                        is approximate and the distance is not a metric
+//   quantum_stochastic   measures, samples or applies noise: the answer is a random draw
+//   actor_io             sends messages or changes what an actor owns
+//
+// A function can only call what its own effects allow, so a caller always sees what it
+// is paying for. The files in examples/errors/ show what the checker rejects.
+space Map {
+  dim: 3,
+  model: elliptic,
+  M: 4,
+  ef_construction: 16,
+  seed: 1,
+}
+
+quantum {
+  seed: 7,
+}
+
+// Pure: exact geometry of the manifold. No field and no index are involved.
+def midpoint_angle(a: Point&lt;Map&gt;, b: Point&lt;Map&gt;) -&gt; Angle {
+  return angle(a, b) / 2;
+}
+
+// approx_route: the conformal distance depends on the field, the route on the index.
+def closest(q: Point&lt;Map&gt;) -&gt; String with approx_route {
+  let hits = nearest(Map, q, 1);
+  if (len(hits) == 0) {
+    return "nothing";
+  }
+  return hits[0].name;
+}
+
+// quantum_stochastic: a random bit.
+def coin() -&gt; Int with quantum_stochastic {
+  let q = qubit();
+  h q;
+  return int(measure q);
+}
+
+// actor_io: changes the space, which is owned by actors.
+def place(name: String, v: Vec) -&gt; Int with actor_io {
+  return insert(Map, name, v);
+}
+
+// Effects add up: this function routes and draws.
+def random_neighbour(q: Point&lt;Map&gt;) -&gt; String with approx_route, quantum_stochastic {
+  let hits = nearest(Map, q, 2);
+  return hits[coin()].name;
+}
+
+place("x", [1.0, 0.0, 0.0]);
+place("y", [0.0, 1.0, 0.0]);
+place("z", [0.0, 0.0, 1.0]);
+let p = point(Map, [0.9, 0.1, 0.2]);
+print("pure:               half the angle to x is", round(midpoint_angle(p, lookup(Map, "x")) / 1deg, 3), "degrees");
+print("approx_route:       closest to p is", closest(p));
+print("quantum_stochastic: coins", coin(), coin(), coin(), coin(), coin(), coin(), coin(), coin());
+print("both:               a random one of the two nearest is", random_neighbour(p));
+
+// An actor's handler has actor_io by default; `with` narrows it.
+actor Scout {
+  on Nearest(v: Vec) -&gt; String with approx_route {
+    return closest(point(Map, v));
+  }
+}
+
+print("through an actor:   closest to z is", await Scout("s") ? Nearest([0.1, 0.2, 0.9]));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="effects.out"><code>pure:               half the angle to x is 6.976 degrees
+approx_route:       closest to p is x
+quantum_stochastic: coins 0 1 0 0 0 0 1 1
+both:               a random one of the two nearest is z
+through an actor:   closest to z is z
+</code></pre>
+</figure>
+
+<h2 id="files">Files and streams</h2>
+<p>A file is read and written a piece at a time, of a size the program chooses, so the memory a program uses does not grow with the file it works on. Every operation needs <code>io</code> and answers with a <code>Result</code> whose error names the file and what the operating system said.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Call</th><th>Gives</th></tr></thead>
+<tbody>
+<tr><td><code>open(path)</code>, <code>create(path)</code>, <code>open_append(path)</code></td><td><code>Result&lt;File, String&gt;</code>: for reading; for writing, emptied first; for writing at the end</td></tr>
+<tr><td><code>stdin()</code>, <code>stdout()</code>, <code>stderr()</code></td><td>the <code>File</code> of a standard stream</td></tr>
+<tr><td><code>read(f, most)</code></td><td>at most <code>most</code> bytes, none at the end of the file</td></tr>
+<tr><td><code>read_line(f)</code></td><td>the next line without its end, <code>None</code> at the end</td></tr>
+<tr><td><code>write(f, data)</code></td><td>writes a <code>String</code> or <code>Bytes</code></td></tr>
+<tr><td><code>flush(f)</code>, <code>sync(f)</code>, <code>close(f)</code></td><td>hands what was written to the operating system; forces it to the device; ends the use of the file</td></tr>
+<tr><td><code>seek(f, at)</code>, <code>position(f)</code></td><td>moves to a byte position; tells it</td></tr>
+<tr><td><code>file_exists(path)</code>, <code>file_size(path)</code>, <code>rename_file(from, to)</code>, <code>remove_file(path)</code></td><td>a rename within one file system replaces <code>to</code> in one step</td></tr>
+</tbody></table></div>
+<figure class="code">
+<figcaption><a href="examples/files.conforma">files.conforma</a><span>conforma run files.conforma</span></figcaption>
+<pre data-example="files"><code>def save(path: String, lines: Int) -&gt; Result&lt;Unit, String&gt; with io {
+  let part = path + ".part";
+  let out = try create(part);
+  for i in 0 .. lines {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try sync(out);
+  try close(out);
+  return rename_file(part, path);
+}
+
+def count(path: String) -&gt; Result&lt;Int, String&gt; with io {
+  let f = try open(path);
+  var newlines = 0;
+  while (true) {
+    let chunk = try read(f, 4096);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      if (b == 10) {
+        newlines += 1;
+      }
+    }
+  }
+  try close(f);
+  return Ok(newlines);
+}
+
+def main() -&gt; Result&lt;Unit, String&gt; with io {
+  let path = "language_example.txt";
+  try save(path, 1000);
+  print(try count(path), try file_size(path), is_err(open("no/such/file")));
+  return remove_file(path);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="files.out"><code>1000 8890 true
+</code></pre>
+</figure>
+<p><code>save</code> is how a file is replaced safely: written under another name, forced to the device, then given its name, so a reader sees the old file or the new one, never half of one. A <code>File</code> stays in the function that opened it, or goes to a function as an argument; it is not a field and not part of a message.</p>
+<p>Directories, the environment and random bytes need <code>io</code> too: <code>list_dir(path)</code> (the names in the order of their bytes), <code>make_dir(path)</code>, <code>remove_dir(path)</code>, <code>is_dir(path)</code>, <code>modified_ms(path)</code>, <code>env(name)</code> (an <code>Option&lt;String&gt;</code>) and <code>random_bytes(n)</code> (from <code>/dev/urandom</code>). The clocks <code>clock_ns()</code> and <code>unix_ms()</code> are in <a href="library.html#time"><code>std:time</code></a>.</p>
+<figure class="code">
+<figcaption><a href="examples/dirs.conforma">dirs.conforma</a><span>conforma run dirs.conforma</span></figcaption>
+<pre data-example="dirs"><code>// A directory and everything in it, or a file.
+def remove_all(path: String) -&gt; Result&lt;Unit, String&gt; with io {
+  if (!is_dir(path)) {
+    return remove_file(path);
+  }
+  let names = try list_dir(path);
+  for name in names {
+    try remove_all(path + "/" + name);
+  }
+  return remove_dir(path);
+}
+
+def main() -&gt; Result&lt;Unit, String&gt; with io {
+  let root = "dir_example";
+  try make_dir(root + "/objects/ab");
+  for name in ["HEAD", "objects/ab/12", "objects/ab/03"] {
+    let f = try create(root + "/" + name);
+    try close(f);
+  }
+  print(try list_dir(root), try list_dir(root + "/objects/ab"), is_dir(root + "/HEAD"));
+  print(len(random_bytes(32)), env("DIR_EXAMPLE_UNSET"));
+  return remove_all(root);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="dirs.out"><code>[HEAD, objects] [03, 12] false
+32 None
+</code></pre>
+</figure>
+
+<h2 id="diagnostics">Diagnostics</h2>
+<p>Every problem is reported with a code, the place, and usually a hint. A program with a static error does not start:</p>
+<figure class="code">
+<figcaption><a href="examples/space_mix.conforma">space_mix.conforma</a><span>conforma check space_mix.conforma</span></figcaption>
+<pre data-example="space_mix"><code>// Points of two spaces never mix: the checker rejects this before anything runs.
+space Words {
+  dim: 3,
+}
+
+space Images {
+  dim: 3,
+}
+
+let w = point(Words, [1.0, 0.0, 0.0]);
+let i = point(Images, [0.0, 1.0, 0.0]);
+print(dist(w, i));
+print(w ~ i);
+insert(Words, "picture", i);
+let short = point(Words, [1.0, 0.0]);
+</code></pre>
+<div class="code-label"><code>conforma check space_mix.conforma</code> rejects it</div>
+<pre data-output="space_mix.diag"><code>space_mix.conforma:12:12: error[E0301]: `dist` mixes the spaces `Words` and `Images`: `w` is a Point&lt;Words&gt; and `i` is a Point&lt;Images&gt;
+ 12 | print(dist(w, i));
+    |            ^
+    = hint: a distance is only defined inside one space
+space_mix.conforma:13:7: error[E0301]: `~` mixes the spaces `Words` and `Images`: `w` is a Point&lt;Words&gt; and `i` is a Point&lt;Images&gt;
+ 13 | print(w ~ i);
+    |       ^
+    = hint: a distance is only defined inside one space
+space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Images`, but the operation works in `Words`
+ 14 | insert(Words, "picture", i);
+    |                          ^
+    = hint: values of two spaces never mix; convert explicitly with point(Words, ...) from coordinates
+space_mix.conforma:15:26: error[E0308]: the position has 2 coordinates, but the space `Words` has dim 3
+ 15 | let short = point(Words, [1.0, 0.0]);
+    |                          ^
+</code></pre>
+</figure>
+<figure class="code">
+<figcaption><a href="examples/effect_leak.conforma">effect_leak.conforma</a><span>conforma check effect_leak.conforma</span></figcaption>
+<pre data-example="effect_leak"><code>// A function may only do what its signature says.
+space Map {
+  dim: 3,
+}
+
+// Declared pure, but the conformal distance reads the field.
+def closeness(a: Point&lt;Map&gt;, b: Point&lt;Map&gt;) -&gt; Float {
+  return a ~ b;
+}
+
+// Declared approx_route, but it also measures.
+def noisy(q: Point&lt;Map&gt;) -&gt; Int with approx_route {
+  let hits = nearest(Map, q, 1);
+  let bit = qubit();
+  h bit;
+  return int(measure bit);
+}
+
+// A handler that narrows its effects cannot send messages.
+actor Quiet {
+  on Ping(other: Actor&lt;Quiet&gt;) with approx_route {
+    other ! Ping(self);
+  }
+}
+</code></pre>
+<div class="code-label"><code>conforma check effect_leak.conforma</code> rejects it</div>
+<pre data-output="effect_leak.diag"><code>effect_leak.conforma:8:10: error[E0401]: `~` (conformal proximity) needs the effect approx_route, but the function `closeness` is pure
+ 8 |   return a ~ b;
+   |          ^^^^^
+   = hint: add `with approx_route` to the function `closeness`, or move this out of it
+effect_leak.conforma:16:14: error[E0401]: `measure` needs the effect quantum_stochastic, but the function `noisy` is declared with approx_route only
+ 16 |   return int(measure bit);
+    |              ^^^^^^^
+    = hint: add `with approx_route, quantum_stochastic` to the function `noisy`, or move this out of it
+effect_leak.conforma:22:5: error[E0401]: a tell (`!`) needs the effect actor_io, but the handler `Quiet.Ping` is declared with approx_route only
+ 22 |     other ! Ping(self);
+    |     ^^^^^
+    = hint: add `with actor_io, approx_route` to the handler `Quiet.Ping`, or move this out of it
+</code></pre>
+</figure>
+<p><code>conforma check --json</code> prints one JSON object per diagnostic (<code>severity</code>, <code>code</code>, <code>message</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>len</code>, <code>hint</code>). A fault while the program runs is E0900, with the line:</p>
+<figure class="code">
+<figcaption><a href="examples/runtime_error.conforma">runtime_error.conforma</a><span>conforma run runtime_error.conforma</span></figcaption>
+<pre data-example="runtime_error"><code>// A fault of the program itself stops it: E0900, with the line, and exit status 1.
+let ns: List&lt;Int&gt; = [1, 2, 3];
+print(ns[1]);
+print(ns[3]);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="runtime_error.out"><code>2
+</code></pre>
+<div class="code-label">and on standard error, with exit status 1</div>
+<pre data-output="runtime_error.err"><code>runtime_error.conforma:4:7: error[E0900]: index 3 is outside 0 .. 3 (exclusive)
+ 4 | print(ns[3]);
+   |       ^^
+</code></pre>
+</figure>
+
+<h3 id="codes">The codes</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Codes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>E0101 - E0105</td><td>characters, numbers and strings the lexer cannot read; an escape a string does not know</td></tr>
+<tr><td>E0201 - E0211</td><td>syntax: a missing token, a reserved word, an unclosed block, a missing type or expression, a left side that cannot be assigned</td></tr>
+<tr><td>E0212, E0213</td><td>an imported file with statements; an import that cannot be read, or a module the library does not have</td></tr>
+<tr><td>E0214</td><td><code>private</code> in front of something that has one name in every file (an actor, a space, a gate, <code>main</code>)</td></tr>
+<tr><td>E0215</td><td>a package: not needed, a version not taken, a path that leaves it, a manifest that says what it may not</td></tr>
+<tr><td>E0216</td><td>an <code>extern</code> block that names something wrongly</td></tr>
+<tr><td>E0300, E0302 - E0305, E0307, E0309</td><td>names, types, arity, fields, redeclaration, assignment to <code>let</code>, <code>return</code></td></tr>
+<tr><td>E0301, E0308</td><td>a value of another space; the wrong number of coordinates</td></tr>
+<tr><td>E0306</td><td>a setting that does not exist or has a wrong value</td></tr>
+<tr><td>E0310</td><td><code>break</code> or <code>continue</code> outside a loop</td></tr>
+<tr><td>E0311</td><td><code>match</code>: a value or variant without a case, a case never reached, a pattern that does not fit, ways of a case that name different values, more than 256 ways</td></tr>
+<tr><td>E0312, E0313</td><td>a value whose type is not known (<code>None</code>, <code>[:]</code>, <code>par_map()</code>, <code>unpack(...)</code>, ...); a <code>try</code> where the function cannot leave with it</td></tr>
+<tr><td>E0314</td><td>a struct or an enum that cannot hold what it declares, or never ends</td></tr>
+<tr><td>E0315</td><td><code>append</code>, <code>pop</code>, <code>clear</code>, <code>erase</code> inside a larger expression</td></tr>
+<tr><td>E0316</td><td>a <code>Result</code> dropped without a look</td></tr>
+<tr><td>E0317, E0318</td><td>a constant defined through itself; a constant whose value is not known before the run</td></tr>
+<tr><td>E0319</td><td>a <code>main</code> of the wrong shape, or statements beside it</td></tr>
+<tr><td>E0320</td><td><code>inout</code>: not a place, the same variable twice, a call that does not stand on its own</td></tr>
+<tr><td>E0321</td><td>a function declared on something that is not a struct, an enum or a simple built-in type</td></tr>
+<tr><td>E0322</td><td>a call that does not tell what a type parameter stands for; types that keep growing</td></tr>
+<tr><td>E0323</td><td>a value handed in where a function belongs; a function with <code>inout</code> parameters handed in</td></tr>
+<tr><td>E0324</td><td>a type that lacks a trait a type parameter asks for</td></tr>
+<tr><td>E0325</td><td>a function that cannot be kept as a value</td></tr>
+<tr><td>E0326</td><td>a <code>private</code> field used outside its file</td></tr>
+<tr><td>E0327</td><td>a function handed to <code>par_collect</code>, <code>par_fold</code> or <code>par_for</code> that does more than give a value or change an <code>Atomic</code>; an index key function with effects</td></tr>
+<tr><td>E0328</td><td>an index of an array, known before the run, outside the array</td></tr>
+<tr><td>E0329, E0330</td><td>a type that does not cross to C++ (<code>extern</code>); to C and JavaScript (<code>export def</code>)</td></tr>
+<tr><td>E0401</td><td>an effect that the signature does not declare</td></tr>
+<tr><td>E0501 - E0506</td><td>qubit use: measured and not reset, moved, used twice, not handed back, maybe measured, put in a list</td></tr>
+<tr><td>E0601 - E0606</td><td>gates, their operands, boxes and stretches, channels and backends, register indices, observables</td></tr>
+<tr><td>E0701 - E0705</td><td>messages: unknown actor type or message, wrong arguments, a qubit in a message, state types, misplaced <code>await</code>/<code>settle</code>/<code>checkpoint</code></td></tr>
+<tr><td>E0801</td><td><code>conforma build --target wasm</code>: what a WebAssembly program does not have (a pool of threads)</td></tr>
+<tr><td>E0802</td><td>a program that calls C++ given to the interpreter (<code>explain</code>, <code>export-qasm</code>, the <code>repl</code>)</td></tr>
+<tr><td>E0900</td><td>an error while the program runs, with the line it happened on</td></tr>
+</tbody></table></div>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="functions.html"><span class="pager-label">Previous</span><span class="pager-title">Functions</span></a>
+<a class="next" href="concurrency.html"><span class="pager-label">Next</span><span class="pager-title">Concurrency</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

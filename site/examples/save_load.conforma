@@ -1,0 +1,25 @@
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+space Again { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+def main() -> Result<Unit, String> with io, actor_io, approx_route {
+  for i in 0 .. 500 {
+    let t = float(i);
+    insert(S, "p" + str(i), [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)]);
+  }
+  insert_cap(S, "near_x", [1.0, 0.0, 0.0, 0.0], 0.3, ["concept"]);
+  let path = "space_example.space";
+  let whole = try save(S, path);                 // the first save writes it all
+  insert(S, "late", [0.3, 0.5, -0.2, 0.7]);
+  let added = try save(S, path);                 // the next one appends what changed
+  print(added < whole / 10, try file_size(path) == whole + added);
+
+  print(try load(Again, path), size(Again), tags(Again, "near_x"));
+  let q: Vec = [0.3, 0.5, -0.2, 0.7];
+  print(nearest(S, q, 3)[2].name == nearest(Again, q, 3)[2].name,
+        str(nearest(S, q, 3)[2].dist, 17) == str(nearest(Again, q, 3)[2].dist, 17));
+  match (load(Again, path)) {
+    Ok(n) => { print(n); }
+    Err(e) => { print(e); }
+  }
+  return remove_file(path);
+}

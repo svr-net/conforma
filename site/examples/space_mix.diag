@@ -1,0 +1,15 @@
+space_mix.conforma:12:12: error[E0301]: `dist` mixes the spaces `Words` and `Images`: `w` is a Point<Words> and `i` is a Point<Images>
+ 12 | print(dist(w, i));
+    |            ^
+    = hint: a distance is only defined inside one space
+space_mix.conforma:13:7: error[E0301]: `~` mixes the spaces `Words` and `Images`: `w` is a Point<Words> and `i` is a Point<Images>
+ 13 | print(w ~ i);
+    |       ^
+    = hint: a distance is only defined inside one space
+space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Images`, but the operation works in `Words`
+ 14 | insert(Words, "picture", i);
+    |                          ^
+    = hint: values of two spaces never mix; convert explicitly with point(Words, ...) from coordinates
+space_mix.conforma:15:26: error[E0308]: the position has 2 coordinates, but the space `Words` has dim 3
+ 15 | let short = point(Words, [1.0, 0.0]);
+    |                          ^

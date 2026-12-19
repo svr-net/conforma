@@ -1,0 +1,22 @@
+const DIM = 3;
+
+struct Body {
+  at: Array<Float, DIM>,
+  hits: Array<U8, 4>,
+}
+
+def moved(b: Body, by: Array<Float, DIM>) -> Body {
+  var out = b;
+  for i in 0 .. DIM {
+    out.at[i] += by[i];
+  }
+  return out;
+}
+
+def main() {
+  var b = Body([0.0; DIM], [0; 4]);
+  b.hits[2] = 7;
+  let m = moved(b, [1, 2, 3]);
+  let items: List<Float> = m.at;
+  print(m.at, b.at, b.hits, len(pack(m)), push(items, 4), slice(m.at, 1, 3));
+}

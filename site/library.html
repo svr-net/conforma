@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The standard library — Conforma</title>
+<meta name="description" content="The modules of the Conforma library, written in Conforma: lists, text, maps, sets, numbers, time, hashes, signatures, compression and JSON.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html" aria-current="page">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>The standard library</h1>
+<p class="lead">Ten modules written in Conforma itself. <code>import "std:list";</code> joins one to a program exactly as a file of the program's own would be joined: its functions are checked with the program, run by the interpreter and compiled by <code>conforma build</code> like any others. A program that imports nothing holds nothing of it.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#list">std:list</a>
+</li>
+<li><a href="#text">std:text</a>
+</li>
+<li><a href="#map">std:map</a>
+</li>
+<li><a href="#set">std:set</a>
+</li>
+<li><a href="#num">std:num</a>
+</li>
+<li><a href="#time">std:time</a>
+</li>
+<li><a href="#hash">std:hash</a>
+</li>
+<li><a href="#sign">std:sign</a>
+</li>
+<li><a href="#deflate">std:deflate</a>
+</li>
+<li><a href="#json">std:json</a>
+</li>
+</ul>
+</nav>
+<article>
+<p><code>conforma lib</code> lists the modules, and <code>conforma lib std:list</code> prints the source of one. The full table of every function of every module is in the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md#the-library">language reference</a>; this page says what each module is for and shows each one at work.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Module</th><th>For</th></tr></thead>
+<tbody>
+<tr><td><a href="#list"><code>std:list</code></a></td><td>lists: walking, keeping, folding, searching, sorting; <code>par_collect</code>, <code>par_fold</code>, <code>par_for</code></td></tr>
+<tr><td><a href="#text"><code>std:text</code></a></td><td>strings: finding, splitting, lines, trimming, case, joining</td></tr>
+<tr><td><a href="#map"><code>std:map</code></a></td><td>maps, walked in the order their keys were first set</td></tr>
+<tr><td><a href="#set"><code>std:set</code></a></td><td>a <code>Set&lt;T&gt;</code> of values, each once</td></tr>
+<tr><td><a href="#num"><code>std:num</code></a></td><td>numbers: sums, clamping, gcd and lcm, checked arithmetic and conversions</td></tr>
+<tr><td><a href="#time"><code>std:time</code></a></td><td>clocks, durations and dates in UTC</td></tr>
+<tr><td><a href="#hash"><code>std:hash</code></a></td><td>FNV-1a, CRC-32, SHA-1, SHA-256, SHA-512, HMAC</td></tr>
+<tr><td><a href="#sign"><code>std:sign</code></a></td><td>Ed25519 signatures (RFC 8032)</td></tr>
+<tr><td><a href="#deflate"><code>std:deflate</code></a></td><td>DEFLATE (RFC 1951) with the zlib and gzip formats</td></tr>
+<tr><td><a href="#json"><code>std:json</code></a></td><td>reading and writing JSON (RFC 8259)</td></tr>
+</tbody></table></div>
+
+<h2 id="list">std:list</h2>
+<p>Every function has type parameters, so it is made for the types - and the functions - a program uses it with, and a call costs what the loop written by hand costs.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Function</th><th>Gives</th></tr></thead>
+<tbody>
+<tr><td><code>each(xs, f)</code></td><td>nothing: calls <code>f</code> with each item, first to last</td></tr>
+<tr><td><code>collect(xs, f)</code></td><td>a list of what <code>f</code> gives for each item</td></tr>
+<tr><td><code>par_collect(xs, f)</code>, <code>par_fold(xs, init, step, combine)</code>, <code>par_for(xs, f)</code></td><td>the same work shared out among a compiled program's threads (see <a href="concurrency.html#parallel">concurrency</a>); <code>par_collect_range</code>, <code>par_fold_range</code> and <code>par_for_range</code> do it over the integers <code>a .. b</code> without making a list</td></tr>
+<tr><td><code>keep(xs, test)</code></td><td>a list of the items <code>test</code> holds for</td></tr>
+<tr><td><code>fold(xs, start, step)</code></td><td>one value: <code>step(step(start, xs[0]), xs[1])</code> and so on</td></tr>
+<tr><td><code>any</code>, <code>all</code>, <code>count</code></td><td>whether <code>test</code> holds for one item, for every item; for how many</td></tr>
+<tr><td><code>find</code>, <code>find_index</code></td><td>the first item <code>test</code> holds for, as an <code>Option</code>; where it stands</td></tr>
+<tr><td><code>contains</code>, <code>index_of</code></td><td>whether an equal item is there; where the first stands</td></tr>
+<tr><td><code>first</code>, <code>last</code>, <code>largest</code>, <code>smallest</code></td><td>an <code>Option</code>: <code>None</code> of an empty list</td></tr>
+<tr><td><code>concat</code>, <code>reversed</code>, <code>range(from, to)</code></td><td>new lists</td></tr>
+<tr><td><code>reverse(inout xs)</code>, <code>sort(inout xs)</code>, <code>sort_by(inout xs, less)</code></td><td>nothing: change the caller's list; the sort is a merge sort, stable, n log n comparisons</td></tr>
+<tr><td><code>sorted</code>, <code>sorted_by</code>, <code>is_sorted</code></td><td>sorted copies; whether no item is smaller than the one before</td></tr>
+<tr><td><code>lower_bound</code>, <code>binary_search</code></td><td>in a sorted list, by halving</td></tr>
+<tr><td><code>dedup(xs)</code></td><td>the list without items that repeat the one before</td></tr>
+</tbody></table></div>
+<figure class="code">
+<figcaption><a href="examples/lib_list.conforma">lib_list.conforma</a><span>conforma run lib_list.conforma</span></figcaption>
+<pre data-example="lib_list"><code>import "std:list";
+
+struct Run {
+  name: String,
+  km: Float,
+}
+
+let runs = [Run("tue", 5.0), Run("thu", 12.5), Run("sat", 21.1), Run("sun", 5.0)];
+let km = collect(runs, fn(r) =&gt; r.km);
+print(fold(km, 0.0, fn(sum, x) =&gt; sum + x), largest(km), count(runs, fn(r) =&gt; r.km &gt; 10.0));
+print(find(runs, fn(r) =&gt; r.km &gt; 20.0), any(runs, fn(r) =&gt; r.name == "mon"), all(km, fn(x) =&gt; x &gt; 0.0));
+var ns: List&lt;Int&gt; = [5, 3, 9, 3, 1];
+sort(inout ns);
+print(ns, dedup(ns), binary_search(ns, 9), lower_bound(ns, 4), reversed(ns));
+let by_length = sorted_by(runs, fn(a, b) =&gt; a.km &gt; b.km);
+print(collect(by_length, fn(r) =&gt; r.name), range(0, 5), index_of(ns, 9), first(ns), last(ns));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_list.out"><code>43.6 Some(21.1) 2
+Some(Run(name: sat, km: 21.1)) false true
+[1, 3, 3, 5, 9] [1, 3, 5, 9] Some(4) 3 [9, 5, 3, 3, 1]
+[sat, thu, tue, sun] [0, 1, 2, 3, 4] Some(4) Some(1) Some(9)
+</code></pre>
+</figure>
+
+<h2 id="text">std:text</h2>
+<p>Positions and lengths count bytes, as <code>len</code> and <code>slice</code> do; <code>upper</code>, <code>lower</code> and <code>trim</code> know the ASCII letters and spaces and leave other bytes alone. <code>split(s, sep)</code> gives the parts between each <code>sep</code> (<code>"a,,b"</code> gives <code>a</code>, an empty string and <code>b</code>), and <code>lines(s)</code> the lines of a text without their ends.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_text.conforma">lib_text.conforma</a><span>conforma run lib_text.conforma</span></figcaption>
+<pre data-example="lib_text"><code>import "std:list";
+import "std:text";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+def reading_of(line: String) -&gt; Option&lt;Reading&gt; {
+  let parts = split(line, "=");
+  if (len(parts) != 2) {
+    return None;
+  }
+  let level = parse_int(trim(parts[1]));
+  if (is_none(level)) {
+    return None;
+  }
+  return Some(Reading(trim(parts[0]), unwrap(level)));
+}
+
+var readings: List&lt;Reading&gt; = [];
+for line in lines("dam = 71\nweir = 18\n\nlock = 44\nsluice = high\n") {
+  let r = reading_of(line);
+  if (is_some(r)) {
+    readings.append(unwrap(r));
+  }
+}
+readings.sort_by(fn(a, b) =&gt; a.level &gt; b.level);
+print(join(readings.collect(fn(r) =&gt; upper(r.place) + ":" + pad_left(r.level.str(), 3, "0")), " "));
+print(readings.collect(fn(r) =&gt; r.level).fold(0, fn(sum, n) =&gt; sum + n), readings.find(fn(r) =&gt; r.level &lt; 20).is_some());
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_text.out"><code>DAM:071 LOCK:044 WEIR:018
+133 true
+</code></pre>
+</figure>
+
+<h2 id="map">std:map</h2>
+<p>A map keeps its entries in the order their keys were first set, and these functions walk them in that order; one that gives a map back makes a new one. Where <code>std:list</code> has the plain name, the name here ends with what it works on (<code>keep_entries</code>, <code>collect_values</code>), so the two modules are imported side by side. Built in, and not in the module: <code>has</code>, <code>get</code>, <code>keys</code>, <code>values</code>, <code>len</code>, <code>erase</code> and <code>clear</code>.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_map.conforma">lib_map.conforma</a><span>conforma run lib_map.conforma</span></figcaption>
+<pre data-example="lib_map"><code>import "std:list";
+import "std:map";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+let readings = [Reading("dam", 71), Reading("weir", 18), Reading("dam", 44), Reading("lock", 44)];
+let by_place = group_by(readings, fn(r) =&gt; r.place);
+let highest = collect_values(by_place, fn(rs) =&gt; unwrap_or(largest(collect(rs, fn(r) =&gt; r.level)), 0));
+print(highest, keep_entries(highest, fn(place, level) =&gt; level &gt; 40), count_by(readings, fn(r) =&gt; r.level &gt; 40));
+var limits: Map&lt;String, Int&gt; = map();
+limits["dam"] = 80;
+limits["sluice"] = 30;
+print(get_or(limits, "weir", 50), merge(highest, limits), find_key(highest, fn(place, level) =&gt; level &lt; 20));
+print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, place, level) =&gt; sum + level));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_map.out"><code>{dam: 71, weir: 18, lock: 44} {dam: 71, lock: 44} {true: 3, false: 1}
+50 {dam: 80, weir: 18, lock: 44, sluice: 30} Some(weir)
+{a: dam, b: weir} 133
+</code></pre>
+</figure>
+
+<h2 id="set">std:set</h2>
+<p><code>Set&lt;T&gt;</code> holds values, each once, in the order they were first added; a value is what a map's key may be. <code>Set</code> is a struct of the module whose field is private: a program makes one with <code>empty_set()</code> or <code>set_of(xs)</code> and works on it with the module's functions. Two sets are equal when they hold the same values.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_set.conforma">lib_set.conforma</a><span>conforma run lib_set.conforma</span></figcaption>
+<pre data-example="lib_set"><code>import "std:set";
+
+struct Cell {
+  row: Int,
+  col: Int,
+}
+
+var visited: Set&lt;Cell&gt; = empty_set();
+for step in [Cell(0, 0), Cell(0, 1), Cell(0, 0), Cell(1, 1)] {
+  let fresh = visited.add(step);
+  if (!fresh) {
+    print("back at", step);
+  }
+}
+let walls = set_of([Cell(1, 1), Cell(2, 2)]);
+print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(walls));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_set.out"><code>back at Cell(row: 0, col: 0)
+3 [Cell(row: 1, col: 1)] false
+</code></pre>
+</figure>
+
+<h2 id="num">std:num</h2>
+<p><code>Int</code> wraps when a result does not fit, as the integers of a fixed width do; the <code>checked_</code> functions and the <code>to_</code> conversions say so with <code>None</code> instead. A function with a type parameter is made for the number type it is used with - <code>Int</code>, <code>Float</code>, <code>F32</code> or an integer of a fixed width - and wraps in that type.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_num.conforma">lib_num.conforma</a><span>conforma run lib_num.conforma</span></figcaption>
+<pre data-example="lib_num"><code>import "std:num";
+
+let sizes: List&lt;Int&gt; = [4096, 1500, 9000, 64];
+print(sum(sizes), clamp(9000, 0, 4096), sign(-12), gcd(4096, 1500), lcm(4, 6), ipow(2, 40));
+print(div_floor(-7, 2), mod_floor(-7, 2), -7 / 2, -7 % 2);
+let big = 9223372036854775807;
+print(big + 1, checked_add(big, 1), checked_mul(1 &lt;&lt; 31, 1 &lt;&lt; 31), checked_mul(1 &lt;&lt; 32, 1 &lt;&lt; 31));
+print(to_u8(200), to_u8(300), u8(300), to_i32(-2147483649), truncated(-2.9), truncated(1e30));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_num.out"><code>14660 4096 -1 4 12 1099511627776
+-4 1 -3 -1
+-9223372036854775808 None Some(4611686018427387904) None
+Some(200) None 44 None Some(-2) None
+</code></pre>
+</figure>
+
+<h2 id="time">std:time</h2>
+<p>Two clocks are built into the language; both need the <code>io</code> effect, because a reading is not a pure function. <code>clock_ns()</code> is a clock that never goes back - two readings say how long something took - and <code>unix_ms()</code> is the machine's time of day in milliseconds since 1970. The module adds the time since a reading (<code>elapsed_ns</code>, <code>elapsed</code>) and the calendar, which needs no clock and no effect: a <code>DateTime</code> in UTC, in the Gregorian calendar, every day 86400 seconds long. This program reads the clocks but prints only comparisons with them, so what it prints is the same on every run:</p>
+<figure class="code">
+<figcaption><a href="examples/lib_time.conforma">lib_time.conforma</a><span>conforma run lib_time.conforma</span></figcaption>
+<pre data-example="lib_time"><code>import "std:time";
+
+def main() with io {
+  let start = clock_ns();
+  let landing = DateTime(1969, 7, 20, 20, 17, 40);
+  print(landing.unix(), landing.iso(), landing.weekday(), iso_of_unix(0), iso_of_unix(-1));
+  print(DateTime.from_unix(951825600), iso_of_unix(946684799));
+  print(is_leap_year(1900), days_in_month(2000, 2), days_from_date(2000, 3, 1));
+  print(DateTime.parse_iso("2000-02-29T12:00:00Z") == Some(DateTime.from_unix(951825600)), DateTime.parse_iso("2001-02-29T12:00:00Z"));
+  print(elapsed_ns(start) &gt;= 0, elapsed(start) &lt; 3600s, DateTime.now().unix() &lt;= unix_ms() / 1000);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_time.out"><code>-14182940 1969-07-20T20:17:40Z 7 1970-01-01T00:00:00Z 1969-12-31T23:59:59Z
+DateTime(year: 2000, month: 2, day: 29, hour: 12, minute: 0, second: 0) 1999-12-31T23:59:59Z
+false 29 11017
+true None
+true true true
+</code></pre>
+</figure>
+
+<h2 id="hash">std:hash</h2>
+<p><code>fnv1a</code> and <code>crc32</code> are short and fast, for tables and for checks against accidents (<code>crc32</code> is the one of zip, gzip and PNG). <code>sha1</code> is the 160-bit hash that names a content, and is no longer safe against someone who makes two contents with one hash on purpose; <code>sha256</code> and <code>sha512</code> are. <code>hmac_sha256</code> and <code>hmac_sha512</code> sign data with a secret key (RFC 2104). Every hash takes its data whole or a piece at a time, so a file is hashed without being held.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_hash.conforma">lib_hash.conforma</a><span>conforma run lib_hash.conforma</span></figcaption>
+<pre data-example="lib_hash"><code>import "std:hash";
+
+def sha1_of_file(path: String) -&gt; Result&lt;String, String&gt; with io {
+  let f = try open(path);
+  var s = Sha1.start();
+  while (true) {
+    let piece = try read(f, 4096);
+    if (len(piece) == 0) {
+      break;
+    }
+    s.add(piece);
+  }
+  try close(f);
+  return Ok(hex(s.finish()));
+}
+
+def main() -&gt; Result&lt;Unit, String&gt; with io {
+  let path = "hash_example.txt";
+  let out = try create(path);
+  for i in 0 .. 2000 {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try close(out);
+  print(try sha1_of_file(path), try file_size(path));
+  print(hex(sha1(bytes("abc"))), fnv1a(bytes("abc")), fnv1a_more(fnv1a(bytes("a")), bytes("bc")));
+  print(hex(sha256(bytes("abc"))), crc32(bytes("123456789")) == 0xcbf43926);
+  print(hex(hmac_sha256(bytes("key"), bytes("The quick brown fox jumps over the lazy dog"))));
+  return remove_file(path);
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_hash.out"><code>64ac91e567086f207f305f7ceece02e5c289758f 18890
+a9993e364706816aba3e25717850c26c9cd0d89d 16654208175385433931 16654208175385433931
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
+f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+</code></pre>
+</figure>
+
+<h2 id="sign">std:sign</h2>
+<p>Ed25519 (RFC 8032). A seed is 32 secret bytes - <code>random_bytes(32)</code> makes one - and gives a public key of 32 bytes. A signature over a message is 64 bytes: only the holder of the seed makes it, and anyone with the public key checks it. The module is written in Conforma on <code>sha512</code>. Whether compiled code takes the same time for every seed has not been measured.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_sign.conforma">lib_sign.conforma</a><span>conforma run lib_sign.conforma</span></figcaption>
+<pre data-example="lib_sign"><code>import "std:hash";
+import "std:sign";
+
+def main() -&gt; Int {
+  let seed = sha256(bytes("a seed"));
+  let key = ed25519_public_key(seed);
+  let message = bytes("The quick brown fox jumps over the lazy dog");
+  let signature = ed25519_sign(seed, message);
+  print(hex(key));
+  print(hex(slice(signature, 0, 16)), len(signature));
+  print(ed25519_verify(key, message, signature), ed25519_verify(key, bytes("The quick brown fox jumps over the lazy dog."), signature));
+  return 0;
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_sign.out"><code>6ee961ff5bf2b5d1e867b93c7fa50a6e634053e9a95b77294580bafa10b3abb2
+3a0ab663fb90951ef49ff7c7f8a7e79b 64
+true false
+</code></pre>
+</figure>
+
+<h2 id="deflate">std:deflate</h2>
+<p>DEFLATE (RFC 1951), the compression of zip, gzip, zlib and PNG, with the zlib (RFC 1950) and gzip (RFC 1952) formats around it. <code>deflate</code> finds repeats of 3 to 258 bytes up to 32768 bytes back and writes each block with Huffman codes of its own, the fixed codes or stored, whichever is the shortest. <code>inflate</code> reads any DEFLATE stream, and whatever reads a stream takes a <code>limit</code>: a stream that would give more bytes than that is an error.</p>
+<p>Measured, as the reference reports it: on 1 MiB of generated text of common English words it gave 302,608 bytes, where zlib gives 302,107 at its default level and 297,127 at its best; compiled, it took about 195 ms to compress and 10 ms to read back (in docker, on the machine the reference was written on).</p>
+<figure class="code">
+<figcaption><a href="examples/lib_deflate.conforma">lib_deflate.conforma</a><span>conforma run lib_deflate.conforma</span></figcaption>
+<pre data-example="lib_deflate"><code>import "std:deflate";
+import "std:list";
+
+def main() -&gt; Int {
+  var text: Bytes = [];
+  for i in 0 .. 1000 {
+    for x in bytes("line " + str(i % 7) + " of the example\n") {
+      text.append(x);
+    }
+  }
+  let packed = gzip(text);
+  match (gunzip(packed, 100000)) {
+    Ok(back) =&gt; {
+      print(len(text), len(packed), back == text);
+    }
+    Err(e) =&gt; {
+      print(e);
+    }
+  }
+  // Pieces of 4096 bytes, each compressed with the bytes before it as its window, on the
+  // threads of the pool; joined, they are one stream.
+  let starts = range(0, (len(text) + 4095) / 4096);
+  let parts = par_collect(starts, fn(k) =&gt; deflate_piece(slice(text, 0, k * 4096), slice(text, k * 4096, min(len(text), k * 4096 + 4096)), k == len(starts) - 1));
+  var stream: Bytes = [];
+  for part in parts {
+    for x in part {
+      stream.append(x);
+    }
+  }
+  // Read back 100 bytes at a time.
+  var s = Inflate.start(100000);
+  var got = 0;
+  var at = 0;
+  while (at &lt; len(stream)) {
+    match (s.add(slice(stream, at, min(len(stream), at + 100)))) {
+      Ok(b) =&gt; {
+        got += len(b);
+      }
+      Err(e) =&gt; {
+        print(e);
+      }
+    }
+    at += 100;
+  }
+  match (s.finish()) {
+    Ok(b) =&gt; {
+      got += len(b);
+    }
+    Err(e) =&gt; {
+      print(e);
+    }
+  }
+  print(len(parts), len(stream), got, s.ended());
+  return 0;
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_deflate.out"><code>22000 163 true
+6 242 22000 true
+</code></pre>
+</figure>
+
+<h2 id="json">std:json</h2>
+<p>A <code>Json</code> is <code>Null</code>, <code>Boolean(Bool)</code>, <code>Integer(Int)</code>, <code>Number(Float)</code>, <code>Text(String)</code>, <code>Array(List&lt;Json&gt;)</code> or <code>Object(Map&lt;String, Json&gt;)</code>. An object keeps its names in the order of the text. <code>parse_json</code> is strict - one value, no comments, no comma after the last item, strings in UTF-8 without control characters, nesting at most 128 deep - and its error says what is wrong and where, by line and column.</p>
+<figure class="code">
+<figcaption><a href="examples/lib_json.conforma">lib_json.conforma</a><span>conforma run lib_json.conforma</span></figcaption>
+<pre data-example="lib_json"><code>import "std:json";
+
+def main() -&gt; Int {
+  let lines: List&lt;String&gt; = ["{\"id\": 1, \"text\": \"caf\\u00e9\", \"score\": 4.5}", "{\"id\": 2, \"text\": \"tea\", \"tags\": [\"hot\"]}", "{\"id\": 3, \"text\": }"];
+  var texts: List&lt;Json&gt; = [];
+  for line in lines {
+    match (parse_json(line)) {
+      Ok(record) =&gt; {
+        print(record.field("id").as_int(), record.field("text").as_text(), record.field("score").as_float(), record.field("tags").item(0));
+        texts.append(record.field("text"));
+      }
+      Err(e) =&gt; {
+        print(e);
+      }
+    }
+  }
+  var summary: Map&lt;String, Json&gt; = map();
+  summary["count"] = Integer(len(texts));
+  summary["texts"] = Array(texts);
+  summary["share"] = Number(2.0 / 3.0);
+  print(json_text(Object(summary)));
+  print(json_pretty(Array([Null, Boolean(true)]), 2));
+  return 0;
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="lib_json.out"><code>Some(1) Some(café) Some(4.5) Null
+Some(2) Some(tea) None Text(hot)
+a value expected, found `}` at line 1, column 19
+{"count":2,"texts":["café","tea"],"share":0.6666666666666666}
+[
+  null,
+  true
+]
+</code></pre>
+</figure>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="quantum.html"><span class="pager-label">Previous</span><span class="pager-title">Quantum</span></a>
+<a class="next" href="interop.html"><span class="pager-label">Next</span><span class="pager-title">C, C++ and JavaScript</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

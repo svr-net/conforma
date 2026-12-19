@@ -1,0 +1,18 @@
+// geo.conforma
+print("geo is ready");  // once, at the first call
+
+export def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+export def greet(name: String) -> String {
+  return "hello, " + name + "!";
+}
+
+export def scaled(xs: List<F32>, by: F32) -> List<F32> {
+  var out: List<F32> = [];
+  for x in xs {
+    out.append(x * by);
+  }
+  return out;
+}

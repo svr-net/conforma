@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conforma — a compiled language for geometry, actors and quantum kernels</title>
+<meta name="description" content="Conforma is a statically typed, compiled programming language with native ahead-of-time builds and WebAssembly, no locks anywhere, fused math kernels, conformal geometric algebra, curved similarity spaces, virtual actors and quantum operations.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html" aria-current="page">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Conforma</h1>
+<p class="lead">A statically typed, compiled programming language. Programs are checked before they start, compiled ahead of time to a native executable or to WebAssembly, and run the same in an interpreter.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#a-program">A program</a>
+</li>
+<li><a href="#what-it-is">What Conforma is</a>
+</li>
+<li><a href="#built-in">Three things built in</a>
+</li>
+<li><a href="#how-it-is-built">How it is built</a>
+</li>
+<li><a href="#next">Where to go next</a>
+</li>
+</ul>
+</nav>
+<article>
+<p class="actions">
+<a class="button primary" href="start.html">Get started</a>
+<a class="button" href="https://github.com/svr-net/conforma/releases/tag/v0.8.0">Download 0.8.0</a>
+<a class="button" href="basics.html">Tour the language</a>
+</p>
+
+<h2 id="a-program">A program</h2>
+<p>An enum, a <code>match</code> that must cover every case, a <code>Result</code> that the caller has to look at, and a loop shared out among threads by the library's <code>par_collect</code>:</p>
+<figure class="code">
+<figcaption><a href="examples/hello.conforma">hello.conforma</a><span>conforma run hello.conforma</span></figcaption>
+<pre data-example="hello"><code>import "std:list";
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+}
+
+def area(s: Shape) -&gt; Float {
+  return match (s) {
+    Circle(r) =&gt; pi * r * r,
+    Rect(w, h) =&gt; w * h,
+  };
+}
+
+def side(text: String) -&gt; Result&lt;Float, String&gt; {
+  match (parse_float(text)) {
+    Some(x) =&gt; {
+      return Ok(x);
+    }
+    None =&gt; {
+      return Err("not a number: " + text);
+    }
+  }
+}
+
+def main() -&gt; Result&lt;Unit, String&gt; {
+  let shapes = [Circle(1.0), Rect(try side("2.5"), 4.0), Circle(0.5)];
+  let areas = par_collect(shapes, area);
+  print(areas, largest(areas));
+  print(side("two"));
+  return Ok();
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="hello.out"><code>[3.14159, 10, 0.785398] Some(10)
+Err(not a number: two)
+</code></pre>
+</figure>
+<p>Nothing here is a script: <code>conforma check</code> finds the type errors, missing cases and unhandled results before anything runs, <code>conforma run</code> runs the program in the interpreter, and <code>conforma build</code> compiles it to a native executable that prints the same.</p>
+
+<h2 id="what-it-is">What Conforma is</h2>
+<p>Conforma is a compiled, non-scripting language with native ahead-of-time builds and WebAssembly. It is the backbone its owner builds the meaning-extraction and reasoning engines on (the repositories <code>svr-net/meaning</code> and <code>svr-net/synaptic</code>): it is meant to take on the problems those engines run into, as part of the language, so that they can build on it. Its README puts it as what a data engine keeps running into, and what the language does about each.</p>
+
+<ul class="cards">
+<li><h3><a href="start.html#build">Compiled, ahead of time</a></h3><p><code>conforma build</code> checks a program and translates it to one typed C++20 translation unit, compiled at <code>-O2</code> into an executable with no interpreter and no program text in it. <code>--target wasm</code> makes WebAssembly. The interpreter and the compiled program are held to the same output.</p></li>
+<li><h3><a href="concurrency.html#no-locks">No locks anywhere</a></h3><p>No shared state between actors, and a runtime with no mutex, no condition variable and no blocking wait: threads coordinate by compare-exchange and spin-wait only.</p></li>
+<li><h3><a href="math.html">Fused math kernels</a></h3><p>Arithmetic on vectors and matrices, the geometry of spaces and geometric algebra run as fused kernels, offered to an injectable backend: <code>cpu</code>, <code>gpu</code> (Vulkan) or <code>qpu</code>, each a chain of levels that falls back down to the CPU.</p></li>
+<li><h3><a href="math.html#geometric-algebra">Conformal geometric algebra</a></h3><p>Elliptic conformal geometric algebra in full, in 1 to 10 dimensions: points, spheres, planes, circles, every grade and product, inverses, conformal maps, exp and log.</p></li>
+<li><h3><a href="spaces.html">Spaces with EC-HNSW</a></h3><p>Points on elliptic and spherical manifolds, a conformal field that stretches chosen regions, and an approximate nearest-neighbour index over them, with concepts as caps, tags, graph walks, batches and saved files.</p></li>
+<li><h3><a href="concurrency.html#parmap">ParMap, ParSet, ParIndex</a></h3><p>Ordered maps and sets shared by threads and actors without a lock, walked in both directions, kept in several orders at once: by a part of each value, or by a point in Z order with box queries.</p></li>
+<li><h3><a href="concurrency.html#actors">Virtual actors with a log</a></h3><p>Every actor has an identity that always exists, a mailbox handled one message at a time, passivation, supervision, and state kept from run to run, every change written to a log before the message is acknowledged.</p></li>
+<li><h3><a href="quantum.html">Quantum kernels</a></h3><p>Gates with OpenQASM 3 style modifiers, mid-circuit measurement, timing, noise and swap-test kernels, on built-in simulators, with export to OpenQASM 3.</p></li>
+<li><h3><a href="binary.html">Its own binary format</a></h3><p><code>pack</code> and <code>unpack</code> store a typed record as bytes with no names and no text to parse; saved spaces and actor stores are files of records, each with a CRC-32.</p></li>
+<li><h3><a href="programs.html#effects">Effects in the signature</a></h3><p>No exceptions and no null. A function's signature says whether its answer is exact, approximate, a random draw, involves messages, or touches the operating system.</p></li>
+</ul>
+
+<h2 id="built-in">Three things built in</h2>
+<p>A space of notes, an actor that counts, and a quantum kernel that compares the hits of a search, in one program:</p>
+<figure class="code">
+<figcaption><a href="examples/tour.conforma">tour.conforma</a><span>conforma run tour.conforma</span></figcaption>
+<pre data-example="tour"><code>space Notes {
+  dim: 32,
+  model: elliptic,
+  embedding: hash,
+  seed: 7,
+}
+
+actor Reader {
+  state seen: Int = 0;
+
+  on Look(title: String) -&gt; Int {
+    seen = seen + 1;
+    return seen;
+  }
+}
+
+for title in ["curved space", "actor mailbox", "qubit register", "conformal map"] {
+  insert(Notes, title, embed(Notes, title));
+}
+let q = embed(Notes, "conformal maps");
+let hits = nearest(Notes, q, 2);
+for hit in hits {
+  let kernel = q_swap_kernel(q, lookup(Notes, hit.name), Notes);
+  print(hit.name, "- distance", round(hit.dist, 3), "- quantum kernel", round(kernel, 3));
+}
+print("looked", await Reader("me") ? Look(hits[0].name), "time(s)");
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="tour.out"><code>conformal map - distance 0.427 - quantum kernel 0.828
+curved space - distance 1.387 - quantum kernel 0.033
+looked 1 time(s)
+</code></pre>
+</figure>
+<p>The search goes through the EC-HNSW index, so <code>nearest</code> has the effect <code>approx_route</code>; the kernel is a swap test on the simulator; the actor <code>Reader("me")</code> exists as soon as it is named and is activated by its first message. See <a href="spaces.html">spaces</a>, <a href="quantum.html#kernels">quantum kernels</a> and <a href="concurrency.html#actors">actors</a>.</p>
+
+<h2 id="how-it-is-built">How it is built</h2>
+<pre data-lang="text"><code>source -&gt; lexer -&gt; parser -&gt; checker -+-&gt; high-level IR -&gt; route plans + scheduled quantum blocks -&gt; interpreter
+files     (syntax tree)      (types, spaces, effects,  |                                              (actors)
+                              qubits, messages)        +-&gt; typed C++20 -&gt; the system's C++ compiler -&gt; native executable
+                                                           (conforma build)                           + runtime library
+</code></pre>
+<p><code>conforma build</code> does not emit machine code itself: it writes one C++ translation unit with static types (an <code>Int</code> is a 64-bit integer, a struct is a struct, a <code>List&lt;Fact&gt;</code> is a vector of structs, <code>match</code> is a switch) and hands it to the C++ compiler at <code>-O2</code>, with <code>-ffp-contract=off</code> so that each step of a Float rounds as in the interpreter. Conforma is written in C++20 with no dependency beyond the standard library, under the MIT License.</p>
+
+<h2 id="next">Where to go next</h2>
+<ul class="cards">
+<li><h3><a href="start.html">Getting started</a></h3><p>Install release 0.8.0, run and compile a first program, and the commands of the <code>conforma</code> tool.</p></li>
+<li><h3><a href="basics.html">The language</a></h3><p>Values and statements, structs and enums, functions and traits, modules, effects and files.</p></li>
+<li><h3><a href="library.html">The library</a></h3><p>Ten modules written in Conforma: lists, text, maps, sets, numbers, time, hashes, Ed25519, DEFLATE and JSON.</p></li>
+<li><h3><a href="performance.html">Performance</a></h3><p>What was measured, and how: compiled against interpreted and hand-written C++, memory, the index, ParMap and the log.</p></li>
+<li><h3><a href="limits.html">Limits</a></h3><p>What the language does not do yet.</p></li>
+<li><h3><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">The language reference</a></h3><p><code>docs/language.md</code>: every feature, with programs the test suite runs in the interpreter and compiled.</p></li>
+</ul>
+<nav class="pager" aria-label="Previous and next page">
+<a class="next" href="start.html"><span class="pager-label">Next</span><span class="pager-title">Getting started</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

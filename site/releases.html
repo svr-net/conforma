@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Releases — Conforma</title>
+<meta name="description" content="Every release of Conforma, newest first, from its changelog.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html" aria-current="page">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Releases</h1>
+<p class="lead">Every release, newest first, with what its CHANGELOG entry says it brought. Each one is a GitHub release with the tag <code>v</code> and its number; from 0.2.1 on, a release carries a build for Linux x86_64 beside the source.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#v0-8-0">0.8.0 - the current release</a>
+</li>
+<li><a href="#v0-7-0">0.7.0</a>
+</li>
+<li><a href="#v0-6-0">0.6.0</a>
+</li>
+<li><a href="#v0-5-0">0.5.0</a>
+</li>
+<li><a href="#v0-4-0">0.4.0</a>
+</li>
+<li><a href="#v0-3-1">0.3.1</a>
+</li>
+<li><a href="#v0-3-0">0.3.0</a>
+</li>
+<li><a href="#v0-2-1">0.2.1</a>
+</li>
+<li><a href="#v0-2-0">0.2.0</a>
+</li>
+<li><a href="#v0-1-0">0.1.0</a>
+</li>
+</ul>
+</nav>
+<article>
+<p>The full notes of every version are in the repository's <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">CHANGELOG</a>, and the files are on the <a href="https://github.com/svr-net/conforma/releases">releases page</a>. How to install one is on <a href="start.html#install">getting started</a>.</p>
+
+<h2 id="v0-8-0">0.8.0 - the current release</h2>
+<p>Ordered maps, sets and indexes shared by threads and actors without a lock (<code>ParMap</code>, <code>ParSet</code>, <code>ParIndex</code>), kept in chunks of 64 keys; and a write-ahead log of actor state, so a process killed at any point loses nothing it acknowledged.</p>
+<p class="actions"><a class="button" href="https://github.com/svr-net/conforma/releases/tag/v0.8.0">Release 0.8.0 on GitHub</a></p>
+
+<h2 id="v0-7-0">0.7.0</h2>
+<p>Parallel folds and loops over ranges without a list, atomics shared by threads and actors, and an EC-HNSW index three to eight times faster with the same graph and the same digits. <a href="https://github.com/svr-net/conforma/releases/tag/v0.7.0">Release 0.7.0</a></p>
+
+<h2 id="v0-6-0">0.6.0</h2>
+<p>The elliptic conformal geometric algebra in full and spaces as the basis of a meaning engine: sparse and accurate kernels in up to ten dimensions with batches, every grade, involution, product, inverse and conformal map with the objects and relations a meaning engine reads, and the EC-HNSW index with tags and filtered search, concepts as caps, the graph, batches on threads, and spaces saved to and loaded from a file. <a href="https://github.com/svr-net/conforma/releases/tag/v0.6.0">Release 0.6.0</a></p>
+
+<h2 id="v0-5-0">0.5.0</h2>
+<p>Elliptic conformal geometry on the fused kernels: the operations on one value in <code>math.h</code> on every level, the geometry of the spaces and the index in batches of kernels, and the <code>ga_</code> built-ins of elliptic conformal geometric algebra. <a href="https://github.com/svr-net/conforma/releases/tag/v0.5.0">Release 0.5.0</a></p>
+
+<h2 id="v0-4-0">0.4.0</h2>
+<p>The math backends <code>gpu</code> and <code>qpu</code>, with their fallback levels: a program asks for a GPU or a QPU and runs on the first level that is there, down to the CPU. <a href="https://github.com/svr-net/conforma/releases/tag/v0.4.0">Release 0.4.0</a></p>
+
+<h2 id="v0-3-1">0.3.1</h2>
+<p>Faster checks; no change to the language, the library or the runtime. <a href="https://github.com/svr-net/conforma/releases/tag/v0.3.1">Release 0.3.1</a></p>
+
+<h2 id="v0-3-0">0.3.0</h2>
+<p>In the language: traits checked where a generic body is written; conditions, nested patterns and <code>|</code> in <code>match</code> cases; private fields; packages; the types <code>F32</code>, <code>I128</code> and <code>U128</code>; constant lists, map literals and constant maps; arrays of a fixed length; calling C++ (<code>extern</code>); and functions that C and JavaScript call (<code>export def</code>, <code>conforma build --lib</code>). For actors: state kept in a store between runs. In the library: <code>par_collect</code> on a pool of threads without locks, maps and sets keyed by structs, number functions, <code>std:hash</code>, <code>std:sign</code> (Ed25519) and more. <a href="https://github.com/svr-net/conforma/releases/tag/v0.3.0">Release 0.3.0</a></p>
+
+<h2 id="v0-2-1">0.2.1</h2>
+<p>The language and the library of 0.2.0, released again to carry the build for Linux x86_64, which release 0.2.0 was published without. <a href="https://github.com/svr-net/conforma/releases/tag/v0.2.1">Release 0.2.1</a></p>
+
+<h2 id="v0-2-0">0.2.0</h2>
+<p>Functions kept as values, traits, generic structs and enums, <code>match</code> on values, private declarations and imports by name; four library modules and two clocks; and programs compiled to WebAssembly. <a href="https://github.com/svr-net/conforma/releases/tag/v0.2.0">Release 0.2.0</a></p>
+
+<h2 id="v0-1-0">0.1.0</h2>
+<p>The first release: the language, its checker, an interpreter, an ahead-of-time compiler, the actor runtime, and a small library. <a href="https://github.com/svr-net/conforma/releases/tag/v0.1.0">Release 0.1.0</a></p>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="limits.html"><span class="pager-label">Previous</span><span class="pager-title">Limits</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

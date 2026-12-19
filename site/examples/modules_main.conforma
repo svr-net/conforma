@@ -1,0 +1,11 @@
+import "shapes.conforma" as shapes;
+
+// This file has its own `area`: the module's is reached by its name.
+def area(w: Float, h: Float) -> Float {
+  return w * h;
+}
+
+def main() {
+  let s = shapes.Square(side: 1.5);
+  print(shapes.area(s), shapes.perimeter(s), shapes.SIDES, area(2.0, 3.0));
+}

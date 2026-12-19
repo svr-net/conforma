@@ -1,0 +1,11 @@
+struct Cell {
+  row: Int,
+  col: Int
+}
+
+let ports = ["http": 80, "https": 443];
+let grid = [Cell(0, 0): "start", Cell(2, 1): "goal"];
+let found: Map<String, Option<Int>> = ["a": Some(1), "b": None];
+var tally = ["b": 1, "a": 2, "b": 3];
+tally["c"] = 0;
+print(ports["https"], grid[Cell(2, 1)], found, tally, len([[1: 2], [:]]));

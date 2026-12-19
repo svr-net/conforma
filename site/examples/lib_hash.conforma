@@ -1,0 +1,29 @@
+import "std:hash";
+
+def sha1_of_file(path: String) -> Result<String, String> with io {
+  let f = try open(path);
+  var s = Sha1.start();
+  while (true) {
+    let piece = try read(f, 4096);
+    if (len(piece) == 0) {
+      break;
+    }
+    s.add(piece);
+  }
+  try close(f);
+  return Ok(hex(s.finish()));
+}
+
+def main() -> Result<Unit, String> with io {
+  let path = "hash_example.txt";
+  let out = try create(path);
+  for i in 0 .. 2000 {
+    try write(out, "line " + str(i) + "\n");
+  }
+  try close(out);
+  print(try sha1_of_file(path), try file_size(path));
+  print(hex(sha1(bytes("abc"))), fnv1a(bytes("abc")), fnv1a_more(fnv1a(bytes("a")), bytes("bc")));
+  print(hex(sha256(bytes("abc"))), crc32(bytes("123456789")) == 0xcbf43926);
+  print(hex(hmac_sha256(bytes("key"), bytes("The quick brown fox jumps over the lazy dog"))));
+  return remove_file(path);
+}

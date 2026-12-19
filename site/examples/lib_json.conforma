@@ -1,0 +1,24 @@
+import "std:json";
+
+def main() -> Int {
+  let lines: List<String> = ["{\"id\": 1, \"text\": \"caf\\u00e9\", \"score\": 4.5}", "{\"id\": 2, \"text\": \"tea\", \"tags\": [\"hot\"]}", "{\"id\": 3, \"text\": }"];
+  var texts: List<Json> = [];
+  for line in lines {
+    match (parse_json(line)) {
+      Ok(record) => {
+        print(record.field("id").as_int(), record.field("text").as_text(), record.field("score").as_float(), record.field("tags").item(0));
+        texts.append(record.field("text"));
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+  }
+  var summary: Map<String, Json> = map();
+  summary["count"] = Integer(len(texts));
+  summary["texts"] = Array(texts);
+  summary["share"] = Number(2.0 / 3.0);
+  print(json_text(Object(summary)));
+  print(json_pretty(Array([Null, Boolean(true)]), 2));
+  return 0;
+}

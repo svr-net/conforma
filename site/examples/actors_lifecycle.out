@@ -1,0 +1,20 @@
+alice exists before any message: false
+tell, then ask:
+  [alice activated, balance 0]
+alice has 100
+a transfer through the teller:
+  [bob activated, balance 0]
+alice has 70 and bob has 30
+idle passivation (the clock is advanced by hand in replay mode):
+  [bob passivated, balance 30]
+  [alice passivated, balance 70]
+swept: 2 - alice active: false - state: passive
+  [alice activated, balance 70]
+alice still has 70 after 2 activations
+supervision:
+work done: 5
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+after the failure the clerk was restarted 1 time(s) and remembers 6
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+  [office: Clerk/c1 failed: line 58: assertion failed: negative work]
+after three failures the office stopped it: stopped - failures seen: 3

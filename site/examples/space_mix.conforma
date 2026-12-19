@@ -1,0 +1,15 @@
+// Points of two spaces never mix: the checker rejects this before anything runs.
+space Words {
+  dim: 3,
+}
+
+space Images {
+  dim: 3,
+}
+
+let w = point(Words, [1.0, 0.0, 0.0]);
+let i = point(Images, [0.0, 1.0, 0.0]);
+print(dist(w, i));
+print(w ~ i);
+insert(Words, "picture", i);
+let short = point(Words, [1.0, 0.0]);

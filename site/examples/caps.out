@@ -1,0 +1,7 @@
+contains inside overlaps disjoint
+[dog, mammal, animal]
+[dog, rex]
+[pet] [plant]
+[dog, mammal, animal]
+0.450367 0.277453 0.922327
+0 true disjoint

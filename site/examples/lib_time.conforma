@@ -1,0 +1,11 @@
+import "std:time";
+
+def main() with io {
+  let start = clock_ns();
+  let landing = DateTime(1969, 7, 20, 20, 17, 40);
+  print(landing.unix(), landing.iso(), landing.weekday(), iso_of_unix(0), iso_of_unix(-1));
+  print(DateTime.from_unix(951825600), iso_of_unix(946684799));
+  print(is_leap_year(1900), days_in_month(2000, 2), days_from_date(2000, 3, 1));
+  print(DateTime.parse_iso("2000-02-29T12:00:00Z") == Some(DateTime.from_unix(951825600)), DateTime.parse_iso("2001-02-29T12:00:00Z"));
+  print(elapsed_ns(start) >= 0, elapsed(start) < 3600s, DateTime.now().unix() <= unix_ms() / 1000);
+}

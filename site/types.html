@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structs, enums and match — Conforma</title>
+<meta name="description" content="Records and variants in Conforma, Option and Result with try, and match with every form of pattern.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html" aria-current="page">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Structs, enums and match</h1>
+<p class="lead">Records with named fields, values that are one of several variants, and a <code>match</code> that must have a case for every value. Nothing is thrown and nothing is null.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#structs-and-enums">Structs and enums</a>
+</li>
+<li><a href="#errors">Missing values and errors</a>
+</li>
+<li><a href="#match">match</a>
+<ul>
+<li><a href="#match-values">Values, ranges and match as an expression</a></li>
+<li><a href="#match-guards">Conditions</a></li>
+<li><a href="#match-nested">Patterns inside variants</a></li>
+<li><a href="#match-ways">Several patterns at one place</a></li>
+</ul></li>
+</ul>
+</nav>
+<article>
+<h2 id="structs-and-enums">Structs and enums</h2>
+<p>A <code>struct</code> is a record with named fields: built by position or by name, read and changed field by field, compared with <code>==</code>, copied when it is assigned. An <code>enum</code> is a value that is one of its variants, and a variant may hold values. <code>match</code> takes a value apart and must have a case for every variant (or <code>_</code> for the rest): a variant added later is an error at every <code>match</code> that forgot it (E0311), not a surprise at run time.</p>
+<figure class="code">
+<figcaption><a href="examples/structs_enums.conforma">structs_enums.conforma</a><span>conforma run structs_enums.conforma</span></figcaption>
+<pre data-example="structs_enums"><code>struct Fact {
+  subject: String,
+  relation: U16,
+  weight: Int
+}
+
+enum Shape {
+  Circle(Float),
+  Rect(Float, Float),
+  Empty
+}
+
+def area(s: Shape) -&gt; Float {
+  match (s) {
+    Circle(r) =&gt; {
+      return pi * r * r;
+    }
+    Rect(w, h) =&gt; {
+      return w * h;
+    }
+    Empty =&gt; {
+      return 0;
+    }
+  }
+}
+
+var f = Fact("water", 3, 5);
+f.weight += 10;
+let g = Fact(subject: "ice", relation: 3, weight: 9);
+print(f, g.subject, f == g);
+print(area(Rect(3, 4.5)), round(area(Circle(1)), 3), Empty);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="structs_enums.out"><code>Fact(subject: water, relation: 3, weight: 15) ice false
+13.5 3.142 Empty
+</code></pre>
+</figure>
+<p>A field is of any type that holds data - numbers, strings, lists, maps, other structs and enums, <code>Option</code> - but not a qubit, a file or a future (E0314). A struct may hold its own type where the chain can end (in a <code>List</code>, a <code>Map</code> or an <code>Option</code>); an enum may hold itself directly. Structs and enums travel in messages, live in actor state, are map keys when they hold no Float (<code>Map&lt;Cell, Int&gt;</code>), and are packed as bytes by <a href="binary.html"><code>pack</code></a>. Structs and enums can also take type parameters (<code>struct Pair&lt;A, B&gt;</code>, <code>enum Tree&lt;T&gt;</code>): see <a href="functions.html#generic-types">functions</a>. A field marked <code>private</code> is kept to its own file: see <a href="programs.html#private">modules</a>.</p>
+
+<h2 id="errors">Missing values and errors</h2>
+<p>A value that may be missing is an <code>Option&lt;T&gt;</code>: <code>Some(v)</code> or <code>None</code>. Something that may fail gives a <code>Result&lt;T, E&gt;</code>: <code>Ok(v)</code> or <code>Err(e)</code>. The caller sees both in the signature and has to look. <code>try</code> in front of an <code>Option</code> or a <code>Result</code> gives the value inside, or leaves the function at once with the <code>None</code> or the <code>Err</code>; the function must itself return an <code>Option</code>, or a <code>Result</code> with the same type of error (E0313).</p>
+<figure class="code">
+<figcaption><a href="examples/options_results.conforma">options_results.conforma</a><span>conforma run options_results.conforma</span></figcaption>
+<pre data-example="options_results"><code>def digit(c: String) -&gt; Result&lt;Int, String&gt; {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for i in 0 .. 10 {
+    if (digits[i] == c) {
+      return Ok(i);
+    }
+  }
+  return Err("not a digit: " + c);
+}
+
+def number(cs: List&lt;String&gt;) -&gt; Result&lt;Int, String&gt; {
+  var n = 0;
+  for c in cs {
+    let d = try digit(c);
+    n = n * 10 + d;
+  }
+  return Ok(n);
+}
+
+def first_even(ns: List&lt;Int&gt;) -&gt; Option&lt;Int&gt; {
+  for n in ns {
+    if (n % 2 == 0) {
+      return Some(n);
+    }
+  }
+  return None;
+}
+
+print(number(["4", "0", "7"]), number(["4", "x"]));
+print(first_even([3, 8, 5]), unwrap_or(first_even([3, 5]), -1));
+match (number(["1", "2"])) {
+  Ok(n) =&gt; {
+    print("twice:", n * 2);
+  }
+  Err(why) =&gt; {
+    print(why);
+  }
+}
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="options_results.out"><code>Ok(407) Err(not a digit: x)
+Some(8) -1
+twice: 24
+</code></pre>
+</figure>
+<p>A <code>Result</code> cannot be dropped without a look (E0316): a call whose result is a <code>Result</code> is not a statement by itself. <code>try f();</code> passes a failure on, <code>let _ = f();</code> says the outcome does not matter. <code>is_some is_none is_ok is_err</code> ask which case a value is, <code>unwrap_or(value, otherwise)</code> gives the inside or the second argument, and <code>unwrap</code> and <code>unwrap_err</code> stop the program when the value is the other case. <code>Ok()</code> is the success of a <code>Result&lt;Unit, E&gt;</code>.</p>
+<p>What still stops a program while it runs is a fault of the program, not of its input: an index outside a list, a key that a map does not have, a division by zero, <code>unwrap</code> of the wrong case, <code>assert</code> and <code>fail</code>. It is reported as E0900 with the line, and the exit status is 1 (see <a href="programs.html#diagnostics">diagnostics</a>).</p>
+
+<h2 id="match">match</h2>
+<p><code>match</code> takes enums, <code>Option</code>, <code>Result</code>, whole numbers, strings and Bools, as a statement or as an expression. The cases are tried in order and the first that takes the value runs.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Pattern</th><th>Takes</th></tr></thead>
+<tbody>
+<tr><td><code>Circle(r)</code>, <code>Empty</code></td><td>a variant, naming the values it holds</td></tr>
+<tr><td><code>0</code>, <code>"jan"</code>, <code>true</code></td><td>a value written out</td></tr>
+<tr><td><code>48 .. 58</code></td><td>a range of whole numbers; the end is not part of it</td></tr>
+<tr><td><code>9 | 10 | 32</code>, <code>Space | Newline</code></td><td>one of several values or variants</td></tr>
+<tr><td><code>_</code></td><td>every other value</td></tr>
+<tr><td><code>Level(x) if x &lt; floor</code></td><td>a case with a condition</td></tr>
+<tr><td><code>Some(Circle(r))</code>, <code>Add(Num(0), x)</code>, <code>Ok(1 .. 10)</code></td><td>a pattern inside a variant, at any depth</td></tr>
+<tr><td><code>Some(1 | 2)</code>, <code>Circle(r) | Ring(_, r)</code></td><td>several patterns at one place, and names bound in each way</td></tr>
+</tbody></table></div>
+
+<h3 id="match-values">Values, ranges and match as an expression</h3>
+<p>Where a value is used, <code>match</code> gives one: each case is then an expression with a <code>,</code> after it instead of a block, and all cases give one type. A <code>match</code> on a number or a string ends with <code>_</code>; on a Bool, <code>true</code> and <code>false</code> are enough.</p>
+<figure class="code">
+<figcaption><a href="examples/match_values.conforma">match_values.conforma</a><span>conforma run match_values.conforma</span></figcaption>
+<pre data-example="match_values"><code>enum Token {
+  Number(Int),
+  Word(String),
+  Space,
+  Newline,
+  Other
+}
+
+def kind(b: U8) -&gt; String {
+  return match (b) {
+    48 .. 58 =&gt; "digit",
+    65 .. 91 | 97 .. 123 =&gt; "letter",
+    9 | 10 | 32 =&gt; "space",
+    _ =&gt; "other",
+  };
+}
+
+def width(t: Token) -&gt; Int {
+  return match (t) {
+    Number(n) =&gt; len(str(n)),
+    Word(w) =&gt; len(w),
+    Space | Newline =&gt; 1,
+    Other =&gt; 0,
+  };
+}
+
+def month(name: String) -&gt; Option&lt;Int&gt; {
+  match (name) {
+    "january" | "jan" =&gt; {
+      return Some(1);
+    }
+    "february" | "feb" =&gt; {
+      return Some(2);
+    }
+    _ =&gt; {
+      return None;
+    }
+  }
+}
+
+let n = 7;
+let parity = match (n % 2 == 0) {
+  true =&gt; "even",
+  false =&gt; "odd",
+};
+print(kind(55), kind(104), kind(10), kind(200));
+print(width(Number(1024)), width(Word("ice")), width(Newline), month("feb"), month("mai"));
+print(str(n) + " is " + parity);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="match_values.out"><code>digit letter space other
+4 3 1 Some(2) None
+7 is odd
+</code></pre>
+</figure>
+
+<h3 id="match-guards">Conditions</h3>
+<p>A case may have a condition after <code>if</code>. It is read once the names of the case are bound, and when it does not hold the next case is tried. A case with a condition does not count when the checker looks for a case of every value, so it stands before the case of the same variant that has none (after it, it would never be reached: E0311).</p>
+<figure class="code">
+<figcaption><a href="examples/match_guards.conforma">match_guards.conforma</a><span>conforma run match_guards.conforma</span></figcaption>
+<pre data-example="match_guards"><code>enum Reading {
+  Level(Float),
+  Missing,
+}
+
+def label(r: Reading, floor: Float) -&gt; String {
+  return match (r) {
+    Level(x) if x &lt; floor =&gt; "low",
+    Level(x) if x &gt; 2.0 * floor =&gt; "high",
+    Level(x) =&gt; "normal " + str(x),
+    Missing =&gt; "missing",
+  };
+}
+
+def size(n: Int) -&gt; String {
+  return match (n) {
+    0 =&gt; "none",
+    _ if n &lt; 0 =&gt; "less than none",
+    _ if n &lt; 10 =&gt; "a few",
+    _ =&gt; "many",
+  };
+}
+
+print(label(Level(0.5), 1.0), label(Level(3.0), 1.0), label(Level(1.5), 1.0), label(Missing, 1.0));
+print(size(0), size(-2), size(3), size(40));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="match_guards.out"><code>low high normal 1.5 missing
+none less than none a few many
+</code></pre>
+</figure>
+
+<h3 id="match-nested">Patterns inside variants</h3>
+<p>Inside the parentheses each place has a pattern of its own: a name, <code>_</code>, a value or a range, or a variant with what it holds, at any depth. The checker reads the cases of a variant together: a <code>match</code> whose cases leave a value out is E0311, and the message names a value no case takes (<code>no case for: Some(Dot)</code>); a case whose values the cases before it take already is never reached (E0311).</p>
+<figure class="code">
+<figcaption><a href="examples/match_nested.conforma">match_nested.conforma</a><span>conforma run match_nested.conforma</span></figcaption>
+<pre data-example="match_nested"><code>enum Expr {
+  Num(Int),
+  Neg(Expr),
+  Add(Expr, Expr),
+}
+
+def simplify(e: Expr) -&gt; Expr {
+  return match (e) {
+    Add(Num(0), x) =&gt; x,
+    Add(x, Num(0)) =&gt; x,
+    Neg(Neg(x)) =&gt; x,
+    _ =&gt; e,
+  };
+}
+
+def show(e: Expr) -&gt; String {
+  return match (e) {
+    Num(n) =&gt; str(n),
+    Neg(x) =&gt; "-" + show(x),
+    Add(a, b) =&gt; "(" + show(a) + " + " + show(b) + ")",
+  };
+}
+
+def amount(r: Result&lt;Int, String&gt;) -&gt; String {
+  return match (r) {
+    Ok(0) =&gt; "none",
+    Ok(1 .. 10) =&gt; "a few",
+    Ok(_) =&gt; "many",
+    Err(message) =&gt; message,
+  };
+}
+
+print(show(simplify(Add(Num(0), Neg(Neg(Num(7)))))), show(simplify(Add(Num(2), Num(3)))));
+print(amount(Ok(0)), amount(Ok(4)), amount(Ok(40)), amount(Err("no file")));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="match_nested.out"><code>--7 (2 + 3)
+none a few many no file
+</code></pre>
+</figure>
+
+<h3 id="match-ways">Several patterns at one place</h3>
+<p>A place may take one of several patterns, with <code>|</code> between them, at any depth: <code>Some(1 | 2)</code> is <code>Some(1) | Some(2)</code>. A case with <code>|</code> may name values when each of its ways names the same ones, each of one type: <code>Circle(r) | Ring(_, r) =&gt; r</code>. A case takes a value in at most 256 ways.</p>
+<figure class="code">
+<figcaption><a href="examples/match_ways.conforma">match_ways.conforma</a><span>conforma run match_ways.conforma</span></figcaption>
+<pre data-example="match_ways"><code>enum Shape {
+  Circle(Float),
+  Ring(Float, Float),
+  Dot,
+}
+
+def outer(s: Shape) -&gt; Float {
+  return match (s) {
+    Circle(r) | Ring(_, r) =&gt; r,
+    Dot =&gt; 0.0,
+  };
+}
+
+def kind(o: Option&lt;Shape&gt;) -&gt; String {
+  return match (o) {
+    Some(Circle(r) | Ring(_, r)) if r &gt; 2.0 =&gt; "big",
+    Some(Circle(_) | Ring(_, _)) =&gt; "round",
+    Some(Dot) | None =&gt; "none",
+  };
+}
+
+def size(r: Result&lt;Int, String&gt;) -&gt; String {
+  return match (r) {
+    Ok(0 | 1 | 2) =&gt; "few",
+    Ok(3 .. 10 | 100) =&gt; "some",
+    Ok(_) =&gt; "many",
+    Err("" | "none") =&gt; "no message",
+    Err(message) =&gt; message,
+  };
+}
+
+print(outer(Circle(1.5)), outer(Ring(1.0, 3.0)), outer(Dot));
+print(kind(Some(Ring(1.0, 3.0))), kind(Some(Circle(1.0))), kind(None));
+print(size(Ok(2)), size(Ok(100)), size(Ok(40)), size(Err("none")), size(Err("no file")));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="match_ways.out"><code>1.5 3 0
+big round none
+few some many no message no file
+</code></pre>
+</figure>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="basics.html"><span class="pager-label">Previous</span><span class="pager-title">Values and statements</span></a>
+<a class="next" href="functions.html"><span class="pager-label">Next</span><span class="pager-title">Functions</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

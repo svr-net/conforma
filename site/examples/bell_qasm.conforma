@@ -1,0 +1,19 @@
+quantum {
+  seed: 5,
+}
+
+gate bell(a, b) {
+  h a;
+  cx a, b;
+}
+
+let pair = qreg(2);
+bell pair[0], pair[1];
+let c = qubit();
+ctrl @ x pair[0], c;
+inv @ s c;
+let bits = measure pair;
+if (bits[0] == 1) {
+  x c;
+}
+print(bits[0] == bits[1]);

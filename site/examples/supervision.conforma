@@ -1,0 +1,36 @@
+actor Office {
+  state seen: Int = 0;
+
+  on failure(child, error) {
+    seen = seen + 1;
+    if (seen > 2) {
+      return "stop";
+    }
+    return "restart";
+  }
+
+  on Seen() -> Int {
+    return seen;
+  }
+}
+
+actor Clerk [supervisor: Office("main"), max_restarts: 10] {
+  state done: Int = 0;
+
+  on Work(n: Int) -> Int {
+    assert(n >= 0, "negative work");
+    done = done + n;
+    checkpoint();                 // the state a restart returns to
+    return done;
+  }
+}
+
+let clerk = Clerk("c");
+print(await clerk ? Work(5));
+clerk ! Work(-1);
+settle();
+print(restarts(clerk), await clerk ? Work(1));
+clerk ! Work(-1);
+clerk ! Work(-1);
+settle();
+print(state_of(clerk), await Office("main") ? Seen());

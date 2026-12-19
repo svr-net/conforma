@@ -1,0 +1,17 @@
+quantum {
+  backend: density,       // noise needs the density-matrix backend
+  seed: 9,
+  depolarizing: 0.01,     // after every gate, per qubit
+  readout_p01: 0.02,      // a 0 read as 1
+  readout_p10: 0.03,      // a 1 read as 0
+  t1: 50us,               // relaxation while a qubit idles
+  t2: 70us,               // dephasing while a qubit idles
+}
+
+let r = qreg(2);
+h r[0];
+cx r[0], r[1];
+print(expect("ZZ", r) < 1.0);
+delay[20us] r;
+channel amplitude_damping(0.1) r[0];
+print(expect("ZZ", r) < 0.9);

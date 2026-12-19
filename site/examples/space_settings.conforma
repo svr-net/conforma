@@ -1,0 +1,16 @@
+space Docs {
+  dim: 16,              // coordinates of a point (required)
+  model: elliptic,      // elliptic: u and -u are one point; spherical: they differ
+  kappa: 1.0,           // curvature; the radius is 1/sqrt(kappa)
+  omega0: 1.0,          // the conformal scale where no anchor acts
+  M: 8,                 // links per node on the upper layers
+  ef_construction: 64,  // beam width while inserting
+  ef_search: 32,        // beam width while searching
+  seed: 7,              // seed of the index (layer assignment)
+  embedding: hash,      // how embed(Docs, text) places a text
+}
+
+for title in ["curved space", "actor mailbox", "qubit register"] {
+  insert(Docs, title, embed(Docs, title));
+}
+print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), layers(Docs) >= 1);

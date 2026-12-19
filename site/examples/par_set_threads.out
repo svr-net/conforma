@@ -1,0 +1,5 @@
+p32 2 3
+p33 3 3
+p42 2 4
+p43 3 4
+100 Some(Place(name: p0, at: At(x: 0, y: 0))) Some(Place(name: p99, at: At(x: 9, y: 9))) Some(Place(name: p99, at: At(x: 9, y: 9))) 99 1 1

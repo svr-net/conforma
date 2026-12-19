@@ -1,0 +1,12 @@
+effect_leak.conforma:8:10: error[E0401]: `~` (conformal proximity) needs the effect approx_route, but the function `closeness` is pure
+ 8 |   return a ~ b;
+   |          ^^^^^
+   = hint: add `with approx_route` to the function `closeness`, or move this out of it
+effect_leak.conforma:16:14: error[E0401]: `measure` needs the effect quantum_stochastic, but the function `noisy` is declared with approx_route only
+ 16 |   return int(measure bit);
+    |              ^^^^^^^
+    = hint: add `with approx_route, quantum_stochastic` to the function `noisy`, or move this out of it
+effect_leak.conforma:22:5: error[E0401]: a tell (`!`) needs the effect actor_io, but the handler `Quiet.Ping` is declared with approx_route only
+ 22 |     other ! Ping(self);
+    |     ^^^^^
+    = hint: add `with actor_io, approx_route` to the handler `Quiet.Ping`, or move this out of it

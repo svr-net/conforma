@@ -1,0 +1,8 @@
+import "std:text";
+
+math {
+  backend: qpu,
+}
+
+print(norm([3.0, 4.0]), distances([[0.0, 0.0], [3.0, 4.0]], [0.0, 0.0]), [1.0, 2.0] * 2.0);
+print(starts_with(math_backend(), "qpu simulated on the gpu"));

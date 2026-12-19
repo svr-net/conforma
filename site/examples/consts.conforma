@@ -1,0 +1,16 @@
+const KIB = 1024;
+const CHUNK = 64 * KIB;
+const ROWS: List<List<Int>> = [[1, 2], [3], []];
+const PORTS: Map<String, Int> = ["http": 80, "https": 443];
+const ZERO: Array<Float, 4> = [0.0; 4];
+
+def chunks(bytes: Int) -> Int {
+  return (bytes + CHUNK - 1) / CHUNK;
+}
+
+def main() {
+  print(chunks(1), chunks(CHUNK + 1), ROWS[0], len(ROWS), PORTS["https"], ZERO);
+  var copy = ROWS;
+  copy[2] = [4, 5];
+  print(copy, ROWS);
+}

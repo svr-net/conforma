@@ -1,0 +1,17 @@
+import "std:list";
+import "std:map";
+
+struct Reading {
+  place: String,
+  level: Int,
+}
+
+let readings = [Reading("dam", 71), Reading("weir", 18), Reading("dam", 44), Reading("lock", 44)];
+let by_place = group_by(readings, fn(r) => r.place);
+let highest = collect_values(by_place, fn(rs) => unwrap_or(largest(collect(rs, fn(r) => r.level)), 0));
+print(highest, keep_entries(highest, fn(place, level) => level > 40), count_by(readings, fn(r) => r.level > 40));
+var limits: Map<String, Int> = map();
+limits["dam"] = 80;
+limits["sluice"] = 30;
+print(get_or(limits, "weir", 50), merge(highest, limits), find_key(highest, fn(place, level) => level < 20));
+print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, place, level) => sum + level));

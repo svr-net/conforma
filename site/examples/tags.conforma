@@ -1,0 +1,26 @@
+space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
+
+for i in 0 .. 400 {
+  let t = float(i);
+  let at: Vec = [sin(t), cos(t * 1.3), sin(t * 0.7), cos(t * 2.1)];
+  if (i % 40 == 0) {
+    insert(S, "p" + str(i), at, ["rare"]);
+  } else {
+    insert(S, "p" + str(i), at);
+  }
+}
+let q: Vec = [1.0, 0.0, 0.0, 0.0];
+let found = nearest_where(S, q, 5, "rare");      // through the index
+let truth = exact_where(S, q, 5, "rare");        // the full scan
+print(len(found), recall(found, truth), tags(S, found[0].name));
+
+var kept = 0;                                    // a filter on the hits afterwards
+for h in nearest(S, q, 5) {
+  if (len(tags(S, h.name)) > 0) {
+    kept += 1;
+  }
+}
+print(kept);
+
+print(tag(S, "p1", "rare"), tag(S, "p1", "rare"), untag(S, "p0", "rare"), tag(S, "nobody", "rare"));
+print(len(exact_where(S, q, 100, "rare")));

@@ -1,0 +1,25 @@
+import "std:list";
+
+let hits = atomic(0);
+par_for(range(0, 3000), fn(i: Int) {
+  if (i % 3 == 0) {
+    hits.fetch_add(1);
+  }
+});
+let best = atomic(-1);
+par_for(range(0, 1000), fn(i: Int) {
+  let v = (i * 37) % 1001;
+  var seen = best.load();
+  while (v > seen) {
+    let got = best.compare_exchange(seen, v);
+    if (got == seen) {
+      break;
+    }
+    seen = got;
+  }
+});
+let copy = hits;
+copy.fetch_add(1);
+let down = atomic(u64(0));
+down.fetch_sub(1);
+print(hits.load(), best.load(), hits, down.load(), down.exchange(7), down.compare_exchange(7, 8), down);

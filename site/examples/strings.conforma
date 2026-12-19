@@ -1,0 +1,6 @@
+let euro = "\u{20AC}";
+let line = "a\tb\\c \"quoted\"\n";
+print(euro, len(euro), bytes(euro), len(line));
+print("\x41\x42" + "C", slice("conformal", 0, 5), "ab" == "a" + "b");
+let data: Bytes = bytes("hi");
+print(data, text(data), len(data));

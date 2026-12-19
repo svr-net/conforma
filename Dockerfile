@@ -2,7 +2,8 @@
 #
 #   docker build --target test     -o out .   g++ Release, warnings are errors; runs test_conforma as one process for
 #                                             each processor (tests/run_tests.sh), then the binary on every example
-#                                             and command (tests/cli.sh)
+#                                             and command (tests/cli.sh), and every program of the website
+#                                             against the page that shows it (tests/site.sh)
 #   docker build --target clang    -o out .   the same with clang++
 #   docker build --target sanitize -o out .   AddressSanitizer + UndefinedBehaviorSanitizer run of the tests
 #   docker build --target tsan     -o out .   ThreadSanitizer run of the tests
@@ -79,6 +80,10 @@ RUN mkdir -p /out && cp /build.txt /out/build.txt \
  && { sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 # The binary itself: every example, every rejected program, one pass over each command.
 RUN { sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; s=$?; cat /out/cli.txt; exit $s; }
+# The website: every program its pages show runs and prints what the page says (tests/site.sh).
+# site/ comes in last, so that a change to the site builds nothing again; no other image holds it.
+COPY site/ site/
+RUN { sh tests/site.sh /app/build/conforma /app/site > /out/site.txt 2>&1; s=$?; cat /out/site.txt; exit $s; }
 
 FROM scratch AS test
 COPY --from=gcc-run /out/ /

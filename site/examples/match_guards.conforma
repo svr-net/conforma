@@ -1,0 +1,25 @@
+enum Reading {
+  Level(Float),
+  Missing,
+}
+
+def label(r: Reading, floor: Float) -> String {
+  return match (r) {
+    Level(x) if x < floor => "low",
+    Level(x) if x > 2.0 * floor => "high",
+    Level(x) => "normal " + str(x),
+    Missing => "missing",
+  };
+}
+
+def size(n: Int) -> String {
+  return match (n) {
+    0 => "none",
+    _ if n < 0 => "less than none",
+    _ if n < 10 => "a few",
+    _ => "many",
+  };
+}
+
+print(label(Level(0.5), 1.0), label(Level(3.0), 1.0), label(Level(1.5), 1.0), label(Missing, 1.0));
+print(size(0), size(-2), size(3), size(40));

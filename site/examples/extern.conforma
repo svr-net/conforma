@@ -1,0 +1,17 @@
+extern "<cmath>" {
+  def root(x: Float) -> Float = "std::sqrt";
+}
+
+extern "geo.hpp", "geo.cpp" {
+  // Changes the caller's list in place.
+  def scale(inout xs: List<Float>, by: Float) = "geo::scale";
+  def shout(text: String) -> String = "geo::shout";
+  def checked(x: Int) -> Int with io = "geo::checked";
+}
+
+def main() -> Int with io {
+  var xs: List<Float> = [1.0, 2.0, 3.0];
+  scale(inout xs, root(4.0));
+  print(xs, shout("done"), checked(4));
+  return 0;
+}

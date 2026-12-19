@@ -1,0 +1,135 @@
+// par_fold, par_for and Atomic on a pool of four threads: the compiled program shares the
+// parts of each loop out among them, the interpreter runs them one after another on one
+// thread, and both print the same - a fold of Floats too, since the parts are decided by the
+// number of items alone. `range(a, b)` handed to a par_ function makes no list.
+import "std:list";
+
+system {
+  threads: 4,
+}
+
+struct Stats {
+  count: Int,
+  low: Int,
+  high: Int,
+}
+
+struct Tally {
+  name: String,
+  count: Atomic<Int>,
+}
+
+def square(acc: Int, i: Int) -> Int {
+  return acc + i * i;
+}
+
+def add(a: Int, b: Int) -> Int {
+  return a + b;
+}
+
+def note(s: Stats, v: Int) -> Stats {
+  return Stats(s.count + 1, min(s.low, v), max(s.high, v));
+}
+
+def join(a: Stats, b: Stats) -> Stats {
+  return Stats(a.count + b.count, min(a.low, b.low), max(a.high, b.high));
+}
+
+def drain(c: Atomic<Int>) -> Int {
+  return c.exchange(0);
+}
+
+def scatter(i: Int) -> Int {
+  return (i * 7919) % 100003;
+}
+
+// Where `table` is read: two items read past its end.
+def place(i: Int) -> Int {
+  if (i == 3000) {
+    return 9;
+  }
+  if (i == 4500) {
+    return 7;
+  }
+  return i % 3;
+}
+
+actor Counter {
+  on Add(cell: Atomic<Int>, n: Int) -> Int {
+    return cell.fetch_add(n);
+  }
+
+  on Done() -> Int {
+    return 0;
+  }
+}
+
+// Sums: of squares over a range, as a plain loop gives it, and over a list.
+let n = 1000000;
+var plain = 0;
+for i in 0 .. n {
+  plain += i * i;
+}
+print(par_fold(range(0, n), 0, square, add), plain);
+let ns: List<Int> = range(0, 5000);
+print(par_fold(ns, 0, fn(acc, x) => acc + x * x, add), par_fold(ns, 0, square, add) == fold(ns, 0, square));
+
+// Floats: the same digits on any number of threads.
+let harmonic = par_fold(range(1, 2000001), 0.0, fn(acc: Float, i: Int) -> Float => acc + 1.0 / float(i), fn(a: Float, b: Float) -> Float => a + b);
+let xs = par_collect(range(0, 300000), fn(i) => float(scatter(i)) / 7.0);
+let squares = par_fold(xs, 0.0, fn(acc, x) => acc + x * x, fn(a, b) => a + b);
+print(str(harmonic, 17), float_bits(harmonic), str(squares, 17), float_bits(squares));
+
+// A struct, a combine that is not commutative, an empty range and one of 1024 items.
+print(par_fold(range(0, 100000), Stats(0, 1000000, -1), fn(s, i) => note(s, scatter(i)), join));
+let digits = par_fold(range(0, 5000), "", fn(acc, i) => acc + str(i % 10), fn(a, b) => a + b);
+print(len(digits), slice(digits, 1020, 1030), slice(digits, 4990, 5000));
+print(par_fold(range(5, 5), 7, square, add), par_fold(range(9, 3), 7, square, add), par_fold(range(0, 1024), 0, square, add));
+
+// Atomics: counted by par_for and par_collect, a largest value by compare_exchange, a U64 that
+// wraps, and actors that share one cell.
+let hits = atomic(0);
+par_for(range(0, 300000), fn(i: Int) {
+  if (i % 3 == 0) {
+    hits.fetch_add(1);
+  }
+});
+let calls = atomic(0);
+let doubled = par_collect(range(0, 1000), fn(i) => i * 2 + calls.fetch_add(1) * 0);
+print(hits.load(), calls.load(), len(doubled), doubled[999]);
+let best = atomic(-1);
+par_for(range(0, 200000), fn(i: Int) {
+  let v = scatter(i);
+  var seen = best.load();
+  while (v > seen) {
+    let got = best.compare_exchange(seen, v);
+    if (got == seen) {
+      break;
+    }
+    seen = got;
+  }
+});
+let down = atomic(u64(0));
+par_for(range(0, 1000), fn(i) => down.fetch_sub(1));
+let cells = [atomic(0), atomic(0), atomic(0)];
+par_for(range(0, 3000), fn(i) => cells[i % 3].fetch_add(i));
+print(best.load(), down.load(), cells[0].load(), cells[1].load(), cells[2].load());
+let tallies = [Tally("odd", atomic(0)), Tally("even", atomic(0))];
+par_for(range(0, 5001), fn(i) => tallies[(i + 1) % 2].count.fetch_add(1));
+print(collect(tallies, fn(t) => t.name + "=" + str(t.count.load())), tallies[0]);
+let shared = atomic(0);
+for k in 0 .. 8 {
+  Counter(str(k)) ! Add(shared, k + 1);
+}
+var ready = 0;
+for k in 0 .. 8 {
+  ready += await Counter(str(k)) ? Done();
+}
+print(shared.load(), ready, shared.exchange(5), shared);
+// What is printed of an Atomic is the cell when the line is printed: after the call beside it.
+print(drain(shared), shared, tallies[1], drain(tallies[1].count), tallies[1]);
+
+// Of steps that fail, the one reported is that of the first item, as on one thread.
+let at = par_collect(range(0, 6000), place);
+let table: List<Int> = [10, 20, 30];
+print(par_fold(at, 0, fn(acc, i) => acc + table[i], add));

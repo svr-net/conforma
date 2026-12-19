@@ -433,7 +433,7 @@ class Parser {
             type.arg += "." + take().text;
           }
         }
-      } else if (type.name == "List" || type.name == "Future" || type.name == "Option") {
+      } else if (type.name == "List" || type.name == "Future" || type.name == "Option" || type.name == "Atomic") {
         type.elem = std::make_shared<TypeRef>(parse_type());
       } else if (type.name == "Map" || type.name == "Result") {
         type.elem = std::make_shared<TypeRef>(parse_type());
@@ -2222,6 +2222,15 @@ void join(ast::Program& into, ast::Program&& file, bool imported, std::vector<Di
 
 bool names_library(std::string_view path) { return path.rfind("std:", 0) == 0; }
 
+namespace {
+/// The kernels of std:list: the functions whose calls of the functions they are handed a
+/// compiled program shares out among its threads.
+bool is_kernel_name(const std::string& name) {
+  return name == "par_collect" || name == "par_collect_range" || name == "par_fold" || name == "par_fold_range" ||
+         name == "par_for" || name == "par_for_range";
+}
+}  // namespace
+
 int library_index(std::string_view name) {
   const std::vector<LibraryModule>& modules = library_modules();
   for (std::size_t k = 0; k < modules.size(); ++k) {
@@ -2257,7 +2266,7 @@ std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Pr
       out.push_back(parse(library_modules()[static_cast<std::size_t>(k)].text, diagnostics, kLibraryFile + k));
       if (name == "std:list") {
         for (Item& declared : out.back()->items) {
-          if (declared.func && declared.func->name == "par_collect") declared.func->kernel = true;
+          if (declared.func && is_kernel_name(declared.func->name)) declared.func->kernel = true;
         }
       }
       files.push_back(kLibraryFile + k);

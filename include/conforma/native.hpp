@@ -416,6 +416,53 @@ struct Boxer<Fn<R(A...)>> {
   static Fn<R(A...)> unbox(const RuntimeValue&) { throw std::runtime_error("a function cannot be read from a boxed value"); }
 };
 
+/// Atomic<Int> (T = std::int64_t) and Atomic<U64> (T = std::uint64_t): a handle on one
+/// AtomicCell, shared by every copy; each operation is one atomic instruction on its 64-bit
+/// word (compare_exchange one compare-exchange), sequentially consistent, without a lock.
+/// The interpreter does the same to the same cell, so a boxed Atomic is that cell.
+template <class T>
+class Atomic {
+  static_assert(std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::uint64_t>, "an Atomic holds an Int or a U64");
+
+ public:
+  Atomic() : Atomic(T{0}) {}
+  explicit Atomic(T first) : cell_(std::make_shared<const AtomicCell>(static_cast<std::uint64_t>(first), std::is_unsigned_v<T>)) {}
+  explicit Atomic(std::shared_ptr<const AtomicCell> cell) noexcept : cell_(std::move(cell)) {}
+
+  T load() const noexcept { return static_cast<T>(cell_->bits.load(std::memory_order_seq_cst)); }
+  Unit store(T value) const noexcept {
+    cell_->bits.store(static_cast<std::uint64_t>(value), std::memory_order_seq_cst);
+    return Unit{};
+  }
+  T exchange(T value) const noexcept { return static_cast<T>(cell_->bits.exchange(static_cast<std::uint64_t>(value), std::memory_order_seq_cst)); }
+  T fetch_add(T value) const noexcept { return static_cast<T>(cell_->bits.fetch_add(static_cast<std::uint64_t>(value), std::memory_order_seq_cst)); }
+  T fetch_sub(T value) const noexcept { return static_cast<T>(cell_->bits.fetch_sub(static_cast<std::uint64_t>(value), std::memory_order_seq_cst)); }
+  /// Puts `desired` in if the value is `expected`; gives the value it found, so it swapped
+  /// when that is `expected`. Never fails for no reason (the strong compare-exchange).
+  T compare_exchange(T expected, T desired) const noexcept {
+    std::uint64_t seen = static_cast<std::uint64_t>(expected);
+    cell_->bits.compare_exchange_strong(seen, static_cast<std::uint64_t>(desired), std::memory_order_seq_cst);
+    return static_cast<T>(seen);
+  }
+  const std::shared_ptr<const AtomicCell>& cell() const noexcept { return cell_; }
+  /// The same cell (the language itself does not compare Atomics).
+  friend bool operator==(const Atomic& a, const Atomic& b) noexcept { return a.cell_ == b.cell_; }
+
+ private:
+  std::shared_ptr<const AtomicCell> cell_;
+};
+template <class T>
+struct Boxer<Atomic<T>> {
+  static RuntimeValue box(const Atomic<T>& a) { return OpaqueV{a.cell()}; }
+  static Atomic<T> unbox(const RuntimeValue& v) {
+    const OpaqueV* opaque = std::get_if<OpaqueV>(&v.v);
+    if (opaque != nullptr && atomic_cell(v) != nullptr) {
+      return Atomic<T>(std::static_pointer_cast<const AtomicCell>(opaque->payload));
+    }
+    throw std::runtime_error(std::string("an Atomic is needed here, found ") + v.type_name());
+  }
+};
+
 template <class T>
 using Option = std::optional<T>;
 template <class T>
@@ -623,6 +670,75 @@ std::vector<U> par_collect(Ctx& ctx, const std::vector<T>& xs, const F& f) {
     });
     return out;
   }
+}
+
+/// How many integers `from .. to` holds: `max(0, to - from)`, with the subtraction wrapping
+/// as an Int's does, as std:list works it out.
+inline std::size_t range_count(std::int64_t from, std::int64_t to) noexcept {
+  const auto d = static_cast<std::int64_t>(static_cast<std::uint64_t>(to) - static_cast<std::uint64_t>(from));
+  return d > 0 ? static_cast<std::size_t>(d) : 0;
+}
+/// The integer number k of `from .. to`.
+inline std::int64_t range_at(std::int64_t from, std::size_t k) noexcept {
+  return static_cast<std::int64_t>(static_cast<std::uint64_t>(from) + static_cast<std::uint64_t>(k));
+}
+
+/// `par_collect(range(a, b), f)` (par_collect_range of std:list) in a compiled program:
+/// f(ctx, k) for k in [0, n), shared out as par_collect shares them, each result written to
+/// the place of its own k.
+template <class U, class F>
+std::vector<U> par_collect_n(Ctx& ctx, std::size_t n, const F& f) {
+  if constexpr (std::is_same_v<U, bool>) {
+    std::vector<unsigned char> got(n);
+    ctx.parallel(n, [&](Ctx& on, std::size_t begin, std::size_t end) {
+      for (std::size_t k = begin; k < end; ++k) got[k] = f(on, k) ? 1 : 0;
+    });
+    return std::vector<bool>(got.begin(), got.end());
+  } else {
+    std::vector<U> out(n);
+    ctx.parallel(n, [&](Ctx& on, std::size_t begin, std::size_t end) {
+      for (std::size_t k = begin; k < end; ++k) out[k] = f(on, k);
+    });
+    return out;
+  }
+}
+
+/// How many items each part of a `par_fold` of n items holds: decided by n alone (up to 1024
+/// items, one part; more, at most 1024 parts), as std:list decides it, so that the parts and
+/// the order they are joined in are the same on any number of threads.
+inline std::size_t fold_part(std::size_t n) noexcept { return std::max<std::size_t>(1024, (n + 1023) / 1024); }
+
+/// `par_fold` of std:list in a compiled program, over the items [0, n): each part folded
+/// from `init` by step(ctx, acc, k), the parts shared out among the program's threads, then
+/// their values joined first to last by combine(ctx, total, part) on this thread. Of steps
+/// that fail, the one reported is that of the first item, as on one thread; no join runs then.
+template <class A, class Step, class Combine>
+A par_fold(Ctx& ctx, std::size_t n, const A& init, const Step& step, const Combine& combine) {
+  const std::size_t size = fold_part(n);
+  const std::size_t parts = (n + size - 1) / size;
+  if (parts == 0) return init;
+  // One slot each, so that no two threads write one word (an optional<bool> is a value of its own).
+  std::vector<std::optional<A>> got(parts);
+  ctx.parallel(parts, [&](Ctx& on, std::size_t first, std::size_t last) {
+    for (std::size_t p = first; p < last; ++p) {
+      A acc = init;
+      const std::size_t end = std::min(n, (p + 1) * size);
+      for (std::size_t k = p * size; k < end; ++k) acc = step(on, std::move(acc), k);
+      got[p].emplace(std::move(acc));
+    }
+  });
+  A total = std::move(*got[0]);
+  for (std::size_t p = 1; p < parts; ++p) total = combine(ctx, std::move(total), std::move(*got[p]));
+  return total;
+}
+
+/// `par_for` of std:list in a compiled program: f(ctx, k) for k in [0, n), shared out among
+/// the program's threads in no fixed order.
+template <class F>
+void par_for(Ctx& ctx, std::size_t n, const F& f) {
+  ctx.parallel(n, [&](Ctx& on, std::size_t begin, std::size_t end) {
+    for (std::size_t k = begin; k < end; ++k) f(on, k);
+  });
 }
 
 template <class T>

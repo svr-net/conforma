@@ -5,6 +5,40 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A parallel fold, loops over a range that make no list, and atomics
+
+- `par_fold(xs, init, step, combine)` (`std:list`): the items folded in parts by `step` from
+  `init`, and the values of the parts joined first to last by `combine`. The parts are
+  decided by the number of items alone (up to 1024 items one part; more, at most 1024 parts),
+  so the value is the same on one thread and on many, Floats included, digit for digit. A
+  compiled program with a pool of threads folds the parts on its threads (`cf::par_fold`);
+  the interpreter folds the same parts one after another. Of steps that fail, the first
+  item's is reported.
+- `par_for(xs, f)` (`std:list`): calls `f` with each item, shared out among the threads of a
+  compiled program in no fixed order; what it does, it does to an `Atomic`.
+- `range(a, b)` handed to `par_collect`, `par_fold` or `par_for` makes no list: the checker
+  reads the call as `par_collect_range(a, b, f)`, `par_fold_range(a, b, init, step,
+  combine)` or `par_for_range(a, b, f)`, which go over the integers themselves, in the
+  interpreter and in the compiled program. (`for i in a .. b` made no list already, in
+  either.)
+- `Atomic<Int>` and `Atomic<U64>`: one integer shared by every copy of the value, made by
+  `atomic(x)`, with `load`, `store`, `exchange`, `fetch_add`, `fetch_sub` and
+  `compare_exchange` (which gives the value it found), each sequentially consistent: a
+  lock-free `std::atomic` of 64 bits in a compiled program (`cf::Atomic`), and the same
+  operations on the same cell in the interpreter. The functions handed to `par_collect`,
+  `par_fold` and `par_for` may change one; an Atomic travels in a message and the actor that
+  gets it shares the cell. It is not kept in an actor's state (E0704), not compared, no map
+  key and not packed (E0302).
+- E0327 covers `step` and `combine` of `par_fold` and the `f` of `par_for`, and its hint says
+  what to do instead (for `par_for`: count in an Atomic).
+- Measured, compiled, inside the docker image on the shared 4-core machine (wall time of the
+  process, best of three; a program that does nothing takes 3 to 5 ms): the sum of the
+  squares of 0 .. 10^8 by `par_fold(range(0, n), 0, square, add)` takes 44.0 ms on one thread
+  and 18.6 ms on four; the plain loop `for i in 0 .. n { s += i * i; }` 36.1 ms. Over 10^9:
+  395.4 ms, 152.4 ms, and 327.3 ms for the loop. The peak resident memory (`ru_maxrss`) of the
+  range form is 6.7 to 6.9 MiB at 10^7, 10^8 and 10^9 items, the plain loop's 6.4 to 6.7 MiB;
+  folding a list made by `range(0, n)` takes 135 MiB at 10^7 and 1,031 MiB at 10^8.
+
 ## 0.6.0
 
 The elliptic conformal geometric algebra in full and spaces as the basis of a meaning engine:

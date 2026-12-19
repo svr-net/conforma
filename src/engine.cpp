@@ -2462,6 +2462,29 @@ class Vm {
     return std::nullopt;
   }
 
+  /// load, store, exchange, fetch_add, fetch_sub and compare_exchange of an Atomic; the
+  /// value an Atomic<Int> gives back is the Int of the same 64 bits.
+  static RuntimeValue atomic_op(const AtomicCell& cell, const std::string& fn, const Args& a) {
+    const auto give = [&cell](std::uint64_t bits) {
+      return cell.is_unsigned ? RuntimeValue(bits) : RuntimeValue(static_cast<std::int64_t>(bits));
+    };
+    const auto arg = [&a](std::size_t i) { return static_cast<std::uint64_t>(to_int(a.at(i))); };
+    if (fn == "load") return give(cell.bits.load(std::memory_order_seq_cst));
+    if (fn == "store") {
+      cell.bits.store(arg(1), std::memory_order_seq_cst);
+      return UnitV{};
+    }
+    if (fn == "exchange") return give(cell.bits.exchange(arg(1), std::memory_order_seq_cst));
+    if (fn == "fetch_add") return give(cell.bits.fetch_add(arg(1), std::memory_order_seq_cst));
+    if (fn == "fetch_sub") return give(cell.bits.fetch_sub(arg(1), std::memory_order_seq_cst));
+    if (fn == "compare_exchange") {
+      std::uint64_t seen = arg(1);
+      cell.bits.compare_exchange_strong(seen, arg(2), std::memory_order_seq_cst);
+      return give(seen);
+    }
+    throw std::runtime_error("`" + fn + "` does not take an Atomic");
+  }
+
   /// The built-ins that make a space a basis for meaning engines: entries with tags and a
   /// scope (caps), the filter inside the beam, how caps meet, the graph, batches on threads,
   /// files to save to and load from, and the memory a space holds.
@@ -2646,6 +2669,16 @@ class Vm {
 
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
+    // Atomic<Int> and Atomic<U64>: each operation one atomic instruction on the cell every copy
+    // shares, as the compiled program does it (cf::Atomic).
+    if (fn == "atomic") {
+      const bool is_unsigned = a.at(0).is<std::uint64_t>();
+      return OpaqueV{std::make_shared<const AtomicCell>(static_cast<std::uint64_t>(to_int(a.at(0))), is_unsigned)};
+    }
+    if (a.size() != 0 && (fn == "load" || fn == "store" || fn == "exchange" || fn == "fetch_add" || fn == "fetch_sub" ||
+                          fn == "compare_exchange")) {
+      if (const AtomicCell* cell = atomic_cell(a[0])) return atomic_op(*cell, fn, a);
+    }
     // abs, sqrt, exp, acos or asin of a Vec handed over as a value: each item, one kernel.
     if (a.size() == 1 && std::holds_alternative<std::vector<double>>(a[0].v)) {
       if (const std::uint8_t op = fuse::elementwise(fn); op != 0) {

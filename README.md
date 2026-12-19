@@ -210,21 +210,41 @@ docker build --target wasm     -o out .   # the programs of `native`, compiled t
                                           #   by Node.js, compared with the interpreter
 docker build --target browser  -o out .   # the WebAssembly libraries of tests/native/exported/, called from a page
                                           #   in Chromium's headless shell
+docker build --target coverage -o out .   # the lines, functions and branches of src/ and include/ that the unit
+                                          #   tests, tests/cli.sh and tests/native.sh run (gcovr; see below)
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
 `native.txt`, `native_bench.txt`, `dist.txt`). A stage copies only the files it reads, so
 docker makes a layer again only when they change: `native`, `wasm` and `browser` compile
-the command and the library alone, without the unit tests. CI runs the ten targets as
-twelve jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
+the command and the library alone, without the unit tests. CI runs the eleven targets as
+thirteen jobs (`native` and `wasm` in two parts each) and keeps every job's layers in a
 registry cache, `ghcr.io/svr-net/conforma-cache`, which pull requests and `main` share. Without CMake the compiler alone is enough:
 
 ```
 g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Iinclude -Isrc src/*.cpp -o conforma -pthread
 ```
 
-CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`;
+CMake build types: `Debug`, `Release`, `ASan`, `UBSan`, `ASanUBSan`, `TSan`, `Coverage`;
 `-DCONFORMA_CXX_STANDARD=23` selects C++23.
+
+Test coverage: `docker build --target coverage -o out .` builds the library, the command
+and the unit tests with the build type `Coverage` (`-O0 --coverage`) and runs on them what
+`test` and `native` run: the unit tests, `tests/cli.sh`, and `tests/native.sh`, whose
+programs are compiled with `--coverage` too (`tests/coverage_cxx.sh`), so that what they run
+of `native.hpp` and of the library counts. gcovr then counts the lines, the functions and
+the branches of `src/` and `include/` that ran: `out/summary.txt` has the totals,
+`out/files.txt` each file, `out/missing.txt` the lines and functions no run reached,
+`out/exclusions.txt` what is left out and why, `out/lines.txt` gcovr's own table. A line
+that holds no code is not counted (`--exclude-noncode-lines`); a line that cannot run in
+docker (a real GPU or QPU device) is marked in the source with `GCOVR_EXCL_LINE`, or
+`GCOVR_EXCL_START` ... `GCOVR_EXCL_STOP`, and the reason in the same comment. Branches are
+counted without the edges an exception takes, and are measured, not held to a floor. The CI
+job `coverage` fails when the lines or the functions covered, in percent, fall below
+`tests/coverage-floor.txt` (`tests/coverage_floor.sh`): the floor is what was last measured,
+rounded down to a tenth, and is raised as tests are added, up to 100. The target takes
+about @MINUTES@ minutes on 4 processors; `--build-arg CONFORMA_TIMEOUT=<seconds>` sets how
+long one program may run there (900 s by default).
 
 Every pull request runs `test`, `native`, `clang`, `sanitize`, `tsan`, `direct`, `dist`
 and `wasm` as its checks (`.github/workflows/ci.yml`). A version is released when its

@@ -13,6 +13,9 @@
 #                                             device in software: every test, the levels timed, programs
 #                                             on `gpu` and `qpu` against the CPU (tests/gpu.sh)
 #   docker build --target cli      -o out .   the conforma binary alone
+#   docker build --target coverage -o out .   lines, functions and branches of src/ and include/ that the unit tests,
+#                                             tests/cli.sh and tests/native.sh run (gcovr): summary.txt, files.txt,
+#                                             missing.txt, exclusions.txt; CI holds it to tests/coverage-floor.txt
 #   docker build --target direct   -o out .   the plain g++ command of the README, then one example
 #   docker build --target native   -o out .   `conforma build`: every example, every program of docs/language.md and
 #                                             tests/native/ compiled ahead of time, compared with the interpreter;
@@ -188,6 +191,79 @@ RUN { sh tests/native_bench.sh /opt/conforma/bin/conforma /app/bench > /out/nati
 
 FROM scratch AS native-bench
 COPY --from=native-bench-run /out/ /
+
+# --- test coverage ---------------------------------------------------------------
+# The library, the command and the unit tests built for coverage (CMake build type Coverage:
+# -O0 --coverage), then what the other targets run, on that build: the unit tests (one
+# process for each processor), the command-line checks (tests/cli.sh), and every example,
+# every program of docs/language.md and every program of tests/native/, run by the interpreter
+# and compiled (tests/native.sh). Programs are compiled by tests/coverage_cxx.sh, g++ with
+# --coverage, against the library of this build, so that what they run of native.hpp and of
+# the library is counted too. gcovr counts the lines of src/ and include/ that hold code
+# (--exclude-noncode-lines: not a line that is only a brace, where g++ puts clean-up that only
+# an exception runs), the functions, and the branches that are not an exception's
+# (--exclude-throw-branches); tests/coverage_report.py writes the reports. A line that cannot
+# run in this build is marked GCOVR_EXCL_LINE (or GCOVR_EXCL_START ... GCOVR_EXCL_STOP) with
+# the reason in the same comment; exclusions.txt lists each. A run that fails is shown and
+# noted in summary.txt, and the reports are still made: the other targets hold the runs to
+# passing, and CI holds the coverage to tests/coverage-floor.txt (tests/coverage_floor.sh).
+# CONFORMA_TIMEOUT: the seconds a program may run, here, where nothing is optimised.
+FROM toolchain AS coverage-tools
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcovr \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM coverage-tools AS coverage-build
+COPY --from=sources /app /app
+RUN --mount=type=cache,id=conforma-ccache,target=/root/.cache/ccache date +%s > /start \
+ && cmake -S . -B build -DCMAKE_BUILD_TYPE=Coverage -DCONFORMA_WERROR=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null \
+ && { cmake --build build -j"$(nproc)" > /build.txt 2>&1; s=$?; cat /build.txt; [ $s -eq 0 ]; } \
+ && ! grep -q 'warning:' /build.txt \
+ && mkdir -p /out && echo "$(($(date +%s) - $(cat /start)))" > /steps && echo "build: $(cat /steps) s" > /out/runs.txt
+
+# Only what the runs read, so that a change to the reports does not run them again.
+FROM coverage-build AS coverage-run
+ARG CONFORMA_TIMEOUT=900
+COPY tests/run_tests.sh tests/cli.sh tests/native.sh tests/coverage_cxx.sh tests/
+COPY tests/native/ tests/native/
+COPY examples/ examples/
+COPY docs/ docs/
+ENV CXX=/app/tests/coverage_cxx.sh CONFORMA_COVERAGE_DIR=/cov/programs
+# The unit tests run beside tests/cli.sh and tests/native.sh, so that the processors their
+# last, longest tests leave idle do the rest; each run's time is from its own start.
+RUN mkdir -p /cov/programs; t0=$(date +%s); \
+    ( sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; \
+      echo "unit tests (tests/run_tests.sh, $(nproc) processes): exit $?, $(($(date +%s) - t0)) s" > /cov/unit.txt ) & \
+    sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; \
+    echo "tests/cli.sh: exit $?, $(($(date +%s) - t0)) s" > /cov/cli.txt; t1=$(date +%s); \
+    CONFORMA_TIMEOUT=$CONFORMA_TIMEOUT sh tests/native.sh /app/build/conforma /app/examples /app/docs/language.md /app/tests/native > /out/native.txt 2>&1; \
+    echo "tests/native.sh: exit $?, $(($(date +%s) - t1)) s" > /cov/native.txt; \
+    wait; \
+    cat /cov/unit.txt /cov/cli.txt /cov/native.txt >> /out/runs.txt; \
+    echo "$(($(date +%s) - t0))" >> /steps; echo "the three runs, side by side: $(tail -n 1 /steps) s" >> /out/runs.txt; \
+    grep -E '^  failed: |^[0-9]+ passed, ' /out/test.txt | tail -n 40; grep -v '^ok ' /out/cli.txt | tail -n 40; grep -v '^ok ' /out/native.txt | tail -n 40; \
+    cat /out/runs.txt
+
+FROM coverage-run AS coverage-report
+COPY tests/coverage_report.py tests/coverage_floor.sh tests/coverage-floor.txt tests/
+RUN t=$(date +%s) \
+ && gcovr --root /app --filter '/app/src/' --filter '/app/include/' -j "$(nproc)" \
+      --exclude-noncode-lines --exclude-throw-branches --exclude-unreachable-branches \
+      --gcov-ignore-errors=source_not_found --gcov-ignore-errors=no_working_dir_found \
+      --json /cov/coverage.json --json-summary /cov/summary.json --txt /out/lines.txt \
+      /app/build /cov/programs > /cov/gcovr.txt 2>&1 \
+ || { cat /cov/gcovr.txt; exit 1; }; cp /cov/gcovr.txt /out/gcovr.txt; \
+ echo "$(($(date +%s) - t))" >> /steps && echo "gcovr: $(tail -n 1 /steps) s" >> /out/runs.txt
+RUN t=$(date +%s) \
+ && python3 tests/coverage_report.py /cov/coverage.json /cov/summary.json /app /out "$(gcovr --version | head -n 1)" \
+ && echo "$(($(date +%s) - t))" >> /steps && echo "reports: $(tail -n 1 /steps) s" >> /out/runs.txt \
+ && echo "total (build, runs, gcovr, reports): $(awk '{ s += $1 } END { print s }' /steps) s" >> /out/runs.txt \
+ && cat /out/runs.txt >> /out/summary.txt \
+ && { sh tests/coverage_floor.sh /out tests/coverage-floor.txt >> /out/summary.txt || true; } \
+ && cat /out/summary.txt
+
+FROM scratch AS coverage
+COPY --from=coverage-report /out/ /
 
 # --- the release build for Linux x86_64 ---------------------------------------------------
 # The objects of the g++ Release build, linked again with -static: the binary asks nothing of the system it runs

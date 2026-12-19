@@ -51,6 +51,36 @@ notes of a release are its section here (see `.github/release.sh`).
   Peak resident memory for 10^6 entries, less a run of the same loop without them: 121
   bytes an entry for a ParMap<Int, Int>, 221 with one index, 33 for a `Map<Int, Int>`.
 
+### Test coverage, measured and held to a floor; four mistakes of the command fixed
+
+- `docker build --target coverage -o out .`: the library, the command and the unit tests
+  built with the new CMake build type `Coverage` (`-O0 --coverage -fprofile-update=atomic`),
+  then the unit tests (one process for each processor), `tests/cli.sh` and
+  `tests/native.sh` run on that build; the programs `native.sh` compiles are compiled with
+  `--coverage` too (`tests/coverage_cxx.sh`), so that what they run of `native.hpp` and of the
+  library counts. gcovr counts the lines (that hold code), the functions and the branches
+  (not an exception's) of `src/` and `include/`: `summary.txt`, `files.txt` (each file, with
+  counts and percent), `missing.txt` (the lines and functions no run reached) and
+  `exclusions.txt` (what is left out, with the reason), written by `tests/coverage_report.py`.
+  Measured on this tree: @SUMMARY@
+- The CI job `coverage` runs the target and fails when the lines or the functions covered
+  fall below `tests/coverage-floor.txt` (`tests/coverage_floor.sh`), set to what was measured,
+  rounded down to a tenth: @FLOOR@. The floor is raised as tests are added, up to 100.
+- `tests/native.sh` takes the seconds a program may run from `CONFORMA_TIMEOUT` (120 by
+  default; the coverage target gives 900).
+- `conforma fmt --write` writes the canonical form beside the file and renames it into
+  place, with the file's permissions: a write that failed (no room, a file too large) left
+  the file emptied and exited 0. It now says `cannot write`, exits 2 and leaves the file as it
+  was.
+- `conforma export-qasm -o` checks its write after flushing it: one that failed on the last
+  buffer exited 0.
+- A directory given as the program, or imported, cannot be read: `cannot read` and exit 2 (as
+  for a file that is not there), E0213 for an import. It ended with exit 1 and libstdc++'s
+  `basic_filebuf::underflow error reading the file`.
+- `conforma build` that stops before the compiler runs (an archive, a header or a loader it
+  cannot write) removes the C++ it wrote (unless `--keep-cpp`) and the header; it left them
+  behind.
+
 ## 0.7.0
 
 Parallel folds and loops over ranges without a list, atomics shared by threads and actors,

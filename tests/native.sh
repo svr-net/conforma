@@ -19,8 +19,12 @@
 #
 # CONFORMA_SHARD=i/n takes part i of n: every n-th program from the i-th, so that n runs
 # (on n machines) cover each program once. The checks after the programs run in part 1.
+#
+# CONFORMA_TIMEOUT: the seconds each run of a program may take (120 by default; the
+# coverage target, where nothing is optimised, gives more).
 set -u
 target=${CONFORMA_TARGET:-native}
+limit=${CONFORMA_TIMEOUT:-120}
 
 # --- one program: tests/native.sh --one <conforma> <job directory> ---------------------
 # A job of the run below. <job directory>/spec holds, a line each: what the program is
@@ -63,7 +67,7 @@ if [ "${1:-}" = "--one" ]; then
       head -n 30 "$job/build.txt"
       exit 0
     fi
-    (cd "$dir" && timeout 120 $start > "$job/all.txt" 2>&1)
+    (cd "$dir" && timeout "$limit" $start > "$job/all.txt" 2>&1)
     if cmp -s "$job/all.txt" "$expected"; then
       echo "ok    $target $name"
     else
@@ -97,9 +101,9 @@ if [ "${1:-}" = "--one" ]; then
     fi
     if [ "$(ls "$job/lib" | tr '\n' ' ')" != "$made " ]; then fail "$name: the build left $(ls "$job/lib" | tr '\n' ' ')"; fi
     if [ "$target" = wasm ]; then
-      (cd "$dir" && timeout 120 node "$stem.js" "$job/lib/$stem.js" > "$job/all.txt" 2>&1)
+      (cd "$dir" && timeout "$limit" node "$stem.js" "$job/lib/$stem.js" > "$job/all.txt" 2>&1)
     else
-      (cd "$dir" && timeout 120 "$job/host" > "$job/all.txt" 2>&1)
+      (cd "$dir" && timeout "$limit" "$job/host" > "$job/all.txt" 2>&1)
     fi
     if cmp -s "$job/all.txt" "$expected"; then
       echo "ok    $target $name"
@@ -120,7 +124,7 @@ if [ "${1:-}" = "--one" ]; then
     eval "set -- $(sed "s|@WORK@|$job/work|g" "${file%.conforma}.args")"
   fi
   rm -rf "$job/work" && mkdir -p "$job/work"
-  (cd "$dir" && timeout 120 "$bin" run "$base" -- "$@" < "$input" > "$job/i.out" 2> "$job/i.err")
+  (cd "$dir" && timeout "$limit" "$bin" run "$base" -- "$@" < "$input" > "$job/i.out" 2> "$job/i.err")
   istatus=$?
   if ! (cd "$dir" && build "$base" > "$job/build.txt" 2>&1); then
     fail "build $name"
@@ -128,7 +132,7 @@ if [ "${1:-}" = "--one" ]; then
     exit 0
   fi
   rm -rf "$job/work" && mkdir -p "$job/work"
-  (cd "$dir" && timeout 120 $start -- "$@" < "$input" > "$job/n.out" 2> "$job/n.err")
+  (cd "$dir" && timeout "$limit" $start -- "$@" < "$input" > "$job/n.out" 2> "$job/n.err")
   nstatus=$?
   : > "$job/compared"
   if [ "$istatus" -ne "$nstatus" ]; then

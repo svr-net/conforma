@@ -1,0 +1,6 @@
+# The least coverage of src/ and include/ the CI job `coverage` accepts: the percent of the
+# lines and of the functions that run, as the docker target `coverage` measures them
+# (tests/coverage_floor.sh compares). Each is what was last measured, rounded down to a tenth;
+# raise it as tests are added, up to 100.0.
+lines 0.0
+functions 0.0

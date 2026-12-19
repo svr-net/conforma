@@ -7,6 +7,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "codegen.hpp"
 #include "conforma/ast.hpp"
 #include "conforma/engine.hpp"
 #include "ir.hpp"
@@ -50,6 +51,32 @@ std::string formatted(const std::string& source) {
 std::string read_file(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/// The C++ the native back end writes for `source`, a program without errors.
+std::string cpp_of(const std::string& source) {
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(source, diagnostics);
+  Checker checker;
+  const bool ok = !has_errors(diagnostics) && checker.check(*program, diagnostics);
+  CHECK_MSG(ok, "errors in: " << source);
+  if (!ok) return {};
+  SourceSet sources;
+  sources.files.push_back(SourceFile{"moves.conforma", source, {}});
+  return codegen::emit_cpp(*program, checker.info(), sources);
+}
+
+/// The body of the program's function `name` in that C++.
+std::string body_of(const std::string& cpp, const std::string& name) {
+  const std::string head = " fn_" + name + "(cf::Ctx& ctx";
+  for (std::size_t at = cpp.find(head); at != std::string::npos; at = cpp.find(head, at + 1)) {
+    const std::size_t end_of_line = cpp.find('\n', at);
+    if (end_of_line == std::string::npos || cpp[end_of_line - 1] != '{') continue;  // the declaration
+    const std::size_t end = cpp.find("\n}\n", end_of_line);
+    return cpp.substr(end_of_line, end == std::string::npos ? std::string::npos : end - end_of_line);
+  }
+  CHECK_MSG(false, "no function " << name);
+  return {};
 }
 
 const char* const kSpace = "space S { dim: 3 }\nspace T { dim: 3 }\n";
@@ -2263,4 +2290,123 @@ TEST(checker, an_inout_argument_lends_a_variable_to_a_function) {
   CHECK(diagnostics.empty());
   // `inout` is not a reserved word: it is one only in front of a name.
   CHECK_ACCEPTS("let inout = 3;\nprint(inout + 1);");
+}
+
+TEST(codegen, a_variable_read_for_the_last_time_moves_and_is_copied_everywhere_else) {
+  // tests/native/moves.conforma runs these and more, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(enum Tree {
+  Leaf(Int),
+  Node(List<Tree>),
+}
+def grow(n: Int) -> Tree {
+  var kids: List<Tree> = [];
+  var i = 0;
+  while (i < n) {
+    let kid = Leaf(i);
+    kids.append(kid);
+    i += 1;
+  }
+  return Node(kids);
+}
+def again(n: Int) -> List<List<Int>> {
+  var rows: List<List<Int>> = [];
+  let row: List<Int> = [n, n];
+  var i = 0;
+  while (i < 3) {
+    rows.append(row);
+    i += 1;
+  }
+  let both = [row, row];
+  rows.append(both[1]);
+  return rows;
+}
+def kept(o: Option<List<Int>>) -> Int {
+  let held = o;
+  match (held) {
+    Some(xs) => {
+      let copy = [held];
+      return len(xs) + len(copy);
+    }
+    None => {
+      return 0;
+    }
+  }
+}
+def arms(o: Option<List<Int>>) -> Int {
+  let held = o;
+  match (held) {
+    Some(xs) => {
+      let n = len(xs);
+      let gone = held;
+      return n + len(unwrap(gone));
+    }
+    None => {
+      return 0;
+    }
+  }
+}
+def half(n: Int) -> Result<List<Int>, String> {
+  if (n % 2 == 1) {
+    return Err("odd");
+  }
+  return Ok([n / 2]);
+}
+def halves(n: Int) -> Result<List<Int>, String> {
+  let xs = try half(n);
+  return Ok(xs);
+}
+def same(xs: List<Int>) -> List<Int> {
+  var ys = xs;
+  ys = ys;
+  return ys;
+}
+def deeper(n: Int) -> Tree {
+  var t = Leaf(n);
+  t = Node([t]);
+  t = Node([t, t]);
+  return t;
+}
+def walk(rows: List<List<Int>>) -> Int {
+  let all = rows;
+  var total = 0;
+  for row in all {
+    let seen = all;
+    total += len(row) + len(seen);
+  }
+  let last = all;
+  return total + len(last);
+}
+def table(names: List<String>) -> Map<String, List<String>> {
+  var m: Map<String, List<String>> = map();
+  for name in names {
+    let entry = [name, name + name];
+    m[name] = entry;
+  }
+  return m;
+}
+)");
+  const auto moves = [&](const std::string& fn, const std::string& what) {
+    return body_of(cpp, fn).find("std::move(" + what + ")") != std::string::npos;
+  };
+  // Declared in the loop, read once: each moves.
+  CHECK(moves("grow", "v_kid"));
+  CHECK(moves("grow", "v_kids"));
+  // Declared before the loop, or read twice in one statement: copied.
+  CHECK(!moves("again", "v_row"));
+  CHECK(body_of(cpp, "again").find("push_back(v_row)") != std::string::npos);
+  // While `xs`, which looks into `held`, is still read, `held` stays; after that it moves.
+  CHECK(!moves("kept", "v_held"));
+  CHECK(moves("arms", "v_held"));
+  // What a call gave moves out of the `try`; a parameter never moves.
+  CHECK(body_of(cpp, "halves").find("cf::held(std::move(") != std::string::npos);
+  CHECK(moves("halves", "v_xs"));
+  CHECK(!moves("same", "v_xs"));
+  // `x = x;` keeps x; `t = Node([t]);` moves the old t into the new one, `[t, t]` copies.
+  CHECK(!moves("same", "v_ys"));
+  CHECK(body_of(cpp, "deeper").find("std::vector<T_Tree>{std::move(v_t)}") != std::string::npos);
+  CHECK(body_of(cpp, "deeper").find("std::vector<T_Tree>{v_t, v_t}") != std::string::npos);
+  // Read each time round inside the loop; moved once the loop is done.
+  CHECK(body_of(cpp, "walk").find("v_seen = v_all;") != std::string::npos);
+  CHECK(body_of(cpp, "walk").find("v_last = std::move(v_all);") != std::string::npos);
+  CHECK(moves("table", "v_entry"));
 }

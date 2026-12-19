@@ -166,6 +166,18 @@ notes of a release are its section here (see `.github/release.sh`).
   `as_bool`. Written in Conforma. 414 texts, written by Python's json with random values,
   are read and written back as Python writes them.
 
+**Compiling and installing**
+
+- A compiled program moves a value where a variable is read for the last time, instead
+  of copying it: into a `let`, an assignment, a `return`, `append`, a list or a
+  constructor, when no path reads the variable again; and out of the result a `try`
+  takes apart. A variable read again in a loop, one a case of `match` still looks into
+  through a name it gives, one read twice in a statement, and a parameter are copied as
+  before. Reading a 6.4 MB JSON document with `std:json` went from 436-459 ms to
+  162-175 ms. The program does the same: the native suite compares every program with
+  the interpreter, and `tests/native/moves.conforma` reads values after each place where
+  a move would be wrong.
+
 ## 0.2.1
 
 The language and the library of 0.2.0, released again to carry the build for Linux

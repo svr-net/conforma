@@ -1,0 +1,199 @@
+// The native back end moves a variable's value where the variable is read for the last
+// time, and copies it everywhere else. Each function here reads values after the places
+// where a move would be wrong: in a loop, in a case of `match`, after a `fn` took it along.
+enum Tree {
+  Leaf(Int),
+  Node(List<Tree>),
+}
+
+struct Pair {
+  name: String,
+  tree: Tree,
+}
+
+def size(t: Tree) -> Int {
+  match (t) {
+    Leaf(n) => {
+      return 1;
+    }
+    Node(kids) => {
+      var total = 1;
+      for k in kids {
+        total += size(k);
+      }
+      return total;
+    }
+  }
+}
+
+// `kid` is declared in the loop: each one moves into the list.
+def grow(n: Int) -> Tree {
+  var kids: List<Tree> = [];
+  var i = 0;
+  while (i < n) {
+    let kid = Leaf(i);
+    kids.append(kid);
+    i += 1;
+  }
+  return Node(kids);
+}
+
+// `row` is declared before the loop: each time round it is copied.
+def again(n: Int) -> List<List<Int>> {
+  var rows: List<List<Int>> = [];
+  let row: List<Int> = [n, n];
+  var i = 0;
+  while (i < 3) {
+    rows.append(row);
+    i += 1;
+  }
+  let both = [row, row];
+  rows.append(both[1]);
+  return rows;
+}
+
+def named(name: String, n: Int) -> Pair {
+  let tree = grow(n);
+  let label = name + "!";
+  return Pair(name: label, tree: tree);
+}
+
+// `xs` looks into `held`: while it is read, `held` is copied.
+def kept(o: Option<List<Int>>) -> Int {
+  let held = o;
+  match (held) {
+    Some(xs) => {
+      let copy = [held];
+      return len(xs) + len(copy);
+    }
+    None => {
+      return 0;
+    }
+  }
+}
+
+// Once `xs` is read for the last time, `held` can move.
+def arms(o: Option<List<Int>>) -> Int {
+  let held = o;
+  match (held) {
+    Some(xs) => {
+      let n = len(xs);
+      let gone = held;
+      return n + len(unwrap(gone));
+    }
+    None => {
+      return 0;
+    }
+  }
+}
+
+def half(n: Int) -> Result<List<Int>, String> {
+  if (n % 2 == 1) {
+    return Err("odd " + str(n));
+  }
+  return Ok([n / 2]);
+}
+
+def halves(n: Int) -> Result<List<Int>, String> {
+  let xs = try half(n);
+  let ys = try half(len(xs) * 2);
+  return Ok([len(xs), len(ys)]);
+}
+
+def same(xs: List<Int>) -> List<Int> {
+  var ys = xs;
+  ys = ys;
+  return ys;
+}
+
+def deeper(n: Int) -> Tree {
+  var t = Leaf(n);
+  t = Node([t]);
+  t = Node([t, t]);
+  return t;
+}
+
+def branches(flag: Bool) -> List<String> {
+  let words = ["a", "b"];
+  var out: List<String> = [];
+  if (flag) {
+    out.append(words[0]);
+    let moved = words;
+    out.append(moved[1]);
+  } else {
+    out.append("none");
+  }
+  return out;
+}
+
+def loops(n: Int) -> List<String> {
+  var out: List<String> = [];
+  var i = 0;
+  while (true) {
+    let word = "w" + str(i);
+    if (i == n) {
+      out.append(word);
+      break;
+    }
+    if (i % 2 == 0) {
+      i += 1;
+      continue;
+    }
+    out.append(word);
+    i += 1;
+  }
+  return out;
+}
+
+// The `fn` holds a copy of `base` taken when it is made: `base` can move after that.
+def captured(n: Int) -> List<Int> {
+  let base: List<Int> = [n, n + 1];
+  let add = fn(x: Int) => x + len(base);
+  let more = base;
+  return [add(1), len(more)];
+}
+
+// Inside the loop `all` is read each time round; after it, `all` moves.
+def walk(rows: List<List<Int>>) -> Int {
+  let all = rows;
+  var total = 0;
+  for row in all {
+    let seen = all;
+    total += len(row) + len(seen);
+  }
+  let last = all;
+  return total + len(last);
+}
+
+def table(names: List<String>) -> Map<String, List<String>> {
+  var m: Map<String, List<String>> = map();
+  for name in names {
+    let entry = [name, name + name];
+    m[name] = entry;
+  }
+  return m;
+}
+
+// The inner `xs` reads the outer one, which is still there after the block.
+def shadow(n: Int) -> List<Int> {
+  let xs: List<Int> = [n];
+  if (n > 0) {
+    let xs: List<Int> = [len(xs), n];
+    let ys = xs;
+    return [len(ys), len(xs)];
+  }
+  return xs;
+}
+
+def main() -> Int with io {
+  print(size(grow(4)), grow(2));
+  print(again(7));
+  let p = named("p", 2);
+  print(p.name, size(p.tree), p);
+  print(kept(Some([1, 2, 3])), kept(None), arms(Some([4, 5])), arms(None));
+  print(halves(8), halves(6), halves(3));
+  print(same([1, 2]), deeper(1), size(deeper(1)));
+  print(branches(true), branches(false), loops(5));
+  print(captured(10), walk([[1], [2, 3]]), table(["x", "y"]), shadow(9));
+  return 0;
+}

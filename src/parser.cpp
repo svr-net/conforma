@@ -2024,6 +2024,11 @@ std::vector<std::unique_ptr<ast::Program>> library_for(std::vector<const ast::Pr
       if (std::find(met.begin(), met.end(), k) != met.end() || std::find(taken.begin(), taken.end(), name) != taken.end()) continue;
       met.push_back(k);
       out.push_back(parse(library_modules()[static_cast<std::size_t>(k)].text, diagnostics, kLibraryFile + k));
+      if (name == "std:list") {
+        for (Item& declared : out.back()->items) {
+          if (declared.func && declared.func->name == "par_collect") declared.func->kernel = true;
+        }
+      }
       files.push_back(kLibraryFile + k);
       todo.push_back(out.back().get());
       if (joined != nullptr) joined->push_back(name);
@@ -3147,6 +3152,7 @@ std::unique_ptr<ast::FuncDecl> copy(const ast::FuncDecl& from) {
   to->instance = from.instance;
   to->arrow = from.arrow;
   to->is_private = from.is_private;
+  to->kernel = from.kernel;
   to->params = from.params;
   to->ret = from.ret;
   to->effects = from.effects;

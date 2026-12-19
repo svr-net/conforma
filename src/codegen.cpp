@@ -2039,6 +2039,39 @@ class Generator {
     return out + ")";
   }
 
+  /// The body of an instance of a kernel (`par_collect` of std:list): the loop the library
+  /// writes, `for x in xs { out.append(f(x)); }`, with its calls shared out among the
+  /// program's threads (cf::par_collect, Ctx::parallel); `f(x)` is compiled as it would be
+  /// in the loop, with the Ctx of the thread that runs it. The checker made sure that `f`
+  /// gives a value and does nothing else. False, having written nothing, for another body.
+  bool kernel_body(const FuncDecl& fn, const FuncSig& sig) {
+    if (fn.body.stmts.size() != 3 || sig.ret.kind != K::List || !sig.ret.elem) return false;
+    const Stmt& loop = *fn.body.stmts[1];
+    if (loop.kind != Stmt::Kind::ForIn || !loop.value || !loop.body || loop.body->stmts.size() != 1) return false;
+    const Stmt& add = *loop.body->stmts[0];
+    if (add.kind != Stmt::Kind::ExprStmt || !add.value || add.value->kind != Expr::Kind::Call || add.value->text != "append" ||
+        add.value->args.size() != 2) {
+      return false;
+    }
+    const Type list = type_of(*loop.value);
+    if (!is_vector(ctype(list))) return false;
+    const Type item = elem_of(list);
+    const Type gives = *sig.ret.elem;
+    const Code xs = gen(*loop.value);
+    const std::string x = fresh(loop.name);
+    line("return cf::par_collect<" + ctype(gives) + ">(ctx, " + xs.text + ", [&](cf::Ctx& ctx, const " + ctype(item) + "& " + x +
+         ") -> " + ctype(gives) + " {");
+    ++indent_;
+    scopes_.emplace_back();
+    bind(loop.name, x, item, false, true);
+    const std::string value = as(*add.value->args[1], gives).text;
+    line("return " + value + ";");
+    scopes_.pop_back();
+    --indent_;
+    line("});");
+    return true;
+  }
+
   void function(const FuncDecl& fn, const FuncSig& sig, const std::string& name, Body body) {
     body_ = body;
     ret_ = sig.ret;
@@ -2053,6 +2086,12 @@ class Generator {
     ++indent_;
     if (body == Body::Def) line("cf::enter(ctx, " + span(fn.span) + ");");
     line("(void)ctx;");
+    if (fn.kernel && fn.instance && kernel_body(fn, sig)) {
+      --indent_;
+      line("}");
+      scopes_.clear();
+      return;
+    }
     needs_leave_ = false;
     loop_depths_.clear();
     const std::string text = capture([&] {

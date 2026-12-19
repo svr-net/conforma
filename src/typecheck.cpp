@@ -1912,6 +1912,144 @@ struct Checker::Impl {
 
   /// Is the variable that travels with a function as its extra `k` lent to it (the function
   /// changes it), rather than copied?
+  // --- kernels -----------------------------------------------------------------------------
+  /// Looks through a function, and the functions it calls, for what a function run on several
+  /// threads at once may not do although it is pure: print, use qubits, or call a function
+  /// kept as a value (what that does is not known before the run). `what` says the first
+  /// thing found, `where` the function it is done in.
+  struct KernelLook {
+    const ProgramInfo& info;
+    std::set<std::string> seen;
+    std::string what;
+    std::string where;
+
+    void function(const std::string& name) {
+      if (!what.empty() || !seen.insert(name).second) return;
+      const auto decl = info.func_decls.find(name);
+      if (decl != info.func_decls.end()) block(decl->second->body, name);
+    }
+    void block(const Block& b, const std::string& in) {
+      for (const auto& s : b.stmts) stmt(*s, in);
+    }
+    void found(const char* thing, const std::string& in) {
+      if (!what.empty()) return;
+      what = thing;
+      where = in;
+    }
+    void stmt(const Stmt& s, const std::string& in) {
+      if (!what.empty()) return;
+      switch (s.kind) {
+        case Stmt::Kind::Gate:
+        case Stmt::Kind::Reset:
+        case Stmt::Kind::Delay:
+        case Stmt::Kind::Barrier:
+        case Stmt::Kind::Box:
+        case Stmt::Kind::Channel: found("uses qubits", in); return;
+        default: break;
+      }
+      if (s.value) expr(*s.value, in);
+      if (s.value2) expr(*s.value2, in);
+      if (s.target) expr(*s.target, in);
+      for (const ExprPtr& a : s.args) {
+        if (a) expr(*a, in);
+      }
+      for (const ExprPtr& a : s.operands) {
+        if (a) expr(*a, in);
+      }
+      for (const MatchArm& arm : s.arms) {
+        if (arm.guard) expr(*arm.guard, in);
+        if (arm.body) block(*arm.body, in);
+      }
+      if (s.body) block(*s.body, in);
+      if (s.orelse) block(*s.orelse, in);
+    }
+    void expr(const Expr& e, const std::string& in) {
+      if (!what.empty()) return;
+      if (e.kind == Expr::Kind::Apply) {
+        found("calls a function kept as a value", in);
+        return;
+      }
+      if (e.kind == Expr::Kind::Call) {
+        if (info.func_decls.count(e.text) != 0) {
+          function(e.text);
+        } else if (e.text == "print") {
+          found("prints", in);
+        } else if (e.text == "qubit" || e.text == "qreg") {
+          found("uses qubits", in);
+        }
+      }
+      for (const ExprPtr& a : e.args) {
+        if (a) expr(*a, in);
+      }
+      if (e.block) block(*e.block, in);
+      for (const MatchArm& arm : e.arms) {
+        if (arm.guard) expr(*arm.guard, in);
+        if (arm.value) expr(*arm.value, in);
+      }
+      // A `fn` written here is a function of its own: met where it is called.
+    }
+  };
+
+  /// An instance of a kernel (`par_collect<Int, fn#1>`): a compiled program calls the
+  /// function it was handed on several threads at once, so that function gives a value and
+  /// does nothing else. Told at the call that made the instance.
+  void check_kernel(const FuncDecl& kernel) {
+    const auto made = made_for.find(kernel.name);
+    const auto bound = fn_bindings.find(kernel.name);
+    if (made == made_for.end() || bound == fn_bindings.end()) return;
+    const Span at = made->second.second;
+    const std::string pattern = plain_name(kernel.name.substr(0, kernel.name.find('<')));
+    const std::string head = "`" + pattern + "` calls the function handed to it on several threads at once: ";
+    for (const auto& handed_in : bound->second) {
+      const FnValue& handed = handed_in.second;
+      const std::string& target = handed.target;
+      const auto sig = info.funcs.find(target);
+      if (sig == info.funcs.end()) continue;
+      if (target.rfind("call#", 0) == 0) {
+        error(at, "E0327", head + "what a function kept as a value does is not known before the run, so none is handed to it",
+              "hand it a function by its name, or write one in place: `" + pattern + "(xs, fn(x) => x * 2)`");
+        continue;
+      }
+      const auto who_is = [&](const std::string& name) {
+        return name.rfind("fn#", 0) == 0 ? std::string("the `fn` handed to it") : "`" + plain_name(name) + "`";
+      };
+      const std::string who = who_is(target);
+      if (sig->second.effects != kPure) {
+        error(at, "E0327", head + who + " needs the effect " + effect_names(sig->second.effects) + ", and such a function has none",
+              "do what needs the effect before or after the call: the function gives a value and does nothing else");
+        continue;
+      }
+      bool lends = false;
+      for (std::size_t k = 0; k < handed.extras.size() && !lends; ++k) {
+        if (!lends_extra(handed, k)) continue;
+        const auto decl = info.func_decls.find(target);
+        const std::size_t index = sig->second.params.size() - handed.extras.size() + k;
+        const std::string var = decl != info.func_decls.end() && index < decl->second->params.size() ? decl->second->params[index].name : "a variable";
+        error(at, "E0327", head + who + " changes `" + var + "`, a variable of the function around it",
+              "let the function give a value, and change the variable with the list `" + pattern + "` gives back");
+        lends = true;
+      }
+      if (lends) continue;
+      KernelLook look{info, {}, {}, {}};
+      look.function(target);
+      if (look.what.empty()) continue;
+      const std::string in = look.where == target ? std::string() : " (in `" + plain_name(look.where) + "`, which it calls)";
+      std::string why;
+      std::string hint;
+      if (look.what == "prints") {
+        why = ", and lines printed on several threads at once would come in no fixed order";
+        hint = "print the list `" + pattern + "` gives back";
+      } else if (look.what == "uses qubits") {
+        why = ", and the quantum machine takes the instructions of one program in one order";
+        hint = "use the qubits before or after the call";
+      } else {
+        why = ", and what such a function does is not known before the run";
+        hint = "call the function by its name";
+      }
+      error(at, "E0327", head + who + " " + look.what + in + why, hint);
+    }
+  }
+
   bool lends_extra(const FnValue& f, std::size_t k) const {
     const auto sig = info.funcs.find(f.target);
     return sig != info.funcs.end() && sig->second.lends(sig->second.params.size() - f.extras.size() + k);
@@ -6217,6 +6355,11 @@ struct Checker::Impl {
         item.func = std::move(fn);
         const_cast<Program&>(program).items.push_back(std::move(item));
       }
+    }
+    // A kernel's function runs on several threads at once: what it may do is settled once every
+    // function it can reach has been checked.
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Func && item.func->kernel && item.func->instance) check_kernel(*item.func);
     }
     fresh = nullptr;
     // A struct made from a pattern that holds itself in every value: told once, at the pattern.

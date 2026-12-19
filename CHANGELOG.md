@@ -77,6 +77,15 @@ notes of a release are its section here (see `.github/release.sh`).
   `sign`, `ipow`, `sum` and `product` a `T: Number`; `gcd` and `lcm` a `T: Integer`. A
   call with another type is E0324 at the call, no longer an error inside the library's
   text.
+- `par_collect(xs, f)` (`std:list`) gives what `collect` gives, in the order of the
+  items. A compiled program with `threads` above 1 shares the calls of `f` out among a
+  pool of its threads: each thread takes the next part of the list with an atomic
+  counter, with no lock; an error stops the parts that start after it, and the error
+  told is that of the lowest item, as in a run in order. The interpreter, a WebAssembly
+  program and a program with one thread run the loop in order. The function handed to
+  it gives a value and does nothing else: a function with an effect, one that prints or
+  uses qubits (also through a function it calls), one that changes a `var` around it,
+  and a function kept as a value are refused (E0327), with the reason.
 
 ## 0.2.1
 

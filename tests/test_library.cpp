@@ -53,6 +53,61 @@ std::string first_error(const std::string& source) {
 
 }  // namespace
 
+// --- par_collect ----------------------------------------------------------------------------
+
+TEST(library, par_collect_gives_what_collect_gives_in_the_order_of_the_items) {
+  expect_lines(
+      "import \"std:list\";\n"
+      "struct P {\n  name: String,\n  n: Int,\n}\n"
+      "def label(p: P) -> String {\n  return p.name + p.n.str();\n}\n"
+      "let ps = [P(\"a\", 1), P(\"b\", 2), P(\"c\", 3)];\n"
+      "let k = 10;\n"
+      "print(par_collect(ps, label), par_collect(ps, fn(p) => p.n * k), collect(ps, fn(p) => p.n * k));\n"
+      "print(par_collect(range(0, 5), fn(i) => i % 2 == 0), par_collect(par_collect(range(0, 4), fn(i) => range(0, i)), fn(r) => len(r)));\n"
+      "let none: List<Int> = [];\n"
+      "print(par_collect(none, fn(i) => i + 1));\n",
+      {"[a1, b2, c3] [10, 20, 30] [10, 20, 30]", "[true, false, true, false, true] [0, 1, 2, 3]", "[]"});
+}
+
+TEST(library, par_collect_takes_a_function_that_gives_a_value_and_does_nothing_else) {
+  const std::string head =
+      "import \"std:list\";\n"
+      "def shout(x: Int) -> Int {\n  print(x);\n  return x;\n}\n"
+      "def twice(x: Int) -> Int {\n  return shout(x) * 2;\n}\n"
+      "def stamp(x: Int) -> Int with io {\n  return x + clock_ns() * 0;\n}\n"
+      "def flip(x: Int) -> Int {\n  let q = qubit();\n  h q;\n  return x;\n}\n"
+      "def sq(x: Int) -> Int {\n  return x * x;\n}\n"
+      "def each_way<T>(xs: List<T>, h: Fn(T) -> Int) -> List<Int> {\n  return par_collect(xs, h);\n}\n";
+  const auto in_main = [&head](const std::string& body) {
+    return head + "def main() {\n  let xs: List<Int> = [1, 2, 3];\n  var total = 0;\n" + body + "  print(total);\n}\n";
+  };
+  CHECK_EQ(first_error(in_main("  print(par_collect(xs, sq), par_collect(xs, fn(x) => sq(x) + total), each_way(xs, sq));\n")), std::string());
+  // An effect; printing, here or in a function it calls; qubits; a function kept as a value,
+  // handed in or called; a variable of the function around it changed.
+  CHECK_EQ(first_error(head + "print(par_collect(range(1, 3), stamp));\n"), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(par_collect(xs, shout));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(par_collect(xs, twice));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(par_collect(xs, fn(x) => twice(x) + 1));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(each_way(xs, shout));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  print(par_collect(xs, flip));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  let g: Fn(Int) -> Int = sq;\n  print(par_collect(xs, g));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  let g: Fn(Int) -> Int = sq;\n  print(par_collect(xs, fn(x) => g(x)));\n")), std::string("E0327"));
+  CHECK_EQ(first_error(in_main("  let ys = par_collect(xs, fn(x: Int) -> Int {\n    total += x;\n    return x;\n  });\n  print(ys);\n")),
+           std::string("E0327"));
+  // The messages say what the function does, and where.
+  std::vector<Diagnostic> found;
+  (void)Engine::check(in_main("  print(par_collect(xs, fn(x) => twice(x) + 1));\n  let ys = par_collect(xs, fn(x: Int) -> Int {\n"
+                              "    total += x;\n    return x;\n  });\n  print(ys);\n  print(par_collect(xs, flip));\n"),
+                      found);
+  std::string messages;
+  for (const Diagnostic& d : found) messages += d.message + "\n";
+  CHECK_MSG(messages.find("`par_collect` calls the function handed to it on several threads at once: the `fn` handed to it prints "
+                          "(in `shout`, which it calls)") != std::string::npos,
+            messages);
+  CHECK_MSG(messages.find("the `fn` handed to it changes `total`, a variable of the function around it") != std::string::npos, messages);
+  CHECK_MSG(messages.find("`flip` uses qubits") != std::string::npos, messages);
+}
+
 // --- std:map --------------------------------------------------------------------------------
 
 TEST(library, a_map_is_read_entry_by_entry) {

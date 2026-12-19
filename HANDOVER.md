@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 44 (spaces as the basis of a meaning engine: tags and filtered search, concepts as caps, the graph, batches on threads, save and load).
+Last edited on 2026-12-19, after release 0.6.0: the owner's corrections to the plan (a parallel multidirectional map and set; no `.synprog`, Conforma's own binary format).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -70,6 +70,19 @@ The owner's own words, in the order they were given. They are the task.
   exp and log, conformal objects and their relations, every conformal map, in every
   dimension the kernels allow, as fast and as accurate as the kernels can be made); then the
   rest of "What comes next".
+- After release 0.6.0, on the plan: "COTRECTIONS: It will be parallel multidirectional map
+  and set. No more .synprog as Conforma has it's own binary format." - read as: (1) the
+  container item is not a map and a set ordered by their keys but a parallel
+  multidirectional map and set: shared by the threads of a parallel loop and by actors
+  without a lock (compare-exchange only, readers never wait), and reached from every side:
+  by key and by value, by any field of a struct kept in it (more than one index on one
+  collection), walked either way in each index (ascending and descending, ranges between
+  two keys), and by keys of several coordinates (a range box on any of them); (2) the
+  meaning engine does not keep `.synprog`: what it stores is written in Conforma's own
+  binary format (`pack` / `unpack` records, the CRC-32 record files of spaces and actor
+  stores), so writing `.synprog` from Conforma is dropped from the list. The owner gave
+  the meaning engine's own rule as "Meaning is not only one ordered direction it is
+  multivectorised multidirectional multidimensional", which this reading follows.
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
 (repository `svr-net/meaning`) is built on. So a limit of Conforma that the engine would
@@ -326,6 +339,21 @@ imported by name, its plain functions are not reachable as `x.name()`.
 
 Each item removes a limit listed in `README.md` under "What it is not yet"; when an item
 merges, that list is edited in the same pull request.
+
+**Next, after release 0.6.0 (the geometric algebra and the EC-HNSW basis are done), in
+order:** (1) a parallel fold, loops over a range without a list, and atomics (in progress);
+(2) the speed of the EC-HNSW index, about 2.7 ms an insert at 100000 entries (in progress);
+(3) the write-ahead log of actor state, so a killed process loses nothing it acknowledged;
+(4) a parallel multidirectional map and set (the owner's correction above, which replaces
+"a map sorted by its keys" in item 2 below), and a priority queue; (5) WebAssembly threads,
+files in the browser's storage (OPFS) and calls from a worker (item 7 below); (6) the math
+still outside the fused kernels and the GPU's own `SQRT`, `EXP`, `ACOS`, `ASIN` (item 10
+below); (7) the geometric algebra's gaps (the log of a versor of more than two planes, the
+half turn, the general inverse's speed at n = 10); (8) the copies left in compiled
+programs (item 9 below); (9) complex amplitudes and control of the heap; then the network
+transport and module, test coverage to 100% (paused by the owner), and a compiler that
+writes machine code itself. Writing `.synprog` from Conforma is not on the list: the
+meaning engine stores what it keeps in Conforma's own binary format.
 
 **First, by the owner's instruction after release 0.5.0: the elliptic conformal geometric
 algebra, and nothing else, until it is complete** (see "What the owner asked for"). Two
@@ -1554,12 +1582,15 @@ A separate project in `svr-net/meaning`; not started. What the engine needs from
 language is item 4's list above. Besides it, the survey found: Conforma already covers
 error values, function values, streaming files, arguments and standard input, sorting
 (no priority queue), UTF-8 at the byte level, Bytes, U8 .. U128 and bit operations;
-`pack` cannot write the engine's `.synprog` (its layout is fixed); parts of the engine
+`pack` cannot write the engine's `.synprog` (its layout is fixed), which no longer
+matters: by the owner's correction after 0.6.0 the engine keeps no `.synprog` and stores in
+Conforma's own binary format; parts of the engine
 are graphs of pointers and globals that would become values (about 22,000 lines); and
 two smaller needs, complex amplitudes for the quantum parts and control of the heap, are
 not on the list yet. Its state and rules are in that
 repository's `CLAUDE.md` and `HANDOVER.md`. Start with a list of what the engine needs
-from the language (reading and writing its binary program format in bounded memory,
+from the language (what it stores, in Conforma's own binary format, read and written in
+bounded memory,
 actors on fused kernels without locks, the geometric-algebra kernels) against what
 Conforma has, and turn each gap into a language item here before porting code there.
 

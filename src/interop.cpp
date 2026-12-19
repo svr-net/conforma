@@ -17,9 +17,10 @@
 namespace conforma::interop {
 namespace {
 
-/// Names given once. Of two threads that register one name at the same
-/// moment, the one whose entry entered the list first has the name; the
-/// other is told so and its entry stays in the list unused.
+/// Names given once. Whoever registers a name that is already taken - by an
+/// earlier call, or by a thread registering it at the same moment - is told
+/// so: the entry that entered the list first has the name, and the later one
+/// stays in the list unused.
 template <class T>
 class Shelf {
  public:
@@ -35,7 +36,6 @@ class Shelf {
   }
 
   bool add(const std::string& name, T item) {
-    if (find(name) != nullptr) return false;
     auto* entry = new Entry{name, std::move(item), newest_.load(std::memory_order_relaxed)};
     while (!newest_.compare_exchange_weak(entry->older, entry, std::memory_order_release, std::memory_order_relaxed)) {
     }

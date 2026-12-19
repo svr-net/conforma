@@ -288,10 +288,10 @@ move by some per cent from run to run):
 
 | What | Result |
 |---|---|
-| test suite, g++ / clang++ / ASan+UBSan / TSan | 285 of 285 tests pass in each of the four builds |
+| test suite, g++ / clang++ / ASan+UBSan / TSan | 287 of 287 tests pass in each of the four builds |
 | command-line checks (`tests/cli.sh`) | 64 of 64 pass |
-| compiled programs against the interpreter (`tests/native.sh`) | 105 programs: the same standard output, standard error and exit status |
-| the same programs compiled to WebAssembly (`docker build --target wasm`) | 104 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| compiled programs against the interpreter (`tests/native.sh`) | 107 programs: the same standard output, standard error and exit status |
+| the same programs compiled to WebAssembly (`docker build --target wasm`) | 106 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
@@ -370,6 +370,10 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   and hashes (FNV-1a and SHA-1); there is no module yet for the network. A map keeps its
   keys in the order they were first set, and so does a set: there is no map or set ordered
   by its keys yet (`sorted(keys(m))` gives them in order).
+- Numbers are `Int`, `Float` (an IEEE 754 double) and integers of a fixed width up to 64
+  bits; there are no 128-bit integers and no 32-bit Float yet. The bits of a Float or an
+  integer (`float_bits`, `count_ones`, `rotate_left`, ...), `frexp` and `ldexp`, and text
+  with the precision asked for (`str(x, 17)`, `fixed(x, 2)`, `parse_float`) are built in.
 - `match` takes enums, `Option`, `Result`, whole numbers, strings and Bools, as a
   statement or as an expression; a case may look inside the values a variant holds
   (`Some(Circle(r))`), take one of several values at a place there (`Some(1 | 2)`), name

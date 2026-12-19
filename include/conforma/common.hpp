@@ -122,6 +122,31 @@ class SpinHold {
 /// Formats a double with up to `digits` significant digits ("%.{digits}g").
 std::string format_double(double value, int digits = 6);
 
+// --- numbers: the language's `str(x, digits)`, `fixed`, `parse_float`, `mantissa`,
+// `exponent` and `ldexp`, shared by the interpreter and compiled programs -----------------
+
+/// `str(x, digits)`: `digits` significant digits, held within 1 .. 17 (17 gives every
+/// double back exactly through `parse_float`).
+std::string float_text(double value, std::int64_t digits);
+/// `fixed(x, decimals)`: `decimals` digits after the point, held within 0 .. 40; a value
+/// that rounds to zero is written without a minus sign.
+std::string fixed_text(double value, std::int64_t decimals);
+/// `parse_float(s)`: the nearest double to a number written in decimal - an optional sign,
+/// digits with an optional point (a digit on at least one side), an optional exponent
+/// `e` or `E` with an optional sign and digits - or `inf`, `infinity` or `nan` in any case
+/// after the sign. Anything else, spaces included, is no number. A number too large for a
+/// double is an infinity; one too small, zero.
+bool parse_float_text(std::string_view text, double& out);
+/// `mantissa(x)` and `exponent(x)`: x == mantissa * 2^exponent with the mantissa's size in
+/// [0.5, 1) (C's frexp); of 0, an infinity or not a number, the number itself and 0.
+double float_mantissa(double value) noexcept;
+std::int64_t float_exponent(double value) noexcept;
+/// `ldexp(x, e)`: x * 2^e, exactly where it fits a double.
+double float_scaled(double value, std::int64_t power) noexcept;
+/// `float_bits(x)` and `float_from_bits(b)`: the 64 bits of a double as they are, and back.
+std::uint64_t float_bits(double value) noexcept;
+double float_from_bits(std::uint64_t bits) noexcept;
+
 /// Escapes a string for inclusion inside a JSON string literal (no quotes added).
 std::string json_escape(std::string_view text);
 

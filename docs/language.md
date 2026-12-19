@@ -12,6 +12,7 @@ here is what both back ends do.
 - [Structs and enums](#structs-and-enums)
 - [Missing values and errors](#missing-values-and-errors)
 - [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
+- [Numbers: their bits and their text](#numbers-their-bits-and-their-text)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
@@ -75,7 +76,7 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
 | `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
-| `Map<K, V>` | `map()`: keys of an integer type, `Bool` or `String`, in the order they were first set |
+| `Map<K, V>` | `map()`: values by key, in the order the keys were first set; a key is made of integers, Strings and Bools, see [maps](#maps-and-changing-a-value-where-it-is) |
 | a `struct`, an `enum` | declared by the program, see [structs and enums](#structs-and-enums) |
 | `Option<T>`, `Result<T, E>` | `Some(v)` or `None`; `Ok(v)` or `Err(e)`, see [errors](#missing-values-and-errors) |
 | `File` | an open file or a standard stream, see [files](#files-and-streams) |
@@ -131,7 +132,8 @@ Built-in functions on plain values: `sqrt sin cos tan asin acos atan exp log abs
 ceil`, `round(x)` (an Int) and `round(x, decimals)` (a Float), `min max pow`, `int float
 str len`, `deg rad`, `dot norm normalize` on vectors, `push(list, item)` (a new list with
 the item added), `slice(list or string, from, to)`, `assert(condition, message)` and
-`fail(message)`.
+`fail(message)`. More on numbers - `atan2`, `log2`, the bits of a Float or an integer,
+a number as text and back - is in [numbers](#numbers-their-bits-and-their-text).
 
 ## Statements
 
@@ -591,6 +593,54 @@ prints
 ```
 4 57005 239 254 1099511627776
 11831194018420276491 conf
+```
+
+## Numbers: their bits and their text
+
+These are built into the language, like `sqrt`, and need no `import`. They are the same
+in the interpreter, in a compiled program and in WebAssembly: a Float is an IEEE 754
+double, and each function gives what the C library's function of that name gives.
+
+| Function | Gives |
+|---|---|
+| `atan2(y, x)` | the angle of the point (x, y) from the x axis, in radians, -pi .. pi |
+| `hypot(x, y)` | the square root of x² + y², without overflow on the way |
+| `fmod(x, y)` | the remainder of x / y with the sign of x (`%` is for integers) |
+| `log2(x)`, `log10(x)` | logarithms to the base 2 and 10 |
+| `is_finite(x)`, `is_nan(x)` | a `Bool`: neither an infinity nor not a number; not a number |
+| `mantissa(x)`, `exponent(x)` | the parts of x = mantissa · 2^exponent, the mantissa's size in 0.5 .. 1, the exponent an `Int`; 0, an infinity and not a number give themselves and 0 |
+| `ldexp(x, e)` | x · 2^e, exact where the result fits a Float |
+| `float_bits(x)` | the 64 bits of a Float as a `U64` |
+| `float_from_bits(b)` | the Float of 64 bits: the reverse |
+| `count_ones(n)` | how many bits of an integer are 1, as an `Int` |
+| `leading_zeros(n)`, `trailing_zeros(n)` | how many bits are 0 above the highest 1, below the lowest 1; of 0, the width |
+| `rotate_left(n, by)`, `rotate_right(n, by)` | the bits turned round by `by` places (any `Int`, a negative one turns the other way), in the type of `n` |
+| `str(x, digits)` | a number as text with `digits` significant digits (C's `%.*g`), 1 .. 17: 17 gives every Float back through `parse_float` |
+| `fixed(x, decimals)` | a number as text with `decimals` digits after the point (C's `%.*f`), 0 .. 40; a value that comes out as zero has no minus sign |
+| `parse_float(s)` | the Float a text writes, as an `Option`: digits with a point and an exponent (`-1.5e-3`, `.5`, `5.`), or `inf`, `infinity` or `nan` in any case, after an optional sign; `None` for anything else, spaces included. Too large a number is an infinity, too small one 0 |
+
+The bit functions count in the width of the type: a `U8` has 8 bits, an `I16` 16, an
+`Int` 64; a signed integer counts the bits of its two's complement. `print` and `str(x)`
+write six significant digits; `str(x, 17)` writes all a Float holds.
+
+```conforma
+let flags: U8 = 0x16;
+print(count_ones(flags), leading_zeros(flags), trailing_zeros(flags), rotate_left(flags, 3));
+let x = 1234.5678;
+print(float_bits(1.0), mantissa(x), exponent(x), ldexp(mantissa(x), exponent(x)) == x);
+print(atan2(1.0, -1.0), hypot(5, 12), fmod(-7.5, 2.0), log2(4096), is_nan(fmod(1.0, 0.0)));
+print(str(x, 3), str(0.1, 17), fixed(x, 2), fixed(-0.004, 2));
+print(parse_float("-2.5e3"), parse_float("1,5"), parse_float(str(x, 17)) == Some(x));
+```
+
+prints
+
+```
+3 3 1 176
+4607182418800017408 0.602816 11 true
+2.35619 13 -1.5 12 true
+1.23e+03 0.10000000000000001 1234.57 0.00
+Some(-2500) None true
 ```
 
 ## Maps, and changing a value where it is

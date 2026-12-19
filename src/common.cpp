@@ -1,8 +1,13 @@
 #include "conforma/common.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <thread>
 
 #if defined(__linux__)
@@ -170,6 +175,93 @@ std::string format_double(double value, int digits) {
   char buf[64];
   std::snprintf(buf, sizeof(buf), "%.*g", digits, value);
   return buf;
+}
+
+std::string float_text(double value, std::int64_t digits) {
+  return format_double(value, static_cast<int>(std::clamp<std::int64_t>(digits, 1, 17)));
+}
+
+std::string fixed_text(double value, std::int64_t decimals) {
+  const int places = static_cast<int>(std::clamp<std::int64_t>(decimals, 0, 40));
+  const int size = std::snprintf(nullptr, 0, "%.*f", places, value);
+  std::string out(static_cast<std::size_t>(size > 0 ? size : 0), '\0');
+  std::snprintf(out.data(), out.size() + 1, "%.*f", places, value);
+  if (!out.empty() && out[0] == '-' && out.find_first_not_of("0.", 1) == std::string::npos) out.erase(0, 1);  // no "-0.00"
+  return out;
+}
+
+bool parse_float_text(std::string_view text, double& out) {
+  std::size_t i = 0;
+  const std::size_t n = text.size();
+  bool negative = false;
+  if (i < n && (text[i] == '+' || text[i] == '-')) negative = text[i++] == '-';
+  const auto word = [&](std::string_view w) {
+    if (n - i != w.size()) return false;
+    for (std::size_t k = 0; k < w.size(); ++k) {
+      if (std::tolower(static_cast<unsigned char>(text[i + k])) != w[k]) return false;
+    }
+    return true;
+  };
+  if (word("inf") || word("infinity")) {
+    out = negative ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+    return true;
+  }
+  if (word("nan")) {
+    out = negative ? -std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::quiet_NaN();
+    return true;
+  }
+  const auto digits = [&] {
+    const std::size_t from = i;
+    while (i < n && text[i] >= '0' && text[i] <= '9') ++i;
+    return i - from;
+  };
+  std::size_t whole = digits();
+  std::size_t part = 0;
+  if (i < n && text[i] == '.') {
+    ++i;
+    part = digits();
+  }
+  if (whole + part == 0) return false;
+  if (i < n && (text[i] == 'e' || text[i] == 'E')) {
+    ++i;
+    if (i < n && (text[i] == '+' || text[i] == '-')) ++i;
+    if (digits() == 0) return false;
+  }
+  if (i != n) return false;
+  const std::string copy(text);  // strtod reads up to a zero byte
+  out = std::strtod(copy.c_str(), nullptr);  // the nearest double; HUGE_VAL or 0 past the range
+  return true;
+}
+
+double float_mantissa(double value) noexcept {
+  if (!std::isfinite(value) || value == 0.0) return value;
+  int power = 0;
+  return std::frexp(value, &power);
+}
+
+std::int64_t float_exponent(double value) noexcept {
+  if (!std::isfinite(value) || value == 0.0) return 0;
+  int power = 0;
+  std::frexp(value, &power);
+  return power;
+}
+
+double float_scaled(double value, std::int64_t power) noexcept {
+  // Past 2^2200 either way every double has become an infinity or zero already.
+  return std::ldexp(value, static_cast<int>(std::clamp<std::int64_t>(power, -2200, 2200)));
+}
+
+// memcpy rather than std::bit_cast: the library of the browser build has no bit_cast.
+std::uint64_t float_bits(double value) noexcept {
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
+
+double float_from_bits(std::uint64_t bits) noexcept {
+  double value = 0;
+  std::memcpy(&value, &bits, sizeof value);
+  return value;
 }
 
 std::string json_escape(std::string_view text) {

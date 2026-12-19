@@ -904,6 +904,27 @@ TEST(checker, integers_of_different_widths_never_mix_by_themselves) {
   CHECK_REJECTS("let x = 0xZZ;", "E0103");
 }
 
+TEST(checker, the_number_functions_take_the_numbers_they_work_on) {
+  CHECK_ACCEPTS("let a: U32 = 7;\nlet r: U32 = rotate_left(a, 3);\nlet n: Int = count_ones(a) + leading_zeros(a) + trailing_zeros(-1);\nprint(r, n);");
+  CHECK_ACCEPTS("let bits: U64 = float_bits(2.5);\nlet x: Float = float_from_bits(bits) + ldexp(mantissa(3), exponent(3.0));\nprint(x, atan2(1, 2), hypot(1, 2.0), fmod(5, 3), log2(2), log10(10));");
+  CHECK_ACCEPTS("let p: Option<Float> = parse_float(\"1.5\");\nlet t: String = str(1.5, 3) + fixed(1.5, 2);\nlet ok: Bool = is_finite(1.5) && !is_nan(2);\nprint(p, t, ok);");
+  CHECK_REJECTS("print(count_ones(1.5));", "E0302");
+  CHECK_REJECTS("print(leading_zeros(true));", "E0302");
+  CHECK_REJECTS("print(rotate_left(3, 1.0));", "E0302");
+  CHECK_REJECTS("print(rotate_right(3));", "E0303");
+  CHECK_REJECTS("let r: U8 = rotate_left(3, 1);", "E0302");  // an Int turned is an Int
+  CHECK_REJECTS("print(float_bits(\"1\"));", "E0302");
+  CHECK_REJECTS("print(float_from_bits(3.0));", "E0302");
+  CHECK_REJECTS("print(float_from_bits(-1));", "E0102");  // -1 is no U64
+  CHECK_REJECTS("print(ldexp(1.0, 2.0));", "E0302");
+  CHECK_REJECTS("print(atan2(1.0));", "E0303");
+  CHECK_REJECTS("print(str(\"a\", 3));", "E0302");
+  CHECK_REJECTS("print(str(1.5, 2.0));", "E0302");
+  CHECK_REJECTS("print(fixed(1.5));", "E0303");
+  CHECK_REJECTS("print(parse_float(15));", "E0302");
+  CHECK_REJECTS("let x: Float = parse_float(\"1\");", "E0302");
+}
+
 TEST(checker, a_key_is_made_of_integers_strings_and_bools_all_the_way_down) {
   const std::string decls =
       "struct Cell {\n  row: Int,\n  col: Int,\n}\n"

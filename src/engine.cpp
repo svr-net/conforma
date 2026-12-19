@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -1712,6 +1713,33 @@ class Vm {
     if (fn == "atan") return std::atan(num(0));
     if (fn == "exp") return std::exp(num(0));
     if (fn == "log") return std::log(num(0));
+    if (fn == "log2") return std::log2(num(0));
+    if (fn == "log10") return std::log10(num(0));
+    if (fn == "atan2") return std::atan2(num(0), num(1));
+    if (fn == "hypot") return std::hypot(num(0), num(1));
+    if (fn == "fmod") return std::fmod(num(0), num(1));
+    if (fn == "is_finite") return static_cast<bool>(std::isfinite(num(0)));
+    if (fn == "is_nan") return static_cast<bool>(std::isnan(num(0)));
+    if (fn == "mantissa") return float_mantissa(num(0));
+    if (fn == "exponent") return float_exponent(num(0));
+    if (fn == "ldexp") return float_scaled(num(0), to_int(a.at(1)));
+    if (fn == "float_bits") return float_bits(num(0));
+    if (fn == "float_from_bits") return float_from_bits(static_cast<std::uint64_t>(to_int(a.at(0))));
+    if (fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros" || fn == "rotate_left" || fn == "rotate_right") {
+      // The last argument is the width and sign of the integer, as `Wrap` takes it (Int: -64).
+      const int code = static_cast<int>(to_int(a.at(a.size() - 1)));
+      const int width = code < 0 ? -code : code;
+      const std::uint64_t mask = width >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
+      const std::uint64_t x = static_cast<std::uint64_t>(to_int(a.at(0))) & mask;
+      if (fn == "count_ones") return static_cast<std::int64_t>(std::popcount(x));
+      if (fn == "leading_zeros") return static_cast<std::int64_t>(std::countl_zero(x) - (64 - width));
+      if (fn == "trailing_zeros") return static_cast<std::int64_t>(x == 0 ? width : std::countr_zero(x));
+      const std::int64_t places = to_int(a.at(1)) % width;
+      int left = static_cast<int>(places < 0 ? places + width : places);
+      if (fn == "rotate_right") left = (width - left) % width;
+      const std::uint64_t turned = left == 0 ? x : ((x << left) | (x >> (width - left))) & mask;
+      return wrap_int(RuntimeValue(turned), code);
+    }
     if (fn == "abs") {
       if (const auto* i = std::get_if<std::int64_t>(&a.at(0).v)) return *i < 0 ? static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(*i)) : *i;
       return std::fabs(num(0));
@@ -1747,7 +1775,18 @@ class Vm {
     if (fn == "float") return num(0);
     if (fn == "deg") return a.at(0).is<AngleV>() ? a[0] : RuntimeValue(AngleV{num(0) * 0.017453292519943295769});
     if (fn == "rad") return AngleV{num(0)};
-    if (fn == "str") return a.at(0).to_string();
+    if (fn == "str") return a.size() == 2 ? RuntimeValue(float_text(num(0), to_int(a[1]))) : RuntimeValue(a.at(0).to_string());
+    if (fn == "fixed") return fixed_text(num(0), to_int(a.at(1)));
+    if (fn == "parse_float") {
+      RecordV out;
+      out.type = option_type();
+      double value = 0.0;
+      if (parse_float_text(a.at(0).as<std::string>(), value)) {
+        out.tag = 1;
+        out.fields.emplace_back(value);
+      }
+      return out;
+    }
     if (fn == "len") return length(a.at(0));
     if (fn == "dot") {
       const Vec x = to_vec(a.at(0));

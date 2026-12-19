@@ -24,6 +24,7 @@
 #pragma once
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -609,6 +610,22 @@ inline std::int64_t min2(std::int64_t a, std::int64_t b) { return a <= b ? a : b
 inline std::int64_t max2(std::int64_t a, std::int64_t b) { return a >= b ? a : b; }
 inline double min2(double a, double b) { return a <= b ? a : b; }
 inline double max2(double a, double b) { return a >= b ? a : b; }
+inline Option<double> parse_float(const std::string& text) {
+  double value = 0.0;
+  if (conforma::parse_float_text(text, value)) return value;
+  return std::nullopt;
+}
+/// The bits of an integer of any width, as its unsigned type of the same width.
+template <class T>
+constexpr std::make_unsigned_t<T> bits_of(T x) noexcept {
+  return static_cast<std::make_unsigned_t<T>>(x);
+}
+template <class T>
+constexpr T rotate(T x, std::int64_t places, bool left) noexcept {
+  constexpr std::int64_t width = static_cast<std::int64_t>(sizeof(T) * 8);
+  const int by = static_cast<int>(places % width);
+  return static_cast<T>(left ? std::rotl(bits_of(x), by) : std::rotr(bits_of(x), by));
+}
 inline double round_to(double x, std::int64_t decimals) {
   const double scale = std::pow(10.0, static_cast<double>(decimals < 0 ? 0 : decimals > 15 ? 15 : decimals));
   const double rounded = std::round(x * scale) / scale;

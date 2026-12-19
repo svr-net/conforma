@@ -198,7 +198,9 @@ bool hadamard(const Device& gpu, const std::vector<double>& u, double uu, const 
 }  // namespace
 
 bool qpu_simulated_run(const conforma_math_kernel& k, double* out, GpuRun on_gpu) {
-  if (k.shape == CONFORMA_MATH_MAP || k.n == 0 || k.n > kItems || k.rows * k.cols > kResults) return false;
+  // A map, an accurate sum (the circuit cannot promise its digits), an empty or too large sum
+  // is handed back.
+  if (k.shape == CONFORMA_MATH_MAP || accurate(k.shape) || k.n == 0 || k.n > kItems || k.rows * k.cols > kResults) return false;
   const std::size_t split = split_of(k.code, k.code_size, CONFORMA_MATH_MUL);
   if (split == 0) return false;
   const std::size_t y_end = k.code_size - 1;

@@ -1932,6 +1932,21 @@ class Vm {
       if (fn == "ga_dilator") return ecga::dilator(count(0), num(1), backend);
       if (fn == "ga_apply") return ecga::apply(v(0), v(1), backend);
       if (fn == "ga_dist") return ecga::dist(v(0), v(1), backend);
+      if (fn == "ga_apply_all" || fn == "ga_gp_all") {
+        // A list of multivectors in, one batch kernel, a list of multivectors out.
+        std::vector<Vec> xs;
+        if (const auto* list = std::get_if<ValueList>(&a.at(1).v)) {
+          xs.reserve(list->size());
+          for (const RuntimeValue& x : *list) xs.push_back(to_vec(x));
+        } else if (!to_vec(a.at(1)).empty()) {
+          throw RuntimeError("`" + fn + "` takes a list of multivectors", span);
+        }
+        std::vector<Vec> got = fn == "ga_apply_all" ? ecga::apply_all(v(0), xs, backend) : ecga::product_all(v(0), xs, backend);
+        ValueList out;
+        out.reserve(got.size());
+        for (Vec& x : got) out.emplace_back(std::move(x));
+        return out;
+      }
     } catch (const std::invalid_argument& e) {
       throw RuntimeError("`" + fn + "`: " + e.what(), span);
     }
@@ -2060,7 +2075,8 @@ class Vm {
       return out;
     }
     if (fn == "len") return length(a.at(0));
-    if (fn == "dot" || fn == "norm" || fn == "matvec" || fn == "dots" || fn == "distances") {
+    if (fn == "dot" || fn == "norm" || fn == "dot_accurate" || fn == "norm_accurate" || fn == "matvec" || fn == "dots" ||
+        fn == "distances") {
       // The fused kernel of the call, on the values it is handed.
       fuse::Kernel k;
       if (!fuse::leaf_call(fn, a.size(), span, k)) throw std::runtime_error("`" + fn + "` was called with the wrong number of arguments");

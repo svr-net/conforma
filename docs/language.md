@@ -2877,20 +2877,49 @@ prints
 [[1, 0.5], [4, -2], [6, 3.5]]
 ```
 
+`dot_accurate(x, y)` and `norm_accurate(x)` are `dot` and `norm` summed as if in about twice
+the precision of a double and rounded once (the [accurate sum](#the-accurate-sum) below):
+where the items cancel, they keep the digits a plain sum loses.
+
+```conforma
+let x = [1e17, 1.0, -1e17];
+let ones = [1.0, 1.0, 1.0];
+print(dot(x, ones), dot_accurate(x, ones), norm_accurate([3.0, 4.0]));
+```
+
+prints
+
+```
+0 1 5
+```
+
 **The order of a sum is part of the language**, so that every target and every backend
 gives the same digits. The items are taken in blocks of 4096, in order. In a block, item
 `i` goes to lane `i mod 8`; each lane adds its items in order from `+0.0`, and the block's
 sum is `((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7))`. The sum is `+0.0`, plus block 0,
 plus block 1, and so on. Each operation on an item is rounded to a double: there is no fused
-multiply-add. So for 4 items or more, `dot` and `norm` may differ in the last digits from a
+multiply-add (except in an [accurate sum](#the-accurate-sum), which asks for one). So for 4 items or more, `dot` and `norm` may differ in the last digits from a
 loop that adds the items one after the other, and the interpreter, a native program, a
 WebAssembly program and a program with a pool of threads print the same.
 
 On the CPU a kernel is a compiled loop: the eight lanes of a sum are unrolled, a map takes
 four items a step, a matrix kernel (`matvec`, `dots`, `distances`) is tiled four rows by
-four columns by 256 items, and a kernel of 65,536 items or more (for a matrix kernel,
+four columns by 256 items (four rows at a time when it has one column), and a kernel of 65,536 items or more (for a matrix kernel,
 rows times columns times items) is shared out among the program's threads
 (`system { threads: N }`) by blocks, the blocks still added in their order.
+
+### The accurate sum
+
+`dot_accurate`, `norm_accurate` and the products of [geometric algebra](#geometric-algebra)
+are accurate sums (Ogita, Rump and Oishi's Dot2 and Sum2), in the same lanes and blocks.
+An item that is a product `x * y` is taken exactly: `h = x * y` and its rounding error
+`e = fma(x, y, -h)`, by the C library's fused multiply-add. Each lane holds a pair `(s, c)`
+from `(+0.0, +0.0)`; an item adds `h` to `s` and the rounding error of that addition (TwoSum)
+plus `e` to `c`. Pairs join as `(a.s + b.s, (a.c + b.c) + t)`, `t` the rounding error of
+`a.s + b.s`, in the tree of a block and then block by block, and the result is `s + c` (or `s`
+when `s` is infinite or NaN). The result is as accurate as a sum done in twice the
+precision, then rounded once: within one rounding of the exact value, plus about
+`(n u)^2` of the sum of the items' sizes (`u = 2^-53`).
 
 ### Backends
 
@@ -2898,7 +2927,8 @@ Every kernel has a description that every backend reads in the same way: its inp
 scalars, and what is done to one item, as operations in postfix order on a stack. The C
 header `include/conforma/math.h` gives it (`conforma_math_kernel`), with the order of a sum
 written down as above. The operations are `+ - * /` and negation, and on one value `ABS`,
-`SQRT`, `EXP`, `ACOS` and `ASIN` (the last two clip to `[-1, 1]`). The geometry of the
+`SQRT`, `EXP`, `ACOS` and `ASIN` (the last two clip to `[-1, 1]`); a kernel is a map, a sum,
+a sum then its square root, an accurate sum, or an accurate sum then its square root. The geometry of the
 [spaces](#spaces) (their distances, the field `omega`, the index's searches) and
 [geometric algebra](#geometric-algebra) are kernels of the same kind, offered to the same
 backend. A backend is a function that takes a description and either runs it,
@@ -2962,7 +2992,8 @@ takes the first level that is available, and the program runs on it:
   lavapipe, a Vulkan device in software on the CPU.
   The shader runs `NEG` and `ABS`, exact in any double; a kernel with `SQRT`, `EXP`,
   `ACOS` or `ASIN` is handed back to the CPU, since Vulkan's doubles have no `exp`, `acos`
-  or `asin` and its double `sqrt` is not correctly rounded.
+  or `asin` and its double `sqrt` is not correctly rounded. An accurate sum is handed back
+  too: Vulkan does not promise a correctly rounded double `fma`, which its digits need.
 - **The GPU simulated on the CPU** runs what the compute shader runs, invocation by
   invocation, on the CPU's threads, and the operations on one value as the CPU computes
   them; it is always there.
@@ -2974,8 +3005,8 @@ takes the first level that is available, and the program runs on it:
   the ancilla; the result is that times the two lengths. The state vector is held on the CPU,
   and every gate on it and every sum of it is a kernel run by the level `gpu` takes, as are
   the items of X and of Y (`X` may be `acos(b)` or `sqrt(abs(a))`: a kernel the Vulkan GPU
-  hands back goes to the GPU simulated on the CPU). A map, any other sum, or one too large
-  is handed back to the CPU.
+  hands back goes to the GPU simulated on the CPU). A map, any other sum (an accurate one
+  among them), or one too large is handed back to the CPU.
 
 **Digits.** Every level of `gpu` gives the digits of `cpu`: the shader takes the items in
 the lanes and blocks of the order above, each operation rounded on its own (the tests
@@ -3158,7 +3189,8 @@ idle (`system { entity_idle: 30s }`) and restored with its data by the next mess
 Elliptic conformal geometric algebra puts the points of an n-dimensional space (and the
 unit sphere in it, where the points of an elliptic space live), spheres, planes, lines and
 circles into one algebra, in which rotations, translations and dilations are products. A
-multivector is a `Vec` of 2^(n+2) coordinates, for n from 1 to 6: 32 for n = 3. Coordinate
+multivector is a `Vec` of 2^(n+2) coordinates, for n from 1 to 10: 32 for n = 3, 4096 for
+n = 10. Coordinate
 `i` is the basis blade whose vectors are the bits set in `i`:
 
 | Bit of `i` | Vector | Squares to |
@@ -3192,6 +3224,8 @@ for two points of the unit sphere it is `cos(angle) - 1`.
 | `ga_translator(t)` | `1 - t einf / 2`: the move by `t` |
 | `ga_dilator(n, s)` | `cosh(l / 2) - sinh(l / 2) e+ e-`, `l = ln(s)`: the scaling by `s` about the origin |
 | `ga_apply(V, X)` | `V X ~V`: the versor `V` applied to `X` |
+| `ga_apply_all(V, xs)` | a `List<Vec>`: `V X ~V` for each `X` of the `List<Vec>` `xs`, as one kernel |
+| `ga_gp_all(a, xs)` | a `List<Vec>`: the geometric product `a X` for each `X` of `xs`, as one kernel |
 | `ga_dist(X, Y)` | the elliptic geodesic distance between the points of the unit sphere that `X` and `Y` give (each normalised): the same as `dist` in an elliptic space of dim n |
 
 ```conforma
@@ -3221,15 +3255,52 @@ prints
 1.5708 0
 ```
 
-Each product is one fused kernel: coordinate `k` of `a b` is the sum over `i` of
-`a[i] * b[i xor k] * s`, where `s` is the sign that the pair of blades gives (and 0 where an
-outer or inner product drops the pair), a grid of 2^(n+2) by 2^(n+2) items summed in the
-order of a kernel's sum. The reverse, the part of a grade and the constructors are map
-kernels, a norm is a sum kernel, and `ga_dist` runs the kernels of `dist`. They are offered
-to the program's math backend like any other kernel, and the interpreter and a compiled
-program run the same code, so they print the same. No coordinate of a result is `-0`. A
-multivector of another size, or two of different sizes, is an error (E0900 "a multivector
-has 2^(n+2) of them").
+A product is a sparse fused kernel: its items are the coordinates of `a` that are not 0, in
+increasing order, and its rows the coordinates of the result that can be other than 0 (`i
+xor j` for `a[i]` and `b[j]` not 0). Coordinate `k` of `a b` is the
+[accurate sum](#the-accurate-sum) over those `i` of `a[i] * s * b[i xor k]`, where `s` is the
+sign that the pair of blades gives (and 0 where `b[i xor k]` is 0 or an outer or inner product
+drops the pair); every other coordinate is exactly 0. So the product of two points, or a
+rotor applied to a point, takes time in proportion to the coordinates they hold, not to
+2^(n+2) squared: about a microsecond for n = 3 (measured), and a product whose rows by items
+pass 32,768 runs as several kernels, each a run of its rows, with the same digits. The
+reverse, the part of a grade and the constructors are map kernels, a norm and the `|x|^2` of
+a point are accurate sums, and `ga_dist` runs the kernels of `dist`.
+
+`ga_apply_all(V, xs)` builds the matrix of the map `X -> V X ~V` once (its columns the images
+of the blades that are not 0 in some `X`, two products each) and applies it to every `X` in
+one kernel of the matrix's rows by the multivectors, each coordinate an accurate sum over
+those blades in increasing order: a rotation of 100,000 points is a handful of kernels, not
+200,000 products. Its digits can differ from `ga_apply`'s in the last place. A map whose
+matrix would pass 2^20 entries (dense multivectors of a large base) is applied to each `X`
+on its own, with `ga_apply`'s digits. `ga_gp_all(a, xs)` is the matrix of `X -> a X` (each
+entry a coordinate of `a` times a sign, exact) by the multivectors, in one kernel.
+
+```conforma
+let quarter = ga_rotor(ga_outer(ga_blade(3, 1), ga_blade(3, 2)), 1.5707963267948966);
+let moved = ga_apply_all(quarter, [ga_point([2.0, 0.0, 0.0]), ga_point([0.0, 3.0, 0.0])]);
+for m in moved {
+  let p = ga_unpoint(m);
+  print(round(p[0], 9) + 0.0, round(p[1], 9) + 0.0, round(p[2], 9) + 0.0);
+}
+```
+
+prints
+
+```
+0 2 0
+-3 0 0
+```
+
+n goes up to 10 because a multivector is dense: every operation also walks its 2^(n+2)
+coordinates. A point by a point, a rotor applied to a point and the meet of two spheres take
+0.6, 1.0 and 0.8 microseconds at n = 3, and 10, 24 and 33 at n = 10; at n = 12 (16,384
+coordinates, 128 KB a multivector) they take 28, 147 and 199 (measured on one core).
+
+All of them are offered to the program's math backend like any other kernel, and the
+interpreter and a compiled program run the same code, so they print the same. No coordinate
+of a result is `-0`. A multivector of another size, or two of different sizes, is an error
+(E0900 "a multivector has 2^(n+2) of them").
 
 ## Actors
 

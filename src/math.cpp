@@ -106,9 +106,11 @@ class Machine {
     }
   }
 
-  Slot run(std::size_t r, std::size_t c, std::size_t i0, std::size_t m) {
+  /// Runs the first `size` operations of the description (all of them by default).
+  Slot run(std::size_t r, std::size_t c, std::size_t i0, std::size_t m, std::size_t size = SIZE_MAX) {
     std::size_t sp = 0;
-    for (std::size_t pc = 0; pc < k_.code_size; ++pc) {
+    const std::size_t end = std::min(size, k_.code_size);
+    for (std::size_t pc = 0; pc < end; ++pc) {
       switch (k_.code[pc]) {
         case CONFORMA_MATH_INPUT: {
           const conforma_math_input& in = k_.inputs[k_.code[++pc]];
@@ -144,6 +146,8 @@ class Machine {
     }
     return stack_[0];
   }
+  /// The second value on the stack after a run that left two (an accurate sum's product).
+  const Slot& second() const noexcept { return stack_[1]; }
 
  private:
   double* place(std::size_t at) noexcept { return scratch_ + at * tile_; }
@@ -303,9 +307,7 @@ bool register_backend(const std::string& name, const conforma_math_vtable& vtabl
 }
 
 std::string check(const conforma_math_kernel& k) {
-  if (k.shape != CONFORMA_MATH_MAP && k.shape != CONFORMA_MATH_SUM && k.shape != CONFORMA_MATH_SUM_SQRT) {
-    return "the shape is not map, sum or sum then square root";
-  }
+  if (k.shape > CONFORMA_MATH_SUM_ACCURATE_SQRT) return "the shape is not map, sum, accurate sum, or one of those then a square root";
   if (k.code == nullptr || k.code_size == 0) return "the description has no operation";
   if (k.n_inputs > 256 || k.n_scalars > 256) return "more than 256 inputs or scalars";
   if (k.n_inputs != 0 && k.inputs == nullptr) return "the inputs are missing";
@@ -351,6 +353,51 @@ std::string check(const conforma_math_kernel& k) {
   return {};
 }
 
+namespace {
+
+/// An accurate sum over the grid (math.h), tiled as math::accurate_grid is. When the
+/// description ends with MUL, it is run without it, and the two values it leaves are the
+/// product taken exactly; otherwise the item is its value times 1.0.
+void run_accurate(const conforma_math_kernel& k, Machine& machine, double* out) {
+  const bool product = k.code[k.code_size - 1] == CONFORMA_MATH_MUL;
+  const std::size_t size = product ? k.code_size - 1 : k.code_size;
+  const bool root = rooted(k.shape);
+  const std::size_t blocks = blocks_of(k.n);
+  for (std::size_t r0 = 0; r0 < k.rows; r0 += kGridTile) {
+    for (std::size_t c0 = 0; c0 < k.cols; c0 += kGridTile) {
+      const std::size_t r1 = std::min(k.rows, r0 + kGridTile);
+      const std::size_t c1 = std::min(k.cols, c0 + kGridTile);
+      Pair total[kGridTile][kGridTile] = {};
+      for (std::size_t b = 0; b < blocks; ++b) {
+        const std::size_t b_end = std::min(k.n, (b + 1) * kBlock);
+        AccurateLanes lanes[kGridTile][kGridTile] = {};
+        for (std::size_t i0 = b * kBlock; i0 < b_end; i0 += kTile) {
+          const std::size_t m = std::min(b_end, i0 + kTile) - i0;
+          for (std::size_t r = r0; r < r1; ++r) {
+            for (std::size_t c = c0; c < c1; ++c) {
+              const Slot x = machine.run(r, c, i0, m, size);
+              const Slot y = product ? machine.second() : Slot{nullptr, 1.0, true};
+              const auto at = [i0](const Slot& v, std::size_t i) { return v.is_scalar ? v.scalar : v.items[i - i0]; };
+              lanes[r - r0][c - c0].add(i0, i0 + m, [&](std::size_t i) { return Two{at(x, i), at(y, i)}; });
+            }
+          }
+        }
+        for (std::size_t r = r0; r < r1; ++r) {
+          for (std::size_t c = c0; c < c1; ++c) total[r - r0][c - c0] = join(total[r - r0][c - c0], lanes[r - r0][c - c0].total());
+        }
+      }
+      for (std::size_t r = r0; r < r1; ++r) {
+        for (std::size_t c = c0; c < c1; ++c) {
+          const double t = value_of(total[r - r0][c - c0]);
+          out[r * k.cols + c] = root ? std::sqrt(t) : t;
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
+
 void run_described(const conforma_math_kernel& k, double* out) {
   // One machine per call, sized for this description: its stack and tiles are this call's own.
   const std::size_t tile = std::max<std::size_t>(1, std::min(kTile, k.n));
@@ -365,6 +412,10 @@ void run_described(const conforma_math_kernel& k, double* out) {
         each(out + i0, m, [&](std::size_t j) { return result.items[j]; });
       }
     }
+    return;
+  }
+  if (accurate(k.shape)) {
+    run_accurate(k, machine, out);
     return;
   }
   // A sum over the grid, tiled as math::grid is: the description is run over one tile of

@@ -451,6 +451,8 @@ std::string vulkan_device() { return ready ? gpu.name : std::string(); }
 
 bool vulkan_run(const conforma_math_kernel& k, double* out) {
   if (!ready) return false;
+  // An accurate sum is handed back: Vulkan does not promise a correctly rounded double fma.
+  if (accurate(k.shape)) return false;
   const bool map = k.shape == CONFORMA_MATH_MAP;
   const std::uint64_t results = map ? k.n : std::uint64_t{k.rows} * k.cols;
   if (results == 0) return true;

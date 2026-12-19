@@ -1203,6 +1203,16 @@ double fused_sum(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {
   return k.shape == CONFORMA_MATH_SUM_SQRT ? std::sqrt(total) : total;
 }
 
+/// The accurate sum (math.h) of item(i), a math::Two, i < k.n (its square root for
+/// SUM_ACCURATE_SQRT): dot_accurate and norm_accurate.
+template <class Item>
+double fused_accurate_sum(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {
+  double out = 0.0;
+  if (const math::Backend* backend = ctx.math_backend(); backend != nullptr && math::offer(backend, k, &out)) return out;
+  const double total = math::value_of(math::accurate_sum(k.n, item, MathSplit{ctx}));
+  return math::rooted(k.shape) ? std::sqrt(total) : total;
+}
+
 /// out[r * k.cols + c] = the sum of item(r, c, i), i < k.n: matvec, distances, dots.
 template <class Item>
 std::vector<double> fused_grid(Ctx& ctx, const conforma_math_kernel& k, Item&& item) {

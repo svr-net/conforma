@@ -2,8 +2,9 @@
 //
 // The interpreter (src/ir.cpp, OpCode::Fused) and the C++ back end (src/codegen.cpp) plan a
 // kernel the same way, here: a tree of `+ - * /`, unary `-` and the built-ins abs, sqrt, exp,
-// acos and asin of a Vec, whose value is a Vec, and the built-ins dot, norm, matvec, dots and
-// distances (over such trees), become one description
+// acos and asin of a Vec, whose value is a Vec, and the built-ins dot, norm, dot_accurate,
+// norm_accurate (an accurate sum, math.h), matvec, dots and distances (over such trees),
+// become one description
 // (conforma/math.h). What is not arithmetic on vectors - a variable, a call, a scalar worked
 // out of numbers - is a leaf: it is worked out first, in the order the program has it, and
 // the kernel reads it.
@@ -213,17 +214,17 @@ inline bool call(const ast::Expr& e, const TypeOf& type_of, const Builtin& built
   const auto vector = [&](std::size_t i) {
     return trees && type_of(*e.args[i]).kind == Type::Kind::Vec ? b.tree(*e.args[i]) : b.leaf(*e.args[i], Leaf::Vector);
   };
-  if (fn == "dot" && e.args.size() == 2) {
+  if ((fn == "dot" || fn == "dot_accurate") && e.args.size() == 2) {
     const int x = vector(0);
     const int y = vector(1);
     const int root = b.op(CONFORMA_MATH_MUL, x, y, e.span);
-    k.shape = CONFORMA_MATH_SUM;
+    k.shape = fn == "dot" ? CONFORMA_MATH_SUM : CONFORMA_MATH_SUM_ACCURATE;
     k.gives = Gives::Float;
     k.first = b.first(root);
     b.emit(root);
-  } else if (fn == "norm" && e.args.size() == 1) {
+  } else if ((fn == "norm" || fn == "norm_accurate") && e.args.size() == 1) {
     const int x = vector(0);
-    k.shape = CONFORMA_MATH_SUM_SQRT;
+    k.shape = fn == "norm" ? CONFORMA_MATH_SUM_SQRT : CONFORMA_MATH_SUM_ACCURATE_SQRT;
     k.gives = Gives::Float;
     k.first = b.first(x);
     b.emit(x);  // x * x: the tree twice, its leaves worked out once
@@ -298,22 +299,23 @@ inline bool plan(const ast::Expr& e, const TypeOf& type_of, const Builtin& built
 
 /// The kernel of a call of the built-in `fn` whose arguments are values already (a call the
 /// interpreter's built-ins get: from a compiled program that holds the arguments boxed).
-/// False when `fn` is none of dot, norm, matvec, dots, distances, or `arity` is not its own.
+/// False when `fn` is none of dot, norm, dot_accurate, norm_accurate, matvec, dots, distances,
+/// or `arity` is not its own.
 inline bool leaf_call(const std::string& fn, std::size_t arity, Span span, Kernel& k) {
   k = Kernel{};
   k.name = fn;
   k.span = span;
   using L = Leaf;
   const auto code = [&](std::initializer_list<std::uint8_t> ops) { k.code.assign(ops); };
-  if (fn == "dot" && arity == 2) {
+  if ((fn == "dot" || fn == "dot_accurate") && arity == 2) {
     k.leaves = {L::Vector, L::Vector};
     k.joins = {Join{0, 1, span}};
-    k.shape = CONFORMA_MATH_SUM;
+    k.shape = fn == "dot" ? CONFORMA_MATH_SUM : CONFORMA_MATH_SUM_ACCURATE;
     k.gives = Gives::Float;
     code({CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL});
-  } else if (fn == "norm" && arity == 1) {
+  } else if ((fn == "norm" || fn == "norm_accurate") && arity == 1) {
     k.leaves = {L::Vector};
-    k.shape = CONFORMA_MATH_SUM_SQRT;
+    k.shape = fn == "norm" ? CONFORMA_MATH_SUM_SQRT : CONFORMA_MATH_SUM_ACCURATE_SQRT;
     k.gives = Gives::Float;
     code({CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_MUL});
   } else if ((fn == "matvec" || fn == "distances") && arity == 2) {

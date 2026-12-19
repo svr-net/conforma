@@ -85,6 +85,14 @@ notes of a release are its section here (see `.github/release.sh`).
   functions give an F32 for an F32, worked out as a Float and rounded. `f32_bits(x)` and
   `f32_from_bits(b)` give and take its 32 bits as a `U32`; packed, it is four bytes. It
   has `Number` and `Ordered`, so `std:num` and functions with a `T: Number` take it.
+- `I128` and `U128`, integers of 128 bits (the compiler's `__int128` and
+  `unsigned __int128` in a compiled program). They wrap around in 128 bits as the other
+  widths do in theirs; the operators, `min`, `max`, the bit functions and `match` take
+  them; a literal beside one is one, up to 39 digits or 32 hexadecimal ones; `i128(x)`
+  and `u128(x)` convert an integer or a `Bool` (an `Int` carries its sign up), `int(x)`
+  and `u64(x)` keep the low 64 bits. They have `Number`, `Ordered`, `Integer` and `Key`;
+  packed, each is a varint of up to 19 bytes. A literal of more than 64 bits written
+  where no 128-bit type takes it is refused (E0102), as before.
 
 **Actors**
 

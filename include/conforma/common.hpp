@@ -153,6 +153,17 @@ double f32_rounded(double value) noexcept;
 std::uint32_t f32_bits(double value) noexcept;
 double f32_from_bits(std::uint32_t bits) noexcept;
 
+/// The integers of 128 bits, `I128` and `U128`: g++'s and clang's own (`__extension__` keeps
+/// `-Wpedantic` quiet about the name).
+__extension__ typedef __int128 int128;
+__extension__ typedef unsigned __int128 uint128;
+/// The decimal text of a 128-bit integer (C++ has no `std::to_string` for one).
+std::string u128_text(uint128 value);
+std::string i128_text(int128 value);
+/// The whole part of a double as a 128-bit integer; false where there is none (an infinity,
+/// not a number, or a magnitude of 2^127 or more).
+bool i128_of_double(double value, int128& out) noexcept;
+
 /// Escapes a string for inclusion inside a JSON string literal (no quotes added).
 std::string json_escape(std::string_view text);
 

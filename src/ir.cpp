@@ -320,9 +320,9 @@ class Lowerer {
   }
 
   /// An integer of a fixed width narrower than 64 bits is kept in range after every operation,
-  /// and an F32 is rounded to 32 bits.
+  /// and an F32 is rounded to 32 bits. A U64, an I128 and a U128 are held at their own width.
   Reg narrowed(Reg value, const Type& t, Span span) {
-    if (t.kind != Type::Kind::F32 && (!t.fixed() || t.bits() == 64)) return value;
+    if (t.kind != Type::Kind::F32 && (!t.fixed() || t.bits() >= 64)) return value;
     return wrap(value, t, span);
   }
 
@@ -688,7 +688,8 @@ class Lowerer {
     if (fn == "map" && e.args.empty()) return constant(MapV{}, e.span);
 
     // --- conversions to an integer of a fixed width ----------------------------------
-    if (fn == "u8" || fn == "u16" || fn == "u32" || fn == "u64" || fn == "i8" || fn == "i16" || fn == "i32") {
+    if (fn == "u8" || fn == "u16" || fn == "u32" || fn == "u64" || fn == "i8" || fn == "i16" || fn == "i32" || fn == "u128" ||
+        fn == "i128") {
       return wrap(expr(*e.args[0]), type_of(e), e.span);
     }
 
@@ -882,6 +883,11 @@ class Lowerer {
     }
     switch (e.kind) {
       case Expr::Kind::Int:
+        if (type_of(e).wide()) {  // the literal's 128 bits: its high word and its low one
+          const uint128 bits = (static_cast<uint128>(e.high) << 64) | static_cast<std::uint64_t>(e.integer);
+          if (type_of(e).kind == Type::Kind::U128) return constant(U128V{bits}, e.span);
+          return constant(I128V{static_cast<int128>(bits)}, e.span);
+        }
         if (type_of(e).kind == Type::Kind::U64) return constant(static_cast<std::uint64_t>(e.integer), e.span);
         if (type_of(e).kind == Type::Kind::F32) return constant(f32_rounded(static_cast<double>(e.integer)), e.span);
         return constant(e.integer, e.span);
@@ -931,6 +937,11 @@ class Lowerer {
         const Type t = type_of(e);
         bool negative = false;
         std::uint64_t magnitude = 0;
+        uint128 wide = 0;
+        if (e.text == "-" && t.wide() && wide_literal(e, negative, wide)) {  // a constant of that type
+          if (t.kind == Type::Kind::U128) return constant(U128V{0}, e.span);
+          return constant(I128V{static_cast<int128>(0 - wide)}, e.span);
+        }
         if (e.text == "-" && t.fixed() && int_literal(e, negative, magnitude)) {  // a constant of that type
           if (t.kind == Type::Kind::U64) return constant(std::uint64_t{0}, e.span);
           return constant(static_cast<std::int64_t>(0 - magnitude), e.span);

@@ -75,9 +75,11 @@ std::string Type::str() const {
     case Kind::U16: return "U16";
     case Kind::U32: return "U32";
     case Kind::U64: return "U64";
+    case Kind::U128: return "U128";
     case Kind::I8: return "I8";
     case Kind::I16: return "I16";
     case Kind::I32: return "I32";
+    case Kind::I128: return "I128";
     case Kind::Struct:
     case Kind::Enum: return name;
     case Kind::Option: return "Option<" + (elem ? elem->str() : std::string("Any")) + ">";
@@ -166,8 +168,9 @@ bool reserved_variant(const std::string& name) noexcept {
 /// The range of a fixed-width integer type, for messages.
 std::string range_text(const Type& t) {
   const int bits = t.bits();
-  if (t.is_unsigned()) return "0 to " + std::to_string(bits == 64 ? ~0ULL : (1ULL << bits) - 1);
-  return "-" + std::to_string(1ULL << (bits - 1)) + " to " + std::to_string((1ULL << (bits - 1)) - 1);
+  const uint128 one = 1;
+  if (t.is_unsigned()) return "0 to " + u128_text(bits == 128 ? ~uint128{0} : (one << bits) - 1);
+  return "-" + u128_text(one << (bits - 1)) + " to " + u128_text((one << (bits - 1)) - 1);
 }
 
 /// The built-in actor type of every indexed entity.
@@ -434,7 +437,8 @@ struct Checker::Impl {
         {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any},
         {"U8", K::U8},       {"U16", K::U16},           {"U32", K::U32},         {"U64", K::U64},
         {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int},
-        {"F32", K::F32},     {"F64", K::Float},         {"File", K::File}};
+        {"F32", K::F32},     {"F64", K::Float},         {"File", K::File},       {"U128", K::U128},
+        {"I128", K::I128}};
     if (ref.is_fn) {  // the type of a function kept as a value
       Type fn = make(K::Fn);
       fn.effects = ref.fn_effects;
@@ -544,7 +548,7 @@ struct Checker::Impl {
       return make(K::Error);
     }
     error(ref.span, "E0300", "`" + ref.name + "` is not a type",
-          "the types are Int, Float, Bool, String, Unit, U8, U16, U32, U64, I8, I16, I32, Bytes, List<T>, Map<K, V>, "
+          "the types are Int, Float, F32, Bool, String, Unit, U8, U16, U32, U64, U128, I8, I16, I32, I128, Bytes, List<T>, Map<K, V>, "
           "Option<T>, Result<T, E>, the structs and enums of the program, Angle, Duration, Stretch, Vec, Point<S>, "
           "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A>, Future<T> and File");
     return make(K::Error);
@@ -1238,6 +1242,8 @@ struct Checker::Impl {
       case K::I8:
       case K::I16:
       case K::I32:
+      case K::U128:
+      case K::I128:
       case K::File: return t.str();
       case K::List: return t.elem && t.elem->kind == K::U8 ? "Bytes" : "";
       default: return "";
@@ -1245,7 +1251,7 @@ struct Checker::Impl {
   }
   bool owns_functions(const std::string& name) const {
     static const std::set<std::string> simple = {"Bool", "Int", "Float", "F32", "String", "Angle", "Duration", "Vec", "U8",
-                                                 "U16",  "U32", "U64",   "I8",  "I16",    "I32",   "File",     "Bytes"};
+                                                 "U16",  "U32", "U64",   "I8",  "I16",    "I32",   "File",     "Bytes", "U128", "I128"};
     return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0 || is_pattern_type(name);
   }
   // --- traits -------------------------------------------------------------------------
@@ -1603,7 +1609,7 @@ struct Checker::Impl {
     static const std::set<std::string> built_in = {"Unit",   "Bool",  "Int",    "Float", "String", "Angle", "Duration", "Stretch", "Vec",
                                                    "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
                                                    "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
-                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg"};
+                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128"};
     return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0 ||
            is_pattern_type(name);
   }
@@ -2928,14 +2934,16 @@ struct Checker::Impl {
       if (e.kind == Expr::Kind::Unary) info.expr_types[e.args[0].get()] = want;
       return true;
     }
-    if (!want.fixed() || !int_literal(e, negative, magnitude)) return false;
+    uint128 wide = 0;
+    if (!want.fixed() || !wide_literal(e, negative, wide)) return false;
     const int bits = want.bits();
+    const uint128 one = 1;
     bool ok = false;
     if (want.is_unsigned()) {
-      ok = (!negative || magnitude == 0) && (bits == 64 || magnitude < (1ULL << bits));
+      ok = (!negative || wide == 0) && (bits == 128 || wide < (one << bits));
     } else {
-      const std::uint64_t limit = 1ULL << (bits - 1);
-      ok = negative ? magnitude <= limit : magnitude < limit;
+      const uint128 limit = one << (bits - 1);
+      ok = negative ? wide <= limit : wide < limit;
     }
     if (!ok) {
       error(e.span, "E0102", "the value " + format(e) + " does not fit in a " + want.str() + " (" + range_text(want) + ")");
@@ -2949,8 +2957,8 @@ struct Checker::Impl {
   /// integer of a fixed width it is a constant of that type, as a single literal is.
   static bool literal_only(const Expr& e) {
     bool negative = false;
-    std::uint64_t magnitude = 0;
-    if (int_literal(e, negative, magnitude)) return true;
+    uint128 magnitude = 0;
+    if (wide_literal(e, negative, magnitude)) return true;
     if (e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "~")) return literal_only(*e.args[0]);
     if (e.kind == Expr::Kind::Binary) {
       static const std::set<std::string> ops = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"};
@@ -3484,10 +3492,10 @@ struct Checker::Impl {
 
   /// A whole number a case is written with: its value as text, however it is written
   /// (`0x10` and `16` are one value).
-  static bool case_number(const Expr& e, std::string& text, bool& negative, std::uint64_t& magnitude) {
-    if (!int_literal(e, negative, magnitude)) return false;
+  static bool case_number(const Expr& e, std::string& text, bool& negative, uint128& magnitude) {
+    if (!wide_literal(e, negative, magnitude)) return false;
     if (magnitude == 0) negative = false;
-    text = (negative ? "-" : "") + std::to_string(magnitude);
+    text = (negative ? "-" : "") + u128_text(magnitude);
     return true;
   }
 
@@ -3540,7 +3548,7 @@ struct Checker::Impl {
     c.kind = Cover::Kind::Value;
     std::string from;
     bool negative = false;
-    std::uint64_t size = 0;
+    uint128 size = 0;
     c.name = p.value && case_number(*p.value, from, negative, size) ? from : (p.value ? format(*p.value) : std::string());
     if (p.upto) {
       std::string to;
@@ -3735,7 +3743,7 @@ struct Checker::Impl {
     if (!fits_here(*p.upto)) return;
     std::string from, to;
     bool from_negative = false, to_negative = false;
-    std::uint64_t from_size = 0, to_size = 0;
+    uint128 from_size = 0, to_size = 0;
     (void)case_number(*p.value, from, from_negative, from_size);
     (void)case_number(*p.upto, to, to_negative, to_size);
     const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
@@ -3910,7 +3918,7 @@ struct Checker::Impl {
           if (!by_value || !fits_case(*p.value)) return;
           std::string from;
           bool from_negative = false;
-          std::uint64_t from_size = 0;
+          uint128 from_size = 0;
           if (whole) (void)case_number(*p.value, from, from_negative, from_size);
           if (p.upto) {
             if (!whole) {
@@ -3920,7 +3928,7 @@ struct Checker::Impl {
             if (!fits_case(*p.upto)) return;
             std::string to;
             bool to_negative = false;
-            std::uint64_t to_size = 0;
+            uint128 to_size = 0;
             (void)case_number(*p.upto, to, to_negative, to_size);
             const bool rises = from_negative != to_negative ? from_negative : (from_negative ? from_size > to_size : from_size < to_size);
             if (!rises) {
@@ -4537,7 +4545,8 @@ struct Checker::Impl {
 
     // --- integers of a fixed width ---------------------------------------------------------------
     static const std::map<std::string, K> casts = {{"u8", K::U8},   {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
-                                                   {"i8", K::I8},   {"i16", K::I16}, {"i32", K::I32}};
+                                                   {"i8", K::I8},   {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
+                                                   {"i128", K::I128}};
     if (const auto cast = casts.find(fn); cast != casts.end()) {
       if (arity(e, 1, 1)) {
         const Type t = check_expr(arg(0));
@@ -5253,9 +5262,12 @@ struct Checker::Impl {
   Type expr_type(const Expr& e) {
     switch (e.kind) {
       case Expr::Kind::Int:
-        if (e.integer < 0) {  // a literal is never negative: this one is above the largest Int
+        if (e.high != 0) {  // more than 64 bits: only the 128-bit types hold it
           error(e.span, "E0102", "the integer " + e.text + " is too large for an Int",
-                "an Int has 64 bits with a sign; only a U64 holds this value: `let x: U64 = " + e.text + ";`");
+                "an Int has 64 bits with a sign; an I128 or a U128 holds this value: `let x: I128 = " + e.text + ";`");
+        } else if (e.integer < 0) {  // a literal is never negative: this one is above the largest Int
+          error(e.span, "E0102", "the integer " + e.text + " is too large for an Int",
+                "an Int has 64 bits with a sign; a U64 (or an I128) holds this value: `let x: U64 = " + e.text + ";`");
         }
         return make(K::Int);
       case Expr::Kind::Float: return make(K::Float);
@@ -6118,7 +6130,7 @@ struct Checker::Impl {
   /// Is the expression built from literals, other constants, operators and the number
   /// conversions only? Such a value is the same wherever it is written.
   bool constant_value(const Expr& e) {
-    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int", "float", "f32"};
+    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i128", "int", "float", "f32"};
     switch (e.kind) {
       case Expr::Kind::Int:
       case Expr::Kind::Float:
@@ -6314,7 +6326,7 @@ struct Checker::Impl {
       static const std::set<std::string> builtin_types = {
           "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
           "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
-          "Hit", "Route", "Actor", "QReg", "CReg", "File"};
+          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128"};
       if (builtin_types.count(name) != 0 || reserved_variant(name)) {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||
@@ -6461,7 +6473,7 @@ struct Checker::Impl {
         if (reserved_variant(fn.name)) error(fn.span, "E0305", "`" + fn.name + "` is a reserved name");
         if (const std::size_t dot = fn.name.find('.'); dot != std::string::npos && !owns_functions(fn.name.substr(0, dot))) {
           error(fn.span, "E0321", "`" + fn.name.substr(0, dot) + "` is not a type a function is declared on",
-                "a struct, an enum, or one of Bool, Int, Float, String, Bytes, Vec, Angle, Duration, File, I8 .. I32, U8 .. U64");
+                "a struct, an enum, or one of Bool, Int, Float, String, Bytes, Vec, Angle, Duration, File, I8 .. I128, U8 .. U128");
         }
         if (item.kind == Item::Kind::Generic) {
           for (const std::string& name : fn.type_params) {

@@ -1304,6 +1304,7 @@ class Parser {
       case Token::Kind::Int: {
         auto e = make(Expr::Kind::Int, t.span);
         e->integer = t.integer;
+        e->high = t.high;
         e->number = t.number;
         e->text = t.text;
         take();
@@ -3068,6 +3069,7 @@ ExprPtr copy_expr(const Expr& from) {
   to->kind = from.kind;
   to->span = from.span;
   to->integer = from.integer;
+  to->high = from.high;
   to->number = from.number;
   to->boolean = from.boolean;
   to->text = from.text;

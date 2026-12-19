@@ -1297,6 +1297,36 @@ TEST(engine, the_number_functions_read_and_write_the_bits_and_the_text_of_number
   CHECK_EQ(out.lines[4], std::string("Some(-0.001) Some(0.5) Some(inf) None None None"));
 }
 
+TEST(engine, an_i128_and_a_u128_wrap_around_in_128_bits) {
+  const Outcome out = run_ok("let top: U128 = 340282366920938463463374607431768211455;\n"
+                             "let low: I128 = -170141183460469231731687303715884105728;\n"
+                             "let big: I128 = 3037000500;\n"
+                             "print(top + 1, low - 1, -low, low / -1, low % -1, big * big, big * big * big, ~top, top >> 100);\n"
+                             "let one: U128 = 1;\n"
+                             "print(one << 127, low >> 127, count_ones(top), leading_zeros(one), trailing_zeros(u128(0)), rotate_right(one, 1));\n"
+                             "print(i128(-1), u128(-1), int(top), u64(top), u8(top), float(top), i128(u64(-1)), low < 0, top > 0);\n"
+                             "var m: Map<U128, I128> = map();\n"
+                             "m[one << 100] = low;\n"
+                             "m[1] = 5;\n"
+                             "m[1] += 1;\n"
+                             "let xs: List<I128> = [low, -1, 0];\n"
+                             "let back: Result<List<I128>, String> = unpack(pack(xs));\n"
+                             "print(m[one << 100], m[1], len(pack(xs)), back);\n");
+  CHECK_EQ(out.lines.size(), 4u);
+  if (out.lines.size() != 4) return;
+  CHECK_EQ(out.lines[0], std::string("0 170141183460469231731687303715884105727 -170141183460469231731687303715884105728 "
+                                     "-170141183460469231731687303715884105728 0 9223372037000250000 28011385488055777750125000000 0 268435455"));
+  CHECK_EQ(out.lines[1], std::string("170141183460469231731687303715884105728 -1 128 127 128 170141183460469231731687303715884105728"));
+  CHECK_EQ(out.lines[2], std::string("-1 340282366920938463463374607431768211455 -1 18446744073709551615 255 3.40282e+38 18446744073709551615 true true"));
+  CHECK_EQ(out.lines[3], std::string("-170141183460469231731687303715884105728 6 22 Ok([-170141183460469231731687303715884105728, -1, 0])"));
+}
+
+TEST(engine, an_i128_shifted_by_128_places_or_more_is_an_error) {
+  expect_runtime_error("let one: I128 = 1;\nlet n = 128;\nprint(one << n);\n", 3, "a shift count of 128 is outside 0 .. 127");
+  expect_runtime_error("let one: U128 = 1;\nlet n = -1;\nprint(one >> n);\n", 3, "a shift count of -1 is outside 0 .. 127");
+  expect_runtime_error("let a: I128 = 1;\nlet z: I128 = 0;\nprint(a / z);\n", 3, "division by zero");
+}
+
 TEST(engine, an_f32_rounds_to_32_bits_after_every_step) {
   const Outcome out = run_ok("let a: F32 = 0.1;\n"
                              "let b: F32 = 0.2;\n"

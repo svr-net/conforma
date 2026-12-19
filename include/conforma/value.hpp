@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "conforma/common.hpp"
 #include "conforma/map.hpp"
 
 namespace conforma {
@@ -165,6 +166,16 @@ struct MapV {
   friend bool operator==(const MapV& a, const MapV& b);
 };
 
+/// An I128 and a U128: integers of 128 bits, with a sign and without one.
+struct I128V {
+  int128 v = 0;
+  friend bool operator==(const I128V&, const I128V&) = default;
+};
+struct U128V {
+  uint128 v = 0;
+  friend bool operator==(const U128V&, const U128V&) = default;
+};
+
 struct FnBlock;  // defined below, once RuntimeValue is complete
 
 /// A function kept as a value: the function it calls and the values that go with every
@@ -179,7 +190,7 @@ struct RuntimeValue {
   // The order is part of the snapshot format: new kinds go at the end.
   using Variant = std::variant<UnitV, bool, std::int64_t, double, std::string, AngleV, DurationV,
                                std::vector<double>, ValueList, ActorId, PointV, HitV, RouteV, QubitV, QRegV,
-                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV, FnV>;
+                               BitsV, FutureV, OpaqueV, std::uint64_t, BytesV, RecordV, MapV, FnV, I128V, U128V>;
   Variant v;
 
   RuntimeValue() = default;

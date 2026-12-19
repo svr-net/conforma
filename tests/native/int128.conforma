@@ -1,0 +1,66 @@
+// The 128-bit integers: an I128 and a U128 wrap around in 128 bits, a literal beside one is
+// one (up to 39 digits), and they compare, shift, convert, key a map and pack. The
+// interpreter and the compiled program must agree on each line.
+struct Account {
+  id: U128,
+  balance: I128,
+}
+
+const LIMIT: I128 = 170141183460469231731687303715884105727;
+
+def square(x: I128) -> I128 {
+  return x * x;
+}
+
+def size(v: U128) -> String {
+  return match (v) {
+    0 => "none",
+    1 .. 18446744073709551616 => "64-bit",
+    _ => "wide",
+  };
+}
+
+def total<T: Number>(xs: List<T>) -> T {
+  var s: T = 0;
+  for x in xs {
+    s = s + x;
+  }
+  return s;
+}
+
+// The ends of the ranges, and wrapping around them.
+let top: U128 = 340282366920938463463374607431768211455;
+let low: I128 = -170141183460469231731687303715884105728;
+print(top, low, LIMIT, top + 1, LIMIT + 1, low - 1, -low, low / -1, low % -1);
+// Exact products beyond 64 bits.
+let big: I128 = 3037000500;
+let n: I128 = 99999999999999999999;
+print(square(big), square(-big) == square(big), square(4611686018427387904), big * big * big, n / 7, n % 7, -n / 7, -n % 7);
+// Bits and shifts.
+let one: U128 = 1;
+let wide: U128 = one << 127;
+let mask: U128 = 0xffffffffffffffff0000000000000000;
+print(wide, wide >> 127, one << 64, (one << 64) - 1, ~(one << 64), mask >> 64, mask & 0xff, low >> 120, low >> 127);
+print(count_ones(top), leading_zeros(one), trailing_zeros(wide), leading_zeros(wide), trailing_zeros(u128(0)), rotate_left(wide, 1),
+      rotate_right(one, 1), count_ones(i128(-1)));
+// Conversions keep the low bits; an Int carries its sign up.
+print(i128(-1), u128(-1), u128(i128(-2)), i128(top), int(top), int(LIMIT), u64(wide + 5), u8(top), float(LIMIT), float(top),
+      i128(u64(-1)), u128(true));
+// Comparisons, min and max, match, generic code.
+let pair: List<I128> = [LIMIT, 1];
+let tops: List<U128> = [top, top];
+print(low < LIMIT, top > wide, min(low, 0), max(top, 3), size(0), size(255), size(wide), total(pair), total(tops));
+// Maps, structs, lists, text and packing.
+var balances: Map<U128, I128> = map();
+balances[wide] = -5;
+balances[1] = LIMIT;
+balances[wide] += 10;
+let acct = Account(top, low);
+let xs: List<I128> = [0, -1, 1, LIMIT, low];
+print(balances[wide], balances[one], len(balances), acct, xs, str(top) + "!");
+let packed = pack(xs);
+let back: Result<List<I128>, String> = unpack(packed);
+print(len(packed), back);
+let record = pack(acct);
+let again: Result<Account, String> = unpack(record);
+print(len(record), again);

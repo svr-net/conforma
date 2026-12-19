@@ -19,7 +19,8 @@ std::uint64_t BitsV::to_uint() const noexcept {
 const char* RuntimeValue::type_name() const noexcept {
   static const char* const names[] = {"Unit",  "Bool", "Int",   "Float", "String", "Angle", "Duration", "Vec", "List",
                                       "Actor", "Point", "Hit",  "Route", "Qubit",  "QReg",  "Bits",     "Future",
-                                      "Opaque", "U64", "Bytes", "Record", "Map", "Fn"};
+                                      "Opaque", "U64", "Bytes", "Record", "Map", "Fn",
+                                      "I128", "U128"};
   return names[v.index()];
 }
 
@@ -32,6 +33,9 @@ double RuntimeValue::number() const {
   if (const auto* d = std::get_if<double>(&v)) return *d;
   if (const auto* a = std::get_if<AngleV>(&v)) return a->rad;
   if (const auto* b = std::get_if<BitsV>(&v)) return static_cast<double>(b->to_uint());
+  if (const auto* u = std::get_if<std::uint64_t>(&v)) return static_cast<double>(*u);
+  if (const auto* w = std::get_if<I128V>(&v)) return static_cast<double>(w->v);
+  if (const auto* w = std::get_if<U128V>(&v)) return static_cast<double>(w->v);
   throw std::runtime_error(std::string("expected a number, found ") + type_name());
 }
 
@@ -48,6 +52,13 @@ bool operator==(const MapV& a, const MapV& b) { return a.entries == b.entries; }
 std::size_t ValueKeyHash::operator()(const RuntimeValue& key) const {
   if (const auto* i = std::get_if<std::int64_t>(&key.v)) return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(*i)));
   if (const auto* u = std::get_if<std::uint64_t>(&key.v)) return static_cast<std::size_t>(mix_key(*u));
+  if (const auto* w = std::get_if<I128V>(&key.v)) {
+    const auto bits = static_cast<uint128>(w->v);
+    return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(bits) ^ mix_key(static_cast<std::uint64_t>(bits >> 64))));
+  }
+  if (const auto* w = std::get_if<U128V>(&key.v)) {
+    return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(w->v) ^ mix_key(static_cast<std::uint64_t>(w->v >> 64))));
+  }
   if (const auto* s = std::get_if<std::string>(&key.v)) return std::hash<std::string_view>{}(*s);
   if (const auto* b = std::get_if<bool>(&key.v)) return *b ? 1 : 0;
   // A struct, an enum, an Option, a Result, a List or Bytes: its parts, one after another (the
@@ -140,6 +151,8 @@ struct Printer {
   std::string operator()(const FnV&) const { return "<fn>"; }
   std::string operator()(const OpaqueV& o) const { return o.payload ? o.payload->describe() : "<null payload>"; }
   std::string operator()(std::uint64_t u) const { return std::to_string(u); }
+  std::string operator()(const I128V& w) const { return i128_text(w.v); }
+  std::string operator()(const U128V& w) const { return u128_text(w.v); }
   std::string operator()(const BytesV& b) const {
     std::string out = "[";
     for (std::size_t i = 0; i < b.data.size(); ++i) out += (i > 0 ? ", " : "") + std::to_string(static_cast<unsigned>(b.data[i]));
@@ -271,6 +284,13 @@ struct Writer {
   void operator()(const FnV&) const { throw std::runtime_error("a function cannot be serialized"); }
   void operator()(const OpaqueV&) const { throw std::runtime_error("an opaque payload cannot be serialized"); }
   void operator()(std::uint64_t u) const { put(out, u); }
+  // A 128-bit integer: its low 64 bits, then its high 64 bits.
+  void operator()(const I128V& w) const { put_wide(static_cast<uint128>(w.v)); }
+  void operator()(const U128V& w) const { put_wide(w.v); }
+  void put_wide(uint128 bits) const {
+    put(out, static_cast<std::uint64_t>(bits));
+    put(out, static_cast<std::uint64_t>(bits >> 64));
+  }
   void operator()(const BytesV& b) const {
     put(out, static_cast<std::uint64_t>(b.data.size()));
     out.append(reinterpret_cast<const char*>(b.data.data()), b.data.size());
@@ -402,6 +422,14 @@ RuntimeValue deserialize(std::string_view& in) {
         m.entries.slot(key) = deserialize(in);
       }
       return m;
+    }
+    case 23:
+    case 24: {
+      const auto low = take<std::uint64_t>(in);
+      const auto high = take<std::uint64_t>(in);
+      const uint128 bits = (static_cast<uint128>(high) << 64) | low;
+      if (tag == 23) return I128V{static_cast<int128>(bits)};
+      return U128V{bits};
     }
     default: throw std::runtime_error("unknown tag in serialized value");
   }

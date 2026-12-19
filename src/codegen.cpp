@@ -113,16 +113,29 @@ std::string fixed_ctype(K kind) {
     case K::I8: return "std::int8_t";
     case K::I16: return "std::int16_t";
     case K::I32: return "std::int32_t";
+    case K::U128: return "cf::uint128";
+    case K::I128: return "cf::int128";
     default: return {};
   }
 }
 
 /// A constant of a fixed-width integer type.
-std::string fixed_literal(const Type& t, bool negative, std::uint64_t magnitude) {
+std::string fixed_literal(const Type& t, bool negative, uint128 magnitude) {
   const std::string c = fixed_ctype(t.kind);
-  if (t.kind == K::U64) return "UINT64_C(" + std::to_string(negative ? 0 : magnitude) + ")";
-  if (negative) return "static_cast<" + c + ">(-INT64_C(" + std::to_string(magnitude) + "))";
-  return "static_cast<" + c + ">(INT64_C(" + std::to_string(magnitude) + "))";
+  if (t.wide()) {  // C++ has no literal of 128 bits: the high and the low 64 bits
+    uint128 bits = magnitude;
+    if (negative) bits = t.kind == K::I128 ? 0 - magnitude : 0;  // a U128 has no number below 0: only -0 is one
+    const auto high = static_cast<std::uint64_t>(bits >> 64);
+    const auto low = static_cast<std::uint64_t>(bits);
+    const std::string value = high == 0 ? "static_cast<cf::uint128>(UINT64_C(" + std::to_string(low) + "))"
+                                        : "((static_cast<cf::uint128>(UINT64_C(" + std::to_string(high) + ")) << 64) | UINT64_C(" +
+                                              std::to_string(low) + "))";
+    return t.kind == K::U128 ? value : "static_cast<cf::int128>(" + value + ")";
+  }
+  const auto small = static_cast<std::uint64_t>(magnitude);
+  if (t.kind == K::U64) return "UINT64_C(" + std::to_string(negative ? 0 : small) + ")";
+  if (negative) return "static_cast<" + c + ">(-INT64_C(" + std::to_string(small) + "))";
+  return "static_cast<" + c + ">(INT64_C(" + std::to_string(small) + "))";
 }
 
 std::string span(Span s) {
@@ -194,7 +207,8 @@ std::string ctype(const Type& t) {
 
 bool is_vector(const std::string& c) { return c.rfind("std::vector<", 0) == 0; }
 bool is_scalar(const std::string& c) {
-  return c == "bool" || c == "double" || c == "float" || c == "cf::Unit" || c.rfind("std::int", 0) == 0 || c.rfind("std::uint", 0) == 0;
+  return c == "bool" || c == "double" || c == "float" || c == "cf::Unit" || c.rfind("std::int", 0) == 0 || c.rfind("std::uint", 0) == 0 ||
+         c == "cf::int128" || c == "cf::uint128";
 }
 /// Is some part of the value held as a boxed Value (so that reading it as a typed value can fail)?
 bool has_boxed(const Type& t) {
@@ -847,7 +861,7 @@ class Generator {
     const std::string sp = span(e.span);
     switch (e.kind) {
       case Expr::Kind::Int:
-        if (t.fixed()) return {fixed_literal(t, false, static_cast<std::uint64_t>(e.integer)), false};
+        if (t.fixed()) return {fixed_literal(t, false, (static_cast<uint128>(e.high) << 64) | static_cast<std::uint64_t>(e.integer)), false};
         if (t.kind == K::F32) return {"static_cast<float>(" + number(static_cast<double>(e.integer)) + ")", false};
         return {integer(e.integer), false};
       case Expr::Kind::Float:
@@ -895,8 +909,8 @@ class Generator {
           return {"(!" + x.text + ")", x.effect};
         }
         bool negative = false;
-        std::uint64_t magnitude = 0;
-        if (e.text == "-" && t.fixed() && int_literal(e, negative, magnitude)) return {fixed_literal(t, true, magnitude), false};
+        uint128 magnitude = 0;
+        if (e.text == "-" && t.fixed() && wide_literal(e, negative, magnitude)) return {fixed_literal(t, true, magnitude), false};
         const Code x = gen(*e.args[0]);
         if (e.text == "~" && a.integral()) return {"cf::bnot(" + x.text + ")", x.effect};
         if (e.text == "-" && a.integral()) return {"cf::neg(" + x.text + ")", x.effect};
@@ -1520,7 +1534,8 @@ class Generator {
 
     // --- integers of a fixed width: a conversion keeps the low bits ---------------------------
     static const std::map<std::string, K> casts = {{"u8", K::U8},  {"u16", K::U16}, {"u32", K::U32}, {"u64", K::U64},
-                                                   {"i8", K::I8},  {"i16", K::I16}, {"i32", K::I32}};
+                                                   {"i8", K::I8},  {"i16", K::I16}, {"i32", K::I32}, {"u128", K::U128},
+                                                   {"i128", K::I128}};
     if (const auto cast = casts.find(fn); cast != casts.end() && n == 1) {
       const Type have = arg_type(0);
       Code x = gen(arg(0));
@@ -1626,6 +1641,18 @@ class Generator {
     if (fn == "float_from_bits" && n == 1 && arg_type(0).kind == K::U64) {
       const Code x = gen(arg(0));
       return {"conforma::float_from_bits(static_cast<std::uint64_t>(" + x.text + "))", x.effect};
+    }
+    if ((fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros") && n == 1 && arg_type(0).wide()) {
+      const Code x = gen(arg(0));
+      return {"cf::wide_" + fn + "(static_cast<cf::uint128>(" + x.text + "))", x.effect};
+    }
+    if ((fn == "rotate_left" || fn == "rotate_right") && n == 2 && arg_type(0).wide() && arg_type(1).kind == K::Int) {
+      const Code x = gen(arg(0));
+      const Code by = gen(arg(1));
+      const std::string t = ctype(arg_type(0));
+      const std::string left = fn == "rotate_left" ? "true" : "false";
+      return {ordered({x, by}, t, [&](const std::vector<std::string>& o) { return "cf::wide_rotate<" + t + ">(" + o[0] + ", " + o[1] + ", " + left + ")"; }),
+              x.effect || by.effect};
     }
     if ((fn == "count_ones" || fn == "leading_zeros" || fn == "trailing_zeros") && n == 1 && arg_type(0).integral()) {
       const Code x = gen(arg(0));

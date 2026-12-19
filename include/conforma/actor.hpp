@@ -139,6 +139,13 @@ class Actor {
   virtual RuntimeValue receive(ActorContext& ctx, const ActorMessage& message) = 0;
   virtual std::string snapshot() const { return {}; }
   virtual void restore(std::string_view bytes) { (void)bytes; }
+  /// The state as the entries of a stored state, one for each field in the order they are
+  /// declared (state_entries in value.hpp; `snapshot()` is join_state of them). False for an
+  /// actor whose state is not kept that way: a store's log then has nothing to write for it.
+  virtual bool state_entries(std::vector<std::string>& out) const {
+    (void)out;
+    return false;
+  }
   /// Decision of a supervisor about a failed child.
   virtual SupervisorDirective on_child_failure(ActorContext& ctx, const ActorId& child, const std::string& error) {
     (void)ctx;
@@ -152,12 +159,24 @@ using ActorFactory = std::function<std::unique_ptr<Actor>(const ActorId&)>;
 
 // --- snapshot stores -----------------------------------------------------------
 
+class StateLog;
+
 class ISnapshotStore {
  public:
   virtual ~ISnapshotStore() = default;
   virtual void save(const ActorId& id, std::string bytes) = 0;
   virtual std::optional<std::string> load(const ActorId& id) = 0;
   virtual void erase(const ActorId& id) = 0;
+  /// The log that keeps `id`'s state, or none (the default). With one, the system appends
+  /// the fields each handled message changed and waits for the log before the message is
+  /// acknowledged (see StateLog).
+  virtual StateLog* log_for(const ActorId& id) {
+    (void)id;
+    return nullptr;
+  }
+  /// The end of the run (ActorSystem::shutdown, after the last actor is passivated): what the
+  /// store still holds only in memory or in its log goes to its files. Throws on failure.
+  virtual void close() {}
 };
 
 /// Snapshots in memory. Any number of threads may save, load and erase at the
@@ -190,7 +209,92 @@ class FileSnapshotStore final : public ISnapshotStore {
   std::string directory_;
 };
 
-// --- write-ahead log -----------------------------------------------------------
+// --- the log of actor state -------------------------------------------------------
+
+/// How far a record of state goes before the message that made it is acknowledged.
+enum class Durability : std::uint8_t {
+  None,   ///< no log: state is written when an actor is passivated, at checkpoint() and at the end
+  Flush,  ///< written to the operating system (a killed process loses nothing acknowledged)
+  Sync,   ///< written and on the device (fdatasync): a lost machine loses nothing acknowledged
+};
+const char* to_string(Durability durability) noexcept;
+/// "none", "flush", "sync"; none for any other text.
+std::optional<Durability> durability_named(std::string_view name);
+
+struct StateLogOptions {
+  Durability durability = Durability::Flush;
+  /// A log longer than this is checkpointed: the state of each actor it changed goes to the
+  /// actor's snapshot file, and the log is removed (a new one has started).
+  std::uint64_t log_bytes = 64ull << 20;
+  /// The size of each of the two buffers records are gathered in between two writes.
+  std::size_t buffer_bytes = 1u << 20;
+};
+
+struct StateLogStats {
+  std::uint64_t records = 0;      ///< records appended to the log
+  std::uint64_t bytes = 0;        ///< bytes written to the log, headers included
+  std::uint64_t writes = 0;       ///< write calls of the log (one per group of records)
+  std::uint64_t syncs = 0;        ///< fdatasync calls of the log
+  std::uint64_t snapshots = 0;    ///< snapshot files written
+  std::uint64_t checkpoints = 0;  ///< logs checkpointed and removed
+  std::uint64_t recovered_records = 0;  ///< records replayed when the store was opened
+  std::uint64_t recovered_actors = 0;   ///< actors whose state the replay changed
+  double recovery_seconds = 0;          ///< how long opening the store took
+};
+
+/// The state of a program's actors in a directory: one snapshot file per actor
+/// (`Type@key.snap`) and a write-ahead log of state (`log-<n>.wal`), both files of records
+/// with a CRC-32 each (the format is in docs/language.md). Each record of the log holds the
+/// fields one handled message changed, in the stored-state form, and a number counting the
+/// actor's records; a snapshot holds the whole state and the number of the last record it
+/// includes. Opening the store replays the log over the snapshots, writes the snapshots and
+/// removes the log: an actor's state is its last snapshot plus the records after it.
+///
+/// Appending takes room in the current buffer by fetch-add and copies the record there; the
+/// thread that then needs the record durable becomes the flusher by compare-exchange (or
+/// spins, backing off, while another one is), seals the buffer, installs the other one and
+/// writes the sealed one in one write (and one fdatasync with Sync): the records of every
+/// actor that came in meanwhile share that write. No mutex, no condition variable, no sleep.
+class StateLog final : public ISnapshotStore {
+ public:
+  /// Makes the directory if needed and recovers what a killed process left. Throws on a log
+  /// or snapshot that is damaged (a wrong checksum before the last record of a log).
+  explicit StateLog(std::string directory, StateLogOptions options = {});
+  ~StateLog() override;
+  StateLog(const StateLog&) = delete;
+  StateLog& operator=(const StateLog&) = delete;
+
+  /// The whole state as a record of the log, then the snapshot file (Durability::None: the file).
+  void save(const ActorId& id, std::string bytes) override;
+  /// The latest state: what the log holds beyond the snapshot file, or the file.
+  std::optional<std::string> load(const ActorId& id) override;
+  /// A record that empties the state (the next activation starts from the initialisers).
+  void erase(const ActorId& id) override;
+  StateLog* log_for(const ActorId& id) override;
+  /// Writes what the buffers hold, the snapshot of every actor changed since its last one,
+  /// and removes the log. Idempotent; the store takes no record after it.
+  void close() override;
+
+  /// Appends the fields `changed` (indexes into `latest`, the actor's whole state as entries)
+  /// and returns once the record is as durable as the options ask. Only the thread that runs
+  /// the actor calls it for that actor. Throws when the log cannot be written.
+  void append_fields(const ActorId& id, std::shared_ptr<const std::vector<std::string>> latest,
+                     const std::vector<std::size_t>& changed);
+  /// Writes the actor's snapshot file when the log holds more of it than the file; with
+  /// `forget`, what the store holds of it in memory then goes.
+  void snapshot(const ActorId& id, bool forget);
+
+  const StateLogOptions& options() const noexcept;
+  StateLogStats stats() const;
+  std::string snapshot_path(const ActorId& id) const;
+  std::string log_path(std::uint64_t number) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// --- write-ahead log of messages -------------------------------------------------
 
 struct WalRecord {
   std::uint64_t seq = 0;

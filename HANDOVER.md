@@ -171,7 +171,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 49 once it is merged. Merged so far:
+`main` is at the merge of pull request 50 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -213,6 +213,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 50 | the write-ahead log of actor state (item (3) of "Next, after release 0.6.0"): `system { store: "dir", durability: "flush" | "sync" | "none", log_bytes: N }` (default `"flush"`, written to the OS before the message is acknowledged; `"sync"` adds `fdatasync`; `"none"` is the store of 0.7.0; `log_bytes` 64 MiB by default, at least 4096; E0306 for a wrong value); an ask's answer and the tells of a handler wait until the fields it changed are in the log; a record holds only the fields whose packed bytes changed, each whole; `log-<n>.wal` and `Type@key.snap` framed with CRC-32 like the spaces' files (format in `docs/language.md`; 0.7.0 snapshots still read); start = snapshot + the log after it, a torn last record dropped by its checksum; a log past `log_bytes` is checkpointed (at most two logs on disk); group commit by fetch-add into two buffers and a flusher chosen by compare-exchange; `StateLog` in `include/conforma/actor.hpp` and `src/actor.cpp`, wrapped by `ProgramStore` in `src/engine.cpp`; WebAssembly keeps `"none"`. A kill test in `tests/cli.sh` (SIGKILL at a random point, ten times each: interpreter on one and two threads, compiled) lost no acknowledged change. Measured (compiled, 4 shared cores): one actor, 10^6 asks one after another, 327-344 ms without a store, 1135-1271 ms with `"flush"`; `"sync"` about 7,000 asks a second on docker's overlay; open after a kill at 10^6 messages 68-86 ms with the default `log_bytes`. Left: each message packs the whole state; a changed map field is logged whole; a checkpoint writes the snapshots on the thread that triggers it; tells from `par_for` bodies on pool threads are not held; two processes on one store are not prevented; `"sync"` on a real disk not measured |
 | 49 | local builds compile through `ccache`, kept in a BuildKit cache mount (`id=conforma-ccache`) by every stage that compiles the project (`cli-build`, `gcc-build`, `clang-build`, `sanitize-build`, `tsan-build`, `gpu-build`); `docker build --target test` with an empty cache 594 s, after a change to one line of code in `src/value.cpp` 123 s (7 s of it compiling, 115 s running the tests), on 4 cores shared with other builds |
 | 48 | the parallel multidirectional map and set (item (4) of "Next, after release 0.6.0", the owner's correction): `include/conforma/par.hpp`, entries shared by several lock-free skip lists, one per order, freed by epoch-based reclamation; `par_map()`, `par_set()` (copies share one store); `put`, `put_new`, `add`, `remove`, `get`, `has`, `size`, `first`, `last`, `first_key`, `last_key`, `pop_first`, `pop_last` (a priority queue on any order); `walk`, `walk_back`, `walk_from`, `walk_back_from`, `walk_between`, `walk_back_between` (a `Fn` returning false stops), `keys_from`, `values_from`; `index(f)` (an order by a key function, so a map is reached from its values or from any field; at most 7, made before the first value, E0900 after) and `index_z(f)` (Z order over a struct of 1 to 16 numbers) with `within(lo, hi, f)` (a box, BIGMIN jumps); an entry enters and leaves every order by one compare-exchange; keys ordered by value, Strings by bytes, structs field by field, enums by variant then contents; a ParMap travels in messages and is refused in actor state (E0704); E0302, E0325, E0327 for misuses. Every operation but making an index is lock-free (making one waits by spinning). Measured compiled on 4 shared cores at 10^6 Int keys: put 2.0-2.8 us and get 2.6-3.7 us in a scattered order against 95-100 ns and 35-42 ns for `Map`; on 4 threads put 0.75-0.80 us and get 0.90-1.0 us a key of wall time; a box of 10^4 of 10^6 points in 2D 2.1-3.4 ms in Z order against 247-256 ms for a full walk (3D: 4.0-5.0 ms against 232-307 ms); 121 bytes an entry, 221 with one index, against 33 for `Map` |
 | 47 | release 0.7.0 and a faster EC-HNSW index with the same graph and the same digits (item (2) of "Next, after release 0.6.0"): the points side by side in one cache-aligned block, Omega, tombstones and the links of layer 0 in flat arrays; `math::dot_rows` keeps the eight lanes of a sum in registers (the same order of sums) and asks rows into the cache ahead; per-thread buffers, heaps and 16-bit visit stamps; a squared lower bound of `acos` as a fused kernel lets a full beam and the diversity rule skip distances that cannot count (margin 1e-12); `insert_all` chooses links on the threads and links back one task a list in the order of the entries; `exact` sorts only the k nearest; `point_of` copies a point and keeps nothing; a saved list on layer 0 longer than `M_max0` is refused on load. Measured at 100000 entries of 32 coordinates on 4 shared cores, 0.6.0 and this build one after the other: inserts one after another 207.3 s to 61.6 s, a query 484.3 us to 114.9 us, `insert_batch` on 4 threads 131.0 s to 16.7 s, 1000 queries on 4 threads 0.095 s to 0.029 s, resident bytes an entry 616 to 539; recall@10 0.8510 both; digests of the graphs (serial, batch on 1 and 4 threads), the hits and the exact answers equal at 20000 and 100000 entries |
@@ -361,7 +362,11 @@ Atomic in a message to an actor whose state is kept in a store is not verified);
 storing rows in chunks to bound the doubling slack, an AVX2 path, the `search_layer_tagged`
 change, the speed of custom route metrics, and the README's bench table at 20000 points);
 released as 0.7.0 with pull request 47;
-(3) the write-ahead log of actor state, so a killed process loses nothing it acknowledged;
+(3) the write-ahead log of actor state, so a killed process loses nothing it acknowledged
+(done in pull request 50: `durability: "flush" | "sync" | "none"` and `log_bytes`; left:
+each message packs the whole state, a changed map field is logged whole, a checkpoint
+writes snapshots on the thread that triggers it, tells from `par_for` bodies on pool threads
+are not held, and two processes on one store are not prevented);
 (4) a parallel multidirectional map and set (the owner's correction above, which replaces
 "a map sorted by its keys" in item 2 below), and a priority queue (done in pull request 48:
 `ParMap`, `ParSet`, `ParIndex`; left: its speed on one thread, 20 to 60 times behind `Map`,
@@ -595,9 +600,8 @@ come before a network transport, in this order:
    stages, so a GPU backend can only be built against the C ABI and run on a CPU stand-in
    here; on a GPU it stays not verified.
 
-After them: a network transport for actors and a module for the network. The
-write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
-write (see "Actor state in a store" below).
+After them: a network transport for actors and a module for the network. Actor state
+in a store has a write-ahead log since pull request 50 (see "Actor state in a store" below).
 
 **A condition on a case: done in pull request 14** (`Circle(r) if r > 2.0 => ...`). As it
 was built: `MatchArm::guard` in `ast.hpp`, read by the parser after the patterns and
@@ -644,7 +648,9 @@ private fields. Nothing changes after the checker: the field is an ordinary fiel
 interpreter and in C++. `print`, `==` and `pack` show and compare every field.
 
 **Actor state in a store: done in pull request 17** (`system { store: "state" }`,
-`conforma run --store DIR`, `--store DIR` on a compiled program). As it was built:
+`conforma run --store DIR`, `--store DIR` on a compiled program); its write-ahead log in
+pull request 50 (row 50 of the table above; the files' format is in `docs/language.md`).
+As it was built in pull request 17:
 - The form of a stored state (`save_state` / `load_state` in `src/value.cpp`): the text
   "conforma state 1", the number of fields, then per field its name, its type as text, a
   64-bit hash of its shape, and its value, each written by `serialize`. The shape

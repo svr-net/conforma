@@ -1,0 +1,9 @@
+cleaned Ok
+deposited 20100
+withdrawn 20000
+restarts 1 20000 in 201 changes, activated 2 times
+passivated 1 stored true
+20000 in 201 changes, activated 3 times
+7 5
+audit 203 {deposit: 201, withdraw: 2}
+exit 0

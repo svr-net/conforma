@@ -14,6 +14,7 @@
 //   Bytes                the same
 //   Vec, List<Float>     the count as a varint, then eight bytes each
 //   List<T>              the count as a varint, then the items
+//   Array<T, N>          the N items, with no count: the type says how many
 //   Map<K, V>            the count as a varint, then key and value of each entry, in the map's order
 //   Option<T>            one byte: 0 for None, 1 for Some and then the value
 //   Result<T, E>         one byte: 0 for Ok, 1 for Err, then the value (nothing for Unit)
@@ -25,6 +26,7 @@
 //   i b w d  Int I8 I16 I32      B W D Q  U8 U16 U32 U64      f t s u  Float Bool String Unit
 //   g  F32                       x X  I128 U128
 //   v  Vec or List<Float>        y  Bytes                     L<T>  M<K><V>  O<T>  R<T><E>
+//   A<N>;<T>                     Array<T, N>
 //   S<name>{<field>:<T>;...}     a struct, where it is first met
 //   E<name>{<variant>:<T>...;...}  an enum, where it is first met
 //   ^<name>;                     a struct or an enum met before (or the one being described)
@@ -44,11 +46,11 @@ namespace conforma {
 namespace {
 
 struct Layout final : MessagePayload {
-  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record, F32, I128, U128 };
+  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record, F32, I128, U128, Array };
   struct Node {
     Kind kind = Kind::Unit;
     int a = -1;  ///< the item of a List, the key of a Map, the inside of an Option, the Ok of a Result; the record of a Record
-    int b = -1;  ///< the value of a Map, the Err of a Result
+    int b = -1;  ///< the value of a Map, the Err of a Result; how many items an Array holds
   };
   struct Record {
     std::shared_ptr<const RecordType> type;
@@ -141,7 +143,10 @@ void write_layout(const Type& t, const ProgramInfo& info, std::set<std::string>&
     case K::Unit: out += 'u'; return;
     case K::Vec: out += 'v'; return;
     case K::List:
-      if (t.elem && t.elem->kind == K::Float) {
+      if (t.n >= 0) {  // Array<T, N>
+        out += 'A' + std::to_string(t.n) + ';';
+        if (t.elem) write_layout(*t.elem, info, seen, out);
+      } else if (t.elem && t.elem->kind == K::Float) {
         out += 'v';
       } else if (t.elem && t.elem->kind == K::U8) {
         out += 'y';
@@ -238,6 +243,14 @@ struct LayoutReader {
       case 'u': return leaf(Kind::Unit);
       case 'v': return leaf(Kind::Vec);
       case 'y': return leaf(Kind::Bytes);
+      case 'A': {
+        const std::string digits = name(';');
+        if (digits.size() > 6 || digits.find_first_not_of("0123456789") != std::string::npos) bad();
+        const int count = std::stoi(digits);
+        const int a = node();
+        out.nodes[static_cast<std::size_t>(index)] = {Kind::Array, a, count};
+        return index;
+      }
       case 'L':
       case 'O': {
         const int a = node();
@@ -394,6 +407,26 @@ struct Packer {
         const ValueList& items = v.as<ValueList>();
         varint(items.size());
         for (const RuntimeValue& item : items) put(item, n.a, depth + 1);
+        break;
+      }
+      case Kind::Array: {  // the items alone: the type says how many
+        const auto count = static_cast<std::size_t>(n.b);
+        const auto holds = [&](std::size_t size) {
+          if (size != count) {
+            throw std::runtime_error("`pack` found " + std::to_string(size) + " items where the type has an array of " + std::to_string(count));
+          }
+        };
+        if (const auto* numbers = std::get_if<std::vector<double>>(&v.v)) {
+          holds(numbers->size());
+          for (const double d : *numbers) put(RuntimeValue(d), n.a, depth + 1);
+        } else if (const auto* bytes = std::get_if<BytesV>(&v.v)) {
+          holds(bytes->data.size());
+          for (const std::uint8_t b : bytes->data) put(RuntimeValue(static_cast<std::int64_t>(b)), n.a, depth + 1);
+        } else {
+          const ValueList& items = v.as<ValueList>();
+          holds(items.size());
+          for (const RuntimeValue& item : items) put(item, n.a, depth + 1);
+        }
         break;
       }
       case Kind::Map: {
@@ -626,6 +659,35 @@ struct Unpacker {
         out = std::move(bytes);
         return true;
       }
+      case Kind::Array: {  // N items, held as the interpreter holds an array of their type
+        const auto size = static_cast<std::size_t>(n.b);
+        const Kind item = layout.nodes[static_cast<std::size_t>(n.a)].kind;
+        if (item == Kind::Float) {
+          std::vector<double> numbers(size);
+          for (double& d : numbers) {
+            if (!real(d)) return false;
+          }
+          out = std::move(numbers);
+          return true;
+        }
+        if (item == Kind::U8) {
+          if (left() < size) return ended("an array of bytes");
+          BytesV bytes;
+          bytes.data.assign(at, at + size);
+          at += size;
+          out = std::move(bytes);
+          return true;
+        }
+        ValueList items;
+        items.reserve(size);
+        for (std::size_t i = 0; i < size; ++i) {
+          RuntimeValue value;
+          if (!get(n.a, depth + 1, value)) return false;
+          items.push_back(std::move(value));
+        }
+        out = std::move(items);
+        return true;
+      }
       case Kind::List: {
         std::uint64_t size = 0;
         if (!count(size, 1)) return false;
@@ -719,7 +781,17 @@ void write_shape(const Type& t, const ProgramInfo& info, std::vector<std::string
     }
   };
   switch (t.kind) {
-    case K::List: out += "List<"; part(t.elem.get()); out += '>'; return;
+    case K::List:
+      if (t.n >= 0) {
+        out += "Array<";
+        part(t.elem.get());
+        out += ',' + std::to_string(t.n) + '>';
+        return;
+      }
+      out += "List<";
+      part(t.elem.get());
+      out += '>';
+      return;
     case K::Option: out += "Option<"; part(t.elem.get()); out += '>'; return;
     case K::Map: out += "Map<"; part(t.elem.get()); out += ','; part(t.elem2.get()); out += '>'; return;
     case K::Result: out += "Result<"; part(t.elem.get()); out += ','; part(t.elem2.get()); out += '>'; return;

@@ -141,8 +141,8 @@ namespace ast {
 
 struct TypeRef {
   std::string name;               ///< empty = not written
-  std::string arg;                ///< Point<S>, Hit<S>, Route<S>, Actor<A>: the name inside
-  int n = -1;                     ///< QReg<N>, CReg<N>
+  std::string arg;                ///< Point<S>, Hit<S>, Route<S>, Actor<A>: the name inside; Array<T, N>: the constant N names
+  int n = -1;                     ///< QReg<N>, CReg<N>, Array<T, N>: the size written as a number
   std::shared_ptr<TypeRef> elem;  ///< List<T>, Future<T>, Option<T>; the T of Result<T, E>; the K of Map<K, V>
   std::shared_ptr<TypeRef> elem2; ///< the E of Result<T, E>; the V of Map<K, V>
   /// `Pair<Int, String>`, `Tree<T>`: the types a struct or an enum with type parameters is used with.
@@ -244,6 +244,7 @@ struct Expr {
     Ident,       ///< text = name
     List,        ///< args = items
     Map,         ///< [k: v, ...]: args = each key and then its value; [:] has none
+    Repeat,      ///< [x; N]: args = the item and the count; an Array<T, N>, or a List where one is wanted
     Unary,       ///< text = "-" or "!"; args[0]
     Binary,      ///< text = operator; args[0], args[1]
     Call,        ///< text = callee; args
@@ -682,6 +683,8 @@ struct ProgramInfo {
   std::set<std::string> patterns;
   std::map<const ast::Expr*, Type> expr_types;
   std::map<const ast::Expr*, unsigned> expr_effects;
+  /// N of each `[x; N]`: how many copies of x it makes, worked out before the program runs.
+  std::map<const ast::Expr*, std::int64_t> repeat_counts;
   /// Type of the variable a `let`, `var` or `for` statement declares; of the place an assignment changes.
   std::map<const ast::Stmt*, Type> var_types;
   /// Int expressions whose value flows into a Float (a parameter, a declared

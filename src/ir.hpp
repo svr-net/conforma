@@ -42,7 +42,7 @@ enum class OpCode {
   Self,       ///< dst = the running actor's reference
   Unary,      ///< dst = name a
   Binary,     ///< dst = a name b
-  List,       ///< dst = [args]; index 1 = a Vec of numbers, 0 = a list
+  List,       ///< dst = [args]; index 1 = a Vec of numbers, 2 = Bytes, 0 = a list. tag > 0: args[0] repeated tag times (`[x; N]`)
   Index,      ///< dst = a[b]
   Field,      ///< dst = a.name
   Call,       ///< dst = built-in `name`(args); an argument that sits in a variable is read there (seen)
@@ -87,7 +87,7 @@ struct Op {
   std::vector<Reg> args;
   std::string name;
   int index = -1;
-  int tag = 0;  ///< Record: the variant. Binary `<<` / `>>`: the width in bits of the left side (0 = 64)
+  int tag = 0;  ///< Record: the variant. Binary `<<` / `>>`: the width in bits of the left side (0 = 64). List: how many copies of args[0]
   /// CallFn with `inout` arguments: for each argument the place it is lent from (-1: passed by
   /// value, read from args). Empty when no argument is lent.
   std::vector<int> lent;

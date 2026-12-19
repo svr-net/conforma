@@ -62,7 +62,9 @@ std::string Type::str() const {
     case Kind::Point: return "Point<" + name + ">";
     case Kind::Hit: return "Hit<" + name + ">";
     case Kind::Route: return "Route<" + name + ">";
-    case Kind::List: return "List<" + (elem ? elem->str() : std::string("Any")) + ">";
+    case Kind::List:
+      if (n >= 0) return "Array<" + (elem ? elem->str() : std::string("Any")) + ", " + std::to_string(n) + ">";
+      return "List<" + (elem ? elem->str() : std::string("Any")) + ">";
     case Kind::Qubit: return "Qubit";
     case Kind::QReg: return n >= 0 ? "QReg<" + std::to_string(n) + ">" : "QReg";
     case Kind::CBit: return "CBit";
@@ -113,6 +115,7 @@ bool operator==(const Type& a, const Type& b) {
     return !a.elem || *a.elem == *b.elem;
   }
   if ((a.kind == Type::Kind::QReg || a.kind == Type::Kind::CReg) && a.n >= 0 && b.n >= 0 && a.n != b.n) return false;
+  if (a.kind == Type::Kind::List && a.n != b.n) return false;  // an Array<T, N> is no List<T>, nor an array of another length
   if (a.elem && b.elem && !(*a.elem == *b.elem)) return false;
   return !a.elem2 || !b.elem2 || *a.elem2 == *b.elem2;
 }
@@ -132,6 +135,20 @@ Type list_of(Type elem) {
   t.elem = std::make_shared<Type>(std::move(elem));
   return t;
 }
+/// Array<T, N>: a list of a length fixed before the program runs.
+Type array_of(Type elem, int n) {
+  Type t = list_of(std::move(elem));
+  t.n = n;
+  return t;
+}
+/// The List an array is copied into where a list is wanted; any other type as it is.
+Type as_list(Type t) {
+  if (t.kind == Type::Kind::List) t.n = -1;
+  return t;
+}
+/// The most items an array holds: it lives where its variable is (in a compiled program, on
+/// the stack of the function), so a large buffer is a List.
+constexpr std::int64_t kMaxArray = 65536;
 Type future_of(Type elem) {
   Type t = make(K::Future);
   t.elem = std::make_shared<Type>(std::move(elem));
@@ -242,6 +259,9 @@ struct Checker::Impl {
   std::set<std::string> declaring_enums;
   /// Every constant of the program (kept between REPL chunks), and those whose value is being checked.
   std::map<std::string, const ConstDecl*> const_decls;
+  /// Every constant of the program by its name, before the constants are checked: the length
+  /// of an array in a struct or an enum, declared before them, may name one (`Array<Float, DIM>`).
+  std::map<std::string, const ConstDecl*> early_consts;
   /// Functions with type parameters, by name: patterns that calls make ordinary functions from.
   std::map<std::string, const FuncDecl*> generics;
   /// Structs and enums with type parameters: patterns. One ordinary struct or enum is made
@@ -481,6 +501,22 @@ struct Checker::Impl {
     const auto it = simple.find(ref.name);
     if (it != simple.end()) return make(it->second);
     if (ref.name == "Bytes") return list_of(make(K::U8));
+    if (ref.name == "Array") {
+      if (!ref.elem || (ref.n < 0 && ref.arg.empty())) {
+        error(ref.span, "E0302", "`Array` needs the type of its items and how many it holds, as in `Array<Float, 4>`");
+        return make(K::Error);
+      }
+      Type item = resolve(*ref.elem);
+      if (affine(item)) error(ref.elem->span, "E0506", "a qubit cannot be put in an array; use a register (qreg)");
+      std::int64_t count = ref.n;
+      if (!ref.arg.empty()) {
+        const std::optional<std::int64_t> named = constant_count(ref.arg, ref.span);
+        if (!named) return make(K::Error);
+        count = *named;
+      }
+      if (!array_length(count, ref.span)) return make(K::Error);
+      return array_of(std::move(item), static_cast<int>(count));
+    }
     if (ref.name == "Option") {
       if (!ref.elem) error(ref.span, "E0302", "`Option` needs the type it may hold, as in `Option<Int>`");
       Type inner = ref.elem ? resolve(*ref.elem) : make(K::Error);
@@ -545,6 +581,119 @@ struct Checker::Impl {
           "Option<T>, Result<T, E>, the structs and enums of the program, Angle, Duration, Stretch, Vec, Point<S>, "
           "Hit<S>, Route<S>, Qubit, QReg<N>, CBit, CReg<N>, Actor<A>, Future<T> and File");
     return make(K::Error);
+  }
+
+  /// How many items an array of this length holds, if it may: 0 to kMaxArray.
+  bool array_length(std::int64_t count, Span span) {
+    if (count < 0 || count > kMaxArray) {
+      error(span, "E0302", "an array holds 0 to " + std::to_string(kMaxArray) + " items, not " + std::to_string(count),
+            count < 0 ? "" : "an array lives where its variable is; a large buffer is a List");
+      return false;
+    }
+    return true;
+  }
+  /// The value of a whole number known before the program runs: a literal, a constant, or
+  /// operators on them. Empty when it is not one (or a division by zero).
+  std::optional<std::int64_t> count_of(const Expr& e, int depth = 0) {
+    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int"};
+    if (depth > 64) return std::nullopt;
+    switch (e.kind) {
+      case Expr::Kind::Int:
+        if (e.high != 0) return std::nullopt;
+        return e.integer;
+      case Expr::Kind::Ident: {
+        if (find(e.text) != nullptr) return std::nullopt;
+        const ConstDecl* decl = whole_constant(e.text);
+        if (decl == nullptr) return std::nullopt;
+        return count_of(*decl->init, depth + 1);
+      }
+      case Expr::Kind::Unary: {
+        const auto x = count_of(*e.args[0], depth + 1);
+        if (!x || e.text != "-") return std::nullopt;
+        return static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(*x));
+      }
+      case Expr::Kind::Call:
+        if (e.args.size() != 1 || conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return std::nullopt;
+        return count_of(*e.args[0], depth + 1);
+      case Expr::Kind::Binary: {
+        const auto a = count_of(*e.args[0], depth + 1);
+        const auto b = count_of(*e.args[1], depth + 1);
+        if (!a || !b) return std::nullopt;
+        const auto ua = static_cast<std::uint64_t>(*a);
+        const auto ub = static_cast<std::uint64_t>(*b);
+        if (e.text == "+") return static_cast<std::int64_t>(ua + ub);
+        if (e.text == "-") return static_cast<std::int64_t>(ua - ub);
+        if (e.text == "*") return static_cast<std::int64_t>(ua * ub);
+        if ((e.text == "/" || e.text == "%") && (*b == 0 || (*b == -1 && *a == INT64_MIN))) return std::nullopt;
+        if (e.text == "/") return *a / *b;
+        if (e.text == "%") return *a % *b;
+        if (e.text == "<<" && *b >= 0 && *b < 64) return static_cast<std::int64_t>(ua << *b);
+        if (e.text == ">>" && *b >= 0 && *b < 64) return *a >> *b;
+        if (e.text == "&") return static_cast<std::int64_t>(ua & ub);
+        if (e.text == "|") return static_cast<std::int64_t>(ua | ub);
+        if (e.text == "^") return static_cast<std::int64_t>(ua ^ ub);
+        return std::nullopt;
+      }
+      default: return std::nullopt;
+    }
+  }
+  /// The constant `name` when it is a whole number. Before the constants are checked (a struct
+  /// or an enum is declared first) its declared type says so, or a value written with no type.
+  const ConstDecl* whole_constant(const std::string& name) {
+    if (const auto decl = const_decls.find(name); decl != const_decls.end()) return const_type(name).integral() ? decl->second : nullptr;
+    const auto early = early_consts.find(name);
+    if (early == early_consts.end()) return nullptr;
+    static const std::set<std::string> whole = {"Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64"};
+    const TypeRef& declared = early->second->type;
+    return declared.empty() || (whole.count(declared.name) != 0 && !declared.elem) ? early->second : nullptr;
+  }
+  /// The length an array type names with a constant: `Array<Float, BLADES>`.
+  std::optional<std::int64_t> constant_count(const std::string& name, Span span) {
+    if (const_decls.count(name) == 0 && early_consts.count(name) == 0) {
+      error(span, "E0302", "`" + name + "` is not a constant: the length of an array is a whole number or a constant");
+      return std::nullopt;
+    }
+    const ConstDecl* decl = whole_constant(name);
+    if (decl == nullptr) {
+      const Type t = const_decls.count(name) != 0 ? const_type(name) : make(K::Any);
+      if (t.kind != K::Error) error(span, "E0302", "the length of an array is a whole number, and the constant `" + name + "` is not one");
+      return std::nullopt;
+    }
+    const std::optional<std::int64_t> count = count_of(*decl->init);
+    if (!count) error(span, "E0302", "the constant `" + name + "` is not a whole number that the length of an array can be");
+    return count;
+  }
+
+  /// N of `[x; N]`: a whole number known before the program runs, 0 to kMaxArray.
+  std::optional<std::int64_t> repeat_count(const Expr& e) {
+    const Expr& n = *e.args[1];
+    const Type t = check_expr(n);
+    if (!t.integral() && t.kind != K::Error) {
+      error(n.span, "E0302", "how many copies `[x; N]` makes is a whole number, found " + t.str());
+      return std::nullopt;
+    }
+    const std::optional<std::int64_t> count = count_of(n);
+    if (!count) {
+      if (t.kind != K::Error) {
+        error(n.span, "E0302", "the length of an array is known before the program runs: a whole number or a constant",
+              "a list of a length worked out when the program runs is built with `append`");
+      }
+      return std::nullopt;
+    }
+    if (!array_length(*count, n.span)) return std::nullopt;
+    info.repeat_counts[&e] = *count;
+    return count;
+  }
+
+  /// An index of an array known before the program runs is inside it (E0328).
+  void array_index(const Type& base, const Expr& index) {
+    if (base.kind != K::List || base.n < 0) return;
+    const std::optional<std::int64_t> at = count_of(index);
+    if (at && (*at < 0 || *at >= base.n)) {
+      error(index.span, "E0328",
+            "index " + std::to_string(*at) + " is outside the " + base.str() +
+                (base.n == 0 ? " (it holds nothing)" : " (0 to " + std::to_string(base.n - 1) + ")"));
+    }
   }
 
   bool is_pattern_type(const std::string& name) const { return generic_structs.count(name) != 0 || generic_enums.count(name) != 0; }
@@ -616,6 +765,8 @@ struct Checker::Impl {
   /// Can a value of type `from` be used where `to` is expected?
   static bool fits(const Type& from, const Type& to) {
     if (from.kind == K::Int && to.kind == K::Float) return true;
+    // An array goes where a list is taken as a copy of its items.
+    if (from.kind == K::List && from.n >= 0 && ((to.kind == K::List && to.n < 0) || to.kind == K::Vec)) return same_shape(as_list(from), to);
     return same_shape(from, to);
   }
 
@@ -627,6 +778,7 @@ struct Checker::Impl {
     const bool container = from.kind == K::List || from.kind == K::Future || from.kind == K::Option ||
                            from.kind == K::Result || from.kind == K::Map;
     if (container && to.kind == from.kind) {
+      if (from.kind == K::List && from.n != to.n) return false;
       return (!from.elem || !to.elem || same_shape(*from.elem, *to.elem)) &&
              (!from.elem2 || !to.elem2 || same_shape(*from.elem2, *to.elem2));
     }
@@ -1602,7 +1754,7 @@ struct Checker::Impl {
     static const std::set<std::string> built_in = {"Unit",   "Bool",  "Int",    "Float", "String", "Angle", "Duration", "Stretch", "Vec",
                                                    "Qubit",  "CBit",  "Any",    "U8",    "U16",    "U32",   "U64",      "I8",      "I16",
                                                    "I32",    "I64",   "File",   "Bytes", "Option", "Result", "Map",     "List",    "Future",
-                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128"};
+                                                   "Point",  "Hit",   "Route",  "Actor", "QReg",   "CReg",  "U128",     "I128", "Array"};
     return built_in.count(name) != 0 || info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.actors.count(name) != 0 ||
            is_pattern_type(name);
   }
@@ -1616,7 +1768,11 @@ struct Checker::Impl {
       return part ? std::make_shared<TypeRef>(written(*part, span)) : std::shared_ptr<TypeRef>();
     };
     switch (t.kind) {
-      case K::List: ref.name = "List"; ref.elem = inner(t.elem); break;
+      case K::List:
+        ref.name = t.n >= 0 ? "Array" : "List";
+        ref.elem = inner(t.elem);
+        ref.n = t.n;
+        break;
       case K::Future: ref.name = "Future"; ref.elem = inner(t.elem); break;
       case K::Option: ref.name = "Option"; ref.elem = inner(t.elem); break;
       case K::Result: ref.name = "Result"; ref.elem = inner(t.elem); ref.elem2 = inner(t.elem2); break;
@@ -1680,7 +1836,7 @@ struct Checker::Impl {
       if (bound.count(ref.name) == 0 && stands_for(got)) bound[ref.name] = got;
       return;
     }
-    if (ref.name == "List" && ref.elem && got.kind == K::Vec) {
+    if ((ref.name == "List" || ref.name == "Array") && ref.elem && got.kind == K::Vec) {
       bind(names, *ref.elem, make(K::Float), bound);
       return;
     }
@@ -1697,7 +1853,8 @@ struct Checker::Impl {
       for (std::size_t i = 0; i < ref.args.size(); ++i) bind(names, ref.args[i], made->second.args[i], bound);
       return;
     }
-    const bool one = (ref.name == "List" && got.kind == K::List) || (ref.name == "Future" && got.kind == K::Future) ||
+    const bool one = (ref.name == "List" && got.kind == K::List) || (ref.name == "Array" && got.kind == K::List) ||
+                     (ref.name == "Future" && got.kind == K::Future) ||
                      (ref.name == "Option" && got.kind == K::Option);
     const bool two = (ref.name == "Result" && got.kind == K::Result) || (ref.name == "Map" && got.kind == K::Map);
     if ((one || two) && ref.elem && got.elem) bind(names, *ref.elem, *got.elem, bound);
@@ -3016,7 +3173,7 @@ struct Checker::Impl {
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
     if (!built_pattern(e).empty()) return true;
-    return e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map;
+    return e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map || e.kind == Expr::Kind::Repeat;
   }
 
   // --- structs and enums with type parameters, where one is built ----------------------------
@@ -3194,6 +3351,11 @@ struct Checker::Impl {
       return remember(e, want);
     }
     if (e.kind == Expr::Kind::List && want.kind == K::List && want.elem && concrete(*want.elem)) {
+      if (want.n >= 0 && e.args.size() != static_cast<std::size_t>(want.n)) {
+        error(e.span, "E0302", "an " + want.str() + " holds " + std::to_string(want.n) + (want.n == 1 ? " item" : " items") + ", found " +
+                                   std::to_string(e.args.size()),
+              "`[x; " + std::to_string(want.n) + "]` is " + std::to_string(want.n) + " copies of `x`");
+      }
       for (const ExprPtr& item : e.args) {
         const Type got = flow(*item, *want.elem);
         if (affine(got)) {
@@ -3205,6 +3367,22 @@ struct Checker::Impl {
       return remember(e, want);
     }
     if (e.kind == Expr::Kind::List && e.args.empty() && want.kind == K::Vec) return remember(e, want);
+    // `[x; N]` where a list or an array is wanted: N copies of x, of the type the place says.
+    if (e.kind == Expr::Kind::Repeat && ((want.kind == K::List && want.elem && concrete(*want.elem)) || want.kind == K::Vec)) {
+      const Type item = want.kind == K::Vec ? make(K::Float) : *want.elem;
+      const Type got = flow(*e.args[0], item);
+      if (affine(got)) {
+        error(e.args[0]->span, "E0506", "a qubit cannot be put in an array; use a register (qreg)");
+      } else if (!fits(got, item)) {
+        error(e.args[0]->span, "E0302", std::string(want.n >= 0 ? "the array holds " : "the list holds ") + item.str() + ", found " + got.str());
+      }
+      const std::optional<std::int64_t> count = repeat_count(e);
+      if (count && want.n >= 0 && *count != want.n) {
+        error(e.args[1]->span, "E0302", "an " + want.str() + " holds " + std::to_string(want.n) + (want.n == 1 ? " item" : " items") + ", found " +
+                                            std::to_string(*count));
+      }
+      return remember(e, want);
+    }
     // `[k: v, ...]` where a map is wanted: its keys and values take the map's types.
     if (e.kind == Expr::Kind::Map && want.kind == K::Map && want.elem && want.elem2 && concrete(*want.elem) && concrete(*want.elem2)) {
       for (std::size_t i = 0; i + 1 < e.args.size(); i += 2) {
@@ -3487,6 +3665,7 @@ struct Checker::Impl {
     if (literal_only(e)) return 1;
     if (e.kind == Expr::Kind::Ident && e.text == "None" && find("None") == nullptr) return 0;
     if (e.kind == Expr::Kind::List || e.kind == Expr::Kind::Map) return e.args.empty() ? 0 : 2;
+    if (e.kind == Expr::Kind::Repeat) return 2;
     if (e.kind == Expr::Kind::Call && info.funcs.count(e.text) == 0) {
       if (e.text == "Ok" || e.text == "Err" || (e.text == "map" && e.args.empty())) return 0;
       if (e.text == "Some" && e.args.size() == 1) return says_type(*e.args[0]);
@@ -4125,6 +4304,7 @@ struct Checker::Impl {
           return remember(e, base.elem2 ? *base.elem2 : make(K::Any));
         }
         expect_type(*e.args[1], make(K::Int), "an index");
+        array_index(base, *e.args[1]);
         if (base.kind == K::List) return remember(e, base.elem ? *base.elem : make(K::Any));
         if (base.kind == K::Vec) return remember(e, make(K::Float));
         if (base.kind != K::Error) error(e.span, "E0307", "an item of a " + base.str() + " cannot be changed");
@@ -4501,7 +4681,7 @@ struct Checker::Impl {
         error(arg(0).span, "E0302", "`slice` needs a list, a vector or a string, found " + t.str());
         return make(K::Error);
       }
-      return t;
+      return as_list(t);  // part of an array is a list
     }
 
     // --- changes made where the value is: the first argument is a place ------------------------
@@ -4515,6 +4695,9 @@ struct Checker::Impl {
       const Type list = check_place(arg(0), "`append`");
       if (list.kind == K::Vec) {
         expect_type(arg(1), make(K::Float), "an item of a Vec");
+      } else if (list.kind == K::List && list.n >= 0) {
+        check_expr(arg(1));
+        error(arg(0).span, "E0302", "`append` needs a list, found " + list.str() + ": an array has a fixed length");
       } else if (list.kind == K::List) {
         const Type want = list.elem ? *list.elem : make(K::Any);
         const Type item = expect_type(arg(1), want, "an item of this list");
@@ -4529,6 +4712,10 @@ struct Checker::Impl {
       if (!arity(e, 1, 1)) return make(K::Error);
       const Type list = check_place(arg(0), "`pop`");
       if (list.kind == K::Vec) return make(K::Float);
+      if (list.kind == K::List && list.n >= 0) {
+        error(arg(0).span, "E0302", "`pop` needs a list, found " + list.str() + ": an array has a fixed length");
+        return list.elem ? *list.elem : make(K::Any);
+      }
       if (list.kind == K::List) return list.elem ? *list.elem : make(K::Any);
       if (list.kind != K::Error) error(arg(0).span, "E0302", "`pop` needs a list, found " + list.str());
       return make(K::Error);
@@ -4536,8 +4723,8 @@ struct Checker::Impl {
     if (fn == "clear") {
       if (arity(e, 1, 1)) {
         const Type t = check_place(arg(0), "`clear`");
-        if (t.kind != K::List && t.kind != K::Vec && t.kind != K::Map && t.kind != K::Error) {
-          error(arg(0).span, "E0302", "`clear` needs a list or a map, found " + t.str());
+        if ((t.kind != K::List && t.kind != K::Vec && t.kind != K::Map && t.kind != K::Error) || (t.kind == K::List && t.n >= 0)) {
+          error(arg(0).span, "E0302", "`clear` needs a list or a map, found " + t.str() + (t.kind == K::List ? ": an array has a fixed length" : ""));
         }
       }
       return make(K::Unit);
@@ -4749,7 +4936,7 @@ struct Checker::Impl {
         error(arg(1).span, "E0302", "the list holds " + list.elem->str() + ", found " + item.str());
       }
       if (list.kind == K::List && (!list.elem || list.elem->kind == K::Any)) return list_of(item);
-      return list;
+      return as_list(list);  // an array with one more item is a list
     }
     if (fn == "print") {
       for (const ExprPtr& a : e.args) {
@@ -5424,6 +5611,13 @@ struct Checker::Impl {
         if (!data(sides[1]) && sides[1].kind != K::Error) error(e.args[1]->span, "E0302", "a map cannot hold a " + sides[1].str());
         return map_of(sides[0], sides[1]);
       }
+      case Expr::Kind::Repeat: {  // [x; N]: an Array<T, N>
+        const Type item = check_expr(*e.args[0]);
+        if (affine(item)) error(e.args[0]->span, "E0506", "a qubit cannot be put in an array; use a register (qreg)");
+        const std::optional<std::int64_t> count = repeat_count(e);
+        if (!count) return make(K::Error);
+        return array_of(item, static_cast<int>(*count));
+      }
       case Expr::Kind::Unary: {
         if (e.text == "-") {  // the smallest Int: its digits alone are one above the largest
           bool negative = false;
@@ -5477,6 +5671,7 @@ struct Checker::Impl {
                 "index " + std::to_string(index.integer) + " is outside the register of " + std::to_string(base.n) + " (0 to " +
                     std::to_string(base.n - 1) + ")");
         }
+        array_index(base, index);
         switch (base.kind) {
           case K::List: return base.elem ? *base.elem : make(K::Any);
           case K::Vec: return make(K::Float);
@@ -6239,7 +6434,8 @@ struct Checker::Impl {
       case Expr::Kind::Unary:
       case Expr::Kind::Binary:
       case Expr::Kind::List:
-      case Expr::Kind::Map: break;  // a list or a map of constant values
+      case Expr::Kind::Map:
+      case Expr::Kind::Repeat: break;  // a list, a map or an array of constant values
       case Expr::Kind::Call:
         if (conversions.count(e.text) == 0 || info.funcs.count(e.text) != 0) return false;
         break;
@@ -6417,6 +6613,10 @@ struct Checker::Impl {
     instance_reports.clear();
     made_structs_now.clear();
     wanted_for = nullptr;
+    early_consts.clear();
+    for (const Item& item : program.items) {
+      if (item.kind == Item::Kind::Const) early_consts.emplace(item.constant->name, item.constant.get());
+    }
     // Declarations first, so that order in the file does not matter for them.
     for (const Item& item : program.items) {
       switch (item.kind) {
@@ -6445,7 +6645,7 @@ struct Checker::Impl {
       static const std::set<std::string> builtin_types = {
           "Unit", "Bool", "Int", "Float", "String", "Angle", "Duration", "Stretch", "Vec", "Qubit", "CBit", "Any", "U8",
           "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Bytes", "Option", "Result", "Map", "List", "Future", "Point",
-          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128"};
+          "Hit", "Route", "Actor", "QReg", "CReg", "File", "U128", "I128", "Array"};
       if (builtin_types.count(name) != 0 || reserved_variant(name)) {
         error(span, "E0305", "`" + name + "` is a type of the language itself");
       } else if (info.structs.count(name) != 0 || info.enums.count(name) != 0 || info.spaces.count(name) != 0 ||

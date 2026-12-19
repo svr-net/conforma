@@ -1048,6 +1048,19 @@ class Lowerer {
         if (list.kind == Type::Kind::List && list.elem && list.elem->kind == Type::Kind::U8) op.index = 2;  // Bytes
         return dst;
       }
+      case Expr::Kind::Repeat: {  // [x; N]: x worked out once, then N copies of it
+        const Reg item = expr(*e.args[0]);
+        const Reg dst = fresh();
+        Op& op = emit(OpCode::List, e.span);
+        op.dst = dst;
+        const Type list = type_of(e);
+        op.index = is_numbers(list) ? 1 : 0;
+        if (list.kind == Type::Kind::List && list.elem && list.elem->kind == Type::Kind::U8) op.index = 2;  // Bytes
+        const auto count = info_.repeat_counts.find(&e);
+        op.tag = count != info_.repeat_counts.end() ? static_cast<int>(count->second) : 0;
+        if (op.tag > 0) op.args.push_back(item);  // no copies: an empty list, x still worked out
+        return dst;
+      }
       case Expr::Kind::Map: {
         // A new map, then each entry set in turn: a key, then its value.
         const Reg dst = constant(MapV{}, e.span);
@@ -1600,6 +1613,10 @@ void print_function(const Function& fn, const Module& module, const std::string&
         break;
       }
       case OpCode::Part: line += " " + reg_name(op.a) + " ." + std::to_string(op.index); break;
+      case OpCode::List:
+        line += " (" + reg_list(op.args) + ")";
+        if (op.tag > 0) line += " x " + std::to_string(op.tag);
+        break;
       case OpCode::Load: line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]); break;
       case OpCode::Store:
         line += " " + print_place(module.places[static_cast<std::size_t>(op.index)]) + " = " + reg_name(op.a);

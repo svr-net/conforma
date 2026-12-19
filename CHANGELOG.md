@@ -125,6 +125,14 @@ notes of a release are its section here (see `.github/release.sh`).
 - In a list or a map, an item that only its place can type - `None`, `[:]` - takes the
   type of the other items: `[Some(1), None]`, `["a": ["x": 1], "b": [:]]`. Before, it was
   E0312.
+- Arrays of a fixed length: `Array<T, N>` holds exactly `N` items, `N` a whole number or a
+  constant known before the program runs (0 to 65536), and `[x; N]` is `N` copies of `x`,
+  worked out once. An array is read and changed item by item as a list is (`a[i]`, `len`,
+  `for`, `slice`, `inout a[i]`), but `append`, `pop` and `clear` refuse it (E0302). It goes
+  where a list is wanted, as a copy; a list, or an array of another length, is never an
+  array. An index known before the run that is outside the array is E0328. A struct or an
+  enum may name a constant declared after it as the length (`Array<Float, DIM>`); a
+  constant may be an array.
 
 **Actors**
 
@@ -212,6 +220,9 @@ notes of a release are its section here (see `.github/release.sh`).
 - A compiled program holds each list constant in one vector, built when it starts, that
   every function reads where it is; a map constant likewise, in one map. A map literal
   sets its entries in place, one after another, in the map it gives.
+- A compiled program holds an `Array<T, N>` as a `std::array`: in a variable, a field or
+  another array, with nothing allocated; `[x; N]` builds its copies in place. `pack`
+  writes an array's items with no count before them, in both back ends.
 
 ## 0.2.1
 

@@ -2542,6 +2542,20 @@ class Vm {
         break;
       }
       case OpCode::List: {
+        if (op.tag > 0) {  // [x; N]: N copies of the one value
+          const RuntimeValue& item = regs[reg(op.args[0])];
+          const auto count = static_cast<std::size_t>(op.tag);
+          if (op.index == 1) {
+            dst() = Vec(count, to_double(item));
+          } else if (op.index == 2) {
+            BytesV bytes;
+            bytes.data.assign(count, static_cast<std::uint8_t>(to_int(item)));
+            dst() = std::move(bytes);
+          } else {
+            dst() = ValueList(std::vector<RuntimeValue>(count, item));
+          }
+          break;
+        }
         if (op.index == 1) {
           Vec v;
           for (const ir::Reg r : op.args) v.push_back(to_double(regs[reg(r)]));

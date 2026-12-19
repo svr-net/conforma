@@ -85,6 +85,7 @@ std::string TypeRef::str() const {
     for (std::size_t i = 0; i < args.size(); ++i) out += (i == 0 ? "" : ", ") + args[i].str();
     return out + ">";
   }
+  if (name == "Array") return "Array<" + (elem ? elem->str() : std::string("Any")) + ", " + (arg.empty() ? std::to_string(n) : arg) + ">";
   if (!arg.empty()) return name + "<" + arg + ">";
   if (n >= 0) return name + "<" + std::to_string(n) + ">";
   if (elem && elem2) return name + "<" + elem->str() + ", " + elem2->str() + ">";
@@ -409,6 +410,19 @@ class Parser {
     if (accept("<")) {
       if (peek().kind == Token::Kind::Int) {
         type.n = static_cast<int>(take().integer);
+      } else if (type.name == "Array") {  // Array<Float, 4>, Array<Float, BLADES>
+        type.elem = std::make_shared<TypeRef>(parse_type());
+        expect(",", "between the type of the items of `Array` and how many it holds");
+        if (peek().kind == Token::Kind::Int) {
+          const Token count = take();
+          type.n = count.integer > (std::int64_t{1} << 30) ? (1 << 30) : static_cast<int>(count.integer);
+        } else {
+          type.arg = expect_name("how many items the array holds: a whole number or a constant").text;
+          while (is_punct(".") && is_name(1)) {  // geo.BLADES: a constant of a file imported by name
+            (void)take();
+            type.arg += "." + take().text;
+          }
+        }
       } else if (type.name == "List" || type.name == "Future" || type.name == "Option") {
         type.elem = std::make_shared<TypeRef>(parse_type());
       } else if (type.name == "Map" || type.name == "Result") {
@@ -1401,6 +1415,13 @@ class Parser {
           }
           if (accept("]")) return e;
           ExprPtr first = parse_expr();
+          if (accept(";")) {  // `[0.0; 4]`: an array of four copies of one value
+            e->kind = Expr::Kind::Repeat;
+            e->args.push_back(std::move(first));
+            e->args.push_back(parse_expr());
+            expect("]", "to close the array");
+            return e;
+          }
           if (!is_punct(":")) {
             e->args.push_back(std::move(first));
             if (accept(",")) {
@@ -1679,6 +1700,7 @@ class Formatter {
         }
         return out + "]";
       }
+      case Expr::Kind::Repeat: return "[" + expr(*e.args[0]) + "; " + expr(*e.args[1]) + "]";
       case Expr::Kind::Unary: return e.text + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Measure: return "measure " + child(*e.args[0], kUnaryLevel, false);
       case Expr::Kind::Await: return "await " + child(*e.args[0], kUnaryLevel, false);
@@ -2387,6 +2409,16 @@ class Namer {
     if (ref.elem) type(*ref.elem);
     if (ref.elem2) type(*ref.elem2);
     if (ref.is_fn) return;
+    if (ref.name == "Array" && !ref.arg.empty()) {  // Array<Float, BLADES>: the constant, as an expression names it
+      if (const std::size_t dot = ref.arg.rfind('.'); dot != std::string::npos) {
+        const std::string path = ref.arg.substr(0, dot);
+        const int target = module_path(path);
+        if (target >= 0) ref.arg = offered(target, path, ref.arg.substr(dot + 1));
+      } else if (!local(ref.arg)) {
+        if (const std::string* mine = own(ref.arg)) ref.arg = *mine;
+      }
+      return;
+    }
     if (const std::size_t dot = ref.name.rfind('.'); dot != std::string::npos) {
       const std::string path = ref.name.substr(0, dot);
       const int target = module_path(path);

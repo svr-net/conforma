@@ -188,7 +188,9 @@ std::string ctype(const Type& t) {
     case K::F32: return "float";
     case K::String: return "std::string";
     case K::Vec: return "std::vector<double>";
-    case K::List: return "std::vector<" + part(t.elem) + ">";
+    case K::List:  // an Array<T, N> is a List of a length fixed before the program runs
+      if (t.n >= 0) return "std::array<" + part(t.elem) + ", " + std::to_string(t.n) + ">";
+      return "std::vector<" + part(t.elem) + ">";
     case K::Struct:
     case K::Enum: return type_name(t.name);
     case K::Option: return "cf::Option<" + part(t.elem) + ">";
@@ -206,7 +208,8 @@ std::string ctype(const Type& t) {
   }
 }
 
-bool is_vector(const std::string& c) { return c.rfind("std::vector<", 0) == 0; }
+/// A list held as a typed C++ container: a std::vector, or the std::array of an Array<T, N>.
+bool is_vector(const std::string& c) { return c.rfind("std::vector<", 0) == 0 || c.rfind("std::array<", 0) == 0; }
 bool is_scalar(const std::string& c) {
   return c == "bool" || c == "double" || c == "float" || c == "cf::Unit" || c.rfind("std::int", 0) == 0 || c.rfind("std::uint", 0) == 0 ||
          c == "cf::int128" || c == "cf::uint128";
@@ -952,6 +955,17 @@ class Generator {
         const std::string list = is_vector(ctype(t)) ? ctype(t) : "std::vector<" + ctype(item) + ">";
         Code out{list + "{" + join(texts) + "}", any_effect(items)};  // braces: left to right
         return is_vector(ctype(t)) ? out : Code{"cf::box(" + out.text + ")", out.effect};
+      }
+      case Expr::Kind::Repeat: {  // [x; N]: x worked out once, then N copies of it
+        const Type item = elem_of(t);
+        const Code x = take(*e.args[0], item);
+        const auto found = info_.repeat_counts.find(&e);
+        const std::string count = std::to_string(found != info_.repeat_counts.end() ? found->second : 0);
+        const std::string c = ctype(t);
+        if (c.rfind("std::array<", 0) == 0) return {"cf::filled<" + ctype(item) + ", " + count + ">(" + x.text + ")", x.effect};
+        const std::string list = is_vector(c) ? c : "std::vector<" + ctype(item) + ">";
+        Code out{list + "(std::size_t{" + count + "}, " + x.text + ")", x.effect};
+        return is_vector(c) ? out : Code{"cf::box(" + out.text + ")", out.effect};
       }
       case Expr::Kind::Map: {
         // A new map, then each entry set in turn, a key before its value (`m.slot(k) = v`
@@ -2387,7 +2401,7 @@ class Generator {
       return false;
     }
     const Type list = type_of(*loop.value);
-    if (!is_vector(ctype(list))) return false;
+    if (ctype(list).rfind("std::vector<", 0) != 0) return false;
     const Type item = elem_of(list);
     const Type gives = *sig.ret.elem;
     const Code xs = gen(*loop.value);

@@ -23,6 +23,8 @@
 // is shown with its source line.
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -317,6 +319,21 @@ struct Boxer<std::vector<std::uint8_t>> {
   static RuntimeValue box(const std::vector<std::uint8_t>& bytes) { return BytesV{bytes}; }
   static std::vector<std::uint8_t> unbox(const RuntimeValue& v) { return as_bytes(v); }
 };
+/// Array<T, N>: boxed as the list of its items, as the interpreter holds it; read back only
+/// when the list holds N items.
+template <class T, std::size_t N>
+struct Boxer<std::array<T, N>> {
+  static RuntimeValue box(const std::array<T, N>& xs) { return Boxer<std::vector<T>>::box(std::vector<T>(xs.begin(), xs.end())); }
+  static std::array<T, N> unbox(const RuntimeValue& v) {
+    const std::vector<T> items = Boxer<std::vector<T>>::unbox(v);
+    if (items.size() != N) {
+      throw std::runtime_error("an array of " + std::to_string(N) + " items cannot be made from " + std::to_string(items.size()));
+    }
+    std::array<T, N> out{};
+    std::copy(items.begin(), items.end(), out.begin());
+    return out;
+  }
+};
 
 /// Option<T>: nothing, or one T.
 /// A function kept as a value: what the name of a function, or a `fn`, gives where a value
@@ -492,6 +509,17 @@ template <class T>
 struct IsList : std::false_type {};
 template <class T>
 struct IsList<std::vector<T>> : std::true_type {};
+template <class T, std::size_t N>
+struct IsList<std::array<T, N>> : std::true_type {};
+template <class T>
+struct IsArray : std::false_type {};
+template <class T, std::size_t N>
+struct IsArray<std::array<T, N>> : std::true_type {};
+/// An array of bytes, hashed as Bytes are.
+template <class T>
+struct IsByteArray : std::false_type {};
+template <std::size_t N>
+struct IsByteArray<std::array<std::uint8_t, N>> : std::true_type {};
 
 template <class K>
 std::size_t key_hash(const K& key) {
@@ -504,7 +532,7 @@ std::size_t key_hash(const K& key) {
     return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(bits) ^ mix_key(static_cast<std::uint64_t>(bits >> 64))));
   } else if constexpr (std::is_integral_v<K>) {
     return static_cast<std::size_t>(mix_key(static_cast<std::uint64_t>(key)));
-  } else if constexpr (std::is_same_v<K, std::vector<std::uint8_t>>) {
+  } else if constexpr (std::is_same_v<K, std::vector<std::uint8_t>> || IsByteArray<K>::value) {
     return hash_join(key.size(), std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(key.data()), key.size())));
   } else if constexpr (IsList<K>::value) {
     std::size_t h = hash_join(0, key.size());
@@ -559,12 +587,16 @@ To conv(const From& x) {
     return unbox<To>(x);
   } else if constexpr ((std::is_arithmetic_v<To> || is_wide_int<To>) && (std::is_arithmetic_v<From> || is_wide_int<From>)) {
     return static_cast<To>(x);
-  } else if constexpr (IsVector<To>::value && IsVector<From>::value) {
+  } else if constexpr (IsVector<To>::value && (IsVector<From>::value || IsArray<From>::value)) {
     To out;
     out.reserve(x.size());
     for (std::size_t i = 0; i < x.size(); ++i) {
       out.push_back(conv<typename To::value_type, typename From::value_type>(static_cast<typename From::value_type>(x[i])));
     }
+    return out;
+  } else if constexpr (IsArray<To>::value && IsArray<From>::value && std::tuple_size_v<To> == std::tuple_size_v<From>) {
+    To out{};
+    for (std::size_t i = 0; i < x.size(); ++i) out[i] = conv<typename To::value_type, typename From::value_type>(x[i]);
     return out;
   } else {
     return unbox<To>(box(x));
@@ -873,6 +905,35 @@ inline bool at(const std::vector<bool>& xs, std::int64_t i, Span where) {
   return xs[static_cast<std::size_t>(i)];
 }
 
+/// `[x; N]` where an Array<T, N> is wanted: N copies of x, made in place (T needs no default).
+template <class T, std::size_t N, std::size_t... I>
+std::array<T, N> filled_of(const T& x, std::index_sequence<I...>) {
+  if constexpr (N == 0) {
+    (void)x;
+    return {};
+  } else {
+    return {{((void)I, x)...}};
+  }
+}
+template <class T, std::size_t N>
+std::array<T, N> filled(const T& x) {
+  return filled_of<T, N>(x, std::make_index_sequence<N>{});
+}
+
+template <class T, std::size_t N>
+const T& at(const std::array<T, N>& xs, std::int64_t i, Span where) {
+  if (i < 0 || static_cast<std::size_t>(i) >= N) fail_index(i, N, where);
+  return xs[static_cast<std::size_t>(i)];
+}
+
+template <class T, std::size_t N, class U>
+std::vector<T> push(const std::array<T, N>& xs, const U& item) {  // an array with one more item is a list
+  std::vector<T> out;
+  out.reserve(N + 1);
+  out.assign(xs.begin(), xs.end());
+  out.push_back(conv<T, U>(item));
+  return out;
+}
 template <class T, class U>
 std::vector<T> push(const std::vector<T>& xs, const U& item) {
   std::vector<T> out;
@@ -886,6 +947,10 @@ template <class T>
 std::int64_t len(const std::vector<T>& xs) {
   return static_cast<std::int64_t>(xs.size());
 }
+template <class T, std::size_t N>
+std::int64_t len(const std::array<T, N>&) {
+  return static_cast<std::int64_t>(N);
+}
 inline std::int64_t len(const std::string& s) { return static_cast<std::int64_t>(s.size()); }
 template <class K, class V, class H>
 std::int64_t len(const OrderedMap<K, V, H>& m) {
@@ -897,6 +962,11 @@ std::int64_t len(const OrderedMap<K, V, H>& m) {
 template <class T>
 T& at_mut(std::vector<T>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
+  return xs[static_cast<std::size_t>(i)];
+}
+template <class T, std::size_t N>
+T& at_mut(std::array<T, N>& xs, std::int64_t i, Span where) {
+  if (i < 0 || static_cast<std::size_t>(i) >= N) fail_index(i, N, where);
   return xs[static_cast<std::size_t>(i)];
 }
 inline std::vector<bool>::reference at_mut(std::vector<bool>& xs, std::int64_t i, Span where) {
@@ -1036,6 +1106,11 @@ template <class C>
 C slice(const C& xs, std::int64_t from, std::int64_t to, Span where) {
   if (from < 0 || to < from || static_cast<std::uint64_t>(to) > xs.size()) fail_slice(from, to, xs.size(), where);
   return C(xs.begin() + static_cast<std::ptrdiff_t>(from), xs.begin() + static_cast<std::ptrdiff_t>(to));
+}
+template <class T, std::size_t N>
+std::vector<T> slice(const std::array<T, N>& xs, std::int64_t from, std::int64_t to, Span where) {  // a part of an array is a list
+  if (from < 0 || to < from || static_cast<std::uint64_t>(to) > N) fail_slice(from, to, N, where);
+  return std::vector<T>(xs.begin() + static_cast<std::ptrdiff_t>(from), xs.begin() + static_cast<std::ptrdiff_t>(to));
 }
 
 double dot(const std::vector<double>& a, const std::vector<double>& b, Span where);

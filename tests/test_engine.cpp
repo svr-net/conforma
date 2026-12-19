@@ -1718,6 +1718,25 @@ TEST(engine, a_map_literal_sets_its_entries_in_order_and_a_constant_map_is_built
   CHECK(stopped.lines.empty());
 }
 
+TEST(engine, an_array_holds_its_items_and_packs_them_without_a_count) {
+  const Outcome out = run_ok("def say(n: Int) -> Int { print(n); return n; }\n"
+                             "def read(data: Bytes) -> Result<Array<Int, 3>, String> { return unpack(data); }\n"
+                             "var a: Array<Int, 3> = [1, 2, 3];\na[1] = 20;\nlet b = [say(7); 2];\n"
+                             "let fl: Array<Float, 2> = [1, 2.5];\nlet by: Array<U8, 3> = [1, 2, 255];\n"
+                             "var copy = a;\ncopy[0] = -1;\n"
+                             "print(a, b, copy, len(pack(a)), len(pack(fl)), len(pack(by)), read(pack(a)), push(a, 4), [0; 0]);\n"
+                             "print(read(slice(pack(a), 0, 2)));\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  // The item of `[x; N]` is worked out once.
+  CHECK_EQ(out.lines[0], std::string("7"));
+  // An array packs its items alone: the type says how many.
+  CHECK_EQ(out.lines[1], std::string("[1, 20, 3] [7, 7] [-1, 20, 3] 3 16 3 Ok([1, 20, 3]) [1, 20, 3, 4] []"));
+  CHECK_EQ(out.lines[2], std::string("Err(cannot unpack: the data ends inside a number (it is 2 bytes long))"));
+  // An index worked out when the program runs is checked then.
+  expect_runtime_error("def at(xs: Array<Int, 3>, i: Int) -> Int { return xs[i]; }\nprint(at([0; 3], 3));\n", 1, "index 3 is outside");
+}
+
 TEST(engine, main_is_the_start_and_gives_the_exit_status) {
   Sink sink;
   EngineOptions options;

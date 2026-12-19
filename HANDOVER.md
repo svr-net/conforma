@@ -49,8 +49,8 @@ The owner's own words, in the order they were given. They are the task.
   shearable across backends" (pull request 38).
 - "When QPU backend is not available fallback on GPU simulated QPU and further if GPU
   backend is not available fallback to CPU simulated GPU" (pull request 40).
-- "Extend test coverage to 100%" (started, then paused by the next instruction: see
-  "Work that is not on `main`").
+- "Extend test coverage to 100%" (started, then paused by the next instruction; given
+  again, twice, after release 0.7.0 and resumed: see "Work that is not on `main`").
 - "btw I presume we have elliptic conformal geometric algebra math in the fused kernels as
   well"; "Did I instruct you that all math goes to fused kernel? Can we accelerate work
   please!" (pull request 41).
@@ -83,6 +83,17 @@ The owner's own words, in the order they were given. They are the task.
   stores), so writing `.synprog` from Conforma is dropped from the list. The owner gave
   the meaning engine's own rule as "Meaning is not only one ordered direction it is
   multivectorised multidirectional multidimensional", which this reading follows.
+- After release 0.8.0, on the multidirectional walks of ParMap and the EC-HNSW index: "The
+  multidirectional walks could start from anywhere into either direction. I have imagined
+  conforma ec-hnsw to go further and provide multilevel grade level "skip list like" router
+  channels." Asked what a grade level is and what a walk goes along, the owner chose:
+  "One level per object grade" - points (grade 1), point pairs (grade 2), circles and lines
+  (grade 3), spheres and planes (grade 4) each get a router channel of their own; channels
+  are linked where objects meet (a point on a circle, a point inside a sphere); inside each
+  channel the skip-list express lanes are chosen deterministically, not by a random seed -
+  and "Across levels and grades" - from any entry a walk moves up or down the levels
+  (coarser or finer), across to other grades through the objects the entry meets, and
+  sideways along its own level. The plan is item (4a) of "What comes next".
 
 What this adds up to: Conforma is to become the language the owner's meaning engine
 (repository `svr-net/meaning`) is built on. So a limit of Conforma that the engine would
@@ -173,7 +184,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 52 once it is merged. Merged so far:
+`main` is at the merge of pull request 53 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -215,6 +226,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 53 | test coverage, group D: every line and function of `quantum.cpp`, `geometry.cpp`, `pack.cpp`, `math.cpp`, `math_gpu.cpp`, `math_qpu.cpp`, `math_vulkan.cpp`, `ecga.cpp`, `space_file.cpp` and `include/conforma/math.hpp` is run by a test (gcovr with `--exclude-noncode-lines`: lines of the group 6448 of 6790 before, 6768 of 6768 after; functions 838 of 913 before, 979 of 979 after; branches 7107 of 10875, measured, not aimed at). Seven new unit test files `tests/test_cov_d_*.cpp`; `test_math.cpp` and `test_ecga_kernels.cpp` changed by additions only. Lines no test can reach were removed, not excluded (trailing returns after an exhaustive switch in `quantum.cpp` and `pack.cpp`; `math.cpp`'s `ASIN` became the default case; `math.hpp`'s single-thread path is a tag type read by `if constexpr`, `offer_grid` removed). Excluded with a reason written beside each `GCOVR_EXCL` marker: the catch of a thread the system refuses (geometry's `parallel_for`, `math_gpu`), the QPU running out of memory, the Vulkan paths a software device never takes (device kind, a refused map, a lost device), and `fclose`/`fstat` failures in `space_file.cpp`. No change to the language |
 | 52 | release 0.8.0: the version number and the section `## 0.8.0` of `CHANGELOG.md` (pull requests 48, 50 and 51) |
 | 51 | the ParMap store in chunks (the speed left by item (4) of "Next, after release 0.6.0"): each order of a ParMap, ParSet and ParIndex is a lock-free skip list of headers over immutable chunks of up to 64 cells (a key's first 8 bytes as one word, and the item); a put or remove installs a copied chunk by one compare-exchange; a full chunk splits through a redirect header, a frozen chunk and a plan agreed by compare-exchange, three steps any thread can finish; links carry the first key word of the header they point to; a new key's slot, entry and index slots are one block; retired memory collected every 32 retirements. Measured (compiled, 10^6 Int keys, ns, before then after): one thread put scattered 2036-2123 / 683-724, get scattered 2376-2792 / 684-768; walks 4 to 20 times faster; 87.5 bytes an entry against 112.8 (170 with an index against 213). Slower: ascending puts on 4 threads, 238-269 / 608-661 ns (each put copies its chunk); being fixed by appending in place. Left: Z-order heads are 0, so Z searches get no head speed-up; an index made after the first value; a ParMap in actor state |
 | 50 | the write-ahead log of actor state (item (3) of "Next, after release 0.6.0"): `system { store: "dir", durability: "flush" | "sync" | "none", log_bytes: N }` (default `"flush"`, written to the OS before the message is acknowledged; `"sync"` adds `fdatasync`; `"none"` is the store of 0.7.0; `log_bytes` 64 MiB by default, at least 4096; E0306 for a wrong value); an ask's answer and the tells of a handler wait until the fields it changed are in the log; a record holds only the fields whose packed bytes changed, each whole; `log-<n>.wal` and `Type@key.snap` framed with CRC-32 like the spaces' files (format in `docs/language.md`; 0.7.0 snapshots still read); start = snapshot + the log after it, a torn last record dropped by its checksum; a log past `log_bytes` is checkpointed (at most two logs on disk); group commit by fetch-add into two buffers and a flusher chosen by compare-exchange; `StateLog` in `include/conforma/actor.hpp` and `src/actor.cpp`, wrapped by `ProgramStore` in `src/engine.cpp`; WebAssembly keeps `"none"`. A kill test in `tests/cli.sh` (SIGKILL at a random point, ten times each: interpreter on one and two threads, compiled) lost no acknowledged change. Measured (compiled, 4 shared cores): one actor, 10^6 asks one after another, 327-344 ms without a store, 1135-1271 ms with `"flush"`; `"sync"` about 7,000 asks a second on docker's overlay; open after a kill at 10^6 messages 68-86 ms with the default `log_bytes`. Left: each message packs the whole state; a changed map field is logged whole; a checkpoint writes the snapshots on the thread that triggers it; tells from `par_for` bodies on pool threads are not held; two processes on one store are not prevented; `"sync"` on a real disk not measured |
@@ -271,8 +283,19 @@ measured" in the README.
 
 ### Work that is not on `main`
 
-**Test coverage to 100% (paused by the owner's instruction to work on the geometric algebra
-only).** On `main` there is nothing of it yet. What was learned, so it can be picked up:
+**Test coverage to 100% (resumed after release 0.7.0, when the owner asked for it again).**
+The target, as decided: 100% of the lines and functions of `src/` and `include/`, measured by
+gcovr with `--exclude-noncode-lines`; code that cannot run in CI's docker (a real GPU behind
+Vulkan, a real QPU host) is excluded with a `GCOVR_EXCL` marker and its reason; branches are
+measured, not aimed at; a line no test can reach is removed, not excluded. The files are
+shared out in groups, each written by its own session on a branch `claude/coverage-<x>`:
+group D (quantum, geometry, pack, the math files, ecga, space_file) is merged in pull
+request 53; groups A, B and C (the front end, the interpreter and values, the C++ back end)
+and `actor.cpp` were still being written when this was last updated; `main.cpp` belongs to
+the worker that builds the docker target `coverage` and the CI floor (it fixes the four
+bugs below), and `par.hpp` with the ParMap part of `native.hpp` wait for the ParMap
+append-in-place work. Look for those branches before starting a group again. What was
+learned before the pause:
 - A coverage target (CMake build type `Coverage`: `-O0 -g --coverage
   -fprofile-update=atomic`; gcovr from Ubuntu's packages) measured 91.1% of the lines of
   `src/` and `include/` (19,315 of 21,196), 88.0% of functions, 55.6% of branches, before
@@ -377,13 +400,25 @@ are not held, and two processes on one store are not prevented);
 and 121 bytes an entry against 33, with a walk downwards a search a step (pull request 51:
 chunks of 64 keys, one thread about 3 times faster, walks 4 to 20 times, 87.5 bytes an entry;
 ascending puts on 4 threads slower, 608-661 ns against 238-269); a ParMap in the
-state of an actor, refused even without a store; an index made after the first value); (5) WebAssembly threads,
+state of an actor, refused even without a store; an index made after the first value);
+(4a) the EC-HNSW index's router channels by grade, the owner's design after release 0.8.0
+(see "What the owner asked for"): a channel each for points, point pairs, circles and
+lines, spheres and planes, each a stack of levels like a skip list whose express lanes are
+chosen by a rule of the entry (its key, not a random draw), so the same entries always give
+the same channels; links between channels where objects meet (a point on a circle or a
+line, a point inside a sphere or on a plane, a point pair on a circle) found by the
+incidence and meet of the geometric algebra on the fused kernels; and walks that start at
+any entry of any channel and go finer or coarser (down or up a level), across to the
+channels of other grades through the objects the entry meets, and along a level either
+way; with nearest search in a channel, a search that starts in one grade and answers in
+another, saving and loading like the rest of a space, and batches without locks;
+(5) WebAssembly threads,
 files in the browser's storage (OPFS) and calls from a worker (item 7 below); (6) the math
 still outside the fused kernels and the GPU's own `SQRT`, `EXP`, `ACOS`, `ASIN` (item 10
 below); (7) the geometric algebra's gaps (the log of a versor of more than two planes, the
 half turn, the general inverse's speed at n = 10); (8) the copies left in compiled
 programs (item 9 below); (9) complex amplitudes and control of the heap; then the network
-transport and module, test coverage to 100% (paused by the owner), and a compiler that
+transport and module, test coverage to 100% (resumed: see "Work that is not on `main`"), and a compiler that
 writes machine code itself. Writing `.synprog` from Conforma is not on the list: the
 meaning engine stores what it keeps in Conforma's own binary format.
 

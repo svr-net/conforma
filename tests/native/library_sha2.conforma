@@ -1,0 +1,93 @@
+// std:hash: SHA-256, SHA-512, their HMACs and CRC-32 against their published test vectors,
+// in one piece and a piece at a time.
+import "std:hash";
+
+def many(b: U8, n: Int) -> Bytes {
+  var out: Bytes = [];
+  for i in 0 .. n {
+    out.append(b);
+  }
+  return out;
+}
+
+def show_sha2() {
+  print(hex(sha256(bytes(""))));
+  print(hex(sha256(bytes("abc"))));
+  print(hex(sha256(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))));
+  print(hex(sha512(bytes("abc"))));
+  print(hex(sha512(bytes("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))));
+  // Around the ends of a block of 64 bytes and of one of 128, where the padding changes shape.
+  let sizes: List<Int> = [1, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 239, 240, 256];
+  for n in sizes {
+    print(n, hex(slice(sha256(many(97, n)), 0, 8)), hex(slice(sha512(many(97, n)), 0, 8)));
+  }
+}
+
+def show_hmac() {
+  let long = bytes("Test Using Larger Than Block-Size Key - Hash Key First");
+  print(hex(hmac_sha256(many(0x0b, 20), bytes("Hi There"))));
+  print(hex(hmac_sha256(bytes("Jefe"), bytes("what do ya want for nothing?"))));
+  print(hex(hmac_sha256(many(0xaa, 131), long)));
+  print(hex(hmac_sha512(many(0x0b, 20), bytes("Hi There"))));
+  print(hex(hmac_sha512(many(0xaa, 131), long)));
+}
+
+def show_crc32() {
+  print(crc32(bytes("123456789")), crc32(bytes("")), crc32(bytes("The quick brown fox jumps over the lazy dog")));
+  print(crc32_more(crc32(bytes("12345")), bytes("6789")) == crc32(bytes("123456789")));
+}
+
+// A piece at a time gives what the whole gives, whatever the sizes of the pieces.
+def show_pieces() {
+  var data: Bytes = [];
+  for i in 0 .. 10000 {
+    data.append(u8((i * i * 31 + 7 * i + 3) % 256));
+  }
+  print(hex(sha256(data)));
+  print(hex(sha512(data)));
+  print(crc32(data));
+  let steps: List<Int> = [1, 7, 63, 64, 65, 127, 128, 129, 1000, 10000];
+  var same = 0;
+  for step in steps {
+    var a = Sha256.start();
+    var b = Sha512.start();
+    var c: U32 = 0;
+    var at = 0;
+    while (at < len(data)) {
+      let to = min(at + step, len(data));
+      a.add(slice(data, at, to));
+      b.add(slice(data, at, to));
+      c = crc32_more(c, slice(data, at, to));
+      at = to;
+    }
+    if (a.finish() == sha256(data) && b.finish() == sha512(data) && c == crc32(data)) {
+      same += 1;
+    }
+  }
+  print(same, len(steps));
+}
+
+// A hundred thousand times "a", a thousand bytes at a time.
+def show_many() {
+  let piece = many(97, 1000);
+  var a = Sha256.start();
+  var b = Sha512.start();
+  var c: U32 = 0;
+  for i in 0 .. 100 {
+    a.add(piece);
+    b.add(piece);
+    c = crc32_more(c, piece);
+  }
+  print(hex(a.finish()));
+  print(hex(b.finish()));
+  print(c);
+}
+
+def main() -> Int {
+  show_sha2();
+  show_hmac();
+  show_crc32();
+  show_pieces();
+  show_many();
+  return 0;
+}

@@ -4,8 +4,8 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 24 (the types I128 and U128). Work that is not
-on `main` is listed under "Work that is not on `main`".
+Last edited on 2026-12-19, in pull request 25 (SHA-256, SHA-512, HMAC and CRC-32). Work
+that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
 "Where the work stands" and "What comes next" in the same pull request.
@@ -108,7 +108,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 22 once it is merged. Merged so far:
+`main` is at the merge of pull request 25 once it is merged. Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -136,13 +136,14 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 22 | number functions built into the language: `atan2`, `log2`, `fmod`, `frexp`/`ldexp` (`mantissa`, `exponent`, `ldexp`), the bits of a Float and of an integer, `str(x, digits)`, `fixed`, `parse_float` (item 4 below) |
 | 23 | the type `F32`, the 32-bit float (C++'s `float` in a compiled program), `f32(x)`, `f32_bits`, `f32_from_bits`; `F64` is another name of `Float` (item 4 below) |
 | 24 | the types `I128` and `U128` (`__int128` in a compiled program), literals of up to 128 bits, `i128(x)`, `u128(x)` (item 4 below) |
+| 25 | `std:hash`: `sha256`, `sha512`, `Sha256`, `Sha512`, `hmac_sha256`, `hmac_sha512`, `crc32`, `crc32_more`, written in Conforma (item 4 below) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
-24 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
+25 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
 pull request 12, which changed the release script:
 
-- `test`: 292 of 292 unit tests, 64 of 64 command-line checks.
-- `native`: 111 programs give the same standard output, standard error and exit status
+- `test`: 296 of 296 unit tests, 64 of 64 command-line checks.
+- `native`: 112 programs give the same standard output, standard error and exit status
   compiled as in the interpreter.
 - `wasm`: the same programs but one, compiled to WebAssembly with Emscripten 3.1.6 and run
   by Node.js 18.19.1, give the same as in the interpreter; `tests/native/par_collect.conforma`
@@ -371,9 +372,10 @@ come before a network transport, in this order:
    between two), which needs a list insert or a tree in the library.
 3. Numbers: the functions are **done in pull request 22**, the type F32 **in pull request
    23**, the types I128 and U128 **in pull request 24** (below). Nothing is missing here.
-4. The library: SHA-256 and SHA-512, HMAC, Ed25519, CRC-32, DEFLATE, random bytes,
-   directories, `stat`, environment variables, JSON (the engine's `crypto.cpp`,
-   `progcore.cpp`, `store.cpp`, `cli.cpp`).
+4. The library: SHA-256, SHA-512, HMAC and CRC-32 are **done in pull request 25**
+   (below). Still missing: Ed25519, DEFLATE, random bytes, directories, `stat`,
+   environment variables, JSON (the engine's `crypto.cpp`, `progcore.cpp`, `store.cpp`,
+   `cli.cpp`).
 5. Constant lists and maps; arrays of a fixed length.
 6. Calling C++ (`extern`).
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
@@ -705,6 +707,29 @@ built:
   generic function, a map keyed by U128, a struct, lists, `pack`), and the program of the
   new section "128-bit integers: I128 and U128" of `docs/language.md`. No test was
   rewritten. The values were worked out separately in Python.
+
+**SHA-256, SHA-512, HMAC and CRC-32: done in pull request 25.** As it was built:
+- All in `std:hash` (`kHash` in `src/stdlib.cpp`), written in Conforma; nothing changed in
+  the compiler. `Sha256` and `Sha512` are built as `Sha1` is: `start`, `add` (holds less
+  than a block: 64 bytes, or 128 for SHA-512), and `finish`, which works on a copy so more
+  may be added afterwards. The state is `h: List<U32>` or `h: List<U64>`; the round
+  functions use `rotate_right`. SHA-512's count of bits is a `U128`.
+- The round constants: a module holds no `const` list yet (item 5), so `sha256_k()` and
+  `sha512_k()` build them, a row at a time (`put32`, `put64`), because the formatter
+  prints a list literal on one line and every module is in canonical form. `add` builds
+  them only when a whole block is there to work on, `finish` once.
+- `hmac_sha256` and `hmac_sha512` (RFC 2104): a key longer than a block is hashed first;
+  `hmac_key` makes the padded key xor-ed with 0x36 or 0x5c. There is no HMAC that takes
+  its data a piece at a time; one is made from `Sha256` as `hmac_sha256` does it.
+- `crc32_more(crc, data)` and `crc32(data)`: the reflected polynomial 0xedb88320, a bit at
+  a time (no table), so `crc32_more(crc32(a), b)` is the CRC-32 of `a` then `b`.
+- Tests: `library.sha256_and_sha512_give_their_published_hashes` (FIPS 180-4's vectors,
+  and n times "a" around the ends of blocks), `library.sha256_sha512_and_crc32_take_their_data_a_piece_at_a_time`,
+  `library.hmac_gives_the_values_of_rfc_4231` (test cases 1, 2 and 6),
+  `library.crc32_gives_its_check_value`, `tests/native/library_sha2.conforma` (the same,
+  10,000 bytes in pieces of 1 to 10,000, and 100,000 times "a"), and three more lines in
+  the program of the `std:hash` section of `docs/language.md`. No test was rewritten. The
+  values were worked out separately with Python's `hashlib`, `hmac` and `zlib`.
 
 ### 5. Moving the meaning engine onto Conforma
 

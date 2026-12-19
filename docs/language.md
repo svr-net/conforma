@@ -1966,11 +1966,14 @@ true None
 true true true
 ```
 
-`std:hash` hashes bytes. `fnv1a` is short and fast, for tables and for checks against
-accidents. `sha1` is the 160-bit hash that names a content - what a store keeps as the
-name of a source - and is no longer safe against someone who makes two contents with one
-hash on purpose. Both take their data whole or a piece at a time, so a file is hashed
-without being held.
+`std:hash` hashes bytes. `fnv1a` and `crc32` are short and fast, for tables and for
+checks against accidents; `crc32` is the one of zip, gzip and PNG. `sha1` is the 160-bit
+hash that names a content - what a store keeps as the name of a source - and is no longer
+safe against someone who makes two contents with one hash on purpose; `sha256` and
+`sha512` are. `hmac_sha256` and `hmac_sha512` sign data with a secret key (RFC 2104):
+only someone who holds the key makes the same 32 or 64 bytes. All are written in Conforma,
+and every hash takes its data whole or a piece at a time, so a file is hashed without
+being held.
 
 | Function | Gives |
 |---|---|
@@ -1980,6 +1983,11 @@ without being held.
 | `Sha1.start()` | a `Sha1`: a hash being worked out, of nothing yet |
 | `s.add(data)` | nothing: takes the next piece of the data into the caller's `Sha1`, which holds on to less than 64 bytes of it |
 | `s.finish()` | the hash of everything taken, 20 bytes; `s` is as it was, so more may be added |
+| `sha256(data)`, `sha512(data)` | the SHA-256 hash of `Bytes`, 32 bytes, and the SHA-512 hash, 64 bytes |
+| `Sha256.start()`, `Sha512.start()` | a `Sha256` or a `Sha512`, with `add` and `finish` as a `Sha1` has; each holds on to less than one block of 64 or 128 bytes |
+| `hmac_sha256(key, data)`, `hmac_sha512(key, data)` | the HMAC of `data` under `key`: 32 bytes with SHA-256, 64 with SHA-512; a key longer than a block is hashed first |
+| `crc32(data)` | the CRC-32 of `Bytes`, a `U32`: `crc32(bytes("123456789"))` is `0xcbf43926` |
+| `crc32_more(crc, data)` | the same continued from the CRC-32 `crc` of what came before; the CRC-32 of no bytes is 0 |
 | `hex(data)` | `Bytes` as text, two digits `0` .. `9`, `a` .. `f` a byte |
 
 ```conforma
@@ -2008,6 +2016,8 @@ def main() -> Result<Unit, String> with io {
   try close(out);
   print(try sha1_of_file(path), try file_size(path));
   print(hex(sha1(bytes("abc"))), fnv1a(bytes("abc")), fnv1a_more(fnv1a(bytes("a")), bytes("bc")));
+  print(hex(sha256(bytes("abc"))), crc32(bytes("123456789")) == 0xcbf43926);
+  print(hex(hmac_sha256(bytes("key"), bytes("The quick brown fox jumps over the lazy dog"))));
   return remove_file(path);
 }
 ```
@@ -2017,6 +2027,8 @@ prints
 ```
 64ac91e567086f207f305f7ceece02e5c289758f 18890
 a9993e364706816aba3e25717850c26c9cd0d89d 16654208175385433931 16654208175385433931
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
+f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
 ```
 
 The names of a module are the program's names once it is imported with a plain

@@ -126,6 +126,11 @@ notes of a release are its section here (see `.github/release.sh`).
   it gives a value and does nothing else: a function with an effect, one that prints or
   uses qubits (also through a function it calls), one that changes a `var` around it,
   and a function kept as a value are refused (E0327), with the reason.
+- `std:hash`: `sha256` and `sha512`, with `Sha256` and `Sha512` that take their data a
+  piece at a time as `Sha1` does; `hmac_sha256(key, data)` and `hmac_sha512(key, data)`
+  (RFC 2104); `crc32(data)` and `crc32_more(crc, data)`, the CRC-32 of zip, gzip and PNG.
+  Written in Conforma, and tested against the published vectors of FIPS 180-4, RFC 4231
+  and the CRC-32 check value, in one piece and a piece at a time.
 
 ## 0.2.1
 

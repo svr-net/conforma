@@ -177,6 +177,32 @@ TEST(math, a_described_map_gives_the_digits_of_the_compiled_loop) {
   }
 }
 
+TEST(math, dot_rows_gives_the_digits_of_the_described_dot_products) {
+  // The dot products of rows with u as a search computes them (lanes in registers, the rows
+  // asked into the cache ahead): the digits of the SUM kernel's description, for lengths
+  // that are not a multiple of the lanes and that cross blocks.
+  for (const std::size_t n : {std::size_t{1}, std::size_t{7}, std::size_t{8}, std::size_t{9}, std::size_t{31},
+                              std::size_t{32}, std::size_t{33}, std::size_t{4095}, std::size_t{4096}, std::size_t{4097},
+                              std::size_t{9001}}) {
+    const std::size_t rows = 11;
+    std::vector<std::vector<double>> m;
+    std::vector<const double*> pm;
+    for (std::size_t r = 0; r < rows; ++r) m.push_back(numbers(n, 300 + r));
+    for (const auto& row : m) pm.push_back(row.data());
+    const std::vector<double> u = numbers(n, 299);
+    const std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL};
+    const conforma_math_input in[] = {{CONFORMA_MATH_BY_ROW, nullptr, pm.data()}, {CONFORMA_MATH_VECTOR, u.data(), nullptr}};
+    const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, n, rows, 1};
+    std::vector<double> described(rows, 0.0);
+    math::run_described(k, described.data());
+    std::vector<double> fast(rows, 0.0);
+    math::dot_rows(u.data(), n, pm.data(), rows, fast.data());
+    bool same = true;
+    for (std::size_t r = 0; r < rows; ++r) same = same && same_bits(described[r], fast[r]);
+    CHECK_MSG(same, "n = " << n);
+  }
+}
+
 TEST(math, a_described_grid_gives_the_digits_of_the_tiled_loop) {
   // distances from each row of m to q: rows and columns not a multiple of a tile, items
   // across blocks.

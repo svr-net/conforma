@@ -94,8 +94,15 @@ struct Lanes {
       l6 += f(i + 6);
       l7 += f(i + 7);
     }
-    double* lane[kLanes] = {&l0, &l1, &l2, &l3, &l4, &l5, &l6, &l7};
-    for (std::size_t k = 0; i < end; ++i, ++k) *lane[k] += f(i);
+    // The last items, fewer than kLanes: lane by lane, so that no lane's address is taken and
+    // all eight stay in registers in the loop above.
+    if (i < end) l0 += f(i++);
+    if (i < end) l1 += f(i++);
+    if (i < end) l2 += f(i++);
+    if (i < end) l3 += f(i++);
+    if (i < end) l4 += f(i++);
+    if (i < end) l5 += f(i++);
+    if (i < end) l6 += f(i++);
   }
   double total() const noexcept { return ((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7)); }
 };
@@ -106,6 +113,66 @@ double block_sum(std::size_t begin, std::size_t end, F&& f) {
   Lanes lanes;
   lanes.add(begin, end, f);
   return lanes.total();
+}
+
+/// The sum of a[i] * b[i] over the items [0, n) of one block (n <= kBlock), in its lanes: the
+/// block's sum of a SUM kernel whose item is a product, in the order of math.h. An item past n
+/// counts as +0.0, which leaves a lane as it is (a lane starts at +0.0 and, rounding to
+/// nearest, never becomes -0.0), so the last items are taken as a whole group of kLanes.
+inline double dot_block(const double* a, const double* b, std::size_t n) noexcept {
+  double l0 = 0.0, l1 = 0.0, l2 = 0.0, l3 = 0.0, l4 = 0.0, l5 = 0.0, l6 = 0.0, l7 = 0.0;
+  std::size_t i = 0;
+  for (; i + kLanes <= n; i += kLanes) {
+    l0 += a[i] * b[i];
+    l1 += a[i + 1] * b[i + 1];
+    l2 += a[i + 2] * b[i + 2];
+    l3 += a[i + 3] * b[i + 3];
+    l4 += a[i + 4] * b[i + 4];
+    l5 += a[i + 5] * b[i + 5];
+    l6 += a[i + 6] * b[i + 6];
+    l7 += a[i + 7] * b[i + 7];
+  }
+  if (i < n) {
+    double t[kLanes] = {};
+    for (std::size_t k = 0; i + k < n; ++k) t[k] = a[i + k] * b[i + k];
+    l0 += t[0];
+    l1 += t[1];
+    l2 += t[2];
+    l3 += t[3];
+    l4 += t[4];
+    l5 += t[5];
+    l6 += t[6];
+    l7 += t[7];
+  }
+  return ((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7));
+}
+
+/// Asks for the memory of the `bytes` from p to be brought into the cache (a hint; no effect
+/// where the compiler has none).
+inline void prefetch(const void* p, std::size_t bytes) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  const char* c = static_cast<const char*>(p);
+  for (std::size_t at = 0; at < bytes; at += 64) __builtin_prefetch(c + at);
+#else
+  (void)p;
+  (void)bytes;
+#endif
+}
+
+/// out[r] = the sum of rows[r][i] * u[i], i < n, for each r < count: the SUM kernel of one column
+/// whose item is a product (a matrix by a vector, the dot products of a batch of distances),
+/// with grid's digits, one row after another, the rows a few ahead asked into the cache.
+inline void dot_rows(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
+  constexpr std::size_t kAhead = 4;
+  const std::size_t ahead_bytes = std::min<std::size_t>(n, 64) * sizeof(double);
+  for (std::size_t r = 0; r < count && r < kAhead; ++r) prefetch(rows[r], ahead_bytes);
+  for (std::size_t r = 0; r < count; ++r) {
+    if (r + kAhead < count) prefetch(rows[r + kAhead], ahead_bytes);
+    const double* v = rows[r];
+    double total = 0.0;
+    for (std::size_t b = 0; b < n; b += kBlock) total += dot_block(v + b, u + b, std::min(kBlock, n - b));
+    out[r] = total;
+  }
 }
 
 /// Calls body(first, last) for ranges of the blocks [0, blocks): `split` runs them on

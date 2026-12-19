@@ -39,6 +39,59 @@ notes of a release are its section here (see `.github/release.sh`).
   range form is 6.7 to 6.9 MiB at 10^7, 10^8 and 10^9 items, the plain loop's 6.4 to 6.7 MiB;
   folding a list made by `range(0, n)` takes 135 MiB at 10^7 and 1,031 MiB at 10^8.
 
+### A faster EC-HNSW index, with the same graph and the same digits
+
+- The index keeps the entries' points side by side in one block aligned to cache lines,
+  their Omega and tombstones in arrays of their own, and the links of layer 0 in
+  `M_max0 + 1` words an entry (the count, then the ids). A search reads a neighbour's point
+  without a pointer to follow, and asks the points of the neighbours it has not seen into
+  the cache as it finds them.
+- The dot products of a batch keep the eight lanes of a sum in registers (the same order of
+  sums, so the same digits); the buffers of a batch, the heaps of a search and its marks of
+  what it has seen (a 16-bit stamp an entry, cleared once in 65,535 searches) belong to the
+  thread and are not allocated again.
+- Once the beam of a search is full, a kernel first gives a lower bound of each distance,
+  squared (`2 (h + h^3 / 6 + 3 h^5 / 40) <= acos(c)`, `h^2 = (1 - c) / 2`, no root taken),
+  and a neighbour whose bound is beyond the farthest of the beam, with a margin of 1e-12
+  (a thousand times the rounding of either), gets no `acos`. The rule that keeps the links
+  diverse takes the same bound against `gamma` times the candidate's distance. The bound is
+  a kernel like the others: offered to the backend, run from its description by `shared`.
+- `insert_all` makes each entry's choice of links on the threads too (a choice reads only
+  the points, which linking does not change), then the links back to each list, in the
+  order of the entries, one task a list: the graph is the one of linking the entries one
+  after the other, on any number of threads.
+- `exact` sorts only the `k` nearest of the scan.
+- `vector_of` in C++ gives a copy of the entry's point, made at the first call; it stays
+  valid until the point changes, `compact` drops the entry, or the index goes. `point_of`
+  copies the point into a `Vec` of the caller's and keeps nothing: `vector(S, name)` in the
+  language uses it.
+- A saved entry whose list on layer 0 is longer than `M_max0` is refused when it is loaded
+  (the index has `M_max0` places for it; `check_invariants` refused such a list before).
+- The graph, the hits and their digits are those of 0.6.0: at 20,000 and at 100,000 entries
+  of 32 coordinates (the settings below), the digests of the graph built one insert after
+  another, of the graph `insert_batch` builds on 1 and on 4 threads, of the hits of 1000
+  queries and of the exact answers were the same before and after (`--bench
+  --filter=space_basis_profile`, which prints them; `CONFORMA_PROFILE_N` sets the size).
+- Measured at 100,000 entries of 32 coordinates (M 16, `M_max0` 32, `ef_construction` 200,
+  `ef_search` 64, 1000 queries; `--bench --filter=space_basis_at_1e5_entries`, 0.6.0 and
+  this build one after the other in one image on 4 cores, load average 0.5 and 1.0 at
+  their starts):
+
+  | | 0.6.0 | now |
+  |---|---|---|
+  | one insert after another | 207.3 s | 61.6 s |
+  | recall@10 | 0.8510 | 0.8510 |
+  | a query | 484.3 us | 114.9 us |
+  | `insert_batch` on 1 thread | 192.3 s | 65.0 s |
+  | `insert_batch` on 4 threads | 131.0 s | 16.7 s |
+  | `search_batch`, 1000 queries, 1 thread | 0.531 s | 0.109 s |
+  | `search_batch`, 1000 queries, 4 threads | 0.095 s | 0.029 s |
+  | bytes an entry, resident | 616 | 539 |
+  | bytes an entry, counted by `memory_bytes` | 588 | 669 |
+
+  `memory_bytes` counts the room the arrays have grown to: they double as they grow, so at
+  this size they have room for 131,072 entries; the pages not written yet are not resident.
+
 ## 0.6.0
 
 The elliptic conformal geometric algebra in full and spaces as the basis of a meaning engine:

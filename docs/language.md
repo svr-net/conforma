@@ -3272,6 +3272,15 @@ with `insert(S, name, position)`, `update(S, name, position)`, `remove(S, name)`
 `lookup(S, name)`, `size(S)`, `layers(S)`, `layer(S, name)`; `repair(S)` relinks around
 removed entries and `compact(S)` drops them.
 
+The index keeps the entries' points side by side in one block of memory, and a search
+takes the distances from a point to the neighbours it has not seen in one batch: one
+kernel of dot products, then one of the distances. Once the beam is full, only a neighbour
+that comes closer than its farthest member counts, so a kernel first gives a lower bound
+of each distance (`acos(c) >= 2 (h + h^3 / 6 + 3 h^5 / 40)` with `h^2 = (1 - c) / 2`,
+squared, so no root is taken), and a neighbour whose bound is beyond the farthest member,
+with a margin a thousand times the rounding, is passed over without its `acos`. The
+hits, their digits and the graph are those of computing every distance.
+
 ### Entities
 
 Every inserted name is also a virtual actor, reached through a hit's `.entity`:
@@ -3481,10 +3490,10 @@ index, and the router answers them one after another.
 `insert_all(S, names, positions)` inserts many entries in one message, and
 `nearest_all(S, queries, k)` answers many queries. Both share their work out among the
 program's threads (`system { threads: 4 }`; one without it). Each thread searches with
-state of its own, the graph is changed by one thread only, and no thread waits on a lock:
-the others spin until the last one is done. What they give does not depend on the number
-of threads: `nearest_all` gives what `nearest` gives for each query, and `insert_all`
-builds the same graph on one thread or many.
+state of its own, each list of links is changed by one thread at a time, and no thread
+waits on a lock: the others spin until the last one is done. What they give does not
+depend on the number of threads: `nearest_all` gives what `nearest` gives for each query,
+and `insert_all` builds the same graph on one thread or many.
 
 ```conforma
 space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
@@ -3517,10 +3526,13 @@ true
 ```
 
 `insert_all` takes the names in parts of 256: each entry of a part is searched for in the
-graph as it was before the part (on the threads), then linked in order (on one thread),
-with the earlier entries of its part as candidates too. That graph is not the one that
-`insert` one name at a time builds, but its recall is as high (see the measurements in
-the changelog). All the names, or none, are inserted: a name that is already there is an
+graph as it was before the part, then chooses its links from what it found and from the
+earlier entries of its part (both on the threads: a choice reads only the points, which
+linking does not change). Then each entry's own lists are written, and the links back to
+each list are made in the order of the entries, the lists on the threads, so that every
+list comes out as when the entries are linked one after the other. That graph is not the
+one that `insert` one name at a time builds, but its recall is as high (see the
+measurements in the changelog). All the names, or none, are inserted: a name that is already there is an
 error before anything changes. `space_bytes(S)` is what the index and the directory of
 names hold in memory, in bytes.
 

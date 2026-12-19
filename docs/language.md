@@ -13,6 +13,7 @@ here is what both back ends do.
 - [Missing values and errors](#missing-values-and-errors)
 - [Integers of a fixed width, bytes](#integers-of-a-fixed-width-bytes)
 - [Numbers: their bits and their text](#numbers-their-bits-and-their-text)
+- [32-bit floats: F32](#32-bit-floats-f32)
 - [Maps, and changing a value where it is](#maps-and-changing-a-value-where-it-is)
 - [Functions of a type](#functions-of-a-type)
 - [Functions with type parameters](#functions-with-type-parameters)
@@ -73,6 +74,7 @@ makes a native executable of it instead ([compiling](#compiling-ahead-of-time)).
 | `Duration` | `50ns`, `20us`, `3ms`, `2s`, and `4dt` (steps of the device clock, see `quantum { dt }`) |
 | `Stretch` | a duration the scheduler chooses, see [timing](#timing) |
 | `I8 I16 I32 I64`, `U8 U16 U32 U64` | integers of a fixed width, see [integers](#integers-of-a-fixed-width-bytes); `Int` is `I64` |
+| `F32`, `F64` | a 32-bit float, see [32-bit floats](#32-bit-floats-f32); `Float` is `F64` |
 | `Vec` | `[0.5, 0.5, 0.0]`: a list of numbers |
 | `List<T>` | `["a", "b"]`, a list of hits, ... |
 | `Bytes` | another name of `List<U8>`: `bytes("text")`, what `read` gives |
@@ -643,6 +645,55 @@ prints
 Some(-2500) None true
 ```
 
+## 32-bit floats: F32
+
+`F32` is the IEEE 754 single: 24 bits of mantissa (about 7 decimal digits), the largest
+about 3.4e38. It takes half the room of a `Float` in a list, a struct or a packed record,
+and it is C++'s `float`: a compiled program holds an F32 as one.
+
+- `+ - * /`, `-x` and the comparisons work on two F32 values and round the result to 32
+  bits after each step, as C++ does on two floats. The interpreter works a step out as a
+  Float and rounds it; for `+ - * /` and `sqrt` that is the same result, bit for bit.
+- An F32 does not mix with a Float, an `Int` or an integer of a fixed width by itself:
+  `f32(x)` converts a number (or a `Bool`) to the nearest F32, by way of a Float;
+  `float(x)` and `int(x)` convert back. `%` is for integers; `fmod(x, y)` takes two F32.
+- A literal beside an F32 is an F32, and so is each part of an expression of literals
+  (`let third: F32 = 1 / 3.0;`): each literal is the nearest F32, which is to be finite
+  (E0102 otherwise).
+- The math functions give an F32 for an F32 (two F32 for those of two numbers): `sqrt`,
+  `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `abs`,
+  `min`, `max`, `pow`, `atan2`, `hypot`, `fmod`, `round(x, decimals)`, `mantissa`,
+  `ldexp`; each is worked out as a Float and rounded. `floor`, `ceil`, `round(x)` and
+  `exponent` give an `Int`, `is_finite` and `is_nan` a `Bool`, `str` and `fixed` text.
+- `f32_bits(x)` gives the 32 bits of an F32 as a `U32`, `f32_from_bits(b)` the F32 of
+  them. Packed, an F32 is four bytes, low byte first.
+- `F32` has the traits `Number` and `Ordered`, so a function with a `T: Number` takes it;
+  it is not a map key, as a Float is not. `print` and `str(x)` write six significant
+  digits, as for a Float; `str(x, 9)` writes all an F32 holds.
+
+```conforma
+let a: F32 = 0.1;
+let b: F32 = 0.2;
+let c = a + b;
+print(c == 0.3, str(c, 9), str(float(a) + float(b), 17), f32_bits(c));
+var acc: F32 = 0;
+for i in 0 .. 10 {
+  acc += 0.1;
+}
+let big: F32 = 16777216;
+print(str(acc, 9), str(big + 1.0, 9), str(sqrt(f32(2)), 9), pack(f32(1.0)));
+let xs: List<F32> = [0.5, 1.25, 2];
+print(xs, len(pack(xs)), f32(1.0e-50), float(f32(0.1)) == 0.1);
+```
+
+prints
+
+```
+true 0.300000012 0.30000000447034836 1050253722
+1.00000012 16777216 1.41421354 [0, 0, 128, 63]
+[0.5, 1.25, 2] 13 0 false
+```
+
 ## Maps, and changing a value where it is
 
 `Map<K, V>` maps keys to values. A key is an integer, a `String` or a `Bool`, or a struct,
@@ -983,9 +1034,9 @@ at that use - the call, or the type as it is written - and says which function i
 missing or differs (E0324).
 
 Three traits belong to the language for the operators: a type is `Ordered` when two of
-its values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`,
+its values are compared with `<`, `<=`, `>` and `>=` (the whole numbers, `Float`, `F32`,
 `String`, `Duration`, `Angle`); a `Number` when `+`, `-`, `*` and `/` on two of its values
-give one more and `-x` is its negative (the whole numbers and `Float`); and an `Integer`
+give one more and `-x` is its negative (the whole numbers, `Float` and `F32`); and an `Integer`
 when `%`, the bit operators `&`, `|`, `^`, `~` and the shifts `<<`, `>>` work on it too
 (`Int` and the integers of a fixed width). Every `Integer` is a `Number` and every
 `Number` is `Ordered`, so a `T: Number` is also compared. Both sides of an operator are
@@ -1765,7 +1816,7 @@ back at Cell(row: 0, col: 0)
 `std:num` works on numbers. `Int` wraps when a result does not fit, as the integers of a
 fixed width do; the `checked_` functions and the `to_` conversions say so with `None`
 instead. A function with a type parameter is made for the number type it is used with -
-`Int`, `Float` or an integer of a fixed width - and wraps in that type: `clamp` takes an
+`Int`, `Float`, `F32` or an integer of a fixed width - and wraps in that type: `clamp` takes an
 `Ordered` type, `gcd` and `lcm` an `Integer`, the others a `Number`. Built in and not
 here again: `abs`, `min`, `max`, `pow` (of Floats), `floor`, `ceil`, `round`; the
 smallest and the largest item of a list are `smallest` and `largest` of `std:list`.
@@ -2051,6 +2102,7 @@ unpack(data);`). Where nothing names it, that is an error (E0312).
 | `U16`, `U32`, `U64` | a varint: seven bits a byte, low bits first |
 | `U8`, `Bool` | one byte |
 | `Float` | eight bytes, IEEE 754, low byte first |
+| `F32` | four bytes, IEEE 754, low byte first |
 | `String`, `Bytes` | the length in bytes as a varint, then the bytes |
 | `Vec`, `List<T>` | the count as a varint, then the items (a `Vec` item is eight bytes) |
 | `Map<K, V>` | the count as a varint, then key and value of each entry, in the map's order |
@@ -2083,7 +2135,10 @@ conforma build program.conforma -o program
 types - an `Int` is a 64-bit integer in a register, a struct is a struct, a
 `List<Fact>` is a vector of structs, `match` is a switch - and compiles that with the
 system's C++ compiler at `-O2`, linked with the runtime library for actors, spaces and
-the quantum simulators. `conforma emit-cpp` prints the translation unit. There is no
+the quantum simulators. It is compiled with `-ffp-contract=off`: each `*`, `+` and `-`
+of a Float or an F32 rounds on its own, as in the interpreter, and none is fused with
+the next into one multiply-add (which rounds once, and so can give another number:
+`big * 10.0 - big * 10.0` with `big = 1e308` is not a number, but -inf fused). `conforma emit-cpp` prints the translation unit. There is no
 interpreter and no program text in the executable; it starts in `main` (or at the first
 statement), takes its arguments from the command line, and exits with the status `main`
 returns.

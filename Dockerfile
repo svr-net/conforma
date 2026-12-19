@@ -83,7 +83,7 @@ COPY --from=tsan-build /out/ /
 
 # --- the plain g++ command of the README, without CMake -----------------------------
 FROM sources AS direct-build
-RUN g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc src/*.cpp -o conforma -pthread \
+RUN g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc src/*.cpp -o conforma -pthread \
  && mkdir -p /out && ./conforma run examples/tour.conforma > /out/direct.txt \
  && cmp /out/direct.txt examples/tour.expected && cat /out/direct.txt
 
@@ -184,7 +184,7 @@ COPY include/ include/
 COPY src/ src/
 RUN mkdir -p /wasm \
  && ls src/*.cpp | grep -v '^src/main.cpp$' | xargs -P "$(nproc)" -I{} sh -c \
-      'em++ -std=c++20 -O2 -fwasm-exceptions -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc -c {} -o /wasm/$(basename {} .cpp).o' \
+      'em++ -std=c++20 -O2 -ffp-contract=off -fwasm-exceptions -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc -c {} -o /wasm/$(basename {} .cpp).o' \
  && emar rcs /wasm/libconforma.a /wasm/*.o
 
 FROM wasm-toolchain AS wasm-run

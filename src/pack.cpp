@@ -8,6 +8,7 @@
 //   U16, U32, U64        a varint: seven bits a byte, low bits first, in its shortest form
 //   U8, Bool             one byte (a Bool is 0 or 1)
 //   Float                eight bytes, IEEE 754, low byte first
+//   F32                  four bytes, IEEE 754, low byte first
 //   String               its length in bytes as a varint, then the bytes
 //   Bytes                the same
 //   Vec, List<Float>     the count as a varint, then eight bytes each
@@ -21,6 +22,7 @@
 // The layout of a type as text, which the two back ends hand to the built-ins:
 //
 //   i b w d  Int I8 I16 I32      B W D Q  U8 U16 U32 U64      f t s u  Float Bool String Unit
+//   g  F32
 //   v  Vec or List<Float>        y  Bytes                     L<T>  M<K><V>  O<T>  R<T><E>
 //   S<name>{<field>:<T>;...}     a struct, where it is first met
 //   E<name>{<variant>:<T>...;...}  an enum, where it is first met
@@ -41,7 +43,7 @@ namespace conforma {
 namespace {
 
 struct Layout final : MessagePayload {
-  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record };
+  enum class Kind : std::uint8_t { Int, I8, I16, I32, U8, U16, U32, U64, Float, Bool, String, Unit, Vec, Bytes, List, Map, Option, Result, Record, F32 };
   struct Node {
     Kind kind = Kind::Unit;
     int a = -1;  ///< the item of a List, the key of a Map, the inside of an Option, the Ok of a Result; the record of a Record
@@ -80,6 +82,7 @@ bool packable_part(const Type& t, const ProgramInfo& info, std::set<std::string>
     case K::U32:
     case K::U64:
     case K::Float:
+    case K::F32:
     case K::Bool:
     case K::String:
     case K::Vec: return true;
@@ -127,6 +130,7 @@ void write_layout(const Type& t, const ProgramInfo& info, std::set<std::string>&
     case K::U32: out += 'D'; return;
     case K::U64: out += 'Q'; return;
     case K::Float: out += 'f'; return;
+    case K::F32: out += 'g'; return;
     case K::Bool: out += 't'; return;
     case K::String: out += 's'; return;
     case K::Unit: out += 'u'; return;
@@ -221,6 +225,7 @@ struct LayoutReader {
       case 'D': return leaf(Kind::U32);
       case 'Q': return leaf(Kind::U64);
       case 'f': return leaf(Kind::Float);
+      case 'g': return leaf(Kind::F32);
       case 't': return leaf(Kind::Bool);
       case 's': return leaf(Kind::String);
       case 'u': return leaf(Kind::Unit);
@@ -325,6 +330,11 @@ struct Packer {
       case Kind::U32:
       case Kind::U64: varint(integer(v)); break;
       case Kind::Float: real(v.number()); break;
+      case Kind::F32: {
+        const std::uint32_t bits = f32_bits(v.number());
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(bits >> (8 * i)));
+        break;
+      }
       case Kind::Bool: out.push_back(v.as<bool>() ? 1 : 0); break;
       case Kind::String: {
         const std::string& s = v.as<std::string>();
@@ -517,6 +527,14 @@ struct Unpacker {
         double d = 0.0;
         if (!real(d)) return false;
         out = d;
+        return true;
+      }
+      case Kind::F32: {
+        if (left() < 4) return ended("an F32");
+        std::uint32_t bits = 0;
+        for (int i = 0; i < 4; ++i) bits |= static_cast<std::uint32_t>(at[i]) << (8 * i);
+        at += 4;
+        out = f32_from_bits(bits);
         return true;
       }
       case Kind::Bool: {

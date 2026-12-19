@@ -1297,6 +1297,26 @@ TEST(engine, the_number_functions_read_and_write_the_bits_and_the_text_of_number
   CHECK_EQ(out.lines[4], std::string("Some(-0.001) Some(0.5) Some(inf) None None None"));
 }
 
+TEST(engine, an_f32_rounds_to_32_bits_after_every_step) {
+  const Outcome out = run_ok("let a: F32 = 0.1;\n"
+                             "let b: F32 = 0.2;\n"
+                             "let c = a + b;\n"
+                             "print(str(c, 9), f32_bits(c), c == 0.3, str(float(a) + float(b), 17));\n"
+                             "var acc: F32 = 0;\n"
+                             "for i in 0 .. 10 { acc += 0.1; }\n"
+                             "let big: F32 = 16777216;\n"
+                             "let third: F32 = 1 / 3.0;\n"
+                             "print(str(acc, 9), acc == 1.0, str(big + 1.0, 9), str(big + 2.0, 9), str(third, 9));\n"
+                             "var sum: F32 = 0;\n"
+                             "for i in 0 .. 1000 { sum += 0.001; }\n"
+                             "print(str(sum, 9), pack(f32(1.0)), f32_bits(f32(1.0e-45)), str(sqrt(f32(2)), 9), f32_from_bits(0x3f800000));\n");
+  CHECK_EQ(out.lines.size(), 3u);
+  if (out.lines.size() != 3) return;
+  CHECK_EQ(out.lines[0], std::string("0.300000012 1050253722 true 0.30000000447034836"));
+  CHECK_EQ(out.lines[1], std::string("1.00000012 false 16777216 16777218 0.333333343"));
+  CHECK_EQ(out.lines[2], std::string("0.999990702 [0, 0, 128, 63] 1 1.41421354 1"));
+}
+
 TEST(engine, maps_keep_the_order_of_insertion) {
   const Outcome out = run_ok("var m: Map<String, Int> = map();\n"
                              "for w in [\"b\", \"a\", \"c\", \"a\"] {\n"

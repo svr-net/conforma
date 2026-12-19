@@ -53,6 +53,7 @@ std::string Type::str() const {
     case Kind::Bool: return "Bool";
     case Kind::Int: return "Int";
     case Kind::Float: return "Float";
+    case Kind::F32: return "F32";
     case Kind::String: return "String";
     case Kind::Angle: return "Angle";
     case Kind::Duration: return "Duration";
@@ -433,7 +434,7 @@ struct Checker::Impl {
         {"Vec", K::Vec},     {"Qubit", K::Qubit},       {"CBit", K::CBit},       {"Any", K::Any},
         {"U8", K::U8},       {"U16", K::U16},           {"U32", K::U32},         {"U64", K::U64},
         {"I8", K::I8},       {"I16", K::I16},           {"I32", K::I32},         {"I64", K::Int},
-        {"File", K::File}};
+        {"F32", K::F32},     {"F64", K::Float},         {"File", K::File}};
     if (ref.is_fn) {  // the type of a function kept as a value
       Type fn = make(K::Fn);
       fn.effects = ref.fn_effects;
@@ -664,7 +665,7 @@ struct Checker::Impl {
   /// keeps it from being one ("a Float: the field `level` of `Reading`").
   bool key_parts(const Type& t, std::set<std::string>& seen, std::string& why, const std::string& where) const {
     const auto refuse = [&why, &where](const Type& part) {
-      why = (part.kind == K::Fn ? std::string("a function") : "a " + part.str()) + where;
+      why = (part.kind == K::Fn ? std::string("a function") : (part.kind == K::F32 ? "an " : "a ") + part.str()) + where;
       return false;
     };
     if (t.integral() || t.kind == K::String || t.kind == K::Bool || t.kind == K::Error) return true;
@@ -1225,6 +1226,7 @@ struct Checker::Impl {
       case K::Bool:
       case K::Int:
       case K::Float:
+      case K::F32:
       case K::String:
       case K::Angle:
       case K::Duration:
@@ -1242,8 +1244,8 @@ struct Checker::Impl {
     }
   }
   bool owns_functions(const std::string& name) const {
-    static const std::set<std::string> simple = {"Bool", "Int", "Float", "String", "Angle", "Duration", "Vec", "U8", "U16",
-                                                 "U32",  "U64", "I8",    "I16",    "I32",   "File",     "Bytes"};
+    static const std::set<std::string> simple = {"Bool", "Int", "Float", "F32", "String", "Angle", "Duration", "Vec", "U8",
+                                                 "U16",  "U32", "U64",   "I8",  "I16",    "I32",   "File",     "Bytes"};
     return info.structs.count(name) != 0 || info.enums.count(name) != 0 || simple.count(name) != 0 || is_pattern_type(name);
   }
   // --- traits -------------------------------------------------------------------------
@@ -1319,12 +1321,12 @@ struct Checker::Impl {
   }
   bool has_builtin_trait(const Type& t, const std::string& trait, std::string& why) const {
     if (trait == "Ordered") {
-      if (t.integral() || t.kind == K::Float || t.kind == K::String || t.kind == K::Duration || t.kind == K::Angle) return true;
+      if (t.integral() || t.floating() || t.kind == K::String || t.kind == K::Duration || t.kind == K::Angle) return true;
       why = "two values of it are not compared with `<`";
       return false;
     }
     if (trait == "Number") {
-      if (t.integral() || t.kind == K::Float) return true;
+      if (t.integral() || t.floating()) return true;
       why = "it is not a number";
       return false;
     }
@@ -2957,6 +2959,33 @@ struct Checker::Impl {
     return false;
   }
 
+  /// Number literals and the arithmetic of them: `1.5`, `-2`, `(1.0 + 2) / 3`. Next to an F32
+  /// it is a constant of that type, as an integer literal is next to a U8.
+  static bool number_literal_only(const Expr& e) {
+    if (e.kind == Expr::Kind::Int || e.kind == Expr::Kind::Float) return true;
+    if (e.kind == Expr::Kind::Unary && e.text == "-") return number_literal_only(*e.args[0]);
+    if (e.kind == Expr::Kind::Binary) {
+      static const std::set<std::string> ops = {"+", "-", "*", "/"};
+      return ops.count(e.text) != 0 && number_literal_only(*e.args[0]) && number_literal_only(*e.args[1]);
+    }
+    return false;
+  }
+
+  /// Gives every part of a literal-only expression the type F32: each literal is the nearest
+  /// F32, which is to be finite, and each step rounds as F32 arithmetic does.
+  Type flow_f32_literals(const Expr& e, const Type& want) {
+    if (e.kind == Expr::Kind::Int || e.kind == Expr::Kind::Float) {
+      const double value = e.kind == Expr::Kind::Int ? static_cast<double>(e.integer) : e.number;
+      if (std::isinf(f32_rounded(value))) {
+        error(e.span, "E0102", "the value " + format(e) + " does not fit in an F32 (its largest is about 3.4e38)");
+      }
+      return remember(e, want);
+    }
+    flow_f32_literals(*e.args[0], want);
+    if (e.kind == Expr::Kind::Binary) flow_f32_literals(*e.args[1], want);
+    return remember(e, want);
+  }
+
   /// Gives every part of a literal-only expression the fixed-width type `want`
   /// (the count of a shift stays a number of its own).
   Type flow_literals(const Expr& e, const Type& want) {
@@ -2982,6 +3011,7 @@ struct Checker::Impl {
       return false;
     }
     if ((want.fixed() || numeric_standin(want)) && literal_only(e)) return true;
+    if (want.kind == K::F32 && number_literal_only(e)) return true;
     if (e.kind == Expr::Kind::Ident && e.text == "None") return true;
     if (e.kind == Expr::Kind::Call && (e.text == "Ok" || e.text == "Err" || e.text == "Some" || e.text == "map")) return true;
     if (!built_pattern(e).empty()) return true;
@@ -3111,6 +3141,7 @@ struct Checker::Impl {
     } else {
       a = check_expr(lhs);
       b = takes_type(rhs, a) ? flow(rhs, a) : check_expr(rhs);
+      if (b.kind == K::F32 && number_literal_only(lhs)) a = flow(lhs, b);  // `1.5 * x`: the literal is an F32 too
     }
   }
 
@@ -3136,6 +3167,7 @@ struct Checker::Impl {
     }
     if (adapt_literal(e, want)) return want;
     if ((want.fixed() || numeric_standin(want)) && literal_only(e)) return flow_literals(e, want);
+    if (want.kind == K::F32 && number_literal_only(e)) return flow_f32_literals(e, want);
     if (e.kind == Expr::Kind::Ident && e.text == "None" && want.kind == K::Option && find("None") == nullptr) {
       return remember(e, want);
     }
@@ -3345,6 +3377,18 @@ struct Checker::Impl {
     if (bits) {
       error(span, "E0302", "`" + op + "` works on integers, found " + a.str() + " and " + b.str());
       return make(K::Error);
+    }
+    if (a.kind == K::F32 || b.kind == K::F32) {  // 32-bit floats: with each other only
+      if (a.kind != b.kind) {
+        error(span, "E0302", "`" + op + "` cannot mix " + a.str() + " and " + b.str(),
+              "convert explicitly: f32(...) on the " + (a.kind == K::F32 ? b.str() : a.str()) + ", or float(...) on the F32");
+        return ordering ? make(K::Bool) : make(K::Error);
+      }
+      if (op == "%") {
+        error(span, "E0302", "`%` needs two Int values, found " + a.str() + " and " + b.str(), "the remainder of two F32 values is `fmod(x, y)`");
+        return make(K::Error);
+      }
+      return ordering ? make(K::Bool) : a;
     }
     if (a.fixed() || b.fixed()) {
       error(span, "E0302", "`" + op + "` cannot mix " + a.str() + " and " + b.str(),
@@ -4150,11 +4194,29 @@ struct Checker::Impl {
   }
 
   /// Numeric argument of a math function or a gate parameter.
-  void numeric_arg(const Expr& e, const std::string& where) {
+  /// An Int, a Float, an F32 or an angle; its type.
+  Type numeric_arg(const Expr& e, const std::string& where) {
     const Type t = check_expr(e);
-    if (!t.numeric() && t.kind != K::Angle && t.kind != K::Error && t.kind != K::Any) {
+    if (!t.numeric() && t.kind != K::F32 && t.kind != K::Angle && t.kind != K::Error && t.kind != K::Any) {
       error(e.span, "E0302", where + " needs a number or an angle, found " + t.str());
     }
+    return t;
+  }
+
+  /// The two numbers of `atan2`, `hypot`, `fmod`, `min`, `max` and `pow`, typed together, so
+  /// that a literal beside an F32 is an F32. True when one of them is an F32: the function
+  /// then works on two F32 values and gives one (an error says so when the other is not).
+  bool f32_pair(const Expr& call, Type& a, Type& b) {
+    ++silent;
+    pair_types(*call.args[0], *call.args[1], a, b);
+    --silent;
+    if (a.kind != K::F32 && b.kind != K::F32) return false;
+    pair_types(*call.args[0], *call.args[1], a, b);
+    if (a.kind != b.kind && a.kind != K::Error && b.kind != K::Error) {
+      error(call.span, "E0302", "`" + call.text + "` cannot mix " + a.str() + " and " + b.str(),
+            "convert explicitly: f32(...) on the " + (a.kind == K::F32 ? b.str() : a.str()) + ", or float(...) on the F32");
+    }
+    return true;
   }
 
   bool arity(const Expr& e, std::size_t lo, std::size_t hi) {
@@ -4481,44 +4543,60 @@ struct Checker::Impl {
         const Type t = check_expr(arg(0));
         if (!t.integral() && t.kind != K::Bool && t.kind != K::Error && t.kind != K::Any) {
           error(arg(0).span, "E0302", "`" + fn + "` converts an integer (it keeps the low bits), found " + t.str(),
-                t.kind == K::Float ? "make it an Int first: `" + fn + "(int(x))`" : "");
+                t.floating() ? "make it an Int first: `" + fn + "(int(x))`" : "");
         }
       }
       return make(cast->second);
     }
 
     // --- math ---------------------------------------------------------------------------
-    if (fn == "round") {  // round(x) -> Int; round(x, decimals) -> Float
+    if (fn == "round") {  // round(x) -> Int; round(x, decimals) -> Float (F32 for an F32)
+      Type x = make(K::Error);
       if (arity(e, 1, 2)) {
-        numeric_arg(arg(0), "`round`");
+        x = numeric_arg(arg(0), "`round`");
         if (e.args.size() == 2) expect_type(arg(1), make(K::Int), "the number of decimals");
       }
-      return e.args.size() == 2 ? make(K::Float) : make(K::Int);
+      return e.args.size() == 2 ? make(x.kind == K::F32 ? K::F32 : K::Float) : make(K::Int);
     }
     static const std::set<std::string> unary_math = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan",
                                                      "exp",  "log", "log2", "log10", "abs", "floor", "ceil"};
-    if (unary_math.count(fn) != 0) {
-      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
-      if (fn == "abs" && e.args.size() == 1 && info.expr_types[&arg(0)].kind == K::Int) return make(K::Int);
-      return fn == "floor" || fn == "ceil" ? make(K::Int) : make(K::Float);
+    if (unary_math.count(fn) != 0) {  // of an F32, an F32: worked out as a Float, then rounded
+      Type x = make(K::Error);
+      if (arity(e, 1, 1)) x = numeric_arg(arg(0), "`" + fn + "`");
+      if (fn == "abs" && e.args.size() == 1 && x.kind == K::Int) return make(K::Int);
+      if (fn == "floor" || fn == "ceil") return make(K::Int);
+      return make(x.kind == K::F32 ? K::F32 : K::Float);
     }
     if (fn == "atan2" || fn == "hypot" || fn == "fmod") {
-      if (arity(e, 2, 2)) {
-        numeric_arg(arg(0), "`" + fn + "`");
-        numeric_arg(arg(1), "`" + fn + "`");
-      }
+      if (!arity(e, 2, 2)) return make(K::Float);
+      Type a;
+      Type b;
+      if (f32_pair(e, a, b)) return make(K::F32);
+      numeric_arg(arg(0), "`" + fn + "`");
+      numeric_arg(arg(1), "`" + fn + "`");
       return make(K::Float);
     }
     if (fn == "is_finite" || fn == "is_nan" || fn == "mantissa" || fn == "exponent") {
-      if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
-      return fn == "mantissa" ? make(K::Float) : fn == "exponent" ? make(K::Int) : make(K::Bool);
+      Type x = make(K::Error);
+      if (arity(e, 1, 1)) x = numeric_arg(arg(0), "`" + fn + "`");
+      if (fn == "mantissa") return make(x.kind == K::F32 ? K::F32 : K::Float);
+      return fn == "exponent" ? make(K::Int) : make(K::Bool);
     }
     if (fn == "ldexp") {
+      Type x = make(K::Error);
       if (arity(e, 2, 2)) {
-        numeric_arg(arg(0), "`ldexp`");
+        x = numeric_arg(arg(0), "`ldexp`");
         expect_type(arg(1), make(K::Int), "the power of two of `ldexp`");
       }
-      return make(K::Float);
+      return make(x.kind == K::F32 ? K::F32 : K::Float);
+    }
+    if (fn == "f32_bits") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::F32), "`f32_bits`");
+      return make(K::U32);
+    }
+    if (fn == "f32_from_bits") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::U32), "`f32_from_bits`");
+      return make(K::F32);
     }
     if (fn == "float_bits") {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::Float), "`float_bits`");
@@ -4534,7 +4612,7 @@ struct Checker::Impl {
       const Type t = check_expr(arg(0));
       if (!t.integral() && t.kind != K::Error && t.kind != K::Any) {
         error(arg(0).span, "E0302", "`" + fn + "` works on the bits of an integer, found " + t.str(),
-              t.kind == K::Float ? "the bits of a Float are `float_bits(x)`" : "");
+              t.kind == K::Float ? "the bits of a Float are `float_bits(x)`" : t.kind == K::F32 ? "the bits of an F32 are `f32_bits(x)`" : "");
       }
       if (rotate) expect_type(arg(1), make(K::Int), "the number of places of `" + fn + "`");
       return rotate ? (t.integral() ? t : make(K::Error)) : make(K::Int);
@@ -4552,6 +4630,11 @@ struct Checker::Impl {
     }
     if (fn == "min" || fn == "max" || fn == "pow") {
       if (!arity(e, 2, 2)) return make(K::Float);
+      {
+        Type a;
+        Type b;
+        if (f32_pair(e, a, b)) return make(K::F32);
+      }
       if (fn != "pow") {  // two integers of one fixed width
         Type a;
         Type b;
@@ -4572,11 +4655,19 @@ struct Checker::Impl {
     if (fn == "int" || fn == "float") {
       if (arity(e, 1, 1)) {
         const Type t = check_expr(arg(0));
-        const bool ok = t.numeric() || t.fixed() || t.kind == K::Angle || t.kind == K::Bool || t.kind == K::CBit ||
+        const bool ok = t.numeric() || t.fixed() || t.kind == K::F32 || t.kind == K::Angle || t.kind == K::Bool || t.kind == K::CBit ||
                         t.kind == K::CReg || t.kind == K::Duration || t.kind == K::Any || t.kind == K::Error;
         if (!ok) error(arg(0).span, "E0302", "`" + fn + "` cannot convert " + t.str());
       }
       return fn == "int" ? make(K::Int) : make(K::Float);
+    }
+    if (fn == "f32") {  // to the nearest F32 (by way of a Float)
+      if (arity(e, 1, 1)) {
+        const Type t = check_expr(arg(0));
+        const bool ok = t.numeric() || t.fixed() || t.kind == K::F32 || t.kind == K::Bool || t.kind == K::Any || t.kind == K::Error;
+        if (!ok) error(arg(0).span, "E0302", "`f32` cannot convert " + t.str());
+      }
+      return make(K::F32);
     }
     if (fn == "deg" || fn == "rad") {
       if (arity(e, 1, 1)) numeric_arg(arg(0), "`" + fn + "`");
@@ -4587,7 +4678,7 @@ struct Checker::Impl {
         const Type t = check_expr(arg(0));
         if (affine(t)) error(arg(0).span, "E0506", "a qubit has no text form; measure it first");
         if (e.args.size() == 2) {  // str(x, digits): a number with that many significant digits
-          if (!t.numeric() && t.kind != K::Error && t.kind != K::Any) {
+          if (!t.numeric() && t.kind != K::F32 && t.kind != K::Error && t.kind != K::Any) {
             error(arg(0).span, "E0302", "`str(x, digits)` writes a number, found " + t.str());
           }
           expect_type(arg(1), make(K::Int), "the number of significant digits of `str`");
@@ -5254,7 +5345,8 @@ struct Checker::Impl {
           }
           return t;
         }
-        if (!t.numeric() && !t.fixed() && t.kind != K::Angle && t.kind != K::Duration && t.kind != K::Vec && t.kind != K::Error && t.kind != K::Any) {
+        if (!t.numeric() && !t.fixed() && t.kind != K::F32 && t.kind != K::Angle && t.kind != K::Duration && t.kind != K::Vec &&
+            t.kind != K::Error && t.kind != K::Any) {
           error(e.span, "E0302", "`-` needs a number, found " + t.str());
           return make(K::Error);
         }
@@ -6026,7 +6118,7 @@ struct Checker::Impl {
   /// Is the expression built from literals, other constants, operators and the number
   /// conversions only? Such a value is the same wherever it is written.
   bool constant_value(const Expr& e) {
-    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int", "float"};
+    static const std::set<std::string> conversions = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "int", "float", "f32"};
     switch (e.kind) {
       case Expr::Kind::Int:
       case Expr::Kind::Float:
@@ -6081,7 +6173,7 @@ struct Checker::Impl {
         error(decl.init->span, "E0302", "the constant `" + name + "` is " + want.str() + ", but its value is " + got.str());
       }
       type = decl.type.empty() ? got : want;
-      const bool plain = type.integral() || type.kind == K::Float || type.kind == K::Bool || type.kind == K::String ||
+      const bool plain = type.integral() || type.floating() || type.kind == K::Bool || type.kind == K::String ||
                          type.kind == K::Angle || type.kind == K::Duration || type.kind == K::Error;
       if (!plain) {
         error(decl.span, "E0318", "a constant is a number, a Bool, a String, an angle or a duration, not " + type.str());

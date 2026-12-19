@@ -78,6 +78,13 @@ notes of a release are its section here (see `.github/release.sh`).
   `Option<Float>` that takes only a whole decimal number, `inf` or `nan`. A compiled
   program calls the C library and `<bit>` directly; the interpreter and WebAssembly give
   the same.
+- `F32`, the 32-bit float, C++'s `float` in a compiled program (`F64` is another name of
+  `Float`). Its arithmetic rounds to 32 bits after each step, it does not mix with
+  another number without `f32(x)`, `float(x)` or `int(x)`, a literal beside it is one
+  (each literal the nearest F32, a too large one refused with E0102), and the math
+  functions give an F32 for an F32, worked out as a Float and rounded. `f32_bits(x)` and
+  `f32_from_bits(b)` give and take its 32 bits as a `U32`; packed, it is four bytes. It
+  has `Number` and `Ordered`, so `std:num` and functions with a `T: Number` take it.
 
 **Actors**
 
@@ -127,6 +134,11 @@ refused ("Cannot upload assets to an immutable release").
   published; a draft made from another commit stops the script. A published release that
   is immutable and lacks a file is said and left as it is, and the release job ends
   without an error.
+- Fixed: a compiled program could fuse a multiplication with the addition or subtraction
+  after it into one multiply-add, which rounds once, and so give another number than the
+  interpreter: compiled to WebAssembly, `big * 10.0 - big * 10.0` with `big = 1e308` was
+  -inf, not "not a number". Programs, the runtime library and the interpreter are now
+  compiled with `-ffp-contract=off`, so each step rounds on its own.
 
 ## 0.2.0
 

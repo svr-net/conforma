@@ -455,7 +455,11 @@ int cmd_build(const Args& args) {
     const char* env = std::getenv(wasm ? "EMXX" : "CXX");
     cxx = env != nullptr && *env != '\0' ? env : wasm ? "em++" : "c++";
   }
-  std::string command = shell_quote(cxx) + " -std=c++20 -O2 -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " ";
+  // -ffp-contract=off: each `*`, `+` and `-` rounds as the interpreter's does. Fused into one
+  // multiply-add, `a * b - c` rounds once: clang does so by default (Emscripten's too, when it
+  // works a constant out), g++ where the machine has the instruction.
+  std::string command =
+      shell_quote(cxx) + " -std=c++20 -O2 -ffp-contract=off -I" + shell_quote(include_dir) + " " + shell_quote(cpp_path) + " ";
   const std::string object_path = output + ".wasm.o";     // WebAssembly: the program, compiled
   const std::string loader_path = output + ".loader.js";  // WebAssembly: becomes the end of program.js
   if (wasm) {

@@ -577,7 +577,8 @@ struct Type {
     U8, U16, U32, U64, I8, I16, I32,  ///< integers of a fixed width (Int is the 64-bit signed one); keep together
     Struct, Enum, Option, Result, Map,
     File,  ///< an open file or a standard stream: a handle, shared by its copies
-    Fn     ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
+    Fn,    ///< a function kept as a value: `params`, what it gives (`elem`; none = nothing), `effects`
+    F32    ///< a 32-bit float: its arithmetic rounds to 32 bits and never mixes with another type
   };
   Kind kind = Kind::Error;
   std::string name;            ///< space of Point / Hit / Route / Space; actor type of Actor; name of a Struct / Enum
@@ -589,6 +590,8 @@ struct Type {
   std::string str() const;
   bool is(Kind k) const noexcept { return kind == k; }
   bool numeric() const noexcept { return kind == Kind::Int || kind == Kind::Float; }
+  /// Float or F32.
+  bool floating() const noexcept { return kind == Kind::Float || kind == Kind::F32; }
   /// U8 .. I32: arithmetic wraps in the type's width and never mixes with another type.
   bool fixed() const noexcept { return kind >= Kind::U8 && kind <= Kind::I32; }
   bool integral() const noexcept { return kind == Kind::Int || fixed(); }

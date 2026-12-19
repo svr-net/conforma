@@ -171,6 +171,7 @@ std::string ctype(const Type& t) {
     case K::Bool: return "bool";
     case K::Int: return "std::int64_t";
     case K::Float: return "double";
+    case K::F32: return "float";
     case K::String: return "std::string";
     case K::Vec: return "std::vector<double>";
     case K::List: return "std::vector<" + part(t.elem) + ">";
@@ -193,7 +194,7 @@ std::string ctype(const Type& t) {
 
 bool is_vector(const std::string& c) { return c.rfind("std::vector<", 0) == 0; }
 bool is_scalar(const std::string& c) {
-  return c == "bool" || c == "double" || c == "cf::Unit" || c.rfind("std::int", 0) == 0 || c.rfind("std::uint", 0) == 0;
+  return c == "bool" || c == "double" || c == "float" || c == "cf::Unit" || c.rfind("std::int", 0) == 0 || c.rfind("std::uint", 0) == 0;
 }
 /// Is some part of the value held as a boxed Value (so that reading it as a typed value can fail)?
 bool has_boxed(const Type& t) {
@@ -202,6 +203,7 @@ bool has_boxed(const Type& t) {
     case K::Bool:
     case K::Int:
     case K::Float:
+    case K::F32:
     case K::String:
     case K::Vec:
     case K::Struct:
@@ -846,8 +848,11 @@ class Generator {
     switch (e.kind) {
       case Expr::Kind::Int:
         if (t.fixed()) return {fixed_literal(t, false, static_cast<std::uint64_t>(e.integer)), false};
+        if (t.kind == K::F32) return {"static_cast<float>(" + number(static_cast<double>(e.integer)) + ")", false};
         return {integer(e.integer), false};
-      case Expr::Kind::Float: return {number(e.number), false};
+      case Expr::Kind::Float:
+        if (t.kind == K::F32) return {"static_cast<float>(" + number(e.number) + ")", false};
+        return {number(e.number), false};
       case Expr::Kind::String: return {text_literal(e.text), false};
       case Expr::Kind::Bool: return {e.boolean ? "true" : "false", false};
       case Expr::Kind::Duration: {
@@ -895,7 +900,7 @@ class Generator {
         const Code x = gen(*e.args[0]);
         if (e.text == "~" && a.integral()) return {"cf::bnot(" + x.text + ")", x.effect};
         if (e.text == "-" && a.integral()) return {"cf::neg(" + x.text + ")", x.effect};
-        if (e.text == "-" && a.kind == K::Float) return {"(-" + x.text + ")", x.effect};
+        if (e.text == "-" && a.floating()) return {"(-" + x.text + ")", x.effect};
         return convert({"ctx.unary(" + quote(e.text) + ", " + convert(x, a, make(K::Any), e.span).text + ", " + sp + ")", true}, make(K::Any), t, e.span);
       }
       case Expr::Kind::Binary: return binary(e);
@@ -1179,6 +1184,12 @@ class Generator {
         return "cf::" + name->second + "(" + o[0] + ", " + o[1] + (fails ? ", " + sp : "") + ")";
       });
       return {text, x0.effect || y0.effect || fails};
+    }
+    if (a.kind == K::F32 && b.kind == K::F32 && op != "%") {  // 32-bit arithmetic, as C++ does it on two floats
+      const std::string text = ordered({x0, y0}, compare ? "bool" : "float", [&](const std::vector<std::string>& o) {
+        return "(" + o[0] + " " + op + " " + o[1] + ")";
+      });
+      return {text, x0.effect || y0.effect};
     }
     if (numeric(a) && numeric(b)) {  // an Int beside a Float counts as a Float
       const Code x = convert(x0, a, make(K::Float), at);
@@ -1539,6 +1550,55 @@ class Generator {
       const Code x = as(arg(0), make(K::Float));
       return {"std::" + fn + "(" + x.text + ")", x.effect};
     }
+    // --- an F32: worked out as a double, then rounded, as the interpreter does ----------------
+    const bool one_f32 = n == 1 && arg_type(0).kind == K::F32;
+    const auto widened = [](const std::string& x) { return "static_cast<double>(" + x + ")"; };
+    if (math.count(fn) != 0 && one_f32) {
+      const Code x = gen(arg(0));
+      return {"static_cast<float>(std::" + fn + "(" + widened(x.text) + "))", x.effect};
+    }
+    static const std::set<std::string> f32_pairs = {"atan2", "hypot", "fmod", "pow", "min", "max"};
+    if (f32_pairs.count(fn) != 0 && n == 2 && arg_type(0).kind == K::F32 && arg_type(1).kind == K::F32) {
+      const Code x = gen(arg(0));
+      const Code y = gen(arg(1));
+      const std::string callee = fn == "min" ? "cf::min2" : fn == "max" ? "cf::max2" : "std::" + fn;
+      return {ordered({x, y}, "float", [&](const std::vector<std::string>& o) {
+                return "static_cast<float>(" + callee + "(" + widened(o[0]) + ", " + widened(o[1]) + "))";
+              }),
+              x.effect || y.effect};
+    }
+    if (fn == "abs" && one_f32) {
+      const Code x = gen(arg(0));
+      return {"std::fabs(" + x.text + ")", x.effect};
+    }
+    if ((fn == "floor" || fn == "ceil" || (fn == "round" && n == 1)) && one_f32) {
+      const Code x = gen(arg(0));
+      return {"cf::int_of(std::" + fn + "(" + widened(x.text) + "), " + sp + ")", true};
+    }
+    if ((fn == "is_finite" || fn == "is_nan") && one_f32) {
+      const Code x = gen(arg(0));
+      return {std::string("static_cast<bool>(std::") + (fn == "is_nan" ? "isnan(" : "isfinite(") + x.text + "))", x.effect};
+    }
+    if (fn == "f32" && n == 1) {
+      const Type have = arg_type(0);
+      if (have.kind == K::F32) return gen(arg(0));
+      if (have.kind == K::Bool) {
+        const Code x = gen(arg(0));
+        return {"(" + x.text + " ? 1.0f : 0.0f)", x.effect};
+      }
+      if (have.integral() || have.kind == K::Float) {  // by way of a double, as the interpreter does
+        const Code x = gen(arg(0));
+        return {"static_cast<float>(" + widened(x.text) + ")", x.effect};
+      }
+    }
+    if (fn == "f32_bits" && one_f32) {
+      const Code x = gen(arg(0));
+      return {"conforma::f32_bits(" + widened(x.text) + ")", x.effect};
+    }
+    if (fn == "f32_from_bits" && n == 1 && arg_type(0).kind == K::U32) {
+      const Code x = gen(arg(0));
+      return {"static_cast<float>(conforma::f32_from_bits(static_cast<std::uint32_t>(" + x.text + ")))", x.effect};
+    }
     if ((fn == "atan2" || fn == "hypot" || fn == "fmod") && n == 2 && numeric(arg_type(0)) && numeric(arg_type(1))) {
       const Code x = as(arg(0), make(K::Float));
       const Code y = as(arg(1), make(K::Float));
@@ -1584,7 +1644,7 @@ class Generator {
       const Code x = gen(arg(0));
       return {"cf::parse_float(" + x.text + ")", x.effect};
     }
-    if ((fn == "fixed" || (fn == "str" && n == 2)) && n == 2 && numeric(arg_type(0)) && arg_type(1).kind == K::Int) {
+    if ((fn == "fixed" || (fn == "str" && n == 2)) && n == 2 && (numeric(arg_type(0)) || arg_type(0).kind == K::F32) && arg_type(1).kind == K::Int) {
       const Code x = as(arg(0), make(K::Float));
       const Code d = gen(arg(1));
       const std::string callee = fn == "fixed" ? "conforma::fixed_text" : "conforma::float_text";
@@ -1623,12 +1683,13 @@ class Generator {
       if (arg_type(0).kind == K::Int) return x;
       if (arg_type(0).fixed()) return {"static_cast<std::int64_t>(" + x.text + ")", x.effect};  // the same bits for a U64
       if (arg_type(0).kind == K::Float) return {"cf::int_of(" + x.text + ", " + sp + ")", true};
+      if (arg_type(0).kind == K::F32) return {"cf::int_of(static_cast<double>(" + x.text + "), " + sp + ")", true};
       if (arg_type(0).kind == K::Bool) return {"(" + x.text + " ? INT64_C(1) : INT64_C(0))", x.effect};
     }
     if (fn == "float" && n == 1) {
       const Code x = gen(arg(0));
       if (arg_type(0).kind == K::Float) return x;
-      if (arg_type(0).integral()) return {"static_cast<double>(" + x.text + ")", x.effect};
+      if (arg_type(0).integral() || arg_type(0).kind == K::F32) return {"static_cast<double>(" + x.text + ")", x.effect};
       if (arg_type(0).kind == K::Bool) return {"(" + x.text + " ? 1.0 : 0.0)", x.effect};
     }
     if (fn == "str" && n == 1) {

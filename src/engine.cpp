@@ -1773,6 +1773,9 @@ class Vm {
       return to_int(a.at(0));
     }
     if (fn == "float") return num(0);
+    if (fn == "f32") return f32_rounded(num(0));
+    if (fn == "f32_bits") return static_cast<std::int64_t>(f32_bits(num(0)));
+    if (fn == "f32_from_bits") return f32_from_bits(static_cast<std::uint32_t>(to_int(a.at(0))));
     if (fn == "deg") return a.at(0).is<AngleV>() ? a[0] : RuntimeValue(AngleV{num(0) * 0.017453292519943295769});
     if (fn == "rad") return AngleV{num(0)};
     if (fn == "str") return a.size() == 2 ? RuntimeValue(float_text(num(0), to_int(a[1]))) : RuntimeValue(a.at(0).to_string());
@@ -2506,7 +2509,7 @@ class Vm {
       case OpCode::DurBegin: dur_begin(); break;
       case OpCode::DurEnd: dst() = dur_end(); break;
       case OpCode::Wrap: {
-        RuntimeValue value = wrap_int(regs[reg(op.a)], op.index);
+        RuntimeValue value = op.index == 0 ? RuntimeValue(f32_rounded(to_double(regs[reg(op.a)]))) : wrap_int(regs[reg(op.a)], op.index);
         dst() = std::move(value);
         break;
       }

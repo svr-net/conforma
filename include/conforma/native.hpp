@@ -233,6 +233,11 @@ struct Boxer<double> {
   static double unbox(const RuntimeValue& v) { return as_double(v); }
 };
 template <>
+struct Boxer<float> {  // an F32 is held as the double of the same value
+  static RuntimeValue box(float f) { return static_cast<double>(f); }
+  static float unbox(const RuntimeValue& v) { return static_cast<float>(as_double(v)); }
+};
+template <>
 struct Boxer<std::string> {
   static RuntimeValue box(const std::string& s) { return s; }
   static std::string unbox(const RuntimeValue& v) { return as_text(v); }

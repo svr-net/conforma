@@ -872,8 +872,8 @@ const char kNum[] = R"conforma(// std:num - working on numbers.
 //
 // `Int` wraps when a result does not fit, as the integers of a fixed width do; the
 // `checked_` functions and the `to_` conversions say so with `None` instead. A function
-// with a type parameter is made for the number type it is used with: `Int`, `Float`, or
-// an integer of a fixed width. Built in, and so not here: `abs`, `min`, `max`, `pow`
+// with a type parameter is made for the number type it is used with: `Int`, `Float`,
+// `F32`, or an integer of a fixed width. Built in, and so not here: `abs`, `min`, `max`, `pow`
 // (of Floats), `floor`, `ceil`, `round`; `smallest` and `largest` of a list are in
 // std:list.
 //

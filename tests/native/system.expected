@@ -1,0 +1,9 @@
+[HEAD, objects/, objects/ab/, objects/ab/0042, objects/ab/1234, objects/cd/, refs/]
+true false true false
+true true true
+true true true
+true true
+false []
+32 0 true 4096
+None true true
+exit 0

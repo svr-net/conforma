@@ -1,0 +1,60 @@
+// Directories, the environment and the operating system's random bytes: what a store on
+// disk and a program that makes keys need. The directory to work in is the argument.
+def touch(path: String) -> Result<Unit, String> with io {
+  let f = try create(path);
+  try write(f, path);
+  return close(f);
+}
+
+// Every name under `dir`, a directory's with a `/` after it, each directory before what is
+// in it.
+def walk(dir: String, prefix: String, inout out: List<String>) -> Result<Unit, String> with io {
+  let names = try list_dir(dir);
+  for name in names {
+    let path = dir + "/" + name;
+    if (is_dir(path)) {
+      out.append(prefix + name + "/");
+      try walk(path, prefix + name + "/", inout out);
+    } else {
+      out.append(prefix + name);
+    }
+  }
+  return Ok();
+}
+
+// A directory and everything in it, or a file.
+def remove_all(path: String) -> Result<Unit, String> with io {
+  if (!is_dir(path)) {
+    return remove_file(path);
+  }
+  let names = try list_dir(path);
+  for name in names {
+    try remove_all(path + "/" + name);
+  }
+  return remove_dir(path);
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  let root = args[0] + "/store";
+  try make_dir(root + "/objects/ab");
+  try make_dir(root + "/objects/cd");
+  try make_dir(root + "/objects/cd");
+  try make_dir(root + "/refs/");
+  try touch(root + "/objects/ab/1234");
+  try touch(root + "/objects/ab/0042");
+  try touch(root + "/HEAD");
+  var all: List<String> = [];
+  try walk(root, "", inout all);
+  print(all);
+  print(is_dir(root), is_dir(root + "/HEAD"), file_exists(root + "/refs"), is_dir(root + "/none"));
+  print(is_err(make_dir(root + "/HEAD")), is_err(make_dir(root + "/HEAD/x")), is_err(remove_dir(root + "/objects")));
+  print(is_err(list_dir(root + "/none")), is_err(list_dir(root + "/HEAD")), is_err(modified_ms(root + "/none")));
+  let made = try modified_ms(root + "/HEAD");
+  print(made > 0, made <= unix_ms() + 1000);
+  try remove_all(root);
+  print(file_exists(root), try list_dir(args[0]));
+  let key = random_bytes(32);
+  print(len(key), len(random_bytes(0)), key != random_bytes(32), len(random_bytes(4096)));
+  print(env("CONFORMA_NO_SUCH_VARIABLE"), is_some(env("PATH")), env("PATH") == env("PATH"));
+  return Ok();
+}

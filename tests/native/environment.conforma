@@ -1,0 +1,20 @@
+// The environment a program is started with is the machine's, also in a WebAssembly
+// program. What it holds differs from machine to machine, so this program has no
+// .expected file: the interpreter, the native program and the WebAssembly program are
+// compared with each other.
+def show(name: String) with io {
+  match (env(name)) {
+    Some(value) => {
+      print(name, "=", value);
+    }
+    None => {
+      print(name, "is not set");
+    }
+  }
+}
+
+def main() with io {
+  show("HOME");
+  show("PATH");
+  show("CONFORMA_NO_SUCH_VARIABLE");
+}

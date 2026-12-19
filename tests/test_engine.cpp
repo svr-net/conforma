@@ -1736,6 +1736,64 @@ TEST(engine, files_are_streams_read_and_written_in_pieces) {
   expect_runtime_error("def main() with io {\n  let r = read(stdin(), 0);\n}\n", 2, "between 1 and 1073741824 bytes");
 }
 
+TEST(engine, directories_the_environment_and_random_bytes) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("conforma-dirs-" + std::to_string(::getpid()));
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  ::setenv("CONFORMA_TEST_VALUE", "a=b c", 1);
+  ::unsetenv("CONFORMA_TEST_ABSENT");
+  EngineOptions options;
+  options.args = {dir.string()};
+  const Outcome out = run_ok(
+      "def touch(path: String) -> Result<Unit, String> with io {\n"
+      "  let f = try create(path);\n"
+      "  try write(f, \"x\");\n"
+      "  return close(f);\n"
+      "}\n"
+      "def main(args: List<String>) -> Result<Unit, String> with io {\n"
+      "  let root = args[0];\n"
+      "  try make_dir(root + \"/a/b/c\");\n"
+      "  try make_dir(root + \"/a/b/c\");\n"
+      "  try make_dir(root + \"/a/b/\");\n"
+      "  try touch(root + \"/a/zeta.txt\");\n"
+      "  try touch(root + \"/a/Alpha.txt\");\n"
+      "  try touch(root + \"/a/beta\");\n"
+      "  print(try list_dir(root + \"/a\"), try list_dir(root + \"/a/b/c\"));\n"
+      "  print(is_dir(root + \"/a/b\"), is_dir(root + \"/a/beta\"), is_dir(root + \"/none\"), file_exists(root + \"/a/b\"));\n"
+      "  let made = try modified_ms(root + \"/a/beta\");\n"
+      "  let now = unix_ms();\n"
+      "  print(made > now - 600000 && made <= now + 1000, is_err(modified_ms(root + \"/none\")));\n"
+      "  print(is_err(make_dir(root + \"/a/beta/d\")), is_err(make_dir(root + \"/a/beta\")), is_err(make_dir(\"\")));\n"
+      "  print(is_err(remove_dir(root + \"/a/b\")), is_err(list_dir(root + \"/none\")), is_err(list_dir(root + \"/a/beta\")));\n"
+      "  try remove_dir(root + \"/a/b/c\");\n"
+      "  try remove_dir(root + \"/a/b\");\n"
+      "  print(try list_dir(root + \"/a\"), is_err(remove_dir(root + \"/a/b\")));\n"
+      "  print(env(\"CONFORMA_TEST_VALUE\"), env(\"CONFORMA_TEST_ABSENT\"), env(\"CONFORMA_TEST_VALUE=a\"));\n"
+      "  let k = random_bytes(32);\n"
+      "  print(len(k), len(random_bytes(0)), k != random_bytes(32), len(random_bytes(1000)));\n"
+      "  return Ok();\n"
+      "}\n",
+      options);
+  CHECK_EQ(out.lines.size(), 8u);
+  if (out.lines.size() == 8) {
+    // In the order of the bytes of the names: capitals first.
+    CHECK_EQ(out.lines[0], std::string("[Alpha.txt, b, beta, zeta.txt] []"));
+    CHECK_EQ(out.lines[1], std::string("true false false true"));
+    CHECK_EQ(out.lines[2], std::string("true true"));
+    CHECK_EQ(out.lines[3], std::string("true true true"));
+    CHECK_EQ(out.lines[4], std::string("true true true"));
+    CHECK_EQ(out.lines[5], std::string("[Alpha.txt, beta, zeta.txt] true"));
+    CHECK_EQ(out.lines[6], std::string("Some(a=b c) None None"));
+    CHECK_EQ(out.lines[7], std::string("32 0 true 1000"));
+  }
+  CHECK(fs::is_directory(dir / "a"));
+  CHECK(!fs::exists(dir / "a" / "b"));
+  fs::remove_all(dir);
+  ::unsetenv("CONFORMA_TEST_VALUE");
+  expect_runtime_error("def main() with io {\n  let r = random_bytes(-1);\n}\n", 2, "between 0 and 1073741824 bytes");
+}
+
 TEST(engine, a_program_of_several_files_runs_as_one) {
   const std::map<std::string, std::string> disk = {
       {"main.conforma", "import \"lib/math.conforma\";\ndef main() -> Int {\n  print(scaled(4), LIMIT);\n  print(checked(0));\n  return 0;\n}\n"},

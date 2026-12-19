@@ -1152,6 +1152,21 @@ TEST(checker, files_need_the_io_effect_and_stay_where_they_are_opened) {
   CHECK_REJECTS("def f() with io { let r = rename_file(\"a\"); }", "E0303");
   CHECK_REJECTS("def f() with io { let n: Int = file_size(\"a\"); }", "E0302");
   CHECK_REJECTS("def f(x: File) with io { let r = sync(3); }", "E0302");
+  // Directories, the environment and random bytes are the operating system's, as files are.
+  CHECK_ACCEPTS("def keep(root: String) -> Result<List<String>, String> with io {\n  try make_dir(root + \"/a/b\");\n"
+                "  let names: List<String> = try list_dir(root);\n  let ms: Int = try modified_ms(root);\n"
+                "  if (is_dir(root + \"/a/b\")) { try remove_dir(root + \"/a/b\"); }\n"
+                "  let home: Option<String> = env(\"HOME\");\n  let key: Bytes = random_bytes(32);\n  return Ok(names);\n}");
+  CHECK_REJECTS("def f() -> Bool { return is_dir(\"x\"); }", "E0401");
+  CHECK_REJECTS("def f() -> Option<String> { return env(\"HOME\"); }", "E0401");
+  CHECK_REJECTS("def f() -> Bytes { return random_bytes(16); }", "E0401");
+  CHECK_REJECTS("def f() { let r = list_dir(\".\"); }", "E0401");
+  CHECK_REJECTS("def f() with io { make_dir(\"a\"); }", "E0316");
+  CHECK_REJECTS("def f() with io { remove_dir(\"a\"); }", "E0316");
+  CHECK_REJECTS("def f() with io { let r = list_dir(3); }", "E0302");
+  CHECK_REJECTS("def f() with io { let r = env(); }", "E0303");
+  CHECK_REJECTS("def f() with io { let r = random_bytes(\"16\"); }", "E0302");
+  CHECK_REJECTS("def f() with io { let n: Int = modified_ms(\"a\"); }", "E0302");
 }
 
 TEST(checker, packed_records_take_their_type_from_where_they_go) {

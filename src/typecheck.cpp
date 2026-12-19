@@ -4847,6 +4847,25 @@ struct Checker::Impl {
       return result_of(make(K::Unit), make(K::String));
     }
 
+    // --- directories, the environment and the operating system's random bytes: `io` too -------
+    if (fn == "list_dir" || fn == "make_dir" || fn == "remove_dir" || fn == "is_dir" || fn == "modified_ms") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the path");
+      if (fn == "is_dir") return make(K::Bool);
+      if (fn == "list_dir") return result_of(list_of(make(K::String)), make(K::String));
+      return result_of(make(fn == "modified_ms" ? K::Int : K::Unit), make(K::String));
+    }
+    if (fn == "env") {
+      need(kIo, &e, e.span, "`env`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the name of the variable");
+      return option_of(make(K::String));
+    }
+    if (fn == "random_bytes") {
+      need(kIo, &e, e.span, "`random_bytes`");
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::Int), "the number of bytes");
+      return list_of(make(K::U8));
+    }
+
     // --- the clocks: a reading is not a pure function, so it needs `io` as a file does ---------
     if (fn == "clock_ns" || fn == "unix_ms") {
       need(kIo, &e, e.span, "`" + fn + "`");

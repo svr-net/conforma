@@ -4,7 +4,7 @@ Written on 2026-12-18 for whoever continues this work in a new session. It says 
 owner asked for, the rules of the work, where the work stands, and what comes next, in
 order. `CLAUDE.md` holds the rules that do not change; this file holds the state.
 
-Last edited on 2026-12-19, in pull request 36 (`export def`: functions C and JavaScript call).
+Last edited on 2026-12-19, in pull request 37 (a WebAssembly library called from a page in Chromium; smaller docker stages).
 Work that is not on `main` is listed under "Work that is not on `main`".
 
 **Keep this file current.** Every pull request that finishes an item updates the sections
@@ -69,8 +69,18 @@ results, and do not stop to ask what the order of work is: it is the order below
   The owner's "merge it on green" was said to an earlier session. If your session's
   permissions refuse the merge, do not get it done another way: the owner decides.
 - **Checks.** `.github/workflows/ci.yml` runs the docker targets `test`, `native`,
-  `clang`, `sanitize`, `tsan`, `direct`, `dist`, `wasm` on every pull request, and
-  `release-plan`.
+  `clang`, `sanitize`, `tsan`, `direct`, `dist`, `wasm`, `browser` on every pull request,
+  and `release-plan`.
+- **Docker images and cache.** Keep the layer cache between local builds: do not run
+  `docker builder prune` without a filter (when the disk runs short, `docker builder prune
+  -f --filter until=24h` drops only what no recent build used). Each stage installs only
+  what it uses, below the sources. Measured with apt (installed size of the packages, on
+  the base image of about 80 MB): g++, cmake, make 326 MB (with clang it was 558 MB);
+  clang alone 377 MB; Emscripten with Node.js 1304 MB on Ubuntu 24.04 (2258 MB on Debian
+  13); Chromium's headless shell with busybox 539 MB on Debian 13 (the whole browser 736
+  MB). Alpine (an 8 MB base) is not used: its C library computes `sin`, `exp` and the
+  others with different last digits than glibc's, which the `.expected` files and the
+  release, made for glibc systems, would show.
 - **Releases.** `.github/release.sh` releases the version in
   `include/conforma/common.hpp` (`kVersion`) after a push to `main` passes every target,
   if that version has no release yet. To release: in one pull request, change `kVersion`
@@ -148,6 +158,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 34 | arrays of a fixed length: `Array<T, N>` and `[x; N]` in both back ends, a `std::array` in a compiled program, packed with no count; E0328 for an index known to be outside (item 5 below) |
 | 35 | calling C++: `extern "h.hpp", "f.cpp" { def f(...) -> T = "ns::f"; }`, compiled and linked by `conforma build` (native and WebAssembly), `--link`; `conforma run` builds such a program and runs it compiled; E0216, E0329, E0802 (item 6 below) |
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
+| 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 
 Measured through `docker build`: `test`, `native` and `wasm` on the tree of pull request
 36 (from 13 to 21 `wasm` ran only on GitHub, whose job log gives the count); `dist` on the tree of
@@ -234,8 +245,8 @@ read that one first**, and continue from its commits.
   a program by `conforma build` (`src/main.cpp`), the library and the interpreter by CMake
   (`conforma_configure`), and the `direct` and `wasm-build` targets of the Dockerfile.
   `tests/native/number_functions.conforma` has the case that showed it.
-- Not verified: other versions of Emscripten and Node.js, a browser (there is no loader
-  for one), a pool of threads, speed against native beyond `bench/`.
+- Not verified: other versions of Emscripten and Node.js, a whole program (not a
+  library) in a browser, a pool of threads, speed against native beyond `bench/`.
 
 What the library still lacks because the language lacks it (found while writing the
 modules): a function cannot be declared on a type of the language (`def Map.keep<K, V>`
@@ -398,10 +409,8 @@ come before a network transport, in this order:
 7. A browser build: functions exported to JavaScript, a loader, threads, OPFS (the
    engine has about 45 C exports, `meaning.js` and `qpu.js`). Part one, functions that
    C and JavaScript call (`export def`, `conforma build --lib`), is **done in pull
-   request 36** (below). **Take the rest next**, in this order: (a) run a library in a
-   browser (a page that loads `name.js` and calls it; no docker stage has a browser
-   yet, so this needs one, for example a headless Chromium stage, or it stays "not
-   verified"); (b) files a library keeps in the browser's storage (OPFS), not in memory;
+   request 36** (below); (a) a library run in a browser **in pull request 37** (below).
+   The rest, after item 10: (b) files a library keeps in the browser's storage (OPFS), not in memory;
    (c) a pool of threads in WebAssembly (`-pthread`, a `SharedArrayBuffer`, which a page
    gets only with cross-origin isolation); (d) a call that does not block the page (the
    library in a worker, the functions giving promises).
@@ -417,6 +426,25 @@ come before a network transport, in this order:
    `match` looks into, into the names its case gives, when the variable is not read
    again, nor the left side of a String `+` (`s + t` could reuse `s`'s buffer). Reading
    the 6.4 MB takes 162-175 ms against Python's 98 ms.
+10. **Take this next.** The owner's instruction of 2026-12-19: "Any math goes to
+   optimised fused kernels with Injectable CPU, GPU and QPU backends." What is there:
+   the quantum machine already takes a backend registered by name through the C ABI
+   (`conforma_backend_vtable` in `include/conforma/interop.hpp`; built in: `statevector`,
+   `density`), and so do a space's metric and embedding; `par_collect` shares a loop out
+   on `KernelPool` (`include/conforma/kernel.hpp`); the numeric kernels of the spaces are
+   the namespace `kernels` of `include/conforma/geometry.hpp` (`dot`, with an AVX2 version
+   behind `-DCONFORMA_SIMD=ON`, not verified). What is missing: (i) one table of numeric
+   kernels (a vtable like the quantum one: dot, axpy, scale, norms, the distances of one
+   vector to many, a matrix by a vector, reductions, the products of the conformal
+   algebra) that every math path of the interpreter, the compiled program and the spaces
+   calls, with the CPU kernels built in and a GPU or another CPU set registered by name
+   (`system { math: "name" }` or the C ABI), and the quantum backends kept as the QPU one;
+   (ii) fusion: an expression over vectors and lists (`a * x + y`, a map then a sum)
+   compiled into one pass of one kernel, with no list in between; (iii) the same digits
+   whichever CPU backend runs, in the order the language defines (a backend that sums in
+   another order says so, and the tests give its tolerance). No GPU is in the docker
+   stages, so a GPU backend can only be built against the C ABI and run on a CPU stand-in
+   here; on a GPU it stays not verified.
 
 After them: a network transport for actors and a module for the network. The
 write-ahead log of the runtime is still not exposed: a process that is killed loses the state changed since the last
@@ -1219,10 +1247,29 @@ was built:
   between calls, a run-time error and the call after it, `close()` and a call after it.
   The build may leave nothing in the library's directory but its two files. No test was
   rewritten.
-- Not verified: a library in a browser (no browser in the docker stages); calls from
+- Not verified: calls from
   several threads at once (the flag is there, no test makes two threads call); a call
   that nests deeper than the stack in WebAssembly (the program's loader catches the
   JavaScript engine's own stack end, the library's does not).
+
+### A library in a browser: done in pull request 37
+
+- `docker build --target browser`: `tests/browser.sh build` (in the stage of Emscripten)
+  builds each program of `tests/native/exported/` with `--target wasm --lib` and writes a
+  page that loads the library's loader and the program's JavaScript caller
+  (`exported.js`, which now runs in Node.js and in a page: `calls(lib, put)`);
+  `tests/browser.sh run` (in a Debian 13 stage with `chromium-headless-shell` and
+  `busybox`) serves the pages with busybox's httpd on 127.0.0.1 (`.wasm` as
+  `application/wasm`), loads each in Chromium's headless shell (`--dump-dom`,
+  `--virtual-time-budget`) and compares the text of the page's `<pre id="out">` with
+  `exported.expected`. Measured: Chromium 156.0.8078.149, `exported.conforma` ok.
+- The docker stages install only what they use: `toolchain` has g++, cmake and make;
+  clang is installed in `clang-toolchain`, a stage only the `clang` target uses. Installed
+  sizes are in "Docker images and cache" above.
+- No test was rewritten; `exported.js` was changed to run in a page as well, and prints
+  the same lines under Node.js (the `wasm` target compares them).
+- Not verified: Firefox and Safari; a page served from another origin than its library;
+  a library in a worker.
 
 ### 5. Moving the meaning engine onto Conforma
 

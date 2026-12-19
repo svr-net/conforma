@@ -201,6 +201,8 @@ docker build --target dist     -o out .   # the release build: the tarball for L
                                           #   then unpacked and used on another system (see Install)
 docker build --target wasm     -o out .   # the programs of `native`, compiled to WebAssembly (Emscripten) and run
                                           #   by Node.js, compared with the interpreter
+docker build --target browser  -o out .   # the WebAssembly libraries of tests/native/exported/, called from a page
+                                          #   in Chromium's headless shell
 ```
 
 Each target writes what it ran into `out/` (`test.txt`, `cli.txt`, `bench.txt`,
@@ -296,6 +298,7 @@ move by some per cent from run to run):
 | command-line checks (`tests/cli.sh`) | 84 of 84 pass |
 | compiled programs against the interpreter (`tests/native.sh`) | 130 programs: the same standard output, standard error and exit status |
 | the same programs compiled to WebAssembly (`docker build --target wasm`) | 129 programs under Node.js 18.19.1, built with Emscripten 3.1.6: the same standard output, standard error and exit status; one left out, `tests/native/par_collect.conforma`, which sets `threads: 4` (a WebAssembly program has no pool of threads) |
+| a WebAssembly library in a browser (`docker build --target browser`) | `tests/native/exported/exported.conforma`, built with `--target wasm --lib` and called from a page in Chromium 156 (the headless shell of Debian 13): the page shows the lines of `exported.expected`, as the C program and Node.js print them |
 | `par_collect` compiled, one thread against four (4 cores) | the Collatz steps of 1 to 3,000,000: 665 ms with `threads: 1`, 203 ms with `threads: 4` (3.3x), best of three, the same output |
 | release build (`docker build --target dist`) | the tarball unpacked on Debian 13: 35 of 35 checks with no compiler there; 7 of 7 examples built with its g++ 14.2.0 print what is expected; 29 of 29 checks of the release script |
 
@@ -341,9 +344,9 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds (Emscripten's for `--target wasm`). It does not emit machine code or
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
-  of threads (`threads: N`) is refused. A WebAssembly library (`--lib`) is built to load
-  in a browser or a worker as well, but only Node.js has run one here; its files are in
-  memory, and there is no OPFS yet.
+  of threads (`threads: N`) is refused. A WebAssembly library (`--lib`) loads in Node.js
+  and in a page (`docker build --target browser` calls one in Chromium); its files are in
+  memory (no OPFS yet), its calls block the page, and in a worker it has not been run.
 - A program calls C++ (`extern`), and C and JavaScript call the functions it exports
   (`export def`), one call at a time; only numbers, Bool, String, Bytes, Vec, and lists
   (and, to C++, arrays) of them cross. The interpreter has no

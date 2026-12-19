@@ -204,6 +204,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 **Compiling and installing**
 
+- `docker build --target browser`: the WebAssembly libraries of `tests/native/exported/`
+  are called from a page in Chromium's headless shell, which must show what the C and
+  Node.js callers print. Pull requests run it as a ninth target.
+- The docker stages install only what they use: the stages of g++ no longer install clang
+  (326 MB of packages instead of 558 MB on the base image), which only the `clang` target
+  installs, below the sources so that a change to them does not install it again.
 - A compiled program moves a value where a variable is read for the last time, instead
   of copying it: into a `let`, an assignment, a `return`, `append`, a list or a
   constructor, when no path reads the variable again; and out of the result a `try`

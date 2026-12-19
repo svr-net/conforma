@@ -2818,8 +2818,8 @@ that message. The library's next call works as before.
 A WebAssembly library's files are in memory (Emscripten's), not the machine's, so that it
 loads in a browser as well as in Node.js; its program has no pool of threads.
 `tests/native/exported/exported.conforma` is built as a library and called from C,
-natively, and from JavaScript in Node.js, with every type above, an actor, an error and a
-`close()`.
+natively, and from JavaScript in Node.js and in a page that Chromium shows
+(`tests/browser.sh`), with every type above, an actor, an error and a `close()`.
 
 ## Spaces
 

@@ -21,8 +21,12 @@ what comes next. These are the rules that do not change.
 - While writing a change: build the `cli` target and try programs with it.
 - Before pushing: the `test` and `native` targets pass on the exact tree that is
   committed.
-- The pull request runs all eight targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
-  `direct`, `dist`, `wasm`). Nothing merges unless all are green there.
+- The pull request runs all nine targets (`test`, `native`, `clang`, `sanitize`, `tsan`,
+  `direct`, `dist`, `wasm`, `browser`). Nothing merges unless all are green there.
+- Each stage of the `Dockerfile` installs only what it uses (clang only for `clang`,
+  Emscripten only for WebAssembly, Chromium's headless shell only for `browser`), and a
+  tool is installed in a stage below the sources, so that a change to the sources does
+  not install it again. Local builds keep docker's layer cache.
 - Warnings are errors with g++ and clang++.
 
 ## Code

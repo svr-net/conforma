@@ -24,7 +24,10 @@ Three things are built in beyond that:
 
 - **curved similarity spaces** - points on an elliptic or spherical manifold, a conformal
   scale field that stretches chosen regions, and an approximate nearest-neighbour index
-  over them (EC-HNSW);
+  over them (EC-HNSW), with what a meaning engine builds on: concepts as caps whose radius
+  is their scope (containment, overlap, gaps, exact), searches kept to a tag inside the
+  beam, walks over the neighbour graph, batches on the program's threads, and spaces saved
+  to a binary file that later saves append to and a later run loads;
 - **virtual actors** - every entity and every declared actor has an identity that always
   exists, a mailbox handled one message at a time, lazy activation, passivation with
   snapshots, supervision, and state kept in files from one run to the next
@@ -267,7 +270,8 @@ interpreter and no program text.
 
 | Part | Files |
 |---|---|
-| manifold math, conformal field, EC-HNSW index | `include/conforma/geometry.hpp`, `src/geometry.cpp` |
+| manifold math, conformal field, EC-HNSW index (with tags, caps, the graph walk and batches) | `include/conforma/geometry.hpp`, `src/geometry.cpp` |
+| the file of a saved space (records with CRC-32, appended to) | `include/conforma/space_file.hpp`, `src/space_file.cpp` |
 | virtual actor runtime | `include/conforma/actor.hpp`, `src/actor.cpp` |
 | simulators, gates and modifiers, timing, noise, kernels, OpenQASM 3 export | `include/conforma/quantum.hpp`, `src/quantum.cpp` |
 | lexer, parser and formatter, checker | `include/conforma/ast.hpp`, `src/lexer.cpp`, `src/parser.cpp`, `src/typecheck.cpp` |

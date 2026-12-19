@@ -109,7 +109,17 @@ Consequences:
   registered as `never_waits`: they answer from their own state and at most `tell`.
   Operations that involve several of them are driven by the client, step by step. An
   insert, for example, is `Reserve` at the coordinator (which refuses a duplicate name),
-  then `Insert` at the router, and `Unreserve` if that fails.
+  then `Insert` at the router, and `Unreserve` if that fails. `insert_all` is `ReserveAll`
+  (every name or none), `InsertAll`, and `UnreserveAll` if that fails. `save` is
+  `SaveIndex` at the router, then `SaveNames` at the coordinator, both writing to the same
+  file in turn, then the commit record; `load` is `LoadIndex`, then `LoadNames`, which
+  checks the names against the labels the router loaded, and `Unload` at the router if
+  the names do not fit, so that the space stays empty.
+- Inside one handler of the router, `insert_all` and `nearest_all` share their work out
+  among the program's threads: helper threads claim runs of the batch with a fetch-add,
+  each searches with visit marks and buffers of its own (thread-local), only the router's
+  thread changes the graph, and the router's thread spins until the helpers have left.
+  Searches of the index only read it, and nothing changes it while they run.
 - A real cycle - A waits for B while B waits for A - has no schedule. It ends in
   `AskTimeout` after `ask_timeout` (at once in replay mode, where the runtime can see that
   nothing can run), not in a hang. The actor whose handler timed out fails and follows

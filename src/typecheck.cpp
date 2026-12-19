@@ -5250,6 +5250,115 @@ struct Checker::Impl {
 
     // --- spaces ---------------------------------------------------------------------------
     std::string space;
+    // A space as the basis of a meaning engine: tags, caps (entries with a scope), the graph,
+    // batches, files. Exact scans need actor_io; what the approximate index answers, approx_route.
+    if ((fn == "insert" && e.args.size() == 4) || fn == "insert_cap") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 4, fn == "insert" ? 4 : 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      position_arg(arg(2), space, fn == "insert" ? "the position" : "the centre");
+      if (fn == "insert") {
+        expect_type(arg(3), list_of(make(K::String)), "the tags");
+      } else {
+        numeric_arg(arg(3), "the radius");
+        if (e.args.size() == 5) expect_type(arg(4), list_of(make(K::String)), "the tags");
+      }
+      return make(K::Int);
+    }
+    if (fn == "insert_all") {
+      need(kActorIo, &e, e.span, "`insert_all`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the entity names");
+      expect_type(arg(2), list_of(make(K::Vec)), "the positions");
+      return make(K::Int);
+    }
+    if (fn == "nearest_all") {
+      need(kApproxRoute, &e, e.span, "`nearest_all`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::Vec)), "the queries");
+      expect_type(arg(2), make(K::Int), "the number of hits");
+      return list_of(hits_of(space));
+    }
+    if (fn == "nearest_where" || fn == "exact_where") {
+      need(fn == "nearest_where" ? kApproxRoute : kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the number of hits");
+      expect_type(arg(3), make(K::String), "the tag");
+      return hits_of(space);
+    }
+    if (fn == "tag" || fn == "untag" || fn == "set_radius") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      if (fn == "set_radius") {
+        numeric_arg(arg(2), "the radius");
+      } else {
+        expect_type(arg(2), make(K::String), "the tag");
+      }
+      return make(K::Bool);
+    }
+    if (fn == "tags" || fn == "cap_radius" || fn == "caps_over" || fn == "caps_under" || fn == "caps_overlapping") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      return fn == "tags" ? list_of(make(K::String)) : fn == "cap_radius" ? make(K::Float) : hits_of(space);
+    }
+    if (fn == "cap_relation" || fn == "cap_gap" || fn == "cap_depth" || fn == "cap_lens") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the first entity's name");
+      expect_type(arg(2), make(K::String), "the second entity's name");
+      return fn == "cap_relation" ? make(K::String) : make(K::Float);
+    }
+    if (fn == "caps_containing") {
+      need(kActorIo, &e, e.span, "`caps_containing`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      return hits_of(space);
+    }
+    if (fn == "caps_disjoint") {
+      need(kActorIo, &e, e.span, "`caps_disjoint`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      expect_type(arg(2), make(K::Int), "the number of caps");
+      return hits_of(space);
+    }
+    if (fn == "neighbors") {
+      need(kApproxRoute, &e, e.span, "`neighbors`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      expect_type(arg(2), make(K::Int), "the layer");
+      return list_of(make(K::String));
+    }
+    if (fn == "expand") {
+      need(kApproxRoute, &e, e.span, "`expand`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      expect_type(arg(2), make(K::Int), "the number of hops");
+      expect_type(arg(3), make(K::Int), "the number of entries");
+      return hits_of(space);
+    }
+    if (fn == "graph_path") {
+      need(kApproxRoute, &e, e.span, "`graph_path`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the first entity's name");
+      expect_type(arg(2), make(K::String), "the last entity's name");
+      expect_type(arg(3), make(K::Int), "the number of hops");
+      return list_of(make(K::String));
+    }
+    if (fn == "space_bytes") {
+      need(kActorIo, &e, e.span, "`space_bytes`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return make(K::Int);
+    }
+    if (fn == "save" || fn == "load") {
+      need(kIo, &e, e.span, "`" + fn + "`");
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the path");
+      return result_of(make(K::Int), make(K::String));
+    }
     if (fn == "point") {
       if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
       position_arg(arg(1), space, "the position");

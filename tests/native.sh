@@ -184,6 +184,7 @@ fi
 # What the WebAssembly comparison leaves out: a line for each program, its name as the
 # report shows it, a colon and the reason.
 left_out="tests/native/par_collect.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
+tests/native/space_threads.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads
 tests/native/vectors_threads.conforma: it sets \`threads: 4\`, and a WebAssembly program has no pool of threads"
 
 fail() {

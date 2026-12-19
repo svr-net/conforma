@@ -3802,23 +3802,19 @@ class Vm {
 /// in that directory, one for each actor, so that it outlasts the process. The runtime's own
 /// actors (the console, spaces and their entities, the quantum executor) keep theirs in
 /// memory, as without a store: what they hold is rebuilt by the program each run.
+/// With `durability` other than "none", every change a handled message makes is appended to
+/// the store's log before the message is acknowledged (StateLog in actor.hpp).
 class ProgramStore final : public ISnapshotStore {
  public:
-  explicit ProgramStore(std::string directory) : files_(made(std::move(directory))) {}
+  ProgramStore(std::string directory, StateLogOptions options) : files_(std::move(directory), options) {}
 
   void save(const ActorId& id, std::string bytes) override { pick(id).save(id, std::move(bytes)); }
   std::optional<std::string> load(const ActorId& id) override { return pick(id).load(id); }
   void erase(const ActorId& id) override { pick(id).erase(id); }
+  StateLog* log_for(const ActorId& id) override { return &pick(id) == &files_ ? files_.log_for(id) : nullptr; }
+  void close() override { files_.close(); }
 
  private:
-  /// The directory, made if it is not there.
-  static std::string made(std::string directory) {
-    std::error_code ec;
-    std::filesystem::create_directories(directory, ec);
-    if (ec) throw std::runtime_error("the store `" + directory + "` cannot be made: " + ec.message());
-    return directory;
-  }
-
   ISnapshotStore& pick(const ActorId& id) {
     for (const char* own : {kCoordinator, kRouter, kEntity, kQuery, kQuantum, kConsole, kTrace}) {
       if (id.type == own) return memory_;
@@ -3826,7 +3822,7 @@ class ProgramStore final : public ISnapshotStore {
     return files_;
   }
 
-  FileSnapshotStore files_;
+  StateLog files_;
   InMemorySnapshotStore memory_;
 };
 
@@ -3864,6 +3860,17 @@ class ScriptActor final : public Actor {
       values.push_back(it == state_.end() ? nullptr : &it->second);
     }
     return save_state(code_->fields, values);
+  }
+
+  bool state_entries(std::vector<std::string>& out) const override {
+    std::vector<const RuntimeValue*> values;
+    values.reserve(code_->fields.size());
+    for (const StateField& field : code_->fields) {
+      const auto it = state_.find(field.name);
+      values.push_back(it == state_.end() ? nullptr : &it->second);
+    }
+    out = conforma::state_entries(code_->fields, values);
+    return true;
   }
 
   void restore(std::string_view bytes) override {
@@ -4125,6 +4132,16 @@ class NativeActorHost final : public Actor {
     return save_state(*fields_, values);
   }
 
+  bool state_entries(std::vector<std::string>& out) const override {
+    ValueList list;  // name, value, name, value, ... in the order of the fields
+    actor_->save(list);
+    std::vector<const RuntimeValue*> values;
+    values.reserve(fields_->size());
+    for (std::size_t i = 0; i < fields_->size(); ++i) values.push_back(2 * i + 1 < list.size() ? &list[2 * i + 1] : nullptr);
+    out = conforma::state_entries(*fields_, values);
+    return true;
+  }
+
   void restore(std::string_view bytes) override {
     std::vector<std::optional<RuntimeValue>> values = load_state(bytes, *fields_, type_);
     restored_.assign(fields_->size(), false);
@@ -4234,6 +4251,7 @@ struct Engine::Impl {
   std::chrono::nanoseconds entity_idle = std::chrono::seconds(60);
   std::string store;  ///< `system { store }`: the directory of the actors' state
   Span store_span;
+  StateLogOptions store_log;  ///< `system { durability, log_bytes }`: how the store keeps it
   QuantumConfig quantum;
   bool quantum_seed_set = false;
 
@@ -4259,6 +4277,10 @@ struct Engine::Impl {
       } else if (kv.key == "store") {
         store = kv.value->text;
         store_span = kv.value->span;
+      } else if (kv.key == "durability") {
+        if (const auto level = durability_named(kv.value->text)) store_log.durability = *level;
+      } else if (kv.key == "log_bytes") {
+        store_log.log_bytes = static_cast<std::uint64_t>(const_number(*kv.value));
       }
     }
   }
@@ -4335,7 +4357,13 @@ struct Engine::Impl {
     const std::string& directory = options.store.empty() ? store : options.store;
     if (!directory.empty()) {
       try {
-        config.snapshots = std::make_shared<ProgramStore>(directory);
+        StateLogOptions log = store_log;
+#if defined(__EMSCRIPTEN__)
+        // A WebAssembly program keeps the store as 0.7.0 did: snapshots when an actor is
+        // passivated, at checkpoint() and at the end, and no log (docs/language.md).
+        log.durability = Durability::None;
+#endif
+        config.snapshots = std::make_shared<ProgramStore>(directory, log);
       } catch (const std::exception& e) {
         throw RuntimeError(e.what(), options.store.empty() ? store_span : Span{});
       }

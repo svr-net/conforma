@@ -402,6 +402,16 @@ TEST(checker, the_store_of_the_actors_is_named_by_a_string) {
   CHECK_REJECTS("system { keep: \"state\" }", "E0306");
 }
 
+TEST(checker, the_log_of_the_store_has_a_durability_and_a_bound) {
+  CHECK_ACCEPTS("system { store: \"state\", durability: \"flush\" }");
+  CHECK_ACCEPTS("system { store: \"state\", durability: \"sync\", log_bytes: 1048576 }");
+  CHECK_ACCEPTS("system { store: \"state\", durability: \"none\" }");
+  CHECK_REJECTS("system { store: \"state\", durability: \"fast\" }", "E0306");
+  CHECK_REJECTS("system { store: \"state\", durability: sync }", "E0306");
+  CHECK_REJECTS("system { store: \"state\", log_bytes: 100 }", "E0306");
+  CHECK_REJECTS("system { store: \"state\", log_bytes: \"big\" }", "E0306");
+}
+
 TEST(checker, functions_do_not_see_top_level_variables) {
   // Isolation: a function or a handler reads its parameters (and an actor its state), nothing else.
   CHECK_REJECTS("let secret = 1;\ndef f() -> Int { return secret; }", "E0300");

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 0.7.0 LANGUAGES CXX)
+project(conforma VERSION 0.8.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -89,6 +89,13 @@ set(CONFORMA_TEST_SOURCES
   tests/test_cov_b_interop.cpp
   tests/test_cov_b_engine.cpp
   tests/test_cov_b_native.cpp
+  tests/test_cov_d_quantum.cpp
+  tests/test_cov_d_geometry.cpp
+  tests/test_cov_d_pack.cpp
+  tests/test_cov_d_fuse.cpp
+  tests/test_cov_d_math.cpp
+  tests/test_cov_d_ecga.cpp
+  tests/test_cov_d_space.cpp
 )
 
 function(conforma_configure target)

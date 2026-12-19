@@ -1,5 +1,6 @@
 #include "conforma/value.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -457,17 +458,57 @@ constexpr std::string_view kStateForm = "conforma state 1";
 
 }  // namespace
 
-std::string save_state(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values) {
-  std::string out;
-  serialize(RuntimeValue(std::string(kStateForm)), out);
-  serialize(RuntimeValue(static_cast<std::int64_t>(fields.size())), out);
+std::vector<std::string> state_entries(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values) {
+  std::vector<std::string> entries(fields.size());
   for (std::size_t i = 0; i < fields.size(); ++i) {
+    std::string& out = entries[i];
     serialize(RuntimeValue(fields[i].name), out);
     serialize(RuntimeValue(fields[i].type), out);
     serialize(RuntimeValue(fields[i].shape), out);
     serialize(i < values.size() && values[i] != nullptr ? *values[i] : RuntimeValue(), out);
   }
+  return entries;
+}
+
+std::string join_state(const std::vector<std::string>& entries) {
+  std::string out;
+  std::size_t bytes = 0;
+  for (const std::string& entry : entries) bytes += entry.size();
+  out.reserve(bytes + 32);
+  serialize(RuntimeValue(std::string(kStateForm)), out);
+  serialize(RuntimeValue(static_cast<std::int64_t>(entries.size())), out);
+  for (const std::string& entry : entries) out += entry;
   return out;
+}
+
+std::vector<std::string> split_state(std::string_view bytes) {
+  const std::string unreadable = "a stored state is not one this program can read";
+  const RuntimeValue form = deserialize(bytes);
+  const auto* form_text = std::get_if<std::string>(&form.v);
+  if (form_text == nullptr || *form_text != kStateForm) throw std::runtime_error(unreadable);
+  const RuntimeValue count = deserialize(bytes);
+  const auto* n = std::get_if<std::int64_t>(&count.v);
+  if (n == nullptr || *n < 0) throw std::runtime_error(unreadable);
+  std::vector<std::string> entries;
+  entries.reserve(static_cast<std::size_t>(std::min<std::int64_t>(*n, 1 << 16)));
+  for (std::int64_t k = 0; k < *n; ++k) {
+    const char* start = bytes.data();
+    for (int part = 0; part < 4; ++part) (void)deserialize(bytes);
+    entries.emplace_back(start, static_cast<std::size_t>(bytes.data() - start));
+  }
+  if (!bytes.empty()) throw std::runtime_error(unreadable);
+  return entries;
+}
+
+std::string state_entry_name(std::string_view entry) {
+  const RuntimeValue name = deserialize(entry);
+  const auto* text = std::get_if<std::string>(&name.v);
+  if (text == nullptr) throw std::runtime_error("a stored state is not one this program can read");
+  return *text;
+}
+
+std::string save_state(const std::vector<StateField>& fields, const std::vector<const RuntimeValue*>& values) {
+  return join_state(state_entries(fields, values));
 }
 
 std::vector<std::optional<RuntimeValue>> load_state(std::string_view bytes, const std::vector<StateField>& fields,

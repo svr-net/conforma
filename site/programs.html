@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Modules, effects and I/O — Conforma</title>
 <meta name="description" content="Programs of several files, private names, packages, constants, main and its exit status, effects, files and streams, and the diagnostics with their codes.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,88 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html" aria-current="page">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" aria-current="page" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Modules, effects and I/O</h1>
-<p class="lead">Programs of several files and packages, constants, <code>main</code> and its exit status, the effects a signature declares, files read a piece at a time, and the diagnostics the checker gives.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#modules">Several files</a>
-<ul>
-<li><a href="#private">Private names and fields</a></li>
-</ul></li>
-<li><a href="#packages">Packages</a>
-</li>
-<li><a href="#constants">Constants</a>
-</li>
-<li><a href="#main">main and the exit status</a>
-</li>
-<li><a href="#effects">Effects</a>
-</li>
-<li><a href="#files">Files and streams</a>
-</li>
-<li><a href="#diagnostics">Diagnostics</a>
-<ul>
-<li><a href="#codes">The codes</a></li>
-</ul></li>
-</ul>
-</nav>
-<article>
+<p class="lede">Programs of several files and packages, constants, <code>main</code> and its exit status, the effects a signature declares, files read a piece at a time, and the diagnostics the checker gives.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#modules">Several files</a><a href="#private">Private names and fields</a><a href="#packages">Packages</a><a href="#constants">Constants</a><a href="#main">main and the exit status</a><a href="#effects">Effects</a><a href="#files">Files and streams</a><a href="#diagnostics">Diagnostics</a><a href="#codes">The codes</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="modules">Several files</h2>
 <p><code>import "path.conforma";</code> joins another file's declarations to the program; the path is taken from the directory of the file that holds the import, and a file imported from several places is read once. An imported file holds declarations only (E0212). <code>import "path.conforma" as name;</code> reaches the file's declarations by that name - <code>name.area(...)</code>, <code>name.LIMIT</code>, the type <code>name.Circle</code> - without joining them to the names every file knows, so they clash with no other file's.</p>
 <figure class="code">
@@ -199,7 +126,8 @@ def main() -&gt; Int {
 <pre data-output="import_named.out"><code>8 [1, 2, 3] [2, 3]
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="packages">Packages</h2>
 <p>A package is a directory with a file <code>conforma.package</code>, one line for each thing it says:</p>
 <pre data-lang="text"><code># the application: `#` starts a note
@@ -228,7 +156,8 @@ needs text =0.3.1
     words.conforma
 </code></pre>
 <p>A compiled program carries its files with it: it reads neither the manifests nor the packages' directories when it runs.</p>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="constants">Constants</h2>
 <p><code>const NAME = value;</code> names a number, a Bool, a String, an angle, a duration, or a list, an array or a map of them, that never changes. Its value is built from literals, lists, maps, other constants, operators and number conversions (E0318), and it is known in every function, handler and file. Nothing changes a constant (E0307); <code>var xs = K;</code> makes a copy that can change. A list or a map constant is built once, when the program starts, and read where it is: <code>K[i]</code> and <code>f(K)</code> copy nothing.</p>
 <figure class="code">
@@ -255,7 +184,8 @@ def main() {
 [[1, 2], [3], [4, 5]] [[1, 2], [3], []]
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="main">main and the exit status</h2>
 <p>A program that declares <code>main</code> starts there and has no statements of its own. <code>main</code> takes nothing or the program's arguments (<code>args: List&lt;String&gt;</code>), and returns nothing, an <code>Int</code> - the exit status, 0 .. 255 - or a <code>Result&lt;Unit, String&gt;</code>: an <code>Err</code> is reported on standard error and the status is 1. <code>args()</code> gives the arguments anywhere.</p>
 <figure class="code">
@@ -301,7 +231,8 @@ def main() -&gt; Result&lt;Unit, String&gt; {
 <pre data-output="main_error.err"><code>error: not a port: http
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="effects">Effects</h2>
 <p>A function's effects are part of its signature. A function may only do what its effects allow, including through the functions it calls; the checker reports the first thing that goes beyond them (E0401) and says what to add. A handler of an actor has <code>actor_io</code> unless it declares its own list. The top level may do everything.</p>
 <div class="table-wrap"><table>
@@ -395,7 +326,8 @@ both:               a random one of the two nearest is z
 through an actor:   closest to z is z
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="files">Files and streams</h2>
 <p>A file is read and written a piece at a time, of a size the program chooses, so the memory a program uses does not grow with the file it works on. Every operation needs <code>io</code> and answers with a <code>Result</code> whose error names the file and what the operating system said.</p>
 <div class="table-wrap"><table>
@@ -485,7 +417,8 @@ def main() -&gt; Result&lt;Unit, String&gt; with io {
 32 None
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="diagnostics">Diagnostics</h2>
 <p>Every problem is reported with a code, the place, and usually a hint. A program with a static error does not start:</p>
 <figure class="code">
@@ -623,16 +556,25 @@ print(ns[3]);
 <tr><td>E0802</td><td>a program that calls C++ given to the interpreter (<code>explain</code>, <code>export-qasm</code>, the <code>repl</code>)</td></tr>
 <tr><td>E0900</td><td>an error while the program runs, with the line it happened on</td></tr>
 </tbody></table></div>
+</div></section>
+<section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="functions.html"><span class="pager-label">Previous</span><span class="pager-title">Functions</span></a>
 <a class="next" href="concurrency.html"><span class="pager-label">Next</span><span class="pager-title">Concurrency</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html" aria-current="page">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

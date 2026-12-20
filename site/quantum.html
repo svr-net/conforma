@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Quantum operations — Conforma</title>
 <meta name="description" content="Qubits, gates and modifiers, measurement, timing, noise, quantum kernels and OpenQASM 3 export in Conforma.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,84 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html" aria-current="page">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" aria-current="page" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Quantum operations</h1>
-<p class="lead">Quantum statements in the style of OpenQASM 3 are part of the language: qubits, gates and gate definitions, modifiers, measurement that steers what happens next, timing and noise. They run on the engine's simulators, and the circuit that ran can be written out as OpenQASM 3.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#gates">Qubits, gates and measurement</a>
-</li>
-<li><a href="#affine">Qubits are affine</a>
-</li>
-<li><a href="#timing">Timing</a>
-</li>
-<li><a href="#noise">Noise</a>
-</li>
-<li><a href="#kernels">Quantum kernels</a>
-</li>
-<li><a href="#qasm">Exporting OpenQASM 3</a>
-</li>
-<li><a href="#whole-program">A whole program</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">Quantum statements in the style of OpenQASM 3 are part of the language: qubits, gates and gate definitions, modifiers, measurement that steers what happens next, timing and noise. They run on the engine's simulators, and the circuit that ran can be written out as OpenQASM 3.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#gates">Qubits, gates and measurement</a><a href="#affine">Qubits are affine</a><a href="#timing">Timing</a><a href="#noise">Noise</a><a href="#kernels">Quantum kernels</a><a href="#qasm">Exporting OpenQASM 3</a><a href="#whole-program">A whole program</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="gates">Qubits, gates and measurement</h2>
 <figure class="code">
 <figcaption><a href="examples/quantum_gates.conforma">quantum_gates.conforma</a><span>conforma run quantum_gates.conforma</span></figcaption>
@@ -134,7 +65,8 @@ true
 <li><code>prob(q)</code> is the probability of reading 1, and <code>expect("ZZ", r)</code> the expectation value of a Pauli string. Both are read from the simulated state, so they are exact numbers (of a noisy state, when noise is configured).</li>
 </ul>
 <p>Quantum work has the effect <code>quantum_stochastic</code>: a function that measures says so in its signature (see <a href="programs.html#effects">effects</a>). The <code>quantum { }</code> settings give the simulator (<code>backend: statevector</code>, the default, or <code>density</code>), the <code>seed</code> that makes a run repeatable, <code>shots</code> and <code>max_qubits</code> (at most 24: the state vector holds 2^n complex numbers and the density matrix 4^n).</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="affine">Qubits are affine</h2>
 <p>A qubit is a resource with one owner, and the checker follows each one:</p>
 <ul>
@@ -182,7 +114,8 @@ qubit_reuse.conforma:15:3: error[E0505]: `d` may have been measured on another p
     = hint: add `reset d;` before this, or keep the measurement for last
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="timing">Timing</h2>
 <figure class="code">
 <figcaption><a href="examples/timing.conforma">timing.conforma</a><span>conforma run timing.conforma</span></figcaption>
@@ -208,7 +141,8 @@ scheduled
 </code></pre>
 </figure>
 <p>Each run of quantum statements is scheduled as soon as possible per qubit. Durations come from the timing model (50 ns for a one-qubit gate, 300 ns for two qubits, 600 ns for three, 1 us for measure and reset) unless a <code>defcal</code> gives a gate its own. <code>delay[d] q;</code> idles a qubit, <code>barrier</code> aligns its operands, <code>box [duration: d] { }</code> fixes the length of a block - a <code>Stretch</code> delay in it takes up the slack - and <code>durationof({ ... })</code> gives the length of a block without running it. Timing is nominal: pulses are not simulated.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="noise">Noise</h2>
 <figure class="code">
 <figcaption><a href="examples/noise.conforma">noise.conforma</a><span>conforma run noise.conforma</span></figcaption>
@@ -304,7 +238,8 @@ after depolarizing(0.75): &lt;X&gt; = 0 P(1) = 0.5
 |1&gt; read as 0: 153 of 2000 (readout_p10 = 0.06 plus the gate noise of x)
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="kernels">Quantum kernels</h2>
 <figure class="code">
 <figcaption><a href="examples/quantum_kernel.conforma">quantum_kernel.conforma</a><span>conforma run quantum_kernel.conforma</span></figcaption>
@@ -398,7 +333,8 @@ after turning one of them: 0.43
 </code></pre>
 </figure>
 <p>The math backend <code>qpu</code> is another thing: it runs the sums of the <a href="math.html#chains">fused kernels</a> as Hadamard-test circuits on a simulated QPU.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="qasm">Exporting OpenQASM 3</h2>
 <p><code>conforma export-qasm program.conforma -o out.qasm</code> runs the program and writes the circuit that ran: the instructions, with the branches that were taken - not the program with its <code>if</code>s. In this program the measurement gave 1, so the <code>x</code> under the <code>if</code> is in the circuit:</p>
 <figure class="code">
@@ -443,7 +379,8 @@ c[1] = measure q[1];
 x q[2];
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="whole-program">A whole program</h2>
 <p>The repository's <code>examples/quantum_program.conforma</code>: entanglement, gate definitions with parameters, the modifiers, mid-circuit measurement with feed-forward, timing and calibrations.</p>
 <figure class="code">
@@ -562,16 +499,25 @@ after the box: P(d = 1) = 0.5
 </code></pre>
 </figure>
 <p class="note">The simulators are the only quantum backends. Quantum results are draws: a run is repeatable through its seed, and an estimate from <code>N</code> shots has a standard error of about <code>1/sqrt(N)</code>.</p>
+</div></section>
+<section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="spaces.html"><span class="pager-label">Previous</span><span class="pager-title">Spaces and EC-HNSW</span></a>
 <a class="next" href="library.html"><span class="pager-label">Next</span><span class="pager-title">Standard library</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html" aria-current="page">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

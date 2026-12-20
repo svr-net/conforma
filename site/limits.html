@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Limits: what it is not yet — Conforma</title>
 <meta name="description" content="What Conforma does not do yet, from the README of release 0.8.0.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,84 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html" aria-current="page">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" aria-current="page" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>What it is not yet</h1>
-<p class="lead">The limits of release 0.8.0, as the repository's README lists them. The list is kept with the code: when a limit is removed, the README changes with it.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#compiler">The compiler and the targets</a>
-</li>
-<li><a href="#interop">Interop</a>
-</li>
-<li><a href="#language">The language</a>
-</li>
-<li><a href="#library">Modules, packages and the library</a>
-</li>
-<li><a href="#concurrency">Concurrency and state</a>
-</li>
-<li><a href="#quantum-math">Quantum and math backends</a>
-</li>
-<li><a href="#not-measured">Not measured</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">The limits of release 0.8.0, as the repository's README lists them. The list is kept with the code: when a limit is removed, the README changes with it.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#compiler">The compiler and the targets</a><a href="#interop">Interop</a><a href="#language">The language</a><a href="#library">Modules, packages and the library</a><a href="#concurrency">Concurrency and state</a><a href="#quantum-math">Quantum and math backends</a><a href="#not-measured">Not measured</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="compiler">The compiler and the targets</h2>
 <ul>
 <li>The compiler goes through C++: <code>conforma build</code> needs a C++20 compiler on the machine that builds (Emscripten's for <code>--target wasm</code>). It does not emit machine code or WebAssembly itself.</li>
@@ -98,13 +29,15 @@
 <li><code>-DCONFORMA_SIMD=ON</code> (the library built with <code>-mavx2</code>) and the CMake option <code>-DCONFORMA_WASM=ON</code> of the library exist as build options and have not been verified. (<code>--target wasm</code> does not use that option: its runtime is built by the two commands of the <code>wasm</code> docker target.)</li>
 <li>A release carries a build for Linux x86_64 only; there is no build for other processors or other operating systems. Not verified: other distributions, clang++ as the compiler of <code>conforma build</code>, a C library other than glibc.</li>
 </ul>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="interop">Interop</h2>
 <ul>
 <li>A program calls C++ (<code>extern</code>), and C and JavaScript call the functions it exports (<code>export def</code>), one call at a time; only numbers, Bool, String, Bytes, Vec, and lists (and, to C++, arrays) of them cross.</li>
 <li>The interpreter has no C++ to call: such a program runs compiled (<code>conforma run</code> builds it first).</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="language">The language</h2>
 <ul>
 <li>A type parameter asks for traits (<code>def total&lt;T: Shape&gt;(...)</code>): the body is checked once, where it is written. A value is not kept "as a <code>Shape</code>": there is no dispatch at run time. Generics are settled before the program runs - one ordinary function, struct or enum per set of types used.</li>
@@ -112,13 +45,15 @@
 <li><code>match</code> takes enums, <code>Option</code>, <code>Result</code>, whole numbers, strings and Bools. A case takes a value in at most 256 ways.</li>
 <li>Numbers are <code>Int</code>, <code>Float</code> (also named <code>F64</code>), <code>F32</code> and integers of a fixed width from 8 to 128 bits.</li>
 </ul>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="library">Modules, packages and the library</h2>
 <ul>
 <li>A module is a file. The packages a program needs are directories <code>packages/NAME</code> beside its manifest: nothing fetches them from a network, and a program holds one version of each.</li>
 <li>The library is ten modules: lists, strings, maps, sets, numbers, time (UTC only: no time zones and no leap seconds), hashes, signatures (Ed25519), compression (DEFLATE, zlib, gzip) and JSON. There is no module yet for the network.</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="concurrency">Concurrency and state</h2>
 <ul>
 <li>Loops are shared out among threads by <code>par_collect</code>, <code>par_fold</code> and <code>par_for</code>, and only in a compiled program with <code>threads</code> above 1; the interpreter runs them in order, on one thread.</li>
@@ -127,30 +62,41 @@
 <li>One process. Actors are addressed by identity, but there is no network transport and no cluster.</li>
 <li>Actor state outlasts the process only when the program names a store (<code>system { store: "dir" }</code> or <code>--store DIR</code>). Its log keeps every acknowledged change through a kill, but finding what a message changed packs the actor's whole state, and a changed field is logged whole (a map that gained one entry is written again). One process at a time uses a store, and a WebAssembly program keeps no log.</li>
 </ul>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="quantum-math">Quantum and math backends</h2>
 <ul>
 <li>The simulators are the only quantum backends. <code>export-qasm</code> writes the instructions that ran, with the branches that were taken - not the program with its <code>if</code>s.</li>
 <li>A <code>defcal</code> sets a gate's duration and noise; pulses are not simulated.</li>
 <li>Math backends <code>gpu</code> and <code>qpu</code>: the Vulkan level has run only on Mesa's lavapipe, a Vulkan device in software on the CPU (<code>docker build --target gpu</code>); no hardware GPU, and no real QPU, is in the docker stages, so the digits of a hardware device are not verified. The QPU is a simulation of its circuit (a state vector), run on the levels of <code>gpu</code>.</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="not-measured">Not measured</h2>
 <ul>
 <li>Recall after large changes to the field, message overhead per search, fairness of the pool under load.</li>
 <li>The throughput of the actor runtime before and after it lost its locks.</li>
 </ul>
 <p>The trade-offs the design makes on purpose - a conformal distance that is not a metric, elliptic spaces that identify opposite points, an approximate index, quantum results that are draws, a hash embedding that is not a language model - are explained in the repository's <a href="https://github.com/svr-net/conforma/blob/main/docs/tradeoffs.md">docs/tradeoffs.md</a>.</p>
+</div></section>
+<section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="performance.html"><span class="pager-label">Previous</span><span class="pager-title">Performance</span></a>
 <a class="next" href="releases.html"><span class="pager-label">Next</span><span class="pager-title">Releases</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html" aria-current="page">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

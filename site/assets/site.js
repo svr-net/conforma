@@ -1,18 +1,7 @@
-// The Conforma website's one script: the menu button on narrow screens, and colours for the
-// code. Without it every page reads the same: the menu stays open and the code is plain text.
+// The Conforma website's one script: colours for the code, and the page menu kept on this page's
+// link. Without it every page reads the same, the code as plain text.
 (function () {
   'use strict';
-
-  // --- the menu ---------------------------------------------------------------------------
-  var button = document.querySelector('.menu-button');
-  var nav = document.getElementById('site-nav');
-  if (button && nav) {
-    button.hidden = false;
-    button.addEventListener('click', function () {
-      var open = nav.classList.toggle('open');
-      button.setAttribute('aria-expanded', open ? 'true' : 'false');
-    });
-  }
 
   // --- colours for code -------------------------------------------------------------------
   // Each language: its comments, its quotes, its words. A token is wrapped in a span; the text
@@ -158,5 +147,14 @@
     var pre = blocks[k].parentNode;
     var name = pre.hasAttribute('data-lang') ? pre.getAttribute('data-lang') : 'conforma';
     if (languages[name]) colour(blocks[k], languages[name]);
+  }
+
+  // --- the page menu ------------------------------------------------------------------------
+  // On a narrow screen the menu is one row that scrolls sideways: show this page's link in it.
+  var menu = document.querySelector('nav.toc');
+  var here = menu && menu.querySelector('[aria-current="page"]');
+  if (here && menu.scrollWidth > menu.clientWidth) {
+    var left = here.getBoundingClientRect().left - menu.getBoundingClientRect().left;
+    menu.scrollLeft += left - (menu.clientWidth - here.offsetWidth) / 2;
   }
 })();

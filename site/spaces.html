@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Spaces and the EC-HNSW index — Conforma</title>
 <meta name="description" content="Curved similarity spaces in Conforma: elliptic and spherical manifolds, the conformal field, EC-HNSW search, concepts as caps, tags, graph walks, batches, saving and loading.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,92 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html" aria-current="page">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" aria-current="page" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Spaces and EC-HNSW search</h1>
-<p class="lead">A space is a declared manifold - elliptic or spherical, with a conformal field on it - and an index over its points: an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; that is checked when the program is compiled.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#declare">Declaring a space</a>
-</li>
-<li><a href="#points">Points, distances and the conformal field</a>
-</li>
-<li><a href="#search">Searching</a>
-</li>
-<li><a href="#entities">Entities</a>
-</li>
-<li><a href="#tags">Tags and filtered search</a>
-</li>
-<li><a href="#caps">Concepts as caps</a>
-</li>
-<li><a href="#channels">Channels by grade</a>
-</li>
-<li><a href="#graph">Walking the graph</a>
-</li>
-<li><a href="#batches">Batches</a>
-</li>
-<li><a href="#save-load">Saving and loading</a>
-</li>
-<li><a href="#whole-program">A whole program</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">A space is a declared manifold - elliptic or spherical, with a conformal field on it - and an index over its points: an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; that is checked when the program is compiled.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#declare">Declaring a space</a><a href="#points">Points, distances and the conformal field</a><a href="#search">Searching</a><a href="#entities">Entities</a><a href="#tags">Tags and filtered search</a><a href="#caps">Concepts as caps</a><a href="#channels">Channels by grade</a><a href="#graph">Walking the graph</a><a href="#batches">Batches</a><a href="#save-load">Saving and loading</a><a href="#whole-program">A whole program</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="declare">Declaring a space</h2>
 <p>A <code>space</code> declaration gives the number of coordinates and the geometry, and the settings of its index. Its entries are inserted by name and searched by distance:</p>
 <figure class="code">
@@ -158,7 +81,8 @@ print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), laye
 </code></pre>
 </figure>
 <p>The full list: <code>dim</code>, <code>kappa</code>, <code>model</code>, <code>omega0</code>, <code>M</code>, <code>M_max</code> (links on layer 0), <code>ef_construction</code>, <code>ef_search</code>, <code>alpha</code> (how strongly a large conformal scale lifts a point to upper layers), <code>gamma</code>, <code>min_angle_deg</code>, <code>prune_mode</code> (<code>point</code> or <code>edge</code>) and <code>backfill</code> (neighbour selection), <code>max_level</code>, <code>seed</code>, <code>metric</code> (<code>midpoint</code>, <code>path</code>, or a registered plugin), <code>path_steps</code>, <code>embedding</code> (<code>hash</code> or a registered plugin), and <code>channels</code> (<code>one</code>, the default, or <code>grade</code>: see <a href="#channels">channels by grade</a>).</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="points">Points, distances and the conformal field</h2>
 <p>A position is a <code>Vec</code> of <code>dim</code> coordinates, normalised to a unit vector. Points of two spaces never mix (E0301), and a literal of the wrong length is an error (E0308).</p>
 <figure class="code">
@@ -193,7 +117,8 @@ print(round(a ~ b, 4));
 <li><code>a ~ b</code>, also written <code>cdist(a, b)</code>, is the conformal distance <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>; <code>pathdist(a, b, steps)</code> integrates the scale along the arc instead. Neither is a metric (the repository's <code>docs/tradeoffs.md</code> says what that costs).</li>
 <li><code>anchor(S, position, weight, width)</code> adds a bump; <code>set_anchor</code> changes it, <code>zoom(S, factor)</code> scales the whole field, and <code>adapt(S, position, target, rate)</code> moves the field at a position towards a target value.</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="search">Searching</h2>
 <figure class="code">
 <figcaption><a href="examples/search.conforma">search.conforma</a><span>conforma run search.conforma</span></figcaption>
@@ -235,7 +160,8 @@ true true
 <tr><td><code>recall(found, truth)</code></td><td>the share of <code>truth</code> that is in <code>found</code></td></tr>
 </tbody></table></div>
 <p><code>nearest(S, q, k)</code> is <code>take(refine(hop(S, q, 1), ef_search), k)</code>. Entries are managed with <code>insert</code>, <code>update</code>, <code>remove</code>, <code>lookup</code>, <code>size</code>, <code>layers</code> and <code>layer</code>; <code>repair(S)</code> relinks around removed entries and <code>compact(S)</code> drops them. The index keeps the points side by side in one block of memory, and a search takes the distances to the neighbours it has not seen in one batch: one kernel of dot products, then one of the distances, with a lower bound that passes over a neighbour that cannot enter the beam without taking its <code>acos</code>. The hits, their digits and the graph are those of computing every distance.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="entities">Entities</h2>
 <p>Every inserted name is also a virtual actor, reached through a hit's <code>.entity</code>. It answers <code>Vector()</code>, <code>Name()</code>, <code>Space()</code>, <code>Touch()</code>, <code>Set(key, value)</code> and <code>Get(key)</code>; it is created by its first message, passivated when idle (<code>system { entity_idle: 30s }</code>) and restored with its data by the next message.</p>
 <figure class="code">
@@ -253,7 +179,8 @@ print(await e ? Get("colour"), await e ? Name(), await e ? Touch(), is_active(e)
 red a 1 true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="tags">Tags and filtered search</h2>
 <p>An entry can carry tags, given at insert or later (<code>tag</code>, <code>untag</code>). <code>nearest_where(S, q, k, tag)</code> filters inside the search, so <code>k</code> matches come back where a filter on the hits afterwards would leave few or none. It takes whichever of two ways evaluates fewer distances: the beam on layer 0, filling its results only with tagged entries (approximate), or a scan of the list of entries with the tag (exact, the hits of <code>exact_where</code>).</p>
 <figure class="code">
@@ -292,7 +219,8 @@ true false true false
 10
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="caps">Concepts as caps</h2>
 <p><code>insert_cap(S, name, centre, radius)</code> inserts a cap: the closed ball of the space around <code>centre</code> whose geodesic radius is the concept's scope. A cap is an entry like a point (a point is a cap of radius 0). How two entries meet is read from the distance between their centres and their radii, and is exact:</p>
 <div class="table-wrap"><table>
@@ -345,7 +273,8 @@ print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kin
 </code></pre>
 </figure>
 <p>The queries <code>caps_containing</code>, <code>caps_over</code> (an entry's kinds, the most specific first), <code>caps_under</code>, <code>caps_overlapping</code> and <code>caps_disjoint</code>, and the measures <code>cap_gap</code>, <code>cap_depth</code> and <code>cap_lens</code>, are exact: each is one pass over the caps, its distances worked out in batches by the kernels.</p>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="channels">Channels by grade</h2>
 <p>With <code>channels: grade</code> a space keeps a router channel for each grade of entry, the round objects of conformal geometric algebra: points (grade 1), point pairs (2), circles and lines (3), spheres and planes (4). Each channel is a graph of its own, with its own entry point and its own levels, and an entry's level comes from a hash of its name, so the same names give the same levels in any order. Where entries meet they are linked across the channels, found exactly when an entry comes in:</p>
 <div class="table-wrap"><table>
@@ -414,7 +343,8 @@ true [near]
 <tr><td><code>level_down(S, name)</code></td><td>Gives the entry's links one level below its top (none on level 0).</td></tr>
 </tbody></table></div>
 <p>In a space with channels, <code>insert</code> makes a point and <code>insert_cap</code> a sphere; <code>nearest</code> goes through the points' channel. A space with channels is saved and loaded like any other, and loading it into a space declared without them is an error that says so.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="graph">Walking the graph</h2>
 <p>The index is a graph, and a reasoning engine can walk it: <code>neighbors(S, name, layer)</code> gives the entry's links on a layer, <code>expand(S, name, hops, limit)</code> a breadth-first walk of layer 0 as one call, and <code>graph_path(S, from, to, max_hops)</code> the fewest links between two entries.</p>
 <figure class="code">
@@ -446,7 +376,8 @@ p136 0.343319
 p10 p150 true [p10]
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="batches">Batches</h2>
 <p><code>insert_all(S, names, positions)</code> inserts many entries in one message, and <code>nearest_all(S, queries, k)</code> answers many queries. Both share their work out among the program's threads; each list of links is changed by one thread at a time, and no thread waits on a lock: the others spin until the last one is done. What they give does not depend on the number of threads.</p>
 <figure class="code">
@@ -477,7 +408,8 @@ print(space_bytes(S) / size(S) &gt; 4 * 8);
 true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="save-load">Saving and loading</h2>
 <p><code>save(S, path)</code> writes the space to a binary file - its settings, its field, every entry with its links, tags, radius and removal, and the names - and <code>load(S, path)</code> reads it into an empty space, whose searches give the same hits with the same digits. Both need <code>io</code> and give a <code>Result</code>.</p>
 <figure class="code">
@@ -516,7 +448,8 @@ true true
 </code></pre>
 </figure>
 <p>The format is described on the <a href="binary.html#space-files">binary data</a> page: records with a CRC-32 each, a commit record at the end of each save, appends of only what changed, and a load that holds one record at a time.</p>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="whole-program">A whole program</h2>
 <p>The repository's <code>examples/semantic_search.conforma</code> puts these together: antipodes, a route stage by stage, the exact scan, the field, <code>within</code>, <code>arc</code> and an entity.</p>
 <figure class="code">
@@ -634,16 +567,25 @@ its name: conformal maps preserve angles - touched: 1
 entity active after: true
 </code></pre>
 </figure>
+</div></section>
+<section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="math.html"><span class="pager-label">Previous</span><span class="pager-title">Math and geometric algebra</span></a>
 <a class="next" href="quantum.html"><span class="pager-label">Next</span><span class="pager-title">Quantum</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html" aria-current="page">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

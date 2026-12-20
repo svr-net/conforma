@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>The standard library — Conforma</title>
 <meta name="description" content="The modules of the Conforma library, written in Conforma: lists, text, maps, sets, numbers, time, hashes, signatures, compression and JSON.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,90 +13,12 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html" aria-current="page">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" aria-current="page" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>The standard library</h1>
-<p class="lead">Ten modules written in Conforma itself. <code>import "std:list";</code> joins one to a program exactly as a file of the program's own would be joined: its functions are checked with the program, run by the interpreter and compiled by <code>conforma build</code> like any others. A program that imports nothing holds nothing of it.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#list">std:list</a>
-</li>
-<li><a href="#text">std:text</a>
-</li>
-<li><a href="#map">std:map</a>
-</li>
-<li><a href="#set">std:set</a>
-</li>
-<li><a href="#num">std:num</a>
-</li>
-<li><a href="#time">std:time</a>
-</li>
-<li><a href="#hash">std:hash</a>
-</li>
-<li><a href="#sign">std:sign</a>
-</li>
-<li><a href="#deflate">std:deflate</a>
-</li>
-<li><a href="#json">std:json</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">Ten modules written in Conforma itself. <code>import "std:list";</code> joins one to a program exactly as a file of the program's own would be joined: its functions are checked with the program, run by the interpreter and compiled by <code>conforma build</code> like any others. A program that imports nothing holds nothing of it.</p>
 <p><code>conforma lib</code> lists the modules, and <code>conforma lib std:list</code> prints the source of one. The full table of every function of every module is in the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md#the-library">language reference</a>; this page says what each module is for and shows each one at work.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Module</th><th>For</th></tr></thead>
@@ -112,7 +34,9 @@
 <tr><td><a href="#deflate"><code>std:deflate</code></a></td><td>DEFLATE (RFC 1951) with the zlib and gzip formats</td></tr>
 <tr><td><a href="#json"><code>std:json</code></a></td><td>reading and writing JSON (RFC 8259)</td></tr>
 </tbody></table></div>
-
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#list">std:list</a><a href="#text">std:text</a><a href="#map">std:map</a><a href="#set">std:set</a><a href="#num">std:num</a><a href="#time">std:time</a><a href="#hash">std:hash</a><a href="#sign">std:sign</a><a href="#deflate">std:deflate</a><a href="#json">std:json</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="list">std:list</h2>
 <p>Every function has type parameters, so it is made for the types - and the functions - a program uses it with, and a call costs what the loop written by hand costs.</p>
 <div class="table-wrap"><table>
@@ -159,7 +83,8 @@ Some(Run(name: sat, km: 21.1)) false true
 [sat, thu, tue, sun] [0, 1, 2, 3, 4] Some(4) Some(1) Some(9)
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="text">std:text</h2>
 <p>Positions and lengths count bytes, as <code>len</code> and <code>slice</code> do; <code>upper</code>, <code>lower</code> and <code>trim</code> know the ASCII letters and spaces and leave other bytes alone. <code>split(s, sep)</code> gives the parts between each <code>sep</code> (<code>"a,,b"</code> gives <code>a</code>, an empty string and <code>b</code>), and <code>lines(s)</code> the lines of a text without their ends.</p>
 <figure class="code">
@@ -200,7 +125,8 @@ print(readings.collect(fn(r) =&gt; r.level).fold(0, fn(sum, n) =&gt; sum + n), r
 133 true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="map">std:map</h2>
 <p>A map keeps its entries in the order their keys were first set, and these functions walk them in that order; one that gives a map back makes a new one. Where <code>std:list</code> has the plain name, the name here ends with what it works on (<code>keep_entries</code>, <code>collect_values</code>), so the two modules are imported side by side. Built in, and not in the module: <code>has</code>, <code>get</code>, <code>keys</code>, <code>values</code>, <code>len</code>, <code>erase</code> and <code>clear</code>.</p>
 <figure class="code">
@@ -229,7 +155,8 @@ print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, pl
 {a: dam, b: weir} 133
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="set">std:set</h2>
 <p><code>Set&lt;T&gt;</code> holds values, each once, in the order they were first added; a value is what a map's key may be. <code>Set</code> is a struct of the module whose field is private: a program makes one with <code>empty_set()</code> or <code>set_of(xs)</code> and works on it with the module's functions. Two sets are equal when they hold the same values.</p>
 <figure class="code">
@@ -256,7 +183,8 @@ print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(
 3 [Cell(row: 1, col: 1)] false
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="num">std:num</h2>
 <p><code>Int</code> wraps when a result does not fit, as the integers of a fixed width do; the <code>checked_</code> functions and the <code>to_</code> conversions say so with <code>None</code> instead. A function with a type parameter is made for the number type it is used with - <code>Int</code>, <code>Float</code>, <code>F32</code> or an integer of a fixed width - and wraps in that type.</p>
 <figure class="code">
@@ -277,7 +205,8 @@ print(to_u8(200), to_u8(300), u8(300), to_i32(-2147483649), truncated(-2.9), tru
 Some(200) None 44 None Some(-2) None
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="time">std:time</h2>
 <p>Two clocks are built into the language; both need the <code>io</code> effect, because a reading is not a pure function. <code>clock_ns()</code> is a clock that never goes back - two readings say how long something took - and <code>unix_ms()</code> is the machine's time of day in milliseconds since 1970. The module adds the time since a reading (<code>elapsed_ns</code>, <code>elapsed</code>) and the calendar, which needs no clock and no effect: a <code>DateTime</code> in UTC, in the Gregorian calendar, every day 86400 seconds long. This program reads the clocks but prints only comparisons with them, so what it prints is the same on every run:</p>
 <figure class="code">
@@ -302,7 +231,8 @@ true None
 true true true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="hash">std:hash</h2>
 <p><code>fnv1a</code> and <code>crc32</code> are short and fast, for tables and for checks against accidents (<code>crc32</code> is the one of zip, gzip and PNG). <code>sha1</code> is the 160-bit hash that names a content, and is no longer safe against someone who makes two contents with one hash on purpose; <code>sha256</code> and <code>sha512</code> are. <code>hmac_sha256</code> and <code>hmac_sha512</code> sign data with a secret key (RFC 2104). Every hash takes its data whole or a piece at a time, so a file is hashed without being held.</p>
 <figure class="code">
@@ -344,7 +274,8 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
 f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="sign">std:sign</h2>
 <p>Ed25519 (RFC 8032). A seed is 32 secret bytes - <code>random_bytes(32)</code> makes one - and gives a public key of 32 bytes. A signature over a message is 64 bytes: only the holder of the seed makes it, and anyone with the public key checks it. The module is written in Conforma on <code>sha512</code>. Whether compiled code takes the same time for every seed has not been measured.</p>
 <figure class="code">
@@ -369,7 +300,8 @@ def main() -&gt; Int {
 true false
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="deflate">std:deflate</h2>
 <p>DEFLATE (RFC 1951), the compression of zip, gzip, zlib and PNG, with the zlib (RFC 1950) and gzip (RFC 1952) formats around it. <code>deflate</code> finds repeats of 3 to 258 bytes up to 32768 bytes back and writes each block with Huffman codes of its own, the fixed codes or stored, whichever is the shortest. <code>inflate</code> reads any DEFLATE stream, and whatever reads a stream takes a <code>limit</code>: a stream that would give more bytes than that is an error.</p>
 <p>Measured, as the reference reports it: on 1 MiB of generated text of common English words it gave 302,608 bytes, where zlib gives 302,107 at its default level and 297,127 at its best; compiled, it took about 195 ms to compress and 10 ms to read back (in docker, on the machine the reference was written on).</p>
@@ -436,7 +368,8 @@ def main() -&gt; Int {
 6 242 22000 true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="json">std:json</h2>
 <p>A <code>Json</code> is <code>Null</code>, <code>Boolean(Bool)</code>, <code>Integer(Int)</code>, <code>Number(Float)</code>, <code>Text(String)</code>, <code>Array(List&lt;Json&gt;)</code> or <code>Object(Map&lt;String, Json&gt;)</code>. An object keeps its names in the order of the text. <code>parse_json</code> is strict - one value, no comments, no comma after the last item, strings in UTF-8 without control characters, nesting at most 128 deep - and its error says what is wrong and where, by line and column.</p>
 <figure class="code">
@@ -477,16 +410,25 @@ a value expected, found `}` at line 1, column 19
 ]
 </code></pre>
 </figure>
+</div></section>
+<section class="band b2 pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="quantum.html"><span class="pager-label">Previous</span><span class="pager-title">Quantum</span></a>
 <a class="next" href="reference.html"><span class="pager-label">Next</span><span class="pager-title">Every function</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html" aria-current="page">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

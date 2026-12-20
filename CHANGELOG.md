@@ -5,12 +5,23 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### The website in the meaning page's format
+
+- Every page of `site/` is laid out like the page of svr-net/meaning: dark bands, one for
+  each section, under a header that stays at the top with the name, the version and a link
+  to every page. A page opens with its title, a lede and its sections in a row ("On this
+  page"); the sidebar and its menu button are gone, and each page ends with a map of the
+  site. On a narrow screen the links in the header scroll sideways, kept on this page's.
+- `site/assets/site.css` takes the meaning page's colours: blue bands, gold code, green for
+  what a program prints, and the same colours for the code's words. Printing a page leaves
+  the header, the map and the bands' colours out.
+
 ### Every function on the website
 
 - `site/reference.html`, "Every function": each of the 277 functions built into the
   language, the 24 methods of `ParMap`, `ParSet` and `ParIndex`, the 20 gates and the 173
   functions of the standard library, with its signature, what it does and the effect it
-  needs. Every page links it in the sidebar, after the standard library.
+  needs. Every page links it, after the standard library.
 - `tests/site.sh <conforma> <site/> <src/>` checks the page against the language: an entry
   for each name the checker takes as a built-in function (`src/typecheck.cpp`), each method
   of the shared maps and sets, each gate (`src/quantum.cpp`) and each function `conforma lib`

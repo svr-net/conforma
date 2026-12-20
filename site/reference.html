@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Every function — Conforma</title>
 <meta name="description" content="Every function of Conforma: the built-in functions, the gates and the functions of the standard library, each with what it takes, what it gives and what it does.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,112 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html" aria-current="page">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" aria-current="page" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Every function</h1>
-<p class="lead">Each of the 277 functions built into the language, the 24 methods of its shared maps and sets, its 20 gates, and the 173 functions of the standard library: what each takes, what it gives and what it does. The pages before this one show them at work; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">the language reference</a> has the rest of the detail.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#built-in">Built in</a>
-<ul>
-<li><a href="#options">Option and Result</a></li>
-<li><a href="#numbers">Numbers</a></li>
-<li><a href="#conversions">Conversions, and numbers as text</a></li>
-<li><a href="#bits">The bits of an integer</a></li>
-<li><a href="#containers">Lists, strings and maps</a></li>
-<li><a href="#packing">Packed records</a></li>
-<li><a href="#program">The program and its surroundings</a></li>
-<li><a href="#files">Files and directories</a></li>
-<li><a href="#atomics">Atomics</a></li>
-<li><a href="#parmaps">ParMap, ParSet and ParIndex</a></li>
-<li><a href="#parops">ParMap, ParSet and ParIndex: the methods</a></li>
-<li><a href="#actors">Actors</a></li>
-<li><a href="#vectors">Vectors and matrices</a></li>
-<li><a href="#space-points">Spaces: points and distances</a></li>
-<li><a href="#space-entries">Spaces: entries</a></li>
-<li><a href="#space-search">Spaces: search</a></li>
-<li><a href="#space-caps">Spaces: caps</a></li>
-<li><a href="#space-channels">Spaces: channels by grade</a></li>
-<li><a href="#space-graph">Spaces: the graph</a></li>
-<li><a href="#ga">Geometric algebra: the algebra</a></li>
-<li><a href="#ga-objects">Geometric algebra: objects and relations</a></li>
-<li><a href="#ga-maps">Geometric algebra: conformal maps</a></li>
-<li><a href="#quantum">Quantum</a></li>
-<li><a href="#gates">Gates</a></li>
-</ul>
-</li>
-<li><a href="#library">The standard library</a>
-<ul>
-<li><a href="#lib-list">std:list</a></li>
-<li><a href="#lib-text">std:text</a></li>
-<li><a href="#lib-map">std:map</a></li>
-<li><a href="#lib-set">std:set</a></li>
-<li><a href="#lib-num">std:num</a></li>
-<li><a href="#lib-time">std:time</a></li>
-<li><a href="#lib-hash">std:hash</a></li>
-<li><a href="#lib-sign">std:sign</a></li>
-<li><a href="#lib-deflate">std:deflate</a></li>
-<li><a href="#lib-json">std:json</a></li>
-</ul>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">Each of the 277 functions built into the language, the 24 methods of its shared maps and sets, its 20 gates, and the 173 functions of the standard library: what each takes, what it gives and what it does. The pages before this one show them at work; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">the language reference</a> has the rest of the detail.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#built-in">Built in</a><a href="#options">Option and Result</a><a href="#numbers">Numbers</a><a href="#conversions">Conversions, and numbers as text</a><a href="#bits">The bits of an integer</a><a href="#containers">Lists, strings and maps</a><a href="#packing">Packed records</a><a href="#program">The program and its surroundings</a><a href="#files">Files and directories</a><a href="#atomics">Atomics</a><a href="#parmaps">ParMap, ParSet and ParIndex</a><a href="#parops">ParMap, ParSet and ParIndex: the methods</a><a href="#actors">Actors</a><a href="#vectors">Vectors and matrices</a><a href="#space-points">Spaces: points and distances</a><a href="#space-entries">Spaces: entries</a><a href="#space-search">Spaces: search</a><a href="#space-caps">Spaces: caps</a><a href="#space-channels">Spaces: channels by grade</a><a href="#space-graph">Spaces: the graph</a><a href="#ga">Geometric algebra: the algebra</a><a href="#ga-objects">Geometric algebra: objects and relations</a><a href="#ga-maps">Geometric algebra: conformal maps</a><a href="#quantum">Quantum</a><a href="#gates">Gates</a><a href="#library">The standard library</a><a href="#lib-list">std:list</a><a href="#lib-text">std:text</a><a href="#lib-map">std:map</a><a href="#lib-set">std:set</a><a href="#lib-num">std:num</a><a href="#lib-time">std:time</a><a href="#lib-hash">std:hash</a><a href="#lib-sign">std:sign</a><a href="#lib-deflate">std:deflate</a><a href="#lib-json">std:json</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="built-in">Built in</h2>
 <p>A built-in function needs no import. Those that read or change the world outside the function say which effect they need; a function that calls one declares that effect (<code>def f() with io</code>), and one without effects is pure. In a signature, <code>S</code> is a space and a position is a <code>Vec</code> or a <code>Point&lt;S&gt;</code>.</p>
 <h3 id="options">Option and Result</h3>
@@ -859,6 +762,8 @@
 <dt id="gate-ccx"><code>ccx c1, c2, t;</code></dt>
 <dd>Toffoli (also written <code>toffoli</code>): flips <code>t</code> when <code>c1</code> and <code>c2</code> are both 1.</dd>
 </dl>
+</div></section>
+<section class="band"><div class="in">
 <h2 id="library">The standard library</h2>
 <p>Ten modules written in Conforma. <code>import "std:list";</code> joins one to a program; <code>conforma lib std:list</code> prints its source. A function named <code>Type.name</code> is called on a value of the type: <code>s.add(x)</code>. At work: <a href="library.html">Standard library</a>.</p>
 <h3 id="lib-list">std:list - working on lists.</h3>
@@ -1252,16 +1157,25 @@
 <dt id="std-json-Json-as_text"><code>Json.as_text(v: Json) -&gt; Option&lt;String&gt;</code></dt>
 <dd>The string of a <code>Text</code>; <code>None</code> for a value of another kind. Called <code>v.as_text()</code>.</dd>
 </dl>
+</div></section>
+<section class="band b2 pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="library.html"><span class="pager-label">Previous</span><span class="pager-title">Standard library</span></a>
 <a class="next" href="interop.html"><span class="pager-label">Next</span><span class="pager-title">C, C++ and JavaScript</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html" aria-current="page">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

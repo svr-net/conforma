@@ -145,8 +145,9 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0 and 0.12.0 are released (0.12.0 by
-  pull request 72: the crossing links of pull request 70 and `fit_caps` of 71; 0.11.0 by pull
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.12.1 are released (0.12.1 by
+  pull request 74: the fitted spheres that cross no sphere past its centre of pull request 73;
+  0.12.0 by pull request 72: the crossing links of pull request 70 and `fit_caps` of 71; 0.11.0 by pull
   request 69: the message left behind of pull request 67 and the cheaper meets of 68; 0.10.0 by pull
   request 66: the caps in batches of pull request 65; 0.9.0 by pull request
   64: the router channels by grade of pull request 60, the page of every function of 61, the
@@ -189,7 +190,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 73 once it is merged (72 before it). Merged so far:
+`main` is at the merge of pull request 74 once it is merged (73 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -231,6 +232,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 74 | release 0.12.1: the version number and the section `## 0.12.1` of `CHANGELOG.md` (pull request 73); the website describes 0.12.1 (its header, the download links and commands, the releases page, the page of limits) |
 | 73 | fitted spheres cross no sphere past its centre: of a sphere `fit_caps` puts in and one it crosses, neither holds the centre of the other, so a sphere crossed keeps room for what it holds (the meaning engine's 828 spheres with no place, of 195,018 at 10 GiB, all placed); the check in `ball_fits`, over the walk down from the smallest holder and its linked crossings; test `channels.a_fitted_sphere_crosses_no_sphere_past_its_centre` |
 | 72 | release 0.12.0: the version number and the section `## 0.12.0` of `CHANGELOG.md` (pull requests 70 and 71); the website describes 0.12.0 (its header, the download links and commands, the releases page, the page of limits) |
 | 71 | spheres fitted where they lie: `fit_caps(S, names, centres, radii, within)` and `EcHnsw::fit_sphere`. A sphere goes where it lies in the first sphere of its list, in no sphere but those of the list and those above them, and holds nothing: at its proposed centre and radius when that lies in the whole list, else in the lens of the whole list, or of the first and each of the rest in turn that can join (`deepest_point`, `fit_in`), checked by the walks of the links (`ball_fits`). Gives the spheres of the list each lies in; a name with no place is let go (`UnreserveAll`, now sent for it). Asked for by svr-net/meaning, to put a name with two holders that cross in their lens instead of a copy under each |

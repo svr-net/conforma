@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.12.0
+
+Spheres that cross, and spheres fitted where they lie: two spheres of a space with channels
+that share more than a point, neither holding the other, are linked (`meets(S, name,
+"overlaps")`), and `fit_caps` puts each sphere of a batch where it fits, in the lens of the
+spheres it is to lie in when they cross, so that what lies in two of them is one sphere.
+
 ### Spheres that cross, linked
 
 - In a space with channels, two spheres that cross (they share more than a point and
@@ -43,9 +50,9 @@ notes of a release are its section here (see `.github/release.sh`).
   both ways, nearer, then smaller.
 - The check is the walks of the links: the smallest spheres that would hold it, down from
   the first sphere of its list and the spheres that cross it (every crossing is linked), and
-  what it would hold, down from the one of those with the fewest links. On the meaning
-  engine's 10 GiB program (194,190 spheres) all the spheres are fitted in 25.4 s, where with
-  the walk from the spheres nothing holds and the 450 axes and diagonals they took 237.3 s.
+  what it would hold, down from the one of those with the fewest links. The meaning
+  engine's program of 10 GiB of text (194,190 spheres) is fitted in 23.6-24.0 s (two runs);
+  with the walk from the spheres nothing holds and the 450 axes and diagonals, 118.1 s.
 - Tests: `channels.a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in`,
   `channels.a_fitted_sphere_finds_the_lens_of_more_spheres` (spherical and elliptic),
   `channels.a_sphere_that_fits_nowhere_is_not_put_in`,

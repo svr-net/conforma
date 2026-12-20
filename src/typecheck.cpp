@@ -5790,6 +5790,20 @@ struct Checker::Impl {
       }
       return make(K::Int);
     }
+    if (fn == "insert_caps") {
+      need(kActorIo, &e, e.span, "`insert_caps`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the entity names");
+      expect_type(arg(2), list_of(make(K::Vec)), "the centres");
+      expect_type(arg(3), list_of(make(K::Float)), "the radii");
+      return make(K::Int);
+    }
+    if (fn == "remove_all") {
+      need(kActorIo, &e, e.span, "`remove_all`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the entity names");
+      return make(K::Int);
+    }
     if (fn == "insert_all") {
       need(kActorIo, &e, e.span, "`insert_all`");
       if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);

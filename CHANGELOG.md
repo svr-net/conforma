@@ -5,6 +5,25 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Caps in batches
+
+- `insert_caps(S, names, centres, radii)` puts many caps in a space in one message, in the
+  order given, each as `insert_cap` puts it (a radius of 0 is a point); in a space with
+  channels each meets those before it as it comes in, so the links are those of the caps put
+  in one at a time. Every name or none: a name the space holds, or one given twice, is an
+  error before anything changes.
+- `remove_all(S, names)` removes many entries in one message, each as `remove` removes it; a
+  name the space does not hold is left out. Each gives the number of entries it put in or
+  took out.
+- Each `insert_cap` is two messages to the space's actors and two replies (the name, then the
+  entry), and each `remove` two more; a program that builds a space of many caps and empties
+  it again (the meaning engine places every name of a program as a cap for each question)
+  spends its time waiting on the replies. A batch is two messages in all.
+- Tests: the unit tests (a space without channels, an empty batch, a batch of the wrong
+  sizes, a negative radius, a name the space holds), `tests/native/space_batches.conforma`
+  (nested caps in a space with channels, the links after a removal, a space without them),
+  and the example in the language reference. `site/reference.html` explains both.
+
 ## 0.9.0
 
 Router channels by grade in the EC-HNSW index: points, pairs, circles and lines, spheres and

@@ -131,6 +131,20 @@ TEST(cov_b_engine, lists_of_numbers_and_bytes_change_in_place) {
   expect_error("var v: Vec = [];\nlet z = v.pop();\nprint(z);\n", "E0900", 2, "pop from an empty list");
 }
 
+TEST(cov_b_engine, caps_inserted_and_removed_in_batches) {
+  // In a space without channels: the caps answer as caps inserted one at a time, and a removal of names the space does not
+  // hold leaves them out. A batch that fails inserts nothing.
+  expect_out("space S { dim: 3, seed: 1 }\n"
+             "print(insert_caps(S, [\"animal\", \"dog\", \"rex\"], [[1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [1.0, 0.11, 0.0]], [0.8, 0.2, 0.0]));\n"
+             "var names: List<String> = [];\n"
+             "for h in caps_over(S, \"rex\") {\n  names = push(names, h.name);\n}\n"
+             "print(names, cap_radius(S, \"dog\"), size(S));\n"
+             "print(remove_all(S, [\"dog\", \"cat\", \"rex\"]), size(S), remove_all(S, []));\n"
+             "let none: List<String> = [];\nlet nowhere: List<Vec> = [];\nlet zero: List<Float> = [];\n"
+             "print(insert_caps(S, none, nowhere, zero), size(S));\n",
+             "3\n[dog, animal] 0.2 3\n2 1 0\n0 1\n");
+}
+
 TEST(cov_b_engine, run_time_errors_of_numbers_spaces_and_observables) {
   expect_error("print(floor(1e300));\n", "E0900", 1, "the number 1e+300 has no integer value");
   expect_error("print(int(1e300));\n", "E0900", 1, "has no integer value");
@@ -138,6 +152,15 @@ TEST(cov_b_engine, run_time_errors_of_numbers_spaces_and_observables) {
                "E0900", 4, "`insert_all` needs one position for each name: 2 names, 1 positions");
   expect_error("space S { dim: 2 }\nlet n: List<String> = [\"a\", \"a\"];\nlet p: List<Vec> = [[1.0, 0.0], [0.0, 1.0]];\nprint(insert_all(S, n, p));\n",
                "E0900", 4, "the space `S` already holds an entity named \"a\"");
+  expect_error("space S { dim: 2 }\nlet n: List<String> = [\"a\", \"b\"];\nlet c: List<Vec> = [[1.0, 0.0], [0.0, 1.0]];\n"
+               "let r: List<Float> = [0.5];\nprint(insert_caps(S, n, c, r));\n",
+               "E0900", 5, "`insert_caps` needs one centre and one radius for each name: 2 names, 2 centres, 1 radii");
+  expect_error("space S { dim: 2 }\nlet n: List<String> = [\"a\"];\nlet c: List<Vec> = [[1.0, 0.0]];\nlet r: List<Float> = [-1.0];\n"
+               "print(insert_caps(S, n, c, r));\n",
+               "E0900", 5, "a radius must be a finite number of 0 or more");
+  expect_error("space S { dim: 2 }\ninsert(S, \"a\", [1.0, 0.0]);\nlet n: List<String> = [\"b\", \"a\"];\n"
+               "let c: List<Vec> = [[1.0, 0.0], [0.0, 1.0]];\nlet r: List<Float> = [0.5, 0.5];\nprint(insert_caps(S, n, c, r), size(S));\n",
+               "E0900", 6, "the space `S` already holds an entity named \"a\"");
   expect_error("space S { dim: 3 }\nlet v: Vec = [1.0, 0.0];\ninsert(S, \"a\", v);\n", "E0900", 3,
                "the vector has 2 coordinates, but the space `S` has dim 3");
   expect_error("let o = \"Z\";\nlet r = qreg(2);\nprint(expect(o, r));\n", "E0900", 3, "the observable \"Z\" has 1 letters for 2 qubit(s)");

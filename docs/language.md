@@ -3599,6 +3599,29 @@ contains inside overlaps disjoint
 | `caps_under(S, name)` | the entries (points and caps) the cap holds, itself left out, nearest its centre first (`.dist` is `d`) |
 | `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
 | `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
+| `insert_caps(S, names, centres, radii)` | many caps in one message, inserted in the order given as `insert_cap` inserts each (a radius of 0 is a point); every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number inserted |
+| `remove_all(S, names)` | the entries of those names removed in one message, as `remove` removes each; a name the space does not hold is left out. Gives the number removed |
+
+`insert_caps` and `remove_all` are for many entries at once: each `insert_cap` or `remove` is
+a message to the space's actors and a reply, and a batch is one. In a space with channels
+each cap of a batch meets those before it as it comes in, so the links are those of the caps
+inserted one at a time:
+
+```conforma
+space Many { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+print(insert_caps(Many, ["outer", "inner", "dot"], [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.05, 1.0]], [0.8, 0.3, 0.0]));
+print(meets(Many, "dot", "inside"), meets(Many, "inner", "inside"), size(Many));
+print(remove_all(Many, ["inner", "nobody"]), meets(Many, "dot", "inside"), size(Many));
+```
+
+prints
+
+```
+3
+[inner] [outer] 3
+1 [outer] 2
+```
 
 The cap queries are exact: each is one pass over the caps (`caps_under` over every
 entry), its distances worked out in batches by the kernels. They do not go through the

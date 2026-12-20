@@ -688,6 +688,20 @@ class SpaceCoordinatorActor final : public Actor {
       }
       return labels;
     }
+    if (t == "RemoveAll") {  // the labels of the names it held, each name let go; a name it does not hold is left out
+      ValueList labels;
+      for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
+        const std::string& entity = to_text(name);
+        const auto it = by_name_.find(entity);
+        if (it == by_name_.end()) continue;
+        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
+        labels.emplace_back(static_cast<std::int64_t>(it->second));
+        note(false, it->second, {});
+        by_label_.erase(it->second);
+        by_name_.erase(it);
+      }
+      return labels;
+    }
     if (t == "UnreserveAll") {
       // GCOVR_EXCL_START: sent only by insert_all's rollback (a reply past the ask timeout, or no memory)
       for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
@@ -1002,6 +1016,32 @@ class LayerRouterActor final : public Actor {
         return static_cast<std::int64_t>(index.insert_batch(labels, vs, keys, threads_));
       }
       return static_cast<std::int64_t>(index.insert_batch(labels, vs, threads_));
+    }
+    if (t == "InsertCaps") {
+      // One message for many caps, inserted one after another in the order given, as `insert_cap` inserts each: with
+      // channels each meets those before it as it comes in.
+      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
+      const ValueList& vs = std::get<ValueList>(m.args.at(1).v);
+      const ValueList& radii = std::get<ValueList>(m.args.at(2).v);
+      const ValueList& names = std::get<ValueList>(m.args.at(3).v);
+      const std::vector<std::string> tags;
+      for (std::size_t i = 0; i < labels.size(); ++i) {
+        const Label label = label_of(labels[i]);
+        const Vec v = to_vec(vs[i]);
+        const double radius = to_double(radii[i]);
+        if (index.params().channels) {
+          const std::uint64_t key = Rng::hash(to_text(names[i]));
+          (void)(radius > 0.0 ? index.insert_sphere(label, v, radius, key, tags) : index.insert_point(label, v, key, tags));
+        } else {
+          (void)index.insert(label, v, radius, tags);
+        }
+      }
+      return static_cast<std::int64_t>(labels.size());
+    }
+    if (t == "RemoveAll") {
+      std::int64_t removed = 0;
+      for (const RuntimeValue& label : std::get<ValueList>(m.args.at(0).v)) removed += index.remove(label_of(label)) ? 1 : 0;
+      return removed;
     }
     // --- router channels by grade ---
     if (t == "InsertPair") {
@@ -2652,7 +2692,7 @@ class Vm {
   /// files to save to and load from, and the memory a space holds.
   static bool space_basis(const std::string& fn, std::size_t args) {
     static const std::set<std::string> names = {
-        "insert_cap",  "insert_all",   "nearest_all",     "nearest_where",    "exact_where",   "tag",
+        "insert_cap",  "insert_caps",  "remove_all",      "insert_all",   "nearest_all",     "nearest_where",    "exact_where",   "tag",
         "untag",       "tags",         "cap_radius",      "set_radius",       "cap_relation",  "cap_gap",
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
@@ -2711,6 +2751,42 @@ class Vm {
         (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
         throw;
       }  // GCOVR_EXCL_STOP
+    }
+    if (fn == "insert_caps") {
+      const ValueList& names = std::get<ValueList>(a.at(1).v);
+      const ValueList& centres = std::get<ValueList>(a.at(2).v);
+      // A list of numbers is a Vec already (`to_vec`); an empty one may be a list of values.
+      Vec radii;
+      if (a.at(3).is<Vec>()) {
+        radii = a.at(3).as<Vec>();
+      } else {
+        for (const RuntimeValue& r : std::get<ValueList>(a.at(3).v)) radii.push_back(to_double(r));
+      }
+      if (names.size() != centres.size() || names.size() != radii.size()) {
+        throw RuntimeError("`insert_caps` needs one centre and one radius for each name: " + std::to_string(names.size()) + " names, " +
+                               std::to_string(centres.size()) + " centres, " + std::to_string(radii.size()) + " radii",
+                           span);
+      }
+      ValueList vs;
+      ValueList rs;
+      vs.reserve(centres.size());
+      rs.reserve(radii.size());
+      for (const RuntimeValue& c : centres) vs.emplace_back(position(space, c));
+      for (const double radius : radii) {
+        if (!(radius >= 0.0) || !std::isfinite(radius)) throw RuntimeError("a radius must be a finite number of 0 or more", span);
+        rs.emplace_back(radius);
+      }
+      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      try {
+        return request(sys_, router, "InsertCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), a.at(1)});
+      } catch (...) {  // GCOVR_EXCL_START: after the reservation the router fails only when its reply misses the ask timeout or memory runs out
+        (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
+        throw;
+      }  // GCOVR_EXCL_STOP
+    }
+    if (fn == "remove_all") {
+      const RuntimeValue labels = request(sys_, coordinator, "RemoveAll", {a.at(1)});
+      return request(sys_, router, "RemoveAll", {labels});
     }
     if (fn == "insert_all") {
       const ValueList& names = std::get<ValueList>(a.at(1).v);

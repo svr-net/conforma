@@ -672,3 +672,17 @@ TEST(cov_d_actor, a_handler_waiting_for_room_runs_the_full_actor_itself) {
   CHECK_EQ(system.stats(b).handled, std::uint64_t{2});
   CHECK(system.shutdown().empty());
 }
+
+TEST(cov_d_actor, a_system_keeps_its_settings) {
+  SystemConfig config;
+  config.deterministic = true;
+  config.seed = 9;
+  config.ask_timeout = 250ms;
+  ActorSystem replay(config);
+  CHECK(replay.deterministic());
+  CHECK_EQ(replay.config().seed, std::uint64_t{9});
+  CHECK(replay.config().ask_timeout == 250ms);
+  ActorSystem threaded;
+  CHECK(!threaded.deterministic());
+  CHECK_EQ(threaded.config().threads, 2u);
+}

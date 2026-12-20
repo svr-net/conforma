@@ -30,8 +30,8 @@ bool vulkan_start(std::string* why) {
   if (why != nullptr) *why = "this build has no Vulkan GPU (it is built with -DCONFORMA_GPU=ON)";
   return false;
 }
-std::string vulkan_device() { return {}; }
-bool vulkan_run(const conforma_math_kernel&, double*) { return false; }
+std::string vulkan_device() { return {}; }  // GCOVR_EXCL_LINE: called once vulkan_start succeeds, which it never does here
+bool vulkan_run(const conforma_math_kernel&, double*) { return false; }  // GCOVR_EXCL_LINE: called once vulkan_start succeeds, which it never does here
 }  // namespace conforma::math
 
 #else

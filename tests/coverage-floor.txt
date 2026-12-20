@@ -2,7 +2,8 @@
 # lines and of the functions that run, as the docker target `coverage` measures them
 # (tests/coverage_floor.sh compares). Each is what was last measured, rounded down to a tenth;
 # raise it as tests are added, up to 100.0. Last measured by the CI job `coverage` on main
-# 091fdd6 (coverage groups A, B's first part and D merged): lines 27539 of 28159 (97.80%),
-# functions 5486 of 6032 (90.95%), branches 43658 of 51193 (85.28%).
-lines 97.7
-functions 90.9
+# d030172 (the router channels merged): lines 28791 of 28929 (99.52%), functions 5619 of 6133
+# (91.62%), branches 45863 of 52530 (87.31%); the docker target `coverage` on the branch of
+# pull request 63, with its tests: lines 28874 of 28912 (99.87%), functions 5625 of 6128 (91.79%).
+lines 99.5
+functions 91.6

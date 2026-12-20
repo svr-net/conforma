@@ -219,17 +219,17 @@ bool host_gpu_run(const conforma_math_kernel& k, double* out) {
 /// The levels the QPU's simulation runs its kernels on: a kernel a level hands back (one too
 /// big for the device) is run by the next one down, with the same digits.
 bool gpu_on_host(const conforma_math_kernel& k, double* out) { return host_gpu_run(k, out) || simulated_gpu_run(k, out); }
-bool gpu_on_vulkan(const conforma_math_kernel& k, double* out) { return vulkan_run(k, out) || simulated_gpu_run(k, out); }
+bool gpu_on_vulkan(const conforma_math_kernel& k, double* out) { return vulkan_run(k, out) || simulated_gpu_run(k, out); }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
 
 int run_gpu_host(void*, const conforma_math_kernel* k, double* out) { return host_gpu_run(*k, out) ? 1 : 0; }
-int run_gpu_vulkan(void*, const conforma_math_kernel* k, double* out) { return vulkan_run(*k, out) ? 1 : 0; }
+int run_gpu_vulkan(void*, const conforma_math_kernel* k, double* out) { return vulkan_run(*k, out) ? 1 : 0; }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
 int run_gpu_simulated(void*, const conforma_math_kernel* k, double* out) { return simulated_gpu_run(*k, out) ? 1 : 0; }
 int run_qpu_host(void*, const conforma_math_kernel* k, double* out) {
   const HostDevice* d = host_qpu.load(std::memory_order_acquire);
   return d != nullptr && d->device.run(d->user, k, out) == 1 ? 1 : 0;
 }
 int run_qpu_on_host_gpu(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_host) ? 1 : 0; }
-int run_qpu_on_vulkan(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_vulkan) ? 1 : 0; }
+int run_qpu_on_vulkan(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_vulkan) ? 1 : 0; }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
 int run_qpu_on_simulated(void*, const conforma_math_kernel* k, double* out) {
   return qpu_simulated_run(*k, out, &simulated_gpu_run) ? 1 : 0;
 }
@@ -287,8 +287,10 @@ std::string level_of(const Backend* backend) {
   if (backend == nullptr) return "cpu";
   if (backend->level.empty()) return backend->name;
   if (backend == &gpu_vulkan_level.backend || backend == &qpu_on_vulkan_level.backend) {
+    // GCOVR_EXCL_START: a Vulkan level, started only in a build with CONFORMA_GPU (the gpu target runs it)
     const std::string text = backend->level;
     return text.substr(0, text.size() - 1) + ": " + vulkan_device() + ")";
+    // GCOVR_EXCL_STOP
   }
   return backend->level;
 }

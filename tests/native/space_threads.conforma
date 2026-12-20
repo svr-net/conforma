@@ -1,8 +1,11 @@
 // Batches of a space shared out among the program's four threads: the graph insert_all
 // builds and the hits nearest_all finds do not depend on the number of threads, so the
-// interpreter and the compiled program print the same digits as a run on one thread.
+// interpreter and the compiled program print the same digits as a run on one thread. The
+// batch waits for its threads' replies: a build for coverage, on a busy machine, takes longer
+// than the 5 s an ask waits by default.
 system {
   threads: 4,
+  ask_timeout: 120s,
 }
 
 space S { dim: 8, M: 8, ef_construction: 64, ef_search: 48, seed: 11 }

@@ -5,6 +5,32 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Test coverage
+
+- `tests/cli.sh` runs what no check ran before: no command, `help` and `version`; each option
+  without its value; `bench` with too few points, and with more than a list can hold (an
+  error a command throws); `fmt` of a program it cannot parse, `fmt --check` and `fmt` to
+  standard output; `export-qasm` to standard output and `emit-cpp -o`; an actor that fails
+  with no restart left; the REPL's `:help`, `:ir` and `:qasm`, and brackets inside a string
+  or a comment; `build` with no runtime where `--runtime` says, from standard input, of a
+  name with no stem, and with the C++ file of an `extern` block in a library and in
+  WebAssembly when the compiler fails; `run` with no temporary directory, and of a program
+  that ends on a signal (exit 128 + the signal).
+- Unit tests: the order of the keys of a parallel map of every kind (a Bool, a list of
+  numbers, bytes, 128-bit integers, a point of unsigned words in Z order); an empty index
+  with channels and the memory of its shapes; the gates and calibrations of a gate table,
+  a quantum machine's numbers, an actor system's settings, a case that takes the rest, a
+  path integral's steps.
+- `tests/native/space_threads.conforma` waits up to 120 s for a reply (`ask_timeout`):
+  under the coverage build its batch took longer than the default 5 s and the program
+  failed, on CI as well.
+- The lines that run only with a Vulkan GPU (a build with `CONFORMA_GPU`, which the target
+  `gpu` runs) and `insert_all`'s rollback (only when the router's reply misses the ask
+  timeout or memory runs out) are marked as left out, with the reason beside each.
+- Measured by the docker target `coverage`: lines 99.8% (28,874 of 28,912), functions 91.7%
+  (5,625 of 6,128); on `main` before, as CI measured it, 99.5% (28,791 of 28,929) and 91.6%.
+  The floor rises to lines 99.5 and functions 91.6.
+
 ### The website in the meaning page's format
 
 - Every page of `site/` is laid out like the page of svr-net/meaning: dark bands, one for

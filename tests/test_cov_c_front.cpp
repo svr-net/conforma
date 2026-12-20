@@ -402,3 +402,28 @@ TEST(cov_wasm, a_library_exports_its_functions_and_the_runtime_s) {
   CHECK(!contains(options, "NODERAWFS"));  // a library's files are Emscripten's, in memory
   CHECK(contains(wasm::library_link_options({}), "_conforma_close "));
 }
+
+TEST(cov_c_front, a_case_of_underscore_without_a_condition_takes_the_rest) {
+  ast::MatchArm arm;
+  ast::Pattern any;
+  any.variant = "_";
+  arm.alts.push_back(std::move(any));
+  CHECK(arm.takes_all());
+  CHECK(arm.takes_rest());
+  arm.guard = std::make_unique<ast::Expr>();  // `_ if ...`: other cases may follow
+  CHECK(arm.takes_all());
+  CHECK(!arm.takes_rest());
+  ast::MatchArm circle;
+  ast::Pattern c;
+  c.variant = "Circle";
+  circle.alts.push_back(std::move(c));
+  CHECK(!circle.takes_all());
+  CHECK(!circle.takes_rest());
+}
+
+TEST(cov_c_front, a_type_is_of_its_kind) {
+  Type t;
+  t.kind = Type::Kind::U64;
+  CHECK(t.is(Type::Kind::U64));
+  CHECK(!t.is(Type::Kind::Int));
+}

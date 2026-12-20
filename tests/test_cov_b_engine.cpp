@@ -294,3 +294,64 @@ TEST(cov_b_engine, a_space_of_many_names_saves_them_in_parts) {
              "true\nOk(4100) 4100\n");
   std::filesystem::remove(path);
 }
+
+TEST(cov_b_engine, keys_of_every_kind_keep_the_order_of_their_values) {
+  // A parallel map orders its keys by bytes made from each value (par::order_key): a Bool, a
+  // list of numbers (a shorter list first where it is the start of a longer), bytes, integers
+  // of 128 bits signed and unsigned, and a point of unsigned words in Z order.
+  expect_out(R"(struct At {
+  x: U64,
+  y: U64,
+}
+
+let flags: ParMap<Bool, String> = par_map();
+flags.put(true, "yes");
+flags.put(false, "no");
+print(flags);
+
+let lists: ParMap<List<Float>, Int> = par_map();
+lists.put([1.0, 2.0], 1);
+lists.put([1.0], 2);
+lists.put([-0.5, 9.0], 3);
+lists.put([], 4);
+print(lists.keys_from([], 10));
+
+let raw: ParMap<Bytes, Int> = par_map();
+raw.put(bytes("b"), 1);
+raw.put(bytes("ab"), 2);
+raw.put(bytes("a"), 3);
+print(raw.values_from(bytes(""), 10));
+
+let wide: ParMap<I128, Int> = par_map();
+wide.put(i128(-5), 1);
+wide.put(i128(7), 2);
+wide.put(i128(0), 3);
+print(wide.values_from(i128(-100), 10));
+
+let uwide: ParMap<U128, Int> = par_map();
+uwide.put(u128(9), 1);
+uwide.put(u128(1) << 100, 2);
+uwide.put(u128(3), 3);
+print(uwide.values_from(u128(0), 10));
+
+let words: ParMap<U64, String> = par_map();
+let by_point = words.index_z(fn(s) => At(u64(len(s)), u64(len(s)) * u64(2)));
+words.put(u64(3), "ccc");
+words.put(u64(1), "a");
+words.put(u64(2), "bb");
+by_point.within(At(u64(1), u64(0)), At(u64(2), u64(9)), fn(k, v) {
+  print(k, v);
+  return true;
+});
+print(by_point.keys_from(At(u64(2), u64(0)), 10));
+)",
+             R"(ParMap{false: no, true: yes}
+[[], [-0.5, 9], [1], [1, 2]]
+[3, 2, 1]
+[1, 3, 2]
+[3, 1, 2]
+1 a
+2 bb
+[2, 3]
+)");
+}

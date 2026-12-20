@@ -285,3 +285,12 @@ TEST(cov_d_geometry, a_bench_with_more_anchors_than_clusters_places_the_rest_at_
   CHECK(!bench::describe(config).empty());
   CHECK(!bench::describe(r, config.k).empty());
 }
+
+TEST(cov_d_geometry, a_path_integral_takes_an_even_number_of_steps) {
+  Space space = sphere_space(3, Model::Elliptic);
+  // Simpson's rule needs an even count of steps: an odd one is raised by one, none is one.
+  CHECK_EQ(PathIntegralConformalMetric(&space, 8).steps(), std::size_t{8});
+  CHECK_EQ(PathIntegralConformalMetric(&space, 7).steps(), std::size_t{8});
+  CHECK_EQ(PathIntegralConformalMetric(&space, 0).steps(), std::size_t{1});
+  CHECK_EQ(PathIntegralConformalMetric(&space).steps(), std::size_t{32});
+}

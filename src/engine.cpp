@@ -689,6 +689,7 @@ class SpaceCoordinatorActor final : public Actor {
       return labels;
     }
     if (t == "UnreserveAll") {
+      // GCOVR_EXCL_START: sent only by insert_all's rollback (a reply past the ask timeout, or no memory)
       for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
         const auto it = by_name_.find(to_text(name));
         if (it == by_name_.end()) continue;
@@ -697,6 +698,7 @@ class SpaceCoordinatorActor final : public Actor {
         by_name_.erase(it);
       }
       return UnitV{};
+      // GCOVR_EXCL_STOP
     }
     if (t == "SaveNames") return save_names(to_text(m.args.at(0)), m.args.at(1).as<bool>());
     if (t == "LoadNames") {
@@ -2724,10 +2726,10 @@ class Vm {
       const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
       try {
         return request(sys_, router, "InsertAll", {ids, RuntimeValue(std::move(vs)), a.at(1)});
-      } catch (...) {
+      } catch (...) {  // GCOVR_EXCL_START: after the reservation the router fails only when its reply misses the ask timeout or memory runs out
         (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
         throw;
-      }
+      }  // GCOVR_EXCL_STOP
     }
     if (fn == "nearest_all") {
       ValueList qs;

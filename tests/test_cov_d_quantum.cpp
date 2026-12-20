@@ -255,3 +255,33 @@ TEST(cov_d_quantum, the_export_marks_what_openqasm_cannot_say) {
   CHECK(has("// conforma: swap test on q[0], q[1]"));
   CHECK(has("// conforma: amplitude-encoded swap kernel (dimension 3)"));
 }
+
+TEST(cov_d_quantum, a_gate_table_lists_its_gates_and_calibrations) {
+  GateTable table;
+  CHECK(table.gates().empty());
+  CHECK(table.calibrations().empty());
+  GateDef pair;
+  pair.name = "pair";
+  pair.qubit_names = {"a", "b"};
+  pair.body.push_back(GateBodyOp{"cx", {}, {}, {0, 1}});
+  table.define(pair);
+  Calibration slow;
+  slow.duration = 2e-8;
+  table.calibrate("h", slow);
+  CHECK_EQ(table.gates().size(), std::size_t{1});
+  CHECK_EQ(table.gates().at("pair").arity(), std::size_t{2});
+  CHECK_EQ(table.calibrations().size(), std::size_t{1});
+  CHECK_EQ(table.calibrations().at("h").duration, 2e-8);
+}
+
+TEST(cov_d_quantum, two_machines_of_one_seed_draw_the_same_numbers) {
+  MachineConfig config;
+  config.seed = 7;
+  QuantumMachine a(config);
+  QuantumMachine b(config);
+  for (int i = 0; i < 4; ++i) CHECK_EQ(a.rng().next(), b.rng().next());
+  config.seed = 8;
+  QuantumMachine c(config);
+  QuantumMachine d;
+  CHECK(c.rng().next() != d.rng().next());
+}

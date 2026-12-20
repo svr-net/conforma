@@ -420,6 +420,125 @@ status=$?
 [ "$(ls "$io/b" | tr '\n' ' ')" = "four.conforma four.cpp four.loader.js " ] && echo "ok    build --keep-cpp: a build that stopped keeps the C++" \
   || fail "build --keep-cpp that stopped left $(ls "$io/b" | tr '\n' ' ')"
 
+# The commands and options without a program: usage, the version, each option that is
+# missing its value, and a command that needs a file.
+"$bin" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && echo "ok    no command: the usage, with the status 2" || fail "no command must exit with 2"
+has "^usage: conforma <command>" "$tmp/out.txt" "no command: the usage"
+"$bin" help > "$tmp/out.txt" 2>&1
+[ $? -eq 0 ] && grep -q "^usage: conforma <command>" "$tmp/out.txt" && echo "ok    help: the usage, with the status 0" || fail "help: $(head -n 2 "$tmp/out.txt")"
+"$bin" version > "$tmp/out.txt" 2>&1
+[ $? -eq 0 ] && grep -q "^conforma [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" "$tmp/out.txt" && echo "ok    version: the version" || fail "version: $(cat "$tmp/out.txt")"
+"$bin" run > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && grep -q "^conforma: run needs a file$" "$tmp/out.txt" && echo "ok    run without a file exits with 2 and says so" || fail "run without a file: $(head -n 1 "$tmp/out.txt")"
+# options <expected message> <arguments...>: the command line is refused with the status 2.
+options() {
+  want=$1
+  shift
+  "$bin" "$@" > "$tmp/out.txt" 2>&1
+  status=$?
+  if [ "$status" -eq 2 ] && [ "$(head -n 1 "$tmp/out.txt")" = "conforma: $want" ]; then echo "ok    $*: $want"; else fail "$*: exit $status: $(head -n 1 "$tmp/out.txt")"; fi
+}
+options "--seed needs a number" run --seed x f.conforma
+options "--seed needs a number" run --seed
+options "-o needs a file name" build f.conforma -o
+options "--store needs a directory" run --store
+options "--cxx needs a value" build --cxx
+options "unknown option --bogus" check --bogus f.conforma
+options "more than one file was given" check a.conforma b.conforma
+"$bin" bench --n 2 --dim 3 --queries 1 --k 1 > "$tmp/out.txt" 2>&1
+[ $? -eq 0 ] && grep -q "^n=2 dim=3 queries=1 k=1 " "$tmp/out.txt" && grep -q "^recall@1=" "$tmp/out.txt" \
+  && echo "ok    bench --dim --k: the sizes given" || fail "bench --n 2 --dim 3: $(head -n 2 "$tmp/out.txt")"
+"$bin" bench --n 1 > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && grep -q "bench needs --n and --dim of at least 2" "$tmp/out.txt" && echo "ok    bench: too few points exits with 2" || fail "bench --n 1: $(head -n 1 "$tmp/out.txt")"
+# An error the command throws (here: more points than a list can hold) is reported, with 1.
+"$bin" bench --n 1000000000000000000 --dim 2 > "$tmp/out.txt" 2>&1
+[ $? -eq 1 ] && grep -q "^conforma: vector::reserve$" "$tmp/out.txt" && echo "ok    an error a command throws is reported, with the status 1" \
+  || fail "bench of 10^18 points: $(head -n 1 "$tmp/out.txt")"
+
+# fmt: a program it cannot parse, --check of one not in canonical form, and the canonical
+# form on standard output.
+mkdir -p "$tmp/fmt"
+printf 'print(1 +;\n' > "$tmp/fmt/bad.conforma"
+printf 'print( 1+2 );\n' > "$tmp/fmt/ugly.conforma"
+(cd "$tmp/fmt" && "$bin" fmt bad.conforma > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && grep -q "^bad.conforma:1:10: error\[E0210\]: expected an expression" "$tmp/out.txt" && echo "ok    fmt: a program it cannot parse is reported, with 1" \
+  || fail "fmt of a program it cannot parse: $(head -n 1 "$tmp/out.txt")"
+(cd "$tmp/fmt" && "$bin" fmt --check ugly.conforma > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && [ "$(cat "$tmp/out.txt")" = 'ugly.conforma is not in canonical form (run `conforma fmt --write`)' ] \
+  && echo "ok    fmt --check: a program not in canonical form, with 1" || fail "fmt --check: $(head -n 1 "$tmp/out.txt")"
+"$bin" fmt "$tmp/fmt/ugly.conforma" > "$tmp/out.txt" 2>&1
+[ $? -eq 0 ] && [ "$(cat "$tmp/out.txt")" = "print(1 + 2);" ] && [ "$(cat "$tmp/fmt/ugly.conforma")" = "print( 1+2 );" ] \
+  && echo "ok    fmt: the canonical form on standard output, the file left as it was" || fail "fmt to standard output: $(head -n 1 "$tmp/out.txt")"
+
+# export-qasm and emit-cpp: OpenQASM alone on standard output (what the program prints is
+# left out), and the C++ into a file.
+printf 'let q = qubit();\nh q;\nprint("not OpenQASM");\nlet b = measure q;\n' > "$tmp/fmt/coin.conforma"
+"$bin" export-qasm "$tmp/fmt/coin.conforma" > "$tmp/out.txt" 2> "$tmp/err.txt"
+[ $? -eq 0 ] && [ "$(head -n 1 "$tmp/out.txt")" = "OPENQASM 3.0;" ] && ! grep -q "not OpenQASM" "$tmp/out.txt" \
+  && echo "ok    export-qasm: OpenQASM alone on standard output" || fail "export-qasm to standard output: $(head -n 2 "$tmp/out.txt") $(head -n 1 "$tmp/err.txt")"
+"$bin" emit-cpp "$tmp/fmt/coin.conforma" -o "$tmp/fmt/coin.cpp" > "$tmp/out.txt" 2>&1
+[ $? -eq 0 ] && [ ! -s "$tmp/out.txt" ] && grep -q "int main(" "$tmp/fmt/coin.cpp" && echo "ok    emit-cpp -o: the C++ in the file" || fail "emit-cpp -o: $(head -n 1 "$tmp/out.txt")"
+
+# An actor that fails with no restart left is reported when the program ends.
+printf 'actor A [max_restarts: 0] {\n  on Boom() {\n    assert(false, "no");\n  }\n}\nlet a = A("x");\na ! Boom();\nsettle();\nprint("end");\n' > "$tmp/fmt/fails.conforma"
+"$bin" run "$tmp/fmt/fails.conforma" > "$tmp/out.txt" 2> "$tmp/err.txt"
+has "^end$" "$tmp/out.txt" "run: a program goes on when an actor fails"
+has "^actor A/x failed: stopped after 0 restart(s); last failure: line 3: assertion failed: no$" "$tmp/err.txt" "run: an actor that failed is reported"
+
+# The REPL: a string that holds a quote or a bracket and a comment that holds a bracket do
+# not keep a chunk open; :help, :ir and :qasm.
+printf 'let s = "a\\"b {";\n// a { comment\nprint(s);\nlet q = qubit();\nh q;\n:help\n:ir\n:qasm\n:quit\n' | "$bin" repl > "$tmp/repl.txt" 2>&1
+has '^> > > a"b {$' "$tmp/repl.txt" "repl: brackets in a string or a comment do not keep a chunk open"
+has "^  :qasm   the quantum instructions executed so far" "$tmp/repl.txt" "repl: :help"
+has '0001  setvar "s" r0' "$tmp/repl.txt" "repl: :ir"
+has "^h q\[0\];$" "$tmp/repl.txt" "repl: :qasm"
+
+# build: where the runtime is not, a program on standard input, a file name with no stem, a
+# compiler that fails (a library's archive and header are removed; WebAssembly's object and
+# loader too), a C++ file of an `extern` block in a library and in WebAssembly.
+mkdir -p "$tmp/b/out" "$tmp/b/rt/include/conforma" "$tmp/b/rt/lib/wasm" "$tmp/b/dir"
+: > "$tmp/b/rt/include/conforma/native.hpp"
+: > "$tmp/b/rt/lib/libconforma.a"
+: > "$tmp/b/rt/lib/wasm/libconforma.a"
+"$bin" build --runtime "$tmp/b/none" "$tmp/fmt/coin.conforma" -o "$tmp/b/out/coin" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && grep -q "^conforma: the runtime of compiled programs was not found" "$tmp/out.txt" && echo "ok    build: no runtime where --runtime says, with 2" \
+  || fail "build --runtime of nothing: $(head -n 1 "$tmp/out.txt")"
+(cd "$tmp/b/out" && printf 'print(1);\n' | "$bin" build --runtime "$tmp/b/rt" --cxx false - > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && grep -q "^conforma: the C++ compiler failed: 'false' .* 'program.cpp' " "$tmp/out.txt" && [ -z "$(ls -A "$tmp/b/out")" ] \
+  && echo "ok    build -: the program from standard input is named program" || fail "build -: $(head -n 1 "$tmp/out.txt") / $(ls -A "$tmp/b/out")"
+"$bin" build --runtime "$tmp/b/rt" "$tmp/b/dir/" > "$tmp/out.txt" 2>&1
+[ $? -eq 1 ] && grep -q "^conforma: cannot read $tmp/b/dir/$" "$tmp/out.txt" && echo "ok    build: a name with no stem, that cannot be read, exits with 1" \
+  || fail "build of a directory: $(head -n 1 "$tmp/out.txt")"
+cat > "$tmp/b/four.conforma" <<'END'
+extern "twice.hpp", "twice.cpp" {
+  def twice(x: Int) -> Int;
+}
+
+export def four() -> Int {
+  return twice(2);
+}
+END
+cp "$tmp/cpp/twice.hpp" "$tmp/cpp/twice.cpp" "$tmp/b/"
+(cd "$tmp/b/out" && "$bin" build --lib --cxx false ../four.conforma -o four > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && grep -q "'false' .* '$tmp/b/twice.cpp' -c -o 'four.extern0.o' && " "$tmp/out.txt" && [ -z "$(ls -A "$tmp/b/out")" ] \
+  && echo "ok    build --lib: the C++ file of an extern block, and nothing left when the compiler fails" || fail "build --lib with extern: $(head -c 300 "$tmp/out.txt") / $(ls -A "$tmp/b/out")"
+(cd "$tmp/b/out" && "$bin" build --target wasm --runtime "$tmp/b/rt" --cxx false ../four.conforma -o four > "$tmp/out.txt" 2>&1)
+[ $? -eq 1 ] && grep -q "'false' .* '$tmp/b/twice.cpp' .* -c -o 'four.extern0.wasm.o' && " "$tmp/out.txt" && [ -z "$(ls -A "$tmp/b/out")" ] \
+  && echo "ok    build --target wasm: the C++ file of an extern block, and nothing left when the compiler fails" || fail "build --target wasm with extern: $(head -c 300 "$tmp/out.txt") / $(ls -A "$tmp/b/out")"
+
+# run of a program that calls C++: no directory to build it in, and a program that ends on
+# a signal exits as a shell reports it (128 + the signal).
+TMPDIR="$tmp/b/none" "$bin" run "$tmp/cpp/calls.conforma" > "$tmp/out.txt" 2>&1
+[ $? -eq 2 ] && [ "$(cat "$tmp/out.txt")" = "conforma: cannot make a directory to build the program in" ] \
+  && echo "ok    run: no directory to build in, with 2" || fail "run without a temporary directory: $(head -n 1 "$tmp/out.txt")"
+printf '#include <cstdint>\nstd::int64_t stop(std::int64_t x);\n' > "$tmp/b/stop.hpp"
+printf '#include <cstdlib>\n#include "stop.hpp"\nstd::int64_t stop(std::int64_t x) {\n  if (x >= 0) std::abort();\n  return x;\n}\n' > "$tmp/b/stop.cpp"
+printf 'extern "stop.hpp", "stop.cpp" {\n  def stop(x: Int) -> Int;\n}\n\nprint(stop(1));\n' > "$tmp/b/stop.conforma"
+"$bin" run "$tmp/b/stop.conforma" > "$tmp/out.txt" 2>&1
+status=$?
+[ "$status" -eq 134 ] && echo "ok    run: a program that ends on SIGABRT exits with 134" || fail "run of a program that aborts exited with $status: $(head -n 2 "$tmp/out.txt")"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

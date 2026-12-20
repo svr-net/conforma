@@ -627,6 +627,22 @@ TEST(channels, plain_inserts_make_points_and_spheres) {
   CHECK(sound(index));
 }
 
+TEST(channels, an_empty_index_routes_nowhere_and_a_shape_is_counted_in_its_memory) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  // No channel has an entry: a route has nowhere to start.
+  CHECK(index.descend(kNorth, 0).candidates.empty());
+  CHECK(index.search(kNorth, 3).empty());
+  index.insert_point(1, polar(0.5, 0.0), 1);
+  index.insert_point(2, polar(0.5, 2.0), 2);
+  index.insert_point(3, polar(0.5, 4.0), 3);
+  index.insert_pair(20, 1, 2, 4);
+  const std::uint64_t before = index.memory_bytes();
+  index.insert_circle(30, 1, 2, 3, 5);
+  CHECK(index.memory_bytes() > before);
+  CHECK(labels_of(index.descend(kNorth, 0).candidates).size() == 1);
+  CHECK(sound(index));
+}
+
 TEST(channels, a_batch_of_points_meets_what_is_there) {
   EcHnsw index(space_of(Model::Spherical), channel_params());
   index.insert_point(1, polar(0.5, 0.0), 1);

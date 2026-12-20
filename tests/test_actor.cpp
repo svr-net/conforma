@@ -587,6 +587,42 @@ TEST(actor, bounded_mailbox_backpressure_and_ask_timeout_in_the_pool) {
   CHECK_EQ(system.stats(id).handled, std::uint64_t{2});
 }
 
+TEST(actor, no_message_is_left_behind_when_an_actor_hands_back_its_turn) {
+  // Actors whose handler does nothing empty their mailboxes and give up their turns over and
+  // over, while threads send to them: each send that lands just as an actor gives up its turn
+  // must still be run. (A send that put its message in the mailbox and saw the actor still
+  // scheduled, while the actor saw its mailbox empty, would leave the message there for good,
+  // and the system would never be idle.)
+  ActorSystem system(pool(3));
+  system.register_virtual_actor("counter", counter_factory());
+  constexpr int kActors = 64;
+  constexpr int kSenders = 3;
+  constexpr int kEach = 400000;
+  std::vector<std::thread> senders;
+  for (int t = 0; t < kSenders; ++t) {
+    senders.emplace_back([&system, t] {
+      // After each send a pause whose length goes round from none to about the time an actor
+      // takes for one message, so that sends land at every moment of its giving up its turn.
+      std::atomic<std::uint64_t> sink{0};
+      for (int i = 0; i < kEach; ++i) {
+        const ActorId to{"counter", std::to_string((i + t * 17) % kActors)};
+        while (system.tell(to, msg("add", {int_value(1)})) != SendStatus::Accepted) std::this_thread::yield();
+        const int pause = (i * 7 + t * 13) % 300;
+        for (int k = 0; k < pause; ++k) sink.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+  for (std::thread& t : senders) t.join();
+  const auto handled = [&system] {
+    std::uint64_t n = 0;
+    for (int a = 0; a < kActors; ++a) n += system.stats(ActorId{"counter", std::to_string(a)}).handled;
+    return n;
+  };
+  const auto total = static_cast<std::uint64_t>(kSenders) * kEach;
+  CHECK(wait_for([&] { return handled() == total; }, 60s));
+  CHECK_EQ(handled(), total);
+}
+
 TEST(actor, write_ahead_log_and_replay) {
   auto wal = std::make_shared<InMemoryWal>();
   const ActorId a{"counter", "a"};

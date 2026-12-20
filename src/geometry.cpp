@@ -3120,6 +3120,14 @@ bool EcHnsw::ball_fits(const Vec& c, double r, std::uint32_t first, const std::v
   marks.set(from, kWalked);
   stack.assign(1, from);
   const double eps = 1e-9 * m.diameter();
+  // A sphere the ball would cross, neither holding the other, it crosses no deeper than to
+  // the other's centre: neither holds the centre of the other. Else a sphere crossed more
+  // deeply would lie almost all in another, with no room left in it for what it is to hold.
+  const auto deep = [&](std::uint32_t y, double d) {
+    if (grade_at(y) != Grade::Sphere || d > nodes_[y].radius + r + eps) return false;  // not a sphere it meets
+    if (holds_ball(y, c.data(), r)) return false;                                     // one that holds it
+    return d < r - eps || d < nodes_[y].radius - eps;
+  };
   while (!stack.empty()) {
     const std::uint32_t t = stack.back();
     stack.pop_back();
@@ -3129,8 +3137,16 @@ bool EcHnsw::ball_fits(const Vec& c, double r, std::uint32_t first, const std::v
       if ((marks.get(y) & kWalked) != 0) continue;
       marks.set(y, kWalked);
       if (holds_at(c.data(), r, y, false, nullptr)) return false;
-      if (grade_at(y) == Grade::Sphere && between(m, row(y), c.data(), dim_) <= nodes_[y].radius + r + eps) stack.push_back(y);
+      if (grade_at(y) != Grade::Sphere) continue;
+      const double d = between(m, row(y), c.data(), dim_);
+      if (deep(y, d)) return false;
+      if (d <= nodes_[y].radius + r + eps) stack.push_back(y);
     }
+  }
+  // A sphere it would cross that is not inside `from` meets `from` and crosses it (the ball
+  // lies in `from`), so it is one of the crossings linked to `from`.
+  for (const MeetRef& link : meets_[from]) {
+    if (link.how == Meet::Overlaps && deep(link.id, between(m, row(link.id), c.data(), dim_))) return false;
   }
   return true;
 }

@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.12.1
+
+Every sphere fitted finds its place: `fit_caps` puts a sphere where it crosses no sphere
+past its centre, so that a sphere crossed by a larger one fitted later keeps room for what
+it is to hold.
+
 ### Fitted spheres cross no sphere past its centre
 
 - `fit_caps` puts a sphere where it crosses no sphere deeply: of a sphere it crosses,

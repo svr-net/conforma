@@ -2835,14 +2835,14 @@ constexpr std::uint8_t kWalked = 4;  // its links were walked (holders_of, over)
 
 }  // namespace
 
-bool EcHnsw::ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const {
+bool EcHnsw::ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const { return holds_at(row(s), nodes_[s].radius, x, s < x, on); }
+
+bool EcHnsw::holds_at(const double* centre, double r, std::uint32_t x, bool older, bool* on) const {
   if (on != nullptr) *on = false;
   const Manifold& m = space_.manifold;
   const double diameter = m.diameter();
   const double eps = 1e-9 * diameter;
-  const double r = nodes_[s].radius;
   const bool whole = r >= diameter;
-  const double* centre = row(s);
   const auto holds_point = [&](const double* p, bool* boundary) {
     if (whole) return true;
     const double d = between(m, centre, p, dim_);
@@ -2877,7 +2877,7 @@ bool EcHnsw::ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const {
       const bool holds = whole || d + rx <= r + eps;
       if (!holds) return false;
       const bool held = x_whole || d + r <= rx + eps;
-      return !held || s < x;
+      return !held || older;
     }
   }
 }
@@ -3060,6 +3060,297 @@ void EcHnsw::cross_new(std::uint32_t s, std::uint32_t start, const std::vector<s
   std::sort(cross.begin(), cross.end());
   cross.erase(std::unique(cross.begin(), cross.end()), cross.end());
   for (const std::uint32_t t : cross) link_meet(s, t, Meet::Overlaps);
+}
+
+bool EcHnsw::holds_ball(std::uint32_t s, const double* c, double r) const {
+  // As ball_holds holds a sphere newer than s: of two equal balls the older holds the newer.
+  const Manifold& m = space_.manifold;
+  const double diameter = m.diameter();
+  if (nodes_[s].radius >= diameter) return true;
+  return between(m, row(s), c, dim_) + r <= nodes_[s].radius + 1e-9 * diameter;
+}
+
+bool EcHnsw::ball_fits(const Vec& c, double r, std::uint32_t first, const std::vector<std::uint32_t>& allowed) const {
+  if (!holds_ball(first, c.data(), r)) return false;
+  const Manifold& m = space_.manifold;
+  WalkMarks& marks = walk_marks();
+  // The smallest spheres that hold it: each must be allowed. `allowed` holds every sphere above
+  // one of its own, and each sphere that holds the ball holds a smallest one, through the links,
+  // so then every sphere that holds it is. The ball lies in `first`, so a sphere that holds it
+  // and does not hold `first` lies in `first` or crosses it (every crossing is linked,
+  // cross_new): the walk goes down the links from `first` and from the spheres that cross it.
+  marks.start(nodes_.size());
+  const auto test = [&](std::uint32_t s) {
+    const std::uint8_t b = marks.get(s);
+    if ((b & kTested) != 0) return (b & kHolds) != 0;
+    const bool holds = holds_ball(s, c.data(), r);
+    marks.set(s, holds ? kTested | kHolds : kTested);
+    return holds;
+  };
+  std::vector<std::uint32_t> smallest;
+  std::vector<std::uint32_t> stack;
+  marks.set(first, kTested | kHolds);
+  stack.push_back(first);
+  for (const MeetRef& link : meets_[first]) {
+    if (link.how == Meet::Overlaps && grade_at(link.id) == Grade::Sphere && test(link.id)) stack.push_back(link.id);
+  }
+  while (!stack.empty()) {
+    const std::uint32_t s = stack.back();
+    stack.pop_back();
+    if ((marks.get(s) & kWalked) != 0) continue;
+    marks.set(s, kWalked);
+    bool deeper = false;
+    for (const MeetRef& link : meets_[s]) {
+      if (link.how == Meet::Holds && grade_at(link.id) == Grade::Sphere && test(link.id)) {
+        deeper = true;
+        stack.push_back(link.id);
+      }
+    }
+    if (deeper) continue;
+    if (!std::binary_search(allowed.begin(), allowed.end(), s)) return false;
+    smallest.push_back(s);
+  }
+  // What it would hold lies in each of those: down the links from the one with the fewest,
+  // through the spheres that meet the ball (gather_inside's walk).
+  std::uint32_t from = smallest.front();
+  for (const std::uint32_t h : smallest) {
+    if (meets_[h].size() < meets_[from].size()) from = h;
+  }
+  marks.start(nodes_.size());
+  marks.set(from, kWalked);
+  stack.assign(1, from);
+  const double eps = 1e-9 * m.diameter();
+  while (!stack.empty()) {
+    const std::uint32_t t = stack.back();
+    stack.pop_back();
+    for (const MeetRef& link : meets_[t]) {
+      if (link.how != Meet::Holds && link.how != Meet::Through) continue;
+      const std::uint32_t y = link.id;
+      if ((marks.get(y) & kWalked) != 0) continue;
+      marks.set(y, kWalked);
+      if (holds_at(c.data(), r, y, false, nullptr)) return false;
+      if (grade_at(y) == Grade::Sphere && between(m, row(y), c.data(), dim_) <= nodes_[y].radius + r + eps) stack.push_back(y);
+    }
+  }
+  return true;
+}
+
+Vec EcHnsw::deepest_point(const std::vector<std::uint32_t>& in, const Vec& start, double* depth) const {
+  const Manifold& m = space_.manifold;
+  const auto least = [&](const Vec& x, std::uint32_t* worst) {
+    double v = std::numeric_limits<double>::infinity();
+    for (const std::uint32_t s : in) {
+      const double slack = nodes_[s].radius - between(m, row(s), x.data(), dim_);
+      if (slack < v) {
+        v = slack;
+        *worst = s;
+      }
+    }
+    return v;
+  };
+  const auto centre = [&](std::uint32_t s) { return Vec(row(s), row(s) + dim_); };
+  std::uint32_t worst = in.front();
+  if (in.size() == 1) {
+    *depth = nodes_[in.front()].radius;
+    return centre(in.front());
+  }
+  // Two spheres: on the arc between their centres, where they are as deep as each other.
+  const Vec a = centre(in[0]);
+  const Vec b = centre(in[1]);
+  const double d = between(m, a.data(), b.data(), dim_);
+  const double t = d > 0.0 ? std::clamp((d + nodes_[in[0]].radius - nodes_[in[1]].radius) / (2.0 * d), 0.0, 1.0) : 0.0;
+  Vec best = m.arc_point(a, b, t);
+  double most = least(best, &worst);
+  if (in.size() == 2) {
+    *depth = most;
+    return best;
+  }
+  // More: from the best of that, `start` and the centres, steps toward the centre of the
+  // sphere the point is least deep in, each shorter (as Badoiu and Clarkson find the
+  // smallest ball about balls).
+  const auto offer = [&](const Vec& x) {
+    std::uint32_t w = worst;
+    const double v = least(x, &w);
+    if (v > most) {
+      most = v;
+      best = x;
+    }
+  };
+  offer(normalize(start));
+  for (const std::uint32_t s : in) offer(centre(s));
+  Vec x = best;
+  for (int k = 0; k < 128; ++k) {
+    (void)least(x, &worst);
+    x = m.arc_point(x, centre(worst), 1.0 / (k + 2.0));
+    offer(x);
+  }
+  *depth = most;
+  return best;
+}
+
+bool EcHnsw::fit_in(const std::vector<std::uint32_t>& in, const Vec& start, double radius, std::uint32_t first,
+                    const std::vector<std::uint32_t>& allowed, std::uint64_t seed, Vec* centre, double* r) const {
+  const Manifold& m = space_.manifold;
+  double depth = 0.0;
+  const Vec x = deepest_point(in, start, &depth);
+  if (!(depth > 1e-9 * m.diameter())) return false;
+  // The tangent space at x: the axes, the least aligned with x first, less what lies along x
+  // and along those before (Gram-Schmidt). Its directions: 48 drawn from `seed` (splitmix64),
+  // which fall between the axes and their diagonals, where a program that places siblings along
+  // those has put them; then +-b_k.
+  std::vector<std::size_t> axes(dim_);
+  for (std::size_t k = 0; k < dim_; ++k) axes[k] = k;
+  std::stable_sort(axes.begin(), axes.end(), [&](std::size_t p, std::size_t q) { return std::fabs(x[p]) < std::fabs(x[q]); });
+  std::vector<Vec> basis;
+  for (const std::size_t k : axes) {
+    if (basis.size() + 1 == dim_) break;
+    Vec v(dim_, 0.0);
+    v[k] = 1.0;
+    const double along = dot(v, x);
+    for (std::size_t i = 0; i < dim_; ++i) v[i] -= along * x[i];
+    for (const Vec& b : basis) {
+      const double on = dot(v, b);
+      for (std::size_t i = 0; i < dim_; ++i) v[i] -= on * b[i];
+    }
+    const double n = norm(v);
+    if (n > 1e-6) {
+      for (double& e : v) e /= n;
+      basis.push_back(std::move(v));
+    }
+  }
+  std::vector<Vec> dirs;
+  std::uint64_t z = seed;
+  const auto next = [&z] {
+    z += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t v = z;
+    v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    v = (v ^ (v >> 27)) * 0x94D049BB133111EBULL;
+    return v ^ (v >> 31);
+  };
+  for (int k = 0; k < 48; ++k) {
+    Vec v(dim_, 0.0);
+    for (const Vec& b : basis) {
+      const double a = static_cast<double>(next() >> 11) * 0x1.0p-52 - 1.0;  // in [-1, 1)
+      for (std::size_t i = 0; i < dim_; ++i) v[i] += a * b[i];
+    }
+    const double n = norm(v);
+    if (n > 1e-9) {
+      for (double& e : v) e /= n;
+      dirs.push_back(std::move(v));
+    }
+  }
+  for (const Vec& b : basis) {
+    dirs.push_back(b);
+    Vec neg = b;
+    for (double& e : neg) e = -e;
+    dirs.push_back(std::move(neg));
+  }
+  // About x, then about it in each direction, out to nine tenths of the room the ball leaves
+  // and then half as far: a point delta from x lies at least depth - delta inside each sphere,
+  // so a ball of radius rr there lies in all of them while delta <= depth - rr. Then smaller.
+  double rr = std::min(radius, 0.5 * depth);
+  for (int smaller = 0; smaller < 3; ++smaller, rr *= 0.5) {
+    if (ball_fits(x, rr, first, allowed)) {
+      *centre = x;
+      *r = rr;
+      return true;
+    }
+    for (const double part : {0.9, 0.45}) {
+      const double angle = (depth - rr) * part * std::sqrt(m.kappa);
+      for (const Vec& u : dirs) {
+        Vec y(dim_);
+        for (std::size_t i = 0; i < dim_; ++i) y[i] = x[i] * std::cos(angle) + u[i] * std::sin(angle);
+        y = normalize(y);
+        if (ball_fits(y, rr, first, allowed)) {
+          *centre = std::move(y);
+          *r = rr;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+std::vector<Label> EcHnsw::fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
+                                      const std::vector<std::string>& tags) {
+  need_channels("fit_sphere");
+  const double r0 = clamp_radius(radius);
+  if (r0 <= 0.0) throw std::invalid_argument("a sphere's radius must be greater than 0");
+  if (centre.size() != dim_) throw std::invalid_argument("vector dimension does not match the space");
+  if (by_label_.count(label) != 0) throw std::invalid_argument("label already present in the index");
+  if (within.empty()) throw std::invalid_argument("a sphere is fitted within one sphere at least");
+  std::vector<std::uint32_t> in;
+  for (const Label w : within) {
+    const std::uint32_t id = node_of(w);
+    if (grade_at(id) != Grade::Sphere) throw std::invalid_argument("a sphere is fitted within spheres");
+    if (std::find(in.begin(), in.end(), id) == in.end()) in.push_back(id);
+  }
+  // What it may lie in: those spheres and every sphere above them.
+  std::vector<std::uint32_t> allowed;
+  {
+    WalkMarks& marks = walk_marks();
+    marks.start(nodes_.size());
+    std::vector<std::uint32_t> stack = in;
+    while (!stack.empty()) {
+      const std::uint32_t s = stack.back();
+      stack.pop_back();
+      if ((marks.get(s) & kWalked) != 0) continue;
+      marks.set(s, kWalked);
+      allowed.push_back(s);
+      for (const std::uint32_t h : holders_linked(s)) stack.push_back(h);
+    }
+    std::sort(allowed.begin(), allowed.end());
+  }
+  const std::uint32_t first = in.front();
+  const auto held = [&](const Vec& c, double r) {
+    std::vector<std::uint32_t> out;
+    for (const std::uint32_t s : in) {
+      if (holds_ball(s, c.data(), r)) out.push_back(s);
+    }
+    return out;
+  };
+  const Vec c0 = normalize(centre);
+  Vec at;
+  double r = 0.0;
+  std::vector<std::uint32_t> lies;  // the spheres of `in` the ball found so far lies in
+  if (ball_fits(c0, r0, first, allowed)) {
+    at = c0;
+    r = r0;
+    lies = held(at, r);
+  }
+  if (lies.size() < in.size()) {
+    Vec c;
+    double rc = 0.0;
+    if (in.size() >= 2 && fit_in(in, c0, r0, first, allowed, label, &c, &rc)) {
+      at = std::move(c);
+      r = rc;
+      lies = in;
+    } else {
+      if (lies.empty()) {
+        if (!fit_in({first}, c0, r0, first, allowed, label, &c, &rc)) return {};
+        at = std::move(c);
+        r = rc;
+        lies = held(at, r);
+      }
+      for (const std::uint32_t s : in) {
+        if (std::find(lies.begin(), lies.end(), s) != lies.end()) continue;
+        std::vector<std::uint32_t> more = lies;
+        more.push_back(s);
+        if (fit_in(more, at, r0, first, allowed, label, &c, &rc)) {
+          at = std::move(c);
+          r = rc;
+          lies = held(at, r);
+        }
+      }
+    }
+  }
+  std::vector<Label> out;
+  for (const std::uint32_t s : in) {
+    if (std::find(lies.begin(), lies.end(), s) != lies.end()) out.push_back(nodes_[s].label);
+  }
+  (void)insert_sphere(label, at, r, key, tags);
+  return out;
 }
 
 void EcHnsw::meet_new(std::uint32_t x) {

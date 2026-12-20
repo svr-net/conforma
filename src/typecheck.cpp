@@ -5798,6 +5798,15 @@ struct Checker::Impl {
       expect_type(arg(3), list_of(make(K::Float)), "the radii");
       return make(K::Int);
     }
+    if (fn == "fit_caps") {
+      need(kActorIo, &e, e.span, "`fit_caps`");
+      if (!arity(e, 5, 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the entity names");
+      expect_type(arg(2), list_of(make(K::Vec)), "the centres");
+      expect_type(arg(3), list_of(make(K::Float)), "the radii");
+      expect_type(arg(4), list_of(list_of(make(K::String))), "the spheres each lies in");
+      return list_of(list_of(make(K::String)));
+    }
     if (fn == "remove_all") {
       need(kActorIo, &e, e.span, "`remove_all`");
       if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);

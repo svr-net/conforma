@@ -24,6 +24,10 @@
 //   FIELD     the conformal field: omega0, zoom, the anchors
 //   NAMES     the directory: names added (label, name) and removed (label)
 //   COORD     the next label the directory hands out
+//   GRADE     an entry of a space with channels: its grade, its shape (a pair's ends, a
+//             circle's plane, the points it was made from) and what it meets; after its NODE,
+//             or alone when only what it meets changed
+//   CHANNELS  each channel's entry point and top layer (a space with channels; after STATE)
 //   COMMIT    a token: the save is complete
 #pragma once
 
@@ -53,6 +57,8 @@ enum Record : std::uint8_t {
   kNames = 8,
   kCoord = 9,
   kCommit = 10,
+  kGrade = 11,
+  kChannels = 12,
 };
 /// The bytes of a COMMIT record, frame included: a save's last record.
 inline constexpr std::size_t kCommitBytes = kFrameBytes + 8;

@@ -1,0 +1,1019 @@
+// Router channels by grade (HnswParams::channels): each grade a graph of its own, and the
+// links across the channels that say where points, pairs, circles and spheres meet.
+#include <unistd.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "conforma/engine.hpp"
+#include "conforma/geometry.hpp"
+#include "conforma/space_file.hpp"
+#include "test_framework.hpp"
+
+using namespace conforma;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+Space space_of(Model model, std::size_t dim = 3) {
+  Space s;
+  s.manifold.dim = dim;
+  s.manifold.model = model;
+  s.manifold.kappa = 1.0;
+  return s;
+}
+
+HnswParams channel_params() {
+  HnswParams p;
+  p.channels = true;
+  p.M = 4;
+  p.M_max0 = 8;
+  p.ef_construction = 32;
+  p.ef_search = 32;
+  return p;
+}
+
+/// A point of the unit 2-sphere at polar angle `theta` from the north pole, azimuth `phi`.
+Vec polar(double theta, double phi) {
+  return Vec{std::sin(theta) * std::cos(phi), std::sin(theta) * std::sin(phi), std::cos(theta)};
+}
+
+Vec negated(Vec v) {
+  for (double& x : v) x = -x;
+  return v;
+}
+
+const Vec kNorth{0.0, 0.0, 1.0};
+const Vec kSouth{0.0, 0.0, -1.0};
+
+std::vector<Label> labels_of(const std::vector<Hit>& hits) {
+  std::vector<Label> out;
+  for (const Hit& h : hits) out.push_back(h.label);
+  return out;
+}
+
+bool sound(const EcHnsw& index) {
+  std::string why;
+  const bool ok = index.check_invariants(&why);
+  if (!ok) std::fprintf(stderr, "invariant: %s\n", why.c_str());
+  return ok;
+}
+
+using Labels = std::vector<Label>;
+
+std::string temp_path(const std::string& name) {
+  return (std::filesystem::temp_directory_path() / ("conforma_channels_" + std::to_string(::getpid()) + "_" + name)).string();
+}
+
+void save_to(EcHnsw& index, const std::string& path, bool fresh) {
+  spacefile::Writer w;
+  CHECK(w.open(path, fresh));
+  CHECK(index.save_records(w, fresh));
+  CHECK(w.close(false));
+}
+
+std::unique_ptr<EcHnsw> load_from(const std::string& path, const Space& space, const HnswParams& params) {
+  auto index = std::make_unique<EcHnsw>(space, params);
+  spacefile::Reader r;
+  std::string why;
+  CHECK(r.open(path, why));
+  std::uint8_t type = 0;
+  std::vector<std::uint8_t> payload;
+  while (r.next(type, payload) == spacefile::Reader::Next::Record) {
+    spacefile::In in(payload.data(), payload.size());
+    index->load_record(type, in);
+  }
+  index->finish_load();
+  return index;
+}
+
+/// What loading `records` (type, payload) and then finishing the load says, "" when it loads.
+std::string load_error(const std::vector<std::pair<std::uint8_t, spacefile::Out>>& records, const HnswParams& params) {
+  EcHnsw index(space_of(Model::Spherical), params);
+  try {
+    for (const auto& [type, out] : records) {
+      spacefile::In in(out.bytes().data(), out.size());
+      index.load_record(type, in);
+    }
+    index.finish_load();
+  } catch (const std::runtime_error& e) {
+    return e.what();
+  }
+  return "";
+}
+
+/// A node record: level 0, no tags, the point given, `links` on layer 0.
+spacefile::Out node_record(std::uint32_t id, Label label, const Vec& point, double radius = 0.0, const std::vector<std::uint32_t>& links = {},
+                           bool removed = false) {
+  spacefile::Out o;
+  o.u32(id);
+  o.u64(label);
+  o.i32(0);
+  o.u8(removed ? 1 : 0);
+  o.f64(radius);
+  o.u32(0);
+  o.u32(static_cast<std::uint32_t>(point.size()));
+  for (const double x : point) o.f64(x);
+  o.u32(1);
+  o.u32(static_cast<std::uint32_t>(links.size()));
+  for (const std::uint32_t l : links) o.u32(l);
+  return o;
+}
+
+struct MeetOut {
+  std::uint32_t id;
+  std::uint8_t how;
+};
+
+/// A grade record without a shape.
+spacefile::Out grade_record(std::uint32_t id, std::uint8_t grade, const std::vector<MeetOut>& meets = {}) {
+  spacefile::Out o;
+  o.u32(id);
+  o.u8(grade);
+  o.u8(0);
+  o.u32(static_cast<std::uint32_t>(meets.size()));
+  for (const MeetOut& m : meets) {
+    o.u32(m.id);
+    o.u8(m.how);
+  }
+  return o;
+}
+
+spacefile::Out state_record(std::uint32_t nodes, std::uint64_t live, std::uint64_t removed = 0) {
+  spacefile::Out o;
+  o.u32(nodes);
+  o.u32(std::numeric_limits<std::uint32_t>::max());
+  o.i32(0);
+  o.u64(live);
+  o.u64(removed);
+  for (std::uint64_t word : {1ull, 2ull, 3ull, 4ull}) o.u64(word);
+  o.u32(0);
+  return o;
+}
+
+/// The entry point and top level of each of the five channels.
+spacefile::Out channels_record(const std::vector<std::pair<std::uint32_t, std::int32_t>>& channels) {
+  spacefile::Out o;
+  for (const auto& [entry, top] : channels) {
+    o.u32(entry);
+    o.i32(top);
+  }
+  return o;
+}
+
+constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+}  // namespace
+
+TEST(channels, meets_have_names_and_keys_give_levels) {
+  for (const Meet how : {Meet::Inside, Meet::Holds, Meet::On, Meet::Through, Meet::End, Meet::Joins}) {
+    Meet back = Meet::Joins;
+    CHECK(meet_from_name(meet_name(how), back));
+    CHECK(back == how);
+  }
+  Meet none = Meet::Inside;
+  CHECK(!meet_from_name("beside", none));
+  CHECK(none == Meet::Inside);
+  // The same key, the same level; over many keys, about one in M above level 0.
+  std::size_t above = 0;
+  for (std::uint64_t key = 0; key < 4000; ++key) {
+    const int level = key_level(key, 4, 1.0, 1.0, 24);
+    CHECK_EQ(level, key_level(key, 4, 1.0, 1.0, 24));
+    CHECK(level >= 0 && level <= 24);
+    above += level > 0 ? 1 : 0;
+  }
+  CHECK(above > 800 && above < 1200);
+  CHECK_EQ(key_level(7, 4, 1.0, 1.0, 0), 0);
+  CHECK_EQ(key_level(0, 1, 1.0, 1.0, 3), 3);  // M below 2 counts as 2: every level is likely, the cap holds
+}
+
+TEST(channels, an_index_without_channels_refuses_what_needs_them) {
+  EcHnsw index(space_of(Model::Spherical), HnswParams{});
+  index.insert(1, kNorth);
+  CHECK(index.grade_of(1) == Grade::None);
+  CHECK_THROWS(index.insert_point(2, kNorth, 1));
+  CHECK_THROWS(index.insert_sphere(2, kNorth, 0.5, 1));
+  CHECK_THROWS(index.insert_pair(2, 1, 1, 1));
+  CHECK_THROWS(index.insert_circle(2, 1, 1, 1, 1));
+  CHECK_THROWS(index.meets(1, Meet::Inside));
+  CHECK_THROWS(index.over(1));
+  CHECK_THROWS(index.under(1));
+  CHECK_THROWS(index.search_grade(kNorth, Grade::Point, 1));
+  CHECK_THROWS(index.search_across(kNorth, Grade::Point, Grade::Sphere, 1));
+  CHECK_THROWS(index.level_up(1));
+  CHECK_THROWS(index.level_down(1));
+  CHECK_THROWS(index.insert_batch({2}, {kNorth}, std::vector<std::uint64_t>{5}));
+  std::string message;
+  try {
+    index.insert_point(2, kNorth, 1);
+  } catch (const std::invalid_argument& e) {
+    message = e.what();
+  }
+  CHECK_MSG(message == "insert_point needs an index with channels (channels: grade)", message);
+}
+
+TEST(channels, spheres_nest_and_the_walks_go_up_and_down) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(100, kNorth, 1.0, 1);
+  index.insert_sphere(101, kNorth, 0.3, 2);
+  index.insert_point(1, polar(0.1, 0.0), 11);
+  index.insert_point(2, polar(0.6, 0.0), 12);
+  index.insert_point(3, polar(2.0, 0.0), 13);
+  CHECK(sound(index));
+  CHECK(index.grade_of(100) == Grade::Sphere);
+  CHECK(index.grade_of(1) == Grade::Point);
+  CHECK(index.grade_of(999) == Grade::None);
+  CHECK(index.meets(1, Meet::Inside) == Labels{101});
+  CHECK(index.meets(2, Meet::Inside) == Labels{100});
+  CHECK(index.meets(3, Meet::Inside).empty());
+  CHECK(index.meets(101, Meet::Inside) == Labels{100});
+  CHECK(index.meets(100, Meet::Holds) == (Labels{2, 101}));
+  CHECK(index.meets(101, Meet::Holds) == Labels{1});
+  CHECK_THROWS(index.meets(999, Meet::Inside));
+  const std::vector<Hit> up = index.over(1);
+  CHECK(labels_of(up) == (Labels{101, 100}));
+  CHECK_NEAR(up[0].dist, 0.3, 1e-12);
+  CHECK_NEAR(up[1].dist, 1.0, 1e-12);
+  CHECK(index.over(3).empty());
+  const std::vector<Hit> down = index.under(100);
+  CHECK(labels_of(down) == (Labels{101, 1, 2}));
+  CHECK_NEAR(down[1].dist, 0.1, 1e-9);
+  CHECK(index.under(1).empty());  // a point holds nothing
+  CHECK_THROWS(index.under(999));
+
+  // A sphere between two: what sat directly in the outer one and is inside it moves under it.
+  index.insert_sphere(102, kNorth, 0.65, 3);
+  CHECK(sound(index));
+  CHECK(index.meets(101, Meet::Inside) == Labels{102});
+  CHECK(index.meets(2, Meet::Inside) == Labels{102});
+  CHECK(index.meets(102, Meet::Inside) == Labels{100});
+  CHECK(index.meets(100, Meet::Holds) == Labels{102});
+  CHECK(labels_of(index.over(1)) == (Labels{101, 102, 100}));
+
+  // A sphere over everything: the spheres and points no sphere held go under it.
+  index.insert_sphere(99, kNorth, 2.5, 4);
+  CHECK(sound(index));
+  CHECK(index.meets(3, Meet::Inside) == Labels{99});
+  CHECK(index.meets(100, Meet::Inside) == Labels{99});
+  CHECK(index.meets(99, Meet::Holds) == (Labels{3, 100}));
+  CHECK(labels_of(index.under(99)) == (Labels{100, 101, 102, 1, 2, 3}));
+
+  // Removing a sphere gives what it held to the spheres that held it.
+  CHECK(index.remove(102));
+  CHECK(sound(index));
+  CHECK(index.meets(101, Meet::Inside) == Labels{100});
+  CHECK(index.meets(2, Meet::Inside) == Labels{100});
+  // Removing the outermost puts what it held back at the top.
+  CHECK(index.remove(99));
+  CHECK(sound(index));
+  CHECK(index.meets(3, Meet::Inside).empty());
+  CHECK(index.meets(100, Meet::Inside).empty());
+  // ... where a new sphere finds them again.
+  index.insert_sphere(98, polar(2.0, 0.0), 0.1, 5);
+  CHECK(index.meets(3, Meet::Inside) == Labels{98});
+  CHECK(sound(index));
+}
+
+TEST(channels, an_entry_in_overlapping_spheres_is_inside_each) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(10, polar(0.5, 0.0), 0.6, 1);
+  index.insert_sphere(11, polar(0.5, kPi), 0.6, 2);
+  index.insert_point(1, kNorth, 3);
+  CHECK(index.meets(1, Meet::Inside) == (Labels{10, 11}));
+  // A sphere inside neither, holding the point: the point is in it too (found through the
+  // spheres it overlaps, down from the top).
+  index.insert_sphere(12, kNorth, 0.2, 4);
+  CHECK(sound(index));
+  CHECK(index.meets(1, Meet::Inside) == (Labels{10, 11, 12}));
+  // A sphere inside all three: it is now the point's one smallest sphere.
+  index.insert_sphere(13, kNorth, 0.05, 5);
+  CHECK(sound(index));
+  CHECK(index.meets(13, Meet::Inside) == (Labels{10, 11, 12}));
+  CHECK(index.meets(1, Meet::Inside) == Labels{13});
+  CHECK(labels_of(index.over(1)) == (Labels{13, 12, 10, 11}));
+  // Removing it gives the point back to all three.
+  CHECK(index.remove(13));
+  CHECK(index.meets(1, Meet::Inside) == (Labels{10, 11, 12}));
+  // Removing one of three: the point stays in the other two, and no sphere holds 10.
+  CHECK(index.remove(10));
+  CHECK(index.meets(1, Meet::Inside) == (Labels{11, 12}));
+  CHECK(sound(index));
+}
+
+TEST(channels, a_removed_sphere_gives_nothing_to_a_holder_over_another_holder) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(20, kNorth, 1.5, 1);              // holds both below
+  index.insert_sphere(21, polar(0.5, 0.0), 0.6, 2);
+  index.insert_sphere(22, polar(0.5, kPi), 0.6, 3);
+  index.insert_point(1, kNorth, 4);
+  CHECK(index.meets(1, Meet::Inside) == (Labels{21, 22}));
+  CHECK(index.remove(21));  // 20 holds 22, which still holds the point
+  CHECK(index.meets(1, Meet::Inside) == Labels{22});
+  CHECK(index.remove(22));  // now 20 is the point's smallest sphere
+  CHECK(index.meets(1, Meet::Inside) == Labels{20});
+  CHECK(sound(index));
+}
+
+TEST(channels, a_point_on_a_boundary_is_on_the_sphere) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(30, kNorth, 0.5, 1);
+  index.insert_point(1, polar(0.5, 1.0), 2);
+  index.insert_point(2, polar(0.2, 1.0), 3);
+  CHECK(index.meets(1, Meet::On) == Labels{30});
+  CHECK(index.meets(1, Meet::Inside).empty());
+  CHECK(index.meets(30, Meet::Through) == Labels{1});
+  CHECK(index.meets(30, Meet::Holds) == Labels{2});
+  CHECK(labels_of(index.under(30)) == (Labels{2, 1}));
+  CHECK(labels_of(index.over(1)) == Labels{30});
+  // A sphere inside it collects the inner point; one outside it, holding it, the boundary point.
+  index.insert_sphere(31, kNorth, 1.0, 4);
+  CHECK(index.meets(1, Meet::On) == Labels{30});
+  CHECK(index.meets(31, Meet::Holds) == Labels{30});
+  CHECK(index.remove(30));
+  CHECK(index.meets(1, Meet::Inside) == Labels{31});
+  CHECK(sound(index));
+}
+
+TEST(channels, of_two_equal_spheres_the_older_holds_the_newer) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(40, kNorth, 0.4, 1);
+  index.insert_point(1, kNorth, 2);
+  index.insert_sphere(41, kNorth, 0.4, 3);
+  CHECK(sound(index));
+  CHECK(index.meets(41, Meet::Inside) == Labels{40});
+  CHECK(index.meets(40, Meet::Inside).empty());
+  CHECK(index.meets(1, Meet::Inside) == Labels{41});
+  CHECK(labels_of(index.over(1)) == (Labels{40, 41}));
+  // Spheres the size of the whole space hold everything; of two, the older the newer.
+  index.insert_sphere(42, kNorth, 100.0, 4);
+  CHECK_NEAR(index.radius_of(42), kPi, 1e-12);
+  index.insert_sphere(43, kSouth, kPi, 5);
+  CHECK(sound(index));
+  CHECK(index.meets(43, Meet::Inside) == Labels{42});
+  CHECK(index.meets(40, Meet::Inside) == Labels{43});
+  index.insert_point(2, kSouth, 6);
+  CHECK(index.meets(2, Meet::Inside) == Labels{43});
+  // A sphere holds no whole sphere unless it is one.
+  index.insert_sphere(44, kSouth, 0.1, 7);
+  CHECK(index.meets(44, Meet::Inside) == Labels{43});
+  CHECK(index.meets(2, Meet::Inside) == Labels{44});
+}
+
+TEST(channels, a_sphere_changes_size_and_place) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(50, kNorth, 0.2, 1);
+  index.insert_point(1, polar(0.5, 0.0), 2);
+  CHECK(index.meets(1, Meet::Inside).empty());
+  CHECK(index.set_radius(50, 0.6));
+  CHECK(index.meets(1, Meet::Inside) == Labels{50});
+  CHECK(index.set_radius(50, 0.6));  // the same radius: nothing to do
+  CHECK(index.set_radius(50, 0.1));
+  CHECK(index.meets(1, Meet::Inside).empty());
+  CHECK(!index.set_radius(999, 0.5));
+  CHECK_THROWS(index.set_radius(1, 0.5));   // a point has no radius
+  CHECK_THROWS(index.set_radius(50, 0.0));  // a sphere keeps one
+  // Moving the sphere onto the point, then the point away from it.
+  CHECK(index.update_vec(50, polar(0.5, 0.0)));
+  CHECK(index.meets(1, Meet::Inside) == Labels{50});
+  CHECK(index.update_vec(1, kSouth));
+  CHECK(index.meets(1, Meet::Inside).empty());
+  CHECK(index.meets(50, Meet::Holds).empty());
+  CHECK(sound(index));
+}
+
+TEST(channels, a_pair_joins_two_points) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(60, kNorth, 0.3, 1);
+  index.insert_point(1, polar(0.1, 0.0), 2);
+  index.insert_point(2, polar(0.1, kPi / 2), 3);
+  index.insert_point(3, polar(1.0, 0.0), 4);
+  index.insert_pair(70, 1, 2, 5);
+  index.insert_pair(71, 1, 3, 6);
+  CHECK(sound(index));
+  CHECK(index.grade_of(70) == Grade::Pair);
+  CHECK(index.meets(70, Meet::Joins) == (Labels{1, 2}));
+  CHECK(index.meets(1, Meet::End) == (Labels{70, 71}));
+  CHECK(index.meets(70, Meet::Inside) == Labels{60});  // both ends inside
+  CHECK(index.meets(71, Meet::Inside).empty());        // one end outside
+  CHECK(labels_of(index.under(60)) == (Labels{70, 1, 2}));
+  CHECK_THROWS(index.insert_pair(72, 1, 1, 7));      // one point twice
+  CHECK_THROWS(index.insert_pair(72, 1, 60, 7));     // a sphere is no end
+  CHECK_THROWS(index.insert_pair(72, 1, 999, 7));    // no such entry
+  CHECK_THROWS(index.insert_pair(70, 1, 3, 7));      // the label is taken
+  CHECK_THROWS(index.update_vec(70, kNorth));        // a pair is where its points were
+  index.insert_point(4, kSouth, 8);
+  index.insert_point(5, kNorth, 9);
+  CHECK_THROWS(index.insert_pair(72, 4, 5, 10));  // antipodal: no one arc
+  // A removed end no longer ends the pair; the pair stays where it was.
+  CHECK(index.remove(2));
+  CHECK(index.meets(70, Meet::Joins) == Labels{1});
+  CHECK(index.meets(70, Meet::Inside) == Labels{60});
+  // A point moved away from the pair it ends, and back.
+  CHECK(index.update_vec(1, kSouth));
+  CHECK(index.meets(70, Meet::Joins).empty());
+  CHECK(index.update_vec(1, polar(0.1, 0.0)));
+  CHECK(index.meets(70, Meet::Joins) == Labels{1});
+  CHECK(sound(index));
+}
+
+TEST(channels, in_an_elliptic_space_a_pair_is_taken_on_one_side) {
+  EcHnsw index(space_of(Model::Elliptic), channel_params());
+  index.insert_point(1, polar(0.1, 0.0), 1);
+  index.insert_point(2, negated(polar(0.1, kPi)), 2);  // the antipode stands for the same point
+  index.insert_pair(3, 1, 2, 3);
+  index.insert_sphere(4, kSouth, 0.2, 4);              // the same ball as about the north pole
+  CHECK(index.meets(3, Meet::Inside) == Labels{4});
+  index.insert_point(5, kSouth, 5);
+  index.insert_point(6, kNorth, 6);
+  CHECK_THROWS(index.insert_pair(7, 5, 6, 7));  // one point in an elliptic space
+  CHECK(sound(index));
+}
+
+TEST(channels, a_circle_goes_through_its_points_and_the_pairs_on_it) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_point(1, polar(0.5, 0.0), 1);
+  index.insert_point(2, polar(0.5, 2.0), 2);
+  index.insert_point(3, polar(0.5, 4.0), 3);
+  index.insert_point(4, polar(0.5, 1.0), 4);   // on the circle, there before it
+  index.insert_point(9, polar(0.2, 1.0), 5);   // not on it
+  index.insert_pair(20, 1, 4, 6);              // both ends on it, there before it
+  index.insert_pair(21, 1, 9, 7);              // one end on it
+  index.insert_circle(30, 1, 2, 3, 8);
+  CHECK(sound(index));
+  CHECK(index.grade_of(30) == Grade::Circle);
+  CHECK(index.meets(30, Meet::Through) == (Labels{1, 2, 3, 4, 20}));
+  CHECK(index.meets(4, Meet::On) == Labels{30});
+  CHECK(index.meets(20, Meet::On) == Labels{30});
+  CHECK(index.meets(21, Meet::On).empty());
+  index.insert_point(5, polar(0.5, 3.0), 9);  // on the circle, there after it
+  CHECK(index.meets(5, Meet::On) == Labels{30});
+  index.insert_pair(22, 2, 5, 10);            // both ends on it, made after it
+  CHECK(index.meets(22, Meet::On) == Labels{30});
+  // A sphere that holds the circle, and one that holds only part of it.
+  index.insert_sphere(40, kNorth, 0.6, 11);
+  index.insert_sphere(41, polar(0.5, 0.0), 0.3, 12);
+  CHECK(index.meets(30, Meet::Inside) == Labels{40});
+  CHECK(index.meets(40, Meet::Holds) == (Labels{1, 2, 3, 4, 5, 9, 20, 21, 22, 30}));
+  CHECK_THROWS(index.insert_circle(31, 1, 1, 2, 13));   // two points the same
+  CHECK_THROWS(index.insert_circle(31, 1, 2, 40, 13));  // a sphere is no point of a circle
+  CHECK_THROWS(index.update_vec(30, kNorth));
+  // Removing the circle unlinks what was on it.
+  CHECK(index.remove(30));
+  CHECK(index.meets(4, Meet::On).empty());
+  CHECK(index.meets(20, Meet::On).empty());
+  CHECK(sound(index));
+}
+
+TEST(channels, a_line_is_a_great_circle) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_point(1, polar(kPi / 2, 0.0), 1);
+  index.insert_point(2, polar(kPi / 2, 1.0), 2);
+  index.insert_point(3, polar(kPi / 2, 2.0), 3);
+  index.insert_circle(10, 1, 2, 3, 4);
+  index.insert_point(4, polar(kPi / 2, 3.0), 5);
+  index.insert_point(5, polar(1.0, 3.0), 6);
+  CHECK(index.meets(4, Meet::On) == Labels{10});
+  CHECK(index.meets(5, Meet::On).empty());
+  // A plane (a sphere of a quarter turn) holds the line on its boundary; a smaller one does not.
+  index.insert_sphere(20, kNorth, kPi / 2, 7);
+  index.insert_sphere(21, kNorth, 1.2, 8);
+  CHECK(index.meets(10, Meet::Inside) == Labels{20});
+  CHECK(index.meets(1, Meet::On) == (Labels{10, 20}));  // on the line, and on the plane's boundary
+  CHECK(index.meets(20, Meet::Holds) == (Labels{10, 21}));
+  CHECK(sound(index));
+}
+
+TEST(channels, in_an_elliptic_space_a_circle_and_its_antipode_are_one) {
+  EcHnsw index(space_of(Model::Elliptic), channel_params());
+  index.insert_point(1, polar(0.5, 0.0), 1);
+  index.insert_point(2, negated(polar(0.5, 2.0)), 2);
+  index.insert_point(3, polar(0.5, 4.0), 3);
+  index.insert_circle(10, 1, 2, 3, 4);
+  index.insert_point(4, negated(polar(0.5, 1.0)), 5);
+  CHECK(index.meets(4, Meet::On) == Labels{10});
+  CHECK(index.meets(10, Meet::Through) == (Labels{1, 2, 3, 4}));
+  // The ball about the south pole is the ball about the north pole.
+  index.insert_sphere(20, kSouth, 0.6, 6);
+  CHECK(index.meets(10, Meet::Inside) == Labels{20});
+  index.insert_sphere(21, kSouth, 0.4, 7);
+  CHECK(index.meets(10, Meet::Inside) == Labels{20});
+  CHECK(sound(index));
+}
+
+TEST(channels, each_grade_is_searched_in_its_own_channel) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  for (Label i = 0; i < 40; ++i) index.insert_point(i + 1, polar(0.05 * static_cast<double>(i), 0.3 * static_cast<double>(i)), i + 1);
+  index.insert_sphere(100, kNorth, 0.5, 100);
+  index.insert_sphere(101, polar(1.5, 0.0), 0.5, 101);
+  index.insert_sphere(102, kSouth, 0.2, 102);
+  CHECK(sound(index));
+  const std::vector<Hit> points = index.search_grade(kNorth, Grade::Point, 3);
+  CHECK(labels_of(points) == (Labels{1, 2, 3}));
+  const std::vector<Hit> spheres = index.search_grade(kNorth, Grade::Sphere, 2, 8);
+  CHECK(labels_of(spheres) == (Labels{100, 101}));
+  CHECK(index.search_grade(kNorth, Grade::Pair, 3).empty());
+  CHECK(index.search_grade(kNorth, Grade::Point, 0).empty());
+  CHECK_THROWS(index.search_grade(kNorth, Grade::None, 3));
+  CHECK_THROWS(index.search_grade(kNorth, static_cast<Grade>(7), 3));
+  CHECK_THROWS(index.search_grade(Vec{1.0, 0.0}, Grade::Point, 3));
+  // A plain search answers from every channel, in one order.
+  const std::vector<Hit> all = index.search(kNorth, 2);
+  CHECK(labels_of(all) == (Labels{1, 100}));
+  // From the points near q to the spheres they are in.
+  const std::vector<Hit> across = index.search_across(kNorth, Grade::Point, Grade::Sphere, 5, 4);
+  CHECK(labels_of(across) == Labels{100});
+  CHECK_NEAR(across[0].dist, 0.0, 1e-12);
+  CHECK(index.search_across(kNorth, Grade::Sphere, Grade::Point, 3).size() == 3);
+  CHECK_THROWS(index.search_across(kNorth, Grade::Point, Grade::None, 1));
+  // Tags are searched in every channel.
+  CHECK(index.add_tag(2, "t"));
+  CHECK(index.add_tag(101, "t"));
+  CHECK(labels_of(index.search_tagged(kNorth, 5, "t")) == (Labels{2, 101}));
+}
+
+TEST(channels, levels_come_from_keys_and_lead_up_and_down) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  std::vector<int> levels;
+  for (Label i = 0; i < 200; ++i) {
+    const std::uint64_t key = 1000 + i;
+    levels.push_back(index.insert_point(i + 1, polar(0.01 * static_cast<double>(i), 0.7 * static_cast<double>(i)), key));
+    CHECK_EQ(levels.back(), key_level(key, 4, 1.0, 1.0, 24));
+  }
+  CHECK(sound(index));
+  const int top = *std::max_element(levels.begin(), levels.end());
+  CHECK(top >= 2);
+  std::size_t lower = 0;
+  for (Label i = 0; i < 200; ++i) {
+    const int level = levels[i];
+    const Label up = index.level_up(i + 1);
+    if (level == top) {
+      CHECK_EQ(up, i + 1);
+      continue;
+    }
+    CHECK(up != i + 1);
+    CHECK(levels[up - 1] > level);
+    const std::vector<Label> down = index.level_down(i + 1);
+    if (level == 0) {
+      CHECK(down.empty());
+    } else {
+      for (const Label d : down) CHECK(levels[d - 1] >= level - 1);
+      lower += down.size();
+    }
+  }
+  CHECK(lower > 0);
+  // A removed neighbour is left out below.
+  for (Label i = 0; i < 200; ++i) {
+    if (levels[i] == 0) continue;
+    const std::vector<Label> down = index.level_down(i + 1);
+    if (down.empty()) continue;
+    CHECK(index.remove(down[0]));
+    const std::vector<Label> after = index.level_down(i + 1);
+    CHECK(std::find(after.begin(), after.end(), down[0]) == after.end());
+    break;
+  }
+  CHECK_THROWS(index.level_up(9999));
+  CHECK(sound(index));
+}
+
+TEST(channels, a_channel_keeps_its_entry_point_when_entries_leave) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  std::vector<int> levels;
+  for (Label i = 0; i < 30; ++i) levels.push_back(index.insert_point(i + 1, polar(0.1 * static_cast<double>(i), static_cast<double>(i)), 50 + i));
+  index.insert_sphere(100, kNorth, 0.5, 1);
+  // Remove the points from the highest level down: the channel's entry point moves each time.
+  std::vector<Label> order;
+  for (Label i = 0; i < 30; ++i) order.push_back(i + 1);
+  std::stable_sort(order.begin(), order.end(), [&](Label a, Label b) { return levels[a - 1] > levels[b - 1]; });
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    CHECK(index.remove(order[i]));
+    CHECK(sound(index));
+  }
+  CHECK(index.search_grade(kNorth, Grade::Point, 3).empty());
+  CHECK(labels_of(index.search(kNorth, 3)) == Labels{100});
+  // Hop and refine route in the first channel with entries: the spheres now.
+  const RouteState coarse = index.descend(kNorth, 0);
+  CHECK(labels_of(coarse.candidates) == Labels{100});
+  // Then the points come back.
+  index.insert_point(1, kNorth, 77);
+  CHECK(labels_of(index.search_grade(kNorth, Grade::Point, 1)) == Labels{1});
+  CHECK(index.remove(100));
+  CHECK(index.compact() > 0);
+  CHECK(sound(index));
+  CHECK(labels_of(index.search(kNorth, 3)) == Labels{1});
+}
+
+TEST(channels, plain_inserts_make_points_and_spheres) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  CHECK_EQ(index.insert(1, kNorth), key_level(Rng::mix(1, 0), 4, 1.0, 1.0, 24));
+  index.insert(2, kNorth, 0.5, {"a"});
+  index.insert(3, polar(0.2, 0.0), 0.0, {"b"});
+  CHECK(index.grade_of(1) == Grade::Point);
+  CHECK(index.grade_of(2) == Grade::Sphere);
+  CHECK(index.grade_of(3) == Grade::Point);
+  CHECK(index.meets(3, Meet::Inside) == Labels{2});
+  CHECK(index.tags_of(2) == std::vector<std::string>{"a"});
+  CHECK(index.tags_of(3) == std::vector<std::string>{"b"});
+  CHECK_THROWS(index.insert_sphere(4, kNorth, 0.0, 1));
+  CHECK_THROWS(index.insert_sphere(4, kNorth, -1.0, 1));
+  CHECK_THROWS(index.insert_point(1, kNorth, 1));
+  CHECK_THROWS(index.insert_point(4, Vec{1.0, 0.0}, 1));
+  CHECK(sound(index));
+}
+
+TEST(channels, a_batch_of_points_meets_what_is_there) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_point(1, polar(0.5, 0.0), 1);
+  index.insert_point(2, polar(0.5, 2.0), 2);
+  index.insert_point(3, polar(0.5, 4.0), 3);
+  index.insert_circle(10, 1, 2, 3, 4);
+  index.insert_sphere(20, kNorth, 0.3, 5);
+  std::vector<Label> labels;
+  std::vector<Vec> points;
+  std::vector<std::uint64_t> keys;
+  for (Label i = 0; i < 600; ++i) {
+    labels.push_back(100 + i);
+    points.push_back(polar(i % 3 == 0 ? 0.5 : 0.001 * static_cast<double>(i), 0.01 * static_cast<double>(i)));
+    keys.push_back(5000 + i);
+  }
+  CHECK_EQ(index.insert_batch(labels, points, keys, 4), std::size_t{600});
+  CHECK(sound(index));
+  CHECK(index.meets(100, Meet::On) == Labels{10});
+  CHECK(index.meets(101, Meet::Inside) == Labels{20});
+  CHECK(index.meets(103, Meet::On) == Labels{10});
+  CHECK(index.meets(103, Meet::Inside).empty());
+  CHECK_THROWS(index.insert_batch({1000, 1001}, {kNorth, kSouth}, std::vector<std::uint64_t>{1}));
+  // Without keys, the labels are the keys.
+  EcHnsw plain(space_of(Model::Spherical), channel_params());
+  CHECK_EQ(plain.insert_batch({7, 8}, {kNorth, kSouth}), std::size_t{2});
+  EcHnsw one(space_of(Model::Spherical), channel_params());
+  one.insert_point(7, kNorth, Rng::mix(7, 0));
+  one.insert_point(8, kSouth, Rng::mix(8, 0));
+  CHECK_EQ(plain.level_up(7), one.level_up(7));
+  CHECK(plain.grade_of(8) == Grade::Point);
+  CHECK(sound(plain));
+}
+
+TEST(channels, an_index_with_channels_saves_and_loads) {
+  const Space space = space_of(Model::Spherical);
+  EcHnsw index(space, channel_params());
+  index.insert_sphere(100, kNorth, 1.0, 1);
+  index.insert_point(1, polar(0.5, 0.0), 2);
+  index.insert_point(2, polar(0.5, 2.0), 3);
+  index.insert_point(3, polar(0.5, 4.0), 4);
+  index.insert_pair(10, 1, 2, 5);
+  index.insert_circle(20, 1, 2, 3, 6);
+  const std::string path = temp_path("save");
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->grade_of(10) == Grade::Pair);
+    CHECK(loaded->meets(20, Meet::Through) == (Labels{1, 2, 3, 10}));
+    CHECK(loaded->meets(100, Meet::Holds) == (Labels{1, 2, 3, 10, 20}));
+    CHECK(labels_of(loaded->search_grade(kNorth, Grade::Point, 3)) == labels_of(index.search_grade(kNorth, Grade::Point, 3)));
+    // The tops were rebuilt: a new sphere over everything gathers from them.
+    loaded->insert_sphere(99, kNorth, 2.0, 7);
+    CHECK(loaded->meets(100, Meet::Inside) == Labels{99});
+  }
+  // A change saved after: a sphere that holds what was there, and a point removed.
+  index.insert_sphere(101, polar(0.5, 0.0), 0.1, 8);
+  CHECK(index.remove(3));
+  save_to(index, path, false);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->meets(1, Meet::Inside) == Labels{101});
+    CHECK(loaded->meets(20, Meet::Through) == (Labels{1, 2, 10}));
+    CHECK(loaded->grade_of(3) == Grade::None);
+  }
+  // Compacting renumbers: the next save writes everything, with the meets renumbered.
+  CHECK_EQ(index.compact(), std::size_t{1});
+  CHECK(sound(index));
+  CHECK(index.meets(20, Meet::Through) == (Labels{1, 2, 10}));
+  CHECK(index.needs_full_save());
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->meets(101, Meet::Inside) == Labels{100});
+    CHECK(loaded->meets(10, Meet::Joins) == (Labels{1, 2}));
+  }
+  // Not into an index without channels.
+  bool refused = false;
+  try {
+    load_from(path, space, HnswParams{});
+  } catch (const std::runtime_error& e) {
+    refused = std::string(e.what()).find("a space with channels, loaded into one without") != std::string::npos;
+  }
+  CHECK(refused);
+  std::filesystem::remove(path);
+}
+
+TEST(channels, a_saved_index_with_channels_that_does_not_fit_does_not_load) {
+  const HnswParams params = channel_params();
+  using Records = std::vector<std::pair<std::uint8_t, spacefile::Out>>;
+  const auto fits = [&](const Records& records, const std::string& what) {
+    const std::string why = load_error(records, params);
+    CHECK_MSG(why.find(what) != std::string::npos, what << " / " << why);
+  };
+  const auto with_grade = [&](spacefile::Out grade) { return Records{{spacefile::kNode, node_record(0, 1, kNorth)}, {spacefile::kGrade, std::move(grade)}}; };
+  spacefile::Out g;
+  g.u32(0);
+  g.u8(9);
+  fits(with_grade(g), "a grade out of range");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(2);
+  fits(with_grade(g), "a flag out of range");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(4);
+  fits(with_grade(g), "a shape made from more than three points");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(1);
+  g.u32(5);
+  fits(with_grade(g), "a shape made from an entry that does not exist");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(0);
+  g.u32(2);
+  fits(with_grade(g), "a vector of the wrong dimension");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(0);
+  g.u32(3);
+  g.f64(std::nan(""));
+  fits(with_grade(g), "a coordinate that is not finite");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(0);
+  for (int v = 0; v < 3; ++v) g.u32(0);
+  g.f64(-1.0);
+  fits(with_grade(g), "a radius out of range");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(1);
+  g.u8(0);
+  g.u32(1000);
+  fits(with_grade(g), "a list of meets runs past its record");
+  fits(with_grade(grade_record(0, 1, {{0, 7}})), "a meet out of range");
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1, {{5, 1}})},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, channels_record({{kNone, -1}, {0, 0}, {kNone, -1}, {kNone, -1}, {kNone, -1}})}},
+       "a meet with an entry that does not exist");
+  // A grade for an entry that is not there.
+  fits(Records{{spacefile::kGrade, grade_record(3, 1)}}, "a change to an entry that does not exist");
+  const auto chan = [](std::uint32_t point_entry, std::uint32_t sphere_entry) {
+    return channels_record({{kNone, -1}, {point_entry, point_entry == kNone ? -1 : 0}, {kNone, -1}, {kNone, -1}, {sphere_entry, sphere_entry == kNone ? -1 : 0}});
+  };
+  // An entry whose grade was never saved.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)}, {spacefile::kState, state_record(1, 1)}, {spacefile::kChannels, chan(0, kNone)}},
+       "an entry without its grade");
+  // A channel with entries and no entry point.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1)},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, chan(kNone, kNone)}},
+       "no entry point");
+  // A link from a point to a sphere.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth, 0.0, {1})},
+               {spacefile::kGrade, grade_record(0, 1)},
+               {spacefile::kNode, node_record(1, 2, kSouth, 0.5, {0})},
+               {spacefile::kGrade, grade_record(1, 4)},
+               {spacefile::kState, state_record(2, 2)},
+               {spacefile::kChannels, chan(0, 1)}},
+       "a link across channels");
+  // An entry point of another channel.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1)},
+               {spacefile::kNode, node_record(1, 2, kSouth, 0.5)},
+               {spacefile::kGrade, grade_record(1, 4)},
+               {spacefile::kState, state_record(2, 2)},
+               {spacefile::kChannels, chan(1, 1)}},
+       "entry point of another channel");
+  // A meet kept one way, a meet of an entry with itself, a removed entry that meets another.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1, {{1, 1}})},
+               {spacefile::kNode, node_record(1, 2, kSouth, 0.5)},
+               {spacefile::kGrade, grade_record(1, 4)},
+               {spacefile::kState, state_record(2, 2)},
+               {spacefile::kChannels, chan(0, 1)}},
+       "a meet kept one way");
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1, {{0, 1}})},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, chan(0, kNone)}},
+       "a meet with no live entry");
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1)},
+               {spacefile::kNode, node_record(1, 2, kSouth, 0.0, {}, true)},
+               {spacefile::kGrade, grade_record(1, 1, {{0, 1}})},
+               {spacefile::kState, state_record(2, 1, 1)},
+               {spacefile::kChannels, chan(0, kNone)}},
+       "a removed entry meets another");
+  // A pair without its shape.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 2)},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, channels_record({{kNone, -1}, {kNone, -1}, {0, 0}, {kNone, -1}, {kNone, -1}})}},
+       "a pair or a circle without its shape");
+  // An entry point whose level is not its channel's top.
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, grade_record(0, 1)},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, channels_record({{kNone, -1}, {0, 3}, {kNone, -1}, {kNone, -1}, {kNone, -1}})}},
+       "entry point level != max level");
+  // Records of channels into an index without them.
+  const std::string why = load_error(Records{{spacefile::kChannels, chan(kNone, kNone)}}, HnswParams{});
+  CHECK_MSG(why.find("a space with channels, loaded into one without") != std::string::npos, why);
+  // What fits loads.
+  CHECK_EQ(load_error(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+                              {spacefile::kGrade, grade_record(0, 1)},
+                              {spacefile::kState, state_record(1, 1)},
+                              {spacefile::kChannels, chan(0, kNone)}},
+                      params),
+           std::string(""));
+}
+
+// --- in the language -----------------------------------------------------------------------
+
+namespace {
+
+struct Run {
+  bool ok = false;
+  std::vector<std::string> lines;
+  std::string errors;  ///< each diagnostic: its code, then its message
+};
+
+Run run_program(const std::string& source) {
+  struct Lines {
+    SpinWord word;
+    std::vector<std::string> lines;
+  } out;
+  EngineOptions options;
+  options.out = [&out](std::string_view line) {
+    const SpinHold hold(out.word);
+    out.lines.emplace_back(line);
+  };
+  std::vector<Diagnostic> diagnostics;
+  Run run;
+  {
+    Engine engine(std::move(options));
+    run.ok = engine.run(source, diagnostics);
+  }
+  run.lines = std::move(out.lines);
+  for (const Diagnostic& d : diagnostics) run.errors += d.code + " " + d.message + "\n";
+  return run;
+}
+
+const char* kShapes = R"(
+space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+def names(hits: List<Hit<Shapes>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Shapes, "near", [0.0, 0.0, 1.0], 0.9);
+insert(Shapes, "e", [1.0, 0.0, 1.0]);
+insert(Shapes, "n", [0.0, 1.0, 1.0]);
+insert(Shapes, "w", [-1.0, 0.0, 1.0]);
+insert(Shapes, "s", [0.0, -1.0, 1.0]);
+insert(Shapes, "pole", [0.0, 0.0, 1.0]);
+insert(Shapes, "far", [0.0, 0.0, -1.0]);
+insert_pair(Shapes, "e-n", "e", "n");
+insert_circle(Shapes, "ring", "e", "n", "w");
+)";
+
+bool says(const Run& run, const std::string& text) { return run.errors.find(text) != std::string::npos; }
+
+}  // namespace
+
+TEST(channels_lang, grades_meets_walks_and_searches_in_a_program) {
+  const Run run = run_program(std::string(kShapes) + R"(
+print(grade(Shapes, "pole"), grade(Shapes, "e-n"), grade(Shapes, "ring"), grade(Shapes, "near"), grade(Shapes, "nobody"));
+print(meets(Shapes, "ring", "through"));
+print(meets(Shapes, "s", "on"), meets(Shapes, "e-n", "joins"), meets(Shapes, "e", "end"));
+print(names(over(Shapes, "pole")), names(under(Shapes, "near")));
+insert_cap(Shapes, "top", [0.0, 0.0, 1.0], 0.2, ["small"]);
+print(meets(Shapes, "pole", "inside"), names(over(Shapes, "pole")), tags(Shapes, "top"));
+print(names(nearest_grade(Shapes, 1, [0.0, 0.1, 1.0], 2)), names(nearest_grade(Shapes, 4, point(Shapes, [0.0, 0.0, 1.0]), 5)));
+print(names(nearest_across(Shapes, [1.0, 0.1, 1.0], 1, 3, 5)), len(nearest_grade(Shapes, 2, [0.0, 0.0, 1.0], 0)));
+let up = level_up(Shapes, "far");
+print(layer(Shapes, up) >= layer(Shapes, "far"), len(level_down(Shapes, "far")) == 0 || layer(Shapes, "far") > 0);
+print(insert_all(Shapes, ["x1", "x2"], [[0.1, 0.0, 1.0], [0.0, 0.0, -1.0]]), meets(Shapes, "x1", "inside"));
+print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"), set_radius(Shapes, "near", 0.5), meets(Shapes, "e", "inside"));
+)");
+  CHECK_MSG(run.ok, run.errors);
+  const std::vector<std::string> want = {
+      "1 2 3 4 0",
+      "[e, n, w, s, e-n]",
+      "[ring] [e, n] [e-n]",
+      "[near] [pole, ring, e-n, e, n, w, s]",
+      "[top] [top, near] [small]",
+      "[pole, n] [near, top]",
+      "[ring] 0",
+      "true true",
+      "2 [top]",
+      "true [near] true []",
+  };
+  CHECK_EQ(run.lines.size(), want.size());
+  for (std::size_t i = 0; i < want.size() && i < run.lines.size(); ++i) CHECK_EQ(run.lines[i], want[i]);
+}
+
+TEST(channels_lang, what_does_not_fit_is_an_error) {
+  // A setting that is no word of `channels`.
+  Run run = run_program("space S { dim: 3, channels: sideways }\nprint(1);\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "E0306"), run.errors);
+  // Wrong arguments, found before the program runs.
+  run = run_program(std::string(kShapes) + "insert_pair(Shapes, \"p\", \"e\");\n");
+  CHECK(!run.ok);
+  run = run_program(std::string(kShapes) + "print(meets(Shapes, \"e\", 3));\n");
+  CHECK(!run.ok);
+  run = run_program(std::string(kShapes) + "print(nearest_grade(Shapes, \"one\", [0.0, 0.0, 1.0], 2));\n");
+  CHECK(!run.ok);
+  run = run_program(std::string(kShapes) + "print(nearest_across(Shapes, [0.0, 0.0, 1.0], 1, 3));\n");
+  CHECK(!run.ok);
+  run = run_program(std::string(kShapes) + "print(level_down(Shapes, 1));\n");
+  CHECK(!run.ok);
+  // Errors while it runs.
+  run = run_program(std::string(kShapes) + "print(meets(Shapes, \"e\", \"beside\"));\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "not \"beside\""), run.errors);
+  run = run_program(std::string(kShapes) + "print(nearest_grade(Shapes, 7, [0.0, 0.0, 1.0], 2));\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "a grade is 1 (a point)"), run.errors);
+  run = run_program(std::string(kShapes) + "print(nearest_grade(Shapes, 1, [0.0, 0.0, 1.0], -1));\n");
+  CHECK(!run.ok);
+  run = run_program(std::string(kShapes) + "insert_pair(Shapes, \"p\", \"e\", \"nobody\");\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "holds no entity named \"nobody\""), run.errors);
+  // A pair of a point and a sphere: refused, and the name is free again.
+  run = run_program(std::string(kShapes) + R"(
+print(grade(Shapes, "p"));
+insert_pair(Shapes, "p", "e", "near");
+)");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "a pair or a circle is made from points"), run.errors);
+  run = run_program(std::string(kShapes) + "insert_circle(Shapes, \"c\", \"e\", \"e\", \"n\");\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "two of the points of a circle are one point"), run.errors);
+  // Without channels.
+  run = run_program("space S { dim: 3, channels: one }\ninsert(S, \"a\", [1.0, 0.0, 0.0]);\ninsert(S, \"b\", [0.0, 1.0, 0.0]);\ninsert_pair(S, \"p\", \"a\", \"b\");\n");
+  CHECK(!run.ok);
+  CHECK_MSG(says(run, "insert_pair needs an index with channels (channels: grade)"), run.errors);
+}
+
+TEST(channels_lang, a_space_with_channels_is_saved_and_loaded_by_another_program) {
+  const std::string path = temp_path("lang.space");
+  std::filesystem::remove(path);
+  const std::string save = std::string(kShapes) + "match (save(Shapes, \"" + path + "\")) {\n  Ok(n) => { print(n > 0); }\n  Err(e) => { print(e); }\n}\n";
+  Run run = run_program(save);
+  CHECK_MSG(run.ok, run.errors);
+  CHECK(run.lines == std::vector<std::string>{"true"});
+  const std::string load = "match (load(Shapes, \"" + path + "\")) {\n  Ok(n) => { print(n); }\n  Err(e) => { print(e); }\n}\n";
+  run = run_program("space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }\n" + load +
+                    "print(meets(Shapes, \"ring\", \"through\"), grade(Shapes, \"e-n\"));\ninsert(Shapes, \"q\", [0.0, -1.0, 1.0001]);\nprint(meets(Shapes, \"q\", \"inside\"));\n");
+  CHECK_MSG(run.ok, run.errors);
+  CHECK(run.lines == (std::vector<std::string>{"9", "[e, n, w, s, e-n] 2", "[near]"}));
+  // Not into a space declared without channels, nor one without into one with.
+  run = run_program("space Shapes { dim: 3, model: spherical, seed: 1 }\n" + load);
+  CHECK_MSG(run.ok, run.errors);
+  CHECK_EQ(run.lines.size(), 1u);
+  if (!run.lines.empty()) CHECK_MSG(run.lines[0].find("holds a space with channels by grade; `Shapes` is declared without them") != std::string::npos, run.lines[0]);
+  const std::string plain = temp_path("lang-plain.space");
+  run = run_program("space Shapes { dim: 3, model: spherical, seed: 1 }\ninsert(Shapes, \"a\", [1.0, 0.0, 0.0]);\nmatch (save(Shapes, \"" + plain +
+                    "\")) {\n  Ok(n) => { print(n > 0); }\n  Err(e) => { print(e); }\n}\n");
+  CHECK_MSG(run.ok, run.errors);
+  run = run_program("space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }\nmatch (load(Shapes, \"" + plain +
+                    "\")) {\n  Ok(n) => { print(n); }\n  Err(e) => { print(e); }\n}\n");
+  CHECK_MSG(run.ok, run.errors);
+  CHECK_EQ(run.lines.size(), 1u);
+  if (!run.lines.empty()) CHECK_MSG(run.lines[0].find("holds a space without channels; `Shapes` is declared with channels: grade") != std::string::npos, run.lines[0]);
+  std::filesystem::remove(path);
+  std::filesystem::remove(plain);
+}

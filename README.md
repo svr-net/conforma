@@ -389,6 +389,14 @@ Not measured: the throughput of the actor runtime before and after it lost its l
 
 ## What it is not yet
 
+- Router channels by grade (`channels: grade`) find what a new entry meets by testing the
+  round objects' own coordinates (inner products on the kernels), not through the meet and
+  outer products of the geometric algebra. A new circle looks at every point, and a new
+  sphere that no sphere holds at every entry no sphere holds; the rest walks the links.
+  Pairs and circles are made from points only: no tangent objects, no flat points, and no
+  entry made where two objects meet (the circle where two spheres cross). A pair or a circle
+  stays where it was made when its points move. `insert_all` makes points only. `nearest`
+  routes through the points' channel; `nearest_grade` searches the others.
 - The compiler goes through C++: `conforma build` needs a C++20 compiler on the machine
   that builds (Emscripten's for `--target wasm`). It does not emit machine code or
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool

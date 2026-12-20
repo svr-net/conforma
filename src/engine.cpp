@@ -958,7 +958,12 @@ class LayerRouterActor final : public Actor {
       index.set_field(payload_of<FieldPayload>(m).field);
       return UnitV{};
     }
-    if (t == "Insert") return static_cast<std::int64_t>(index.insert(label_of(m.args.at(0)), to_vec(m.args.at(1))));
+    if (t == "Insert") {
+      const Label label = label_of(m.args.at(0));
+      // With channels an entry's level comes from its name, so that the same names make the same graph.
+      if (index.params().channels) return static_cast<std::int64_t>(index.insert_point(label, to_vec(m.args.at(1)), Rng::hash(to_text(m.args.at(2)))));
+      return static_cast<std::int64_t>(index.insert(label, to_vec(m.args.at(1))));
+    }
     if (t == "Update") return index.update_vec(label_of(m.args.at(0)), to_vec(m.args.at(1)));
     if (t == "Remove") return index.remove(label_of(m.args.at(0)));
     if (t == "Vector") {
@@ -975,15 +980,47 @@ class LayerRouterActor final : public Actor {
     if (t == "InsertWith") {
       std::vector<std::string> tags;
       for (const RuntimeValue& tag : std::get<ValueList>(m.args.at(3).v)) tags.push_back(to_text(tag));
-      return static_cast<std::int64_t>(index.insert(label_of(m.args.at(0)), to_vec(m.args.at(1)), to_double(m.args.at(2)), tags));
+      const Label label = label_of(m.args.at(0));
+      const Vec v = to_vec(m.args.at(1));
+      const double radius = to_double(m.args.at(2));
+      if (index.params().channels) {
+        const std::uint64_t key = Rng::hash(to_text(m.args.at(4)));
+        return static_cast<std::int64_t>(radius > 0.0 ? index.insert_sphere(label, v, radius, key, tags) : index.insert_point(label, v, key, tags));
+      }
+      return static_cast<std::int64_t>(index.insert(label, v, radius, tags));
     }
     if (t == "InsertAll") {
       std::vector<Label> labels;
       std::vector<Vec> vs;
       for (const RuntimeValue& label : std::get<ValueList>(m.args.at(0).v)) labels.push_back(label_of(label));
       for (const RuntimeValue& v : std::get<ValueList>(m.args.at(1).v)) vs.push_back(to_vec(v));
+      if (index.params().channels) {
+        std::vector<std::uint64_t> keys;
+        for (const RuntimeValue& name : std::get<ValueList>(m.args.at(2).v)) keys.push_back(Rng::hash(to_text(name)));
+        return static_cast<std::int64_t>(index.insert_batch(labels, vs, keys, threads_));
+      }
       return static_cast<std::int64_t>(index.insert_batch(labels, vs, threads_));
     }
+    // --- router channels by grade ---
+    if (t == "InsertPair") {
+      return static_cast<std::int64_t>(index.insert_pair(label_of(m.args.at(0)), label_of(m.args.at(2)), label_of(m.args.at(3)), Rng::hash(to_text(m.args.at(1)))));
+    }
+    if (t == "InsertCircle") {
+      return static_cast<std::int64_t>(index.insert_circle(label_of(m.args.at(0)), label_of(m.args.at(2)), label_of(m.args.at(3)),
+                                                           label_of(m.args.at(4)), Rng::hash(to_text(m.args.at(1)))));
+    }
+    if (t == "Grade") return static_cast<std::int64_t>(index.grade_of(label_of(m.args.at(0))));
+    if (t == "Meets" || t == "LevelDown") {
+      Meet how = Meet::Inside;
+      if (t == "Meets" && !meet_from_name(to_text(m.args.at(1)), how)) {
+        throw std::runtime_error("entries meet as \"inside\", \"holds\", \"on\", \"through\", \"end\" or \"joins\", not \"" + to_text(m.args.at(1)) + "\"");
+      }
+      const std::vector<Label> labels = t == "Meets" ? index.meets(label_of(m.args.at(0)), how) : index.level_down(label_of(m.args.at(0)));
+      ValueList out;
+      for (const Label label : labels) out.emplace_back(static_cast<std::int64_t>(label));
+      return out;
+    }
+    if (t == "LevelUp") return static_cast<std::int64_t>(index.level_up(label_of(m.args.at(0))));
     if (t == "SetRadius") return index.set_radius(label_of(m.args.at(0)), to_double(m.args.at(1)));
     if (t == "CapRadius") return index.radius_of(label_of(m.args.at(0)));
     if (t == "Tag") return index.add_tag(label_of(m.args.at(0)), to_text(m.args.at(1)));
@@ -1029,8 +1066,14 @@ class LayerRouterActor final : public Actor {
       return OpaqueV{std::move(batch)};
     }
     if (t == "CapsContaining" || t == "CapsOver" || t == "CapsUnder" || t == "CapsOverlapping" || t == "CapsDisjoint" || t == "Expand" ||
-        t == "NearestWhere" || t == "ExactWhere") {
+        t == "NearestWhere" || t == "ExactWhere" || t == "Over" || t == "Under" || t == "NearestGrade" || t == "NearestAcross") {
       auto found = std::make_shared<RoutePayload>();
+      if (t == "Over") found->hits = index.over(label_of(m.args.at(0)));
+      if (t == "Under") found->hits = index.under(label_of(m.args.at(0)));
+      if (t == "NearestGrade") found->hits = index.search_grade(to_vec(m.args.at(1)), grade_named(m.args.at(0)), count_of(m.args.at(2)));
+      if (t == "NearestAcross") {
+        found->hits = index.search_across(to_vec(m.args.at(0)), grade_named(m.args.at(1)), grade_named(m.args.at(2)), count_of(m.args.at(3)));
+      }
       if (t == "CapsContaining") found->hits = index.caps_containing(to_vec(m.args.at(0)));
       if (t == "CapsOver") found->hits = index.caps_over(label_of(m.args.at(0)));
       if (t == "CapsUnder") found->hits = index.caps_under(label_of(m.args.at(0)));
@@ -1074,6 +1117,14 @@ class LayerRouterActor final : public Actor {
 
   static Label label_of(const RuntimeValue& value) { return static_cast<Label>(to_int(value)); }
   static std::size_t count_of(const RuntimeValue& value) { return static_cast<std::size_t>(std::max<std::int64_t>(to_int(value), 0)); }
+  /// A grade as the language gives it: 1 a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane.
+  static Grade grade_named(const RuntimeValue& value) {
+    const std::int64_t g = to_int(value);
+    if (g < 1 || g > 4) {
+      throw std::runtime_error("a grade is 1 (a point), 2 (a pair), 3 (a circle or a line) or 4 (a sphere or a plane), not " + std::to_string(g));
+    }
+    return static_cast<Grade>(g);
+  }
 
   std::unique_ptr<EcHnsw> make_index(const HnswParams& params, const ConformalField& field) const {
     Space space;
@@ -1109,6 +1160,7 @@ class LayerRouterActor final : public Actor {
     p.u8(params.backfill ? 1 : 0);
     p.i32(params.max_level);
     p.u64(params.seed);
+    if (params.channels) p.u8(1);  // a space without channels writes what it always did
   }
 
   /// The index's parameters from SETTINGS (the beam width of searches stays the declared
@@ -1140,6 +1192,14 @@ class LayerRouterActor final : public Actor {
     params.backfill = in.u8() == 1;
     params.max_level = in.i32();
     params.seed = in.u64();
+    if (!in.done()) {
+      if (in.u8() != 1) throw std::runtime_error(path + " does not fit: a setting out of range");
+      params.channels = true;
+    }
+    if (params.channels != spec_.params.channels) {
+      throw std::runtime_error(path + (params.channels ? " holds a space with channels by grade; `" + name_ + "` is declared without them"
+                                                       : " holds a space without channels; `" + name_ + "` is declared with channels: grade"));
+    }
     if (!in.done()) throw std::runtime_error(path + " does not fit: the settings are longer than their contents");
     return params;
   }
@@ -1192,7 +1252,7 @@ class LayerRouterActor final : public Actor {
       } else if (type == spacefile::kField) {
         field = decode_field(r, spec_.manifold.dim);
       } else if (type == spacefile::kNode || type == spacefile::kLinks || type == spacefile::kMeta || type == spacefile::kTags ||
-                 type == spacefile::kState) {
+                 type == spacefile::kState || type == spacefile::kGrade || type == spacefile::kChannels) {
         if (!loaded) throw std::runtime_error(path + " does not fit: the index comes before its settings");
         loaded->load_record(type, r);
       }
@@ -2594,7 +2654,8 @@ class Vm {
         "untag",       "tags",         "cap_radius",      "set_radius",       "cap_relation",  "cap_gap",
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
-        "load"};
+        "load",        "insert_pair",  "insert_circle",   "grade",            "meets",         "over",
+        "under",       "nearest_grade", "nearest_across", "level_up",         "level_down"};
     return (fn == "insert" && args == 4) || names.count(fn) != 0;
   }
 
@@ -2643,7 +2704,7 @@ class Vm {
       }
       const RuntimeValue id = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
       try {
-        return request(sys_, router, "InsertWith", {id, RuntimeValue(v), RuntimeValue(radius), RuntimeValue(std::move(tags))});
+        return request(sys_, router, "InsertWith", {id, RuntimeValue(v), RuntimeValue(radius), RuntimeValue(std::move(tags)), a.at(1)});
       } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
         (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
         throw;
@@ -2662,7 +2723,7 @@ class Vm {
       for (const RuntimeValue& p : positions) vs.emplace_back(position(space, p));
       const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
       try {
-        return request(sys_, router, "InsertAll", {ids, RuntimeValue(std::move(vs))});
+        return request(sys_, router, "InsertAll", {ids, RuntimeValue(std::move(vs)), a.at(1)});
       } catch (...) {
         (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
         throw;
@@ -2721,6 +2782,36 @@ class Vm {
       return hits_of(request(sys_, router, "Expand", {label(1), count(2, "the number of hops"), count(3, "the number of entries")}));
     }
     if (fn == "graph_path") return names_of(request(sys_, router, "GraphPath", {label(1), label(2), count(3, "the number of hops")}));
+    if (fn == "insert_pair" || fn == "insert_circle") {
+      // The points first (an unknown name is an error before anything is reserved), then the name.
+      std::vector<RuntimeValue> args{RuntimeValue(std::int64_t{0}), a.at(1)};
+      for (std::size_t i = 2; i < a.size(); ++i) args.push_back(label(i));
+      const RuntimeValue id = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(Vec(manifold(space).dim, 0.0))});
+      args[0] = id;
+      try {
+        return request(sys_, router, fn == "insert_pair" ? "InsertPair" : "InsertCircle", std::move(args));
+      } catch (...) {
+        (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
+        throw;
+      }
+    }
+    if (fn == "grade") {  // 0 for a name the space does not hold
+      const RuntimeValue id = request(sys_, coordinator, "Find", {a.at(1)});
+      return to_int(id) < 0 ? RuntimeValue(std::int64_t{0}) : request(sys_, router, "Grade", {id});
+    }
+    if (fn == "meets") return names_of(request(sys_, router, "Meets", {label(1), a.at(2)}));
+    if (fn == "over" || fn == "under") return hits_of(request(sys_, router, fn == "over" ? "Over" : "Under", {label(1)}));
+    if (fn == "level_up") {
+      const RuntimeValue up = request(sys_, router, "LevelUp", {label(1)});
+      return std::get<ValueList>(names_of(RuntimeValue(ValueList{up})).v).at(0);
+    }
+    if (fn == "level_down") return names_of(request(sys_, router, "LevelDown", {label(1)}));
+    if (fn == "nearest_grade") {
+      return hits_of(request(sys_, router, "NearestGrade", {a.at(1), RuntimeValue(position(space, a.at(2))), count(3, "the number of hits")}));
+    }
+    if (fn == "nearest_across") {
+      return hits_of(request(sys_, router, "NearestAcross", {RuntimeValue(position(space, a.at(1))), a.at(2), a.at(3), count(4, "the number of hits")}));
+    }
     if (fn == "space_bytes") return to_int(request(sys_, router, "Bytes")) + to_int(request(sys_, coordinator, "Bytes"));
     if (fn == "save") {
       const std::string& path = to_text(a.at(1));
@@ -3324,7 +3415,7 @@ class Vm {
         const Vec v = position(space, a.at(2));
         const RuntimeValue label = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
         try {
-          return request(sys_, router, "Insert", {label, RuntimeValue(v)});
+          return request(sys_, router, "Insert", {label, RuntimeValue(v), a.at(1)});
         } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
           (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
           throw;
@@ -4430,6 +4521,7 @@ struct Engine::Impl {
       else if (kv.key == "min_angle_deg") spec->params.min_angle_deg = const_number(v);
       else if (kv.key == "prune_mode") spec->params.prune_mode = v.text == "edge" ? PruneAngleMode::EdgeAngle : PruneAngleMode::PointSeparation;
       else if (kv.key == "backfill") spec->params.backfill = v.boolean;
+      else if (kv.key == "channels") spec->params.channels = v.text == "grade";
       else if (kv.key == "seed") spec->params.seed = static_cast<std::uint64_t>(const_number(v));
       else if (kv.key == "max_level") spec->params.max_level = static_cast<int>(const_number(v));
       else if (kv.key == "path_steps") spec->path_steps = count();

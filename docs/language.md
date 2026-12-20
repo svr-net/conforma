@@ -3344,7 +3344,9 @@ All settings: `dim`, `kappa`, `model`, `omega0`, `M`, `M_max` (links on layer 0)
 `ef_construction`, `ef_search`, `alpha` (how strongly a large conformal scale lifts a
 point to upper layers), `gamma` and `min_angle_deg` and `prune_mode` (`point` or `edge`)
 and `backfill` (neighbour selection), `max_level`, `seed`, `metric` (`midpoint`, `path`,
-or a registered plugin), `path_steps`, `embedding` (`hash` or a registered plugin).
+or a registered plugin), `path_steps`, `embedding` (`hash` or a registered plugin),
+`channels` (`one`, the default, or `grade`: a graph for each grade, see
+[Channels by grade](#channels-by-grade)).
 
 ### Points and distances
 
@@ -3602,6 +3604,101 @@ entry), its distances worked out in batches by the kernels. They do not go throu
 index. A removed entry is left out of every answer. Names that are not in the space are
 an error, as with `lookup`.
 
+### Channels by grade
+
+A space declared with `channels: grade` keeps a router channel for each grade of entry, the
+grades of conformal geometric algebra's round objects: points (grade 1), point pairs (2),
+circles and lines (3), spheres and planes (4). Each channel is a graph of its own: an
+entry links only to entries of its grade, each channel has its own entry point and its own
+levels, and an entry's level comes from a hash of its name, so the same names make the
+same levels in any order. Where entries meet, they are linked across the channels, and the
+links are found exactly when an entry comes in:
+
+| How `a` meets `b` | When |
+|---|---|
+| `"inside"` / `"holds"` | `a` is in the closed ball of the sphere `b`: a point, a pair (both its points), a circle (all of it), or a sphere (`d + ra <= rb`; of two equal spheres the older holds the newer) |
+| `"on"` / `"through"` | `a` is a point on the boundary of the sphere `b`, a point on the circle `b`, or a pair whose points are both on the circle `b` |
+| `"end"` / `"joins"` | `a` is one of the two points the pair `b` was made from |
+
+Containment is kept as its direct links only: an entry links to the smallest spheres that
+hold it, and a sphere to what it holds directly. So `over` and `under`, which walk those
+links, give every sphere that holds an entry and everything a sphere holds, without
+scanning the space. A new sphere between two takes what it holds from the outer one, and a
+removed sphere gives what it held to the spheres that held it. "On" allows 1e-9 of the
+diameter. `insert` makes a point, `insert_cap` with a radius above 0 a sphere (a radius
+of a quarter turn, pi / (2 sqrt(kappa)), is a plane), and `insert_pair` and `insert_circle`
+make pairs and circles from points that are there. A pair is routed at the middle of the
+arc between its points; a circle at its centre on the sphere (a great circle, a line, at
+its first point). A pair or a circle stays where it was made when its points move or go.
+
+```conforma
+space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+def names(hits: List<Hit<Shapes>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Shapes, "near", [0.0, 0.0, 1.0], 0.9);   // a sphere: grade 4
+insert(Shapes, "e", [1.0, 0.0, 1.0]);                // points: grade 1
+insert(Shapes, "n", [0.0, 1.0, 1.0]);
+insert(Shapes, "w", [-1.0, 0.0, 1.0]);
+insert(Shapes, "s", [0.0, -1.0, 1.0]);
+insert(Shapes, "pole", [0.0, 0.0, 1.0]);
+insert(Shapes, "far", [0.0, 0.0, -1.0]);
+insert_pair(Shapes, "e-n", "e", "n");                // grade 2
+insert_circle(Shapes, "ring", "e", "n", "w");        // grade 3
+
+print(grade(Shapes, "pole"), grade(Shapes, "e-n"), grade(Shapes, "ring"), grade(Shapes, "near"), grade(Shapes, "nobody"));
+print(meets(Shapes, "ring", "through"));             // s lies on it too, and so does the pair
+print(meets(Shapes, "e", "end"), meets(Shapes, "e-n", "joins"), meets(Shapes, "ring", "inside"));
+print(names(over(Shapes, "pole")), names(under(Shapes, "near")));
+insert_cap(Shapes, "top", [0.0, 0.0, 1.0], 0.2);     // between near and the pole
+print(meets(Shapes, "pole", "inside"), names(over(Shapes, "pole")));
+print(names(nearest_grade(Shapes, 1, [0.0, 0.1, 1.0], 2)), names(nearest_grade(Shapes, 4, [0.0, 0.0, 1.0], 5)));
+print(names(nearest_across(Shapes, [1.0, 0.1, 1.0], 1, 3, 5)));
+print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"));
+```
+
+prints
+
+```
+1 2 3 4 0
+[e, n, w, s, e-n]
+[e-n] [e, n] [near]
+[near] [pole, ring, e-n, e, n, w, s]
+[top] [top, near]
+[pole, n] [near, top]
+[ring]
+true [near]
+```
+
+| Call | Gives |
+|---|---|
+| `insert_pair(S, name, a, b)` | the pair of the points `a` and `b`, as an entry: its top layer. An error when `a` or `b` is no point, when they are one point, or when they are antipodal (no one arc joins them) |
+| `insert_circle(S, name, a, b, c)` | the circle through the points `a`, `b` and `c`: its top layer. An error when two of them are one point |
+| `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
+| `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"` or `"joins"`), directly, in the order they came in |
+| `over(S, name)` | every sphere that holds the entry, the smallest radius first (`.dist` is the radius) |
+| `under(S, name)` | everything inside the sphere, nearest its centre first (`.dist` is `d`); nothing for an entry that is no sphere |
+| `nearest_grade(S, g, q, k)` | the `k` entries of grade `g` nearest `q`, searched in that channel only |
+| `nearest_across(S, q, from, to, k)` | the entries of grade `to` that the entries of grade `from` nearest `q` meet, the `k` nearest `q` |
+| `level_up(S, name)` | the entry of the same channel that a search for this one reaches one level above its top: the express lane over it (itself on the channel's top level) |
+| `level_down(S, name)` | the entry's links one level below its top (none on level 0) |
+
+`grade`, `meets`, `over` and `under` need `actor_io`; the searches and the levels,
+`approx_route`. In a space with channels, `nearest` and the routes (`hop`, `refine`) go
+through the points' channel (the first channel with entries, when there are no points);
+`nearest_grade` searches any other. What meets a new point is found on the threads when a
+batch comes in with `insert_all`. A new sphere with no sphere around it, or a new circle,
+looks at every entry no sphere holds, or at every point; the rest walks the links. A space
+with channels is saved and loaded as any other; loading it into a space declared without
+them, or the other way round, is an error that says so. `channels: one`, the default, is
+the one graph of every entry.
+
 ### The graph
 
 The index is a graph, and a reasoning engine can walk it: `neighbors(S, name, layer)` is
@@ -3747,7 +3844,8 @@ The file is binary (no JSON): a header (`CFSPACE`, the version of the format) an
 records, each a type, a length, the payload and a CRC-32 of the three; a commit record
 ends each save. A save to the file the last save or load of the space left, unchanged
 since, appends only what changed: the new entries, the lists, tags, radii and removals
-that changed, the new names. Otherwise, and after `compact`, which renumbers the
+that changed, the new names (and, with channels, each changed entry's grade, shape and
+meets, and the channels' entry points). Otherwise, and after `compact`, which renumbers the
 entries, it writes the whole space to `path.part` and renames that over `path` in one
 step, so the file is always a whole save. Once the file is larger than twice what the
 index holds in memory plus 1 MiB, the next save writes it whole again, so the file stays

@@ -46,6 +46,7 @@
 //    data race; nothing here guards against it.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -328,7 +329,30 @@ struct HnswParams {
   bool backfill = true;
   int max_level = 24;
   std::uint64_t seed = 42;
+  /// Router channels by grade: a channel each for points, point pairs, circles and lines,
+  /// spheres and planes. An entry links only to entries of its grade, each channel has its
+  /// own entry point and levels, and an entry's level comes from its key (key_level), not
+  /// from the Rng. Entries that meet are linked across the channels (EcHnsw::meets).
+  bool channels = false;
 };
+
+/// What an entry of an index with channels is: a point (grade 1), a point pair (2), a circle
+/// or a line (3), a sphere or a plane (4). The entries of an index without channels are None.
+enum class Grade : std::uint8_t { None = 0, Point = 1, Pair = 2, Circle = 3, Sphere = 4 };
+
+/// How an entry meets another, said of the first. Inside: in the closed ball of a sphere (a
+/// plane is a sphere whose radius is a quarter turn); Holds: the converse. On: a point on a
+/// sphere's boundary, a point on a circle or a line, a pair whose ends are on a circle;
+/// Through: the converse. End: a point that ends a pair; Joins: a pair, of its ends.
+enum class Meet : std::uint8_t { Inside = 1, Holds = 2, On = 3, Through = 4, End = 5, Joins = 6 };
+/// "inside", "holds", "on", "through", "end", "joins".
+const char* meet_name(Meet how) noexcept;
+/// The Meet of a name meet_name gives; false for any other name.
+bool meet_from_name(const std::string& name, Meet& out) noexcept;
+
+/// The level of an entry whose key is `key`: sample_level's distribution, drawn from a hash of
+/// the key instead of an Rng, so that the same entries always get the same levels.
+int key_level(std::uint64_t key, std::size_t M, double omega_ratio, double alpha, int max_level);
 
 struct Hit {
   Label label = 0;
@@ -424,6 +448,10 @@ class EcHnsw {
   /// not the graph one insert after another builds (recall is measured, not assumed).
   /// Throws, inserting nothing, on a duplicate label or a wrong dimension.
   std::size_t insert_batch(const std::vector<Label>& labels, const std::vector<Vec>& vs, unsigned threads = 0);
+  /// insert_batch for points of an index with channels: entry i's level from keys[i] (none: the
+  /// keys of the labels). What each new point meets is found on the threads and linked in order.
+  std::size_t insert_batch(const std::vector<Label>& labels, const std::vector<Vec>& vs, const std::vector<std::uint64_t>& keys,
+                           unsigned threads = 0);
   /// Moves an existing point: repairs the lists of its former neighbours and
   /// relinks the node on every layer it lives on. In-edges from nodes that
   /// were not its out-neighbours are kept as they are (they stay valid edges).
@@ -514,6 +542,50 @@ class EcHnsw {
   /// The k caps nearest to the entry `label` that do not meet it: Hit.dist is the gap
   /// d - r_a - r_b (> 0), the smallest first. Exact.
   std::vector<Hit> caps_disjoint(Label label, std::size_t k) const;
+
+  // --- router channels by grade (HnswParams::channels) ---------------------------------
+  // Each grade is a graph of its own: an entry links only to entries of its grade, from the
+  // channel's own entry point, at the level its key gives. The links across channels say
+  // where objects meet, found exactly at the insert (no tolerance but 1e-9 of the diameter,
+  // within which a point counts as on a boundary, a circle or a line): a point inside a
+  // sphere or on it, on a circle or a line, at the end of a pair; a pair, a circle or a
+  // sphere inside a sphere; a pair on a circle. Containment is kept as its direct links (to
+  // the smallest spheres that hold an entry), so a walk up or down them is every sphere that
+  // holds it or everything inside it. Each throws std::invalid_argument on an index without
+  // channels, an unknown label, an end that is no point, or a label already present.
+
+  /// A point (grade 1); its level from `key`.
+  int insert_point(Label label, const Vec& v, std::uint64_t key, const std::vector<std::string>& tags = {});
+  /// A sphere (grade 4): the closed ball of geodesic radius `radius` > 0 about `centre` (a
+  /// radius of a quarter turn, pi / (2 sqrt(kappa)), is a plane: its boundary is a great sphere).
+  int insert_sphere(Label label, const Vec& centre, double radius, std::uint64_t key, const std::vector<std::string>& tags = {});
+  /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;
+  /// its radius is half the arc. In an elliptic space b is taken on a's side.
+  int insert_pair(Label label, Label a, Label b, std::uint64_t key);
+  /// The circle through the points a, b and c (grade 3): the sphere's section by the plane of
+  /// the three, routed at its centre on the sphere (a great circle, a line, at a). In an
+  /// elliptic space b and c are taken on a's side. Throws when two of them are one point.
+  int insert_circle(Label label, Label a, Label b, Label c, std::uint64_t key);
+  /// The entry's grade: None for an unknown label or an index without channels.
+  Grade grade_of(Label label) const;
+  /// The live entries `label` meets as `how` (direct links), by label.
+  std::vector<Label> meets(Label label, Meet how) const;
+  /// Every sphere whose closed ball holds the entry, walked up the links: Hit.dist is its
+  /// radius, the smallest first (the most specific).
+  std::vector<Hit> over(Label label) const;
+  /// Every entry inside the sphere `label`, walked down the links: Hit.dist is d_E from the
+  /// sphere's centre to the entry's, the nearest first. Nothing for an entry that is no sphere.
+  std::vector<Hit> under(Label label) const;
+  /// The k nearest entries of one grade, searched in its channel only (approximate).
+  std::vector<Hit> search_grade(const Vec& q, Grade grade, std::size_t k, std::size_t ef = 0) const;
+  /// A search that starts in one grade and answers in another: the entries of grade `to` that
+  /// the ef nearest of grade `from` meet (their direct links), the k nearest to q of them.
+  std::vector<Hit> search_across(const Vec& q, Grade from, Grade to, std::size_t k, std::size_t ef = 0) const;
+  /// Coarser: the entry of the same channel that a search for this entry's point reaches one
+  /// level above its top level (the express lane over it); itself on its channel's top level.
+  Label level_up(Label label) const;
+  /// Finer: the entry's links one level below its top level, live entries only (none on level 0).
+  std::vector<Label> level_down(Label label) const;
 
   // --- the graph, for reasoning -----------------------------------------------------
   /// Breadth-first over the live entries of layer 0 from `start`, at most `hops` links
@@ -638,7 +710,8 @@ class EcHnsw {
   /// choose_again writes only that list and marks nothing for the next save.
   void reselect(std::uint32_t id, int layer, const std::uint32_t* extra, std::size_t extra_count);
   void choose_again(std::uint32_t id, int layer, const std::uint32_t* extra, std::size_t extra_count);
-  void pick_new_entry();
+  /// The live node of channel ch on the highest level as its entry point (none: kNone, -1).
+  void pick_new_entry(int ch);
   void record_layer(SearchStats* stats, int layer, std::uint32_t entry, const std::vector<Cand>& out,
                     const Counters& before, const Counters& after) const;
   /// Points the built-in routing metrics at their manifold (route_), after the metric changed.
@@ -664,7 +737,7 @@ class EcHnsw {
   struct Found;
   void find_for(std::uint32_t id, Found& out) const;
   // What changed since the last save, for the next incremental save.
-  enum Dirty : std::uint8_t { kDirtyLinks = 1, kDirtyMeta = 2, kDirtyNode = 4 };
+  enum Dirty : std::uint8_t { kDirtyLinks = 1, kDirtyMeta = 2, kDirtyNode = 4, kDirtyMeets = 8 };
   void touch(std::uint32_t id, std::uint8_t what);
 
   Space space_;
@@ -681,7 +754,13 @@ class EcHnsw {
   std::vector<std::uint8_t> dead_;                     ///< 1 for a removed node (a tombstone)
   std::vector<std::uint32_t> links0_;                  ///< stride0_ words of each node: its links on layer 0
   std::unordered_map<Label, std::uint32_t> by_label_;
-  std::uint32_t entry_ = kNone;
+  // The router channels: channel 0 is the one graph of an index without channels; with
+  // channels, channel g holds the entries of grade g. Each has its entry point, its top level
+  // and its count of live entries; max_level_ is the top level of all of them.
+  static constexpr std::size_t kChannels = 5;
+  std::array<std::uint32_t, kChannels> entry_{kNone, kNone, kNone, kNone, kNone};
+  std::array<int, kChannels> top_{-1, -1, -1, -1, -1};
+  std::array<std::size_t, kChannels> clive_{};
   int max_level_ = -1;
   std::size_t live_ = 0;
   std::size_t tombstones_ = 0;
@@ -693,6 +772,71 @@ class EcHnsw {
   void rebuild_tag_members();
   // Nodes that have had a radius > 0 (the scans of the caps look only at these).
   std::vector<std::uint32_t> cap_ids_;
+  // --- channels by grade: what each node is and what it meets (empty without channels) ---
+  struct MeetRef {
+    std::uint32_t id = 0;
+    Meet how = Meet::Inside;
+  };
+  /// A pair or a circle: the points it was made from and its geometry, kept with it so that
+  /// it stays what it was when a point it was made from is removed.
+  struct Shape {
+    std::vector<std::uint32_t> through;  ///< the points (a pair: 2, a circle: 3)
+    Vec a, b;      ///< a pair: its ends; a circle: an orthonormal basis of its plane's direction
+    Vec foot;      ///< a circle: the point of its plane nearest the origin (0 for a line)
+    double radius = 0.0;  ///< geodesic: half the pair's arc, the circle's radius
+  };
+  /// Node ids with O(1) add, erase and membership (the place of each in `ids`).
+  struct IdSet {
+    std::vector<std::uint32_t> ids;
+    std::vector<std::uint32_t> at;
+    bool has(std::uint32_t id) const noexcept { return id < at.size() && at[id] != kNone; }
+    void add(std::uint32_t id);
+    void erase(std::uint32_t id);
+    void clear() noexcept {
+      ids.clear();
+      at.clear();
+    }
+  };
+  std::vector<std::uint8_t> grade_;               ///< each node's Grade
+  std::vector<std::vector<MeetRef>> meets_;       ///< each node's links across the channels
+  std::unordered_map<std::uint32_t, Shape> shapes_;  ///< the pairs and the circles
+  IdSet roots_;  ///< live spheres that no sphere holds
+  IdSet free_;   ///< live points, pairs and circles that no sphere holds
+  int channel_of(std::uint32_t id) const noexcept { return params_.channels ? static_cast<int>(grade_[id]) : 0; }
+  Grade grade_at(std::uint32_t id) const noexcept { return params_.channels ? static_cast<Grade>(grade_[id]) : Grade::None; }
+  void need_channels(const char* what) const;
+  /// The node of a new entry of a channel (no links yet), its level from the key.
+  std::uint32_t add_graded(Label label, const Vec& unit, Grade grade, std::uint64_t key);
+  /// Links a new node in its channel and records it as live (insert's second half).
+  int link_new(std::uint32_t id);
+  /// Whether the closed ball of the sphere s holds the node x; *on: x is a point on its boundary.
+  bool ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const;
+  /// Whether the closed balls of two spheres meet.
+  bool balls_meet(std::uint32_t s, std::uint32_t t) const;
+  /// Whether the point p lies on the circle c.
+  bool on_circle(std::uint32_t c, const double* p) const;
+  /// The smallest spheres that hold the node x (x left out): a walk down from the roots.
+  std::vector<std::uint32_t> holders_of(std::uint32_t x) const;
+  /// a meets b as `how`, and b meets a as its converse; both nodes are marked for the next save.
+  void link_meet(std::uint32_t a, std::uint32_t b, Meet how);
+  void unlink_meet(std::uint32_t a, std::uint32_t b);
+  /// x inside (or on) each sphere of `holders`; x leaves roots_ / free_ when there are any.
+  void put_inside(std::uint32_t x, const std::vector<std::uint32_t>& holders);
+  /// The spheres x lies directly inside or on.
+  std::vector<std::uint32_t> holders_linked(std::uint32_t x) const;
+  /// What the new sphere s now holds directly, linked, and the links it makes indirect dropped.
+  void gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders);
+  /// Everything the new node x meets, linked (the node is linked in its channel already).
+  void meet_new(std::uint32_t x);
+  /// What x meets, unlinked: what a sphere held goes to the spheres that held it.
+  void unmeet(std::uint32_t x);
+  /// roots_ and free_ again from the links (after a load or compact).
+  void rebuild_roots();
+  /// The live nodes of `ch` nearest q: a channel's own search.
+  std::vector<Hit> search_in(const Vec& q, int ch, std::size_t k, std::size_t width, SearchStats* stats) const;
+  /// The first channel with live entries (0 without channels): where hop and refine route.
+  int default_channel() const noexcept;
+  RouteState descend_in(const Vec& q, int to_layer, SearchStats* stats, int ch) const;
   // Persistence: what changed since the last save.
   std::vector<std::uint8_t> dirty_;        ///< Dirty bits per node
   std::vector<std::uint32_t> dirty_list_;  ///< the nodes with bits set, each once

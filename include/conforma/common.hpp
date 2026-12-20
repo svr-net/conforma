@@ -17,7 +17,7 @@
 
 namespace conforma {
 
-inline constexpr const char* kVersion = "0.10.0";
+inline constexpr const char* kVersion = "0.11.0";
 
 /// xoshiro256** seeded through SplitMix64. Not cryptographic.
 class Rng {

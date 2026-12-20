@@ -490,6 +490,98 @@ TEST(channels, spheres_that_cross_are_linked_both_ways) {
   std::remove(path.c_str());
 }
 
+double apart(const Vec& u, const Vec& v) {
+  double d = 0.0;
+  for (std::size_t i = 0; i < u.size(); ++i) d += u[i] * v[i];
+  return std::acos(std::clamp(d, -1.0, 1.0));
+}
+
+TEST(channels, a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(10, polar(0.5, 0.0), 0.6, 1);   // a
+  index.insert_sphere(11, polar(0.5, kPi), 0.6, 2);   // b: crosses a over the pole, 0.1 deep there
+  index.insert_sphere(12, polar(2.0, 0.0), 0.3, 3);   // c: apart from both
+  // Proposed in a alone: it goes to the lens of a and b instead, about the pole, half as wide as the lens is deep.
+  CHECK(index.fit_sphere(20, polar(0.3, 0.0), 0.2, {10, 11}, 4) == (Labels{10, 11}));
+  CHECK(index.meets(20, Meet::Inside) == (Labels{10, 11}));
+  Vec at;
+  CHECK(index.point_of(20, at));
+  CHECK(apart(at, kNorth) < 1e-6);
+  CHECK(std::abs(index.radius_of(20) - 0.05) < 1e-9);
+  // Proposed where it fits and lies in each sphere asked for: kept as proposed.
+  CHECK(index.fit_sphere(21, polar(0.3, 0.3), 0.1, {10}, 5) == Labels{10});
+  CHECK(index.point_of(21, at));
+  CHECK(apart(at, polar(0.3, 0.3)) < 1e-6);
+  CHECK(index.radius_of(21) == 0.1);
+  // a and c have no lens: it lies in a, where it was proposed, and not in c.
+  CHECK(index.fit_sphere(22, polar(0.4, -0.5), 0.1, {10, 12}, 6) == Labels{10});
+  CHECK(index.point_of(22, at));
+  CHECK(apart(at, polar(0.4, -0.5)) < 1e-6);
+  // Proposed in b, which it may not lie in: moved into a, about its centre (nothing is there).
+  CHECK(index.fit_sphere(23, polar(0.5, kPi), 0.1, {10}, 7) == Labels{10});
+  CHECK(index.meets(23, Meet::Inside) == Labels{10});
+  CHECK(index.point_of(23, at));
+  CHECK(apart(at, polar(0.5, 0.0)) < 1e-6);
+  // About the pole it would hold 20, and as wide as 20 it would lie in it: off the pole it crosses 20 and holds nothing.
+  CHECK(index.fit_sphere(24, kNorth, 0.08, {10, 11}, 8) == (Labels{10, 11}));
+  CHECK(index.meets(24, Meet::Inside) == (Labels{10, 11}));
+  CHECK(index.meets(24, Meet::Holds).empty());
+  CHECK(index.meets(24, Meet::Overlaps) == Labels{20});
+  // The lens of all three is empty: it lies in a and in b, each that can join in turn, in the order asked.
+  CHECK(index.fit_sphere(25, polar(0.45, 0.0), 0.2, {10, 12, 11}, 9) == (Labels{10, 11}));
+  CHECK(index.meets(25, Meet::Inside).size() >= 2);
+  CHECK(sound(index));
+}
+
+TEST(channels, a_fitted_sphere_finds_the_lens_of_more_spheres) {
+  for (const Model model : {Model::Spherical, Model::Elliptic}) {
+    EcHnsw index(space_of(model), channel_params());
+    // Three spheres 0.4 from the pole, 0.5 wide: their lens is about the pole, 0.1 deep.
+    index.insert_sphere(1, polar(0.4, 0.0), 0.5, 1);
+    index.insert_sphere(2, polar(0.4, 2.0 * kPi / 3.0), 0.5, 2);
+    index.insert_sphere(3, polar(0.4, 4.0 * kPi / 3.0), 0.5, 3);
+    CHECK(index.fit_sphere(4, polar(0.3, 0.0), 0.3, {1, 2, 3}, 4) == (Labels{1, 2, 3}));
+    CHECK(index.meets(4, Meet::Inside) == (Labels{1, 2, 3}));
+    Vec at;
+    CHECK(index.point_of(4, at));
+    CHECK(apart(at, kNorth) < 0.02);
+    CHECK(index.radius_of(4) > 0.04);
+    CHECK(index.radius_of(4) <= 0.05 + 1e-9);
+    CHECK(sound(index));
+  }
+}
+
+TEST(channels, a_sphere_that_fits_nowhere_is_not_put_in) {
+  // On a circle (dimension 2): a, and two arcs that cross it and between them cover it. Any arc in a lies in one of them.
+  EcHnsw index(space_of(Model::Spherical, 2), channel_params());
+  const auto at = [](double angle) { return Vec{std::cos(angle), std::sin(angle)}; };
+  index.insert_sphere(1, at(0.0), 0.5, 1);
+  index.insert_sphere(2, at(-0.2), 0.6, 2);
+  index.insert_sphere(3, at(0.2), 0.6, 3);
+  CHECK(index.fit_sphere(4, at(0.0), 0.25, {1}, 4).empty());
+  CHECK(index.grade_of(4) == Grade::None);
+  // Allowed to lie in the two as well, it fits.
+  CHECK(index.fit_sphere(4, at(0.0), 0.25, {1, 2, 3}, 4) == (Labels{1, 2, 3}));
+  CHECK(sound(index));
+}
+
+TEST(channels, fitting_a_sphere_checks_what_it_is_given) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(10, kNorth, 0.5, 1);
+  index.insert_point(1, kSouth, 2);
+  CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {}, 3));                    // within nothing
+  CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {1}, 3));                   // within a point
+  CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {99}, 3));                  // within nothing known
+  CHECK_THROWS(index.fit_sphere(20, kNorth, 0.0, {10}, 3));                  // no radius
+  CHECK_THROWS(index.fit_sphere(10, kNorth, 0.1, {10}, 3));                  // a label it holds
+  CHECK_THROWS(index.fit_sphere(20, Vec{1.0, 0.0}, 0.1, {10}, 3));           // the wrong dimension
+  EcHnsw plain(space_of(Model::Spherical), HnswParams{});
+  CHECK_THROWS(plain.fit_sphere(20, kNorth, 0.1, {10}, 3));                  // no channels
+  // Asked to lie in the same sphere twice, it lies in it once.
+  CHECK(index.fit_sphere(20, kNorth, 0.1, {10, 10}, 3) == Labels{10});
+  CHECK(sound(index));
+}
+
 TEST(channels, a_removed_sphere_gives_nothing_to_a_holder_over_another_holder) {
   EcHnsw index(space_of(Model::Spherical), channel_params());
   index.insert_sphere(20, kNorth, 1.5, 1);              // holds both below

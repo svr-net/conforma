@@ -702,17 +702,15 @@ class SpaceCoordinatorActor final : public Actor {
       }
       return labels;
     }
-    if (t == "UnreserveAll") {
-      // GCOVR_EXCL_START: sent only by insert_all's rollback (a reply past the ask timeout, or no memory)
+    if (t == "UnreserveAll") {  // the names fit_caps found no place for, or a batch the router failed
       for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
         const auto it = by_name_.find(to_text(name));
-        if (it == by_name_.end()) continue;
+        if (it == by_name_.end()) continue;  // GCOVR_EXCL_LINE: every name sent was reserved
         note(false, it->second, {});
         by_label_.erase(it->second);
         by_name_.erase(it);
       }
       return UnitV{};
-      // GCOVR_EXCL_STOP
     }
     if (t == "SaveNames") return save_names(to_text(m.args.at(0)), m.args.at(1).as<bool>());
     if (t == "LoadNames") {
@@ -748,6 +746,19 @@ class SpaceCoordinatorActor final : public Actor {
         by_name_.erase(it);
       }
       return static_cast<std::int64_t>(label);
+    }
+    if (t == "LabelsOf") {  // the labels of the names in each list, by list; a name it does not hold is an error
+      ValueList out;
+      for (const RuntimeValue& list : std::get<ValueList>(m.args.at(0).v)) {
+        ValueList labels;
+        for (const RuntimeValue& name : std::get<ValueList>(list.v)) {
+          const auto it = by_name_.find(to_text(name));
+          if (it == by_name_.end()) throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + to_text(name) + "\"");
+          labels.emplace_back(static_cast<std::int64_t>(it->second));
+        }
+        out.emplace_back(std::move(labels));
+      }
+      return out;
     }
     if (t == "Names") {
       ValueList names;
@@ -1037,6 +1048,43 @@ class LayerRouterActor final : public Actor {
         }
       }
       return static_cast<std::int64_t>(labels.size());
+    }
+    if (t == "FitCaps") {
+      // One message for many spheres, each fitted (fit_sphere) in the order given, after those before it. A sphere it lies
+      // in may be one of the batch: one fitted before it, or none when that one found no place (it is then left out of
+      // the list, and with nothing left the sphere finds no place either). Checked before any is put in.
+      if (!index.params().channels) throw std::runtime_error("`fit_caps` needs a space with channels (channels: grade)");
+      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
+      const ValueList& vs = std::get<ValueList>(m.args.at(1).v);
+      const ValueList& radii = std::get<ValueList>(m.args.at(2).v);
+      const ValueList& withins = std::get<ValueList>(m.args.at(3).v);
+      const ValueList& names = std::get<ValueList>(m.args.at(4).v);
+      std::set<Label> batch;
+      for (std::size_t i = 0; i < labels.size(); ++i) {
+        for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
+          const Label label = label_of(w);
+          if (batch.count(label) != 0) continue;
+          if (index.grade_of(label) != Grade::Sphere) throw std::runtime_error("`fit_caps` fits a sphere within spheres, of the space or of the batch before it");
+        }
+        batch.insert(label_of(labels[i]));
+      }
+      ValueList out;
+      out.reserve(labels.size());
+      for (std::size_t i = 0; i < labels.size(); ++i) {
+        std::vector<Label> within;
+        for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
+          const Label label = label_of(w);
+          if (index.grade_of(label) == Grade::Sphere) within.push_back(label);
+        }
+        ValueList held;
+        if (!within.empty()) {
+          for (const Label label : index.fit_sphere(label_of(labels[i]), to_vec(vs[i]), to_double(radii[i]), within, Rng::hash(to_text(names[i])))) {
+            held.emplace_back(static_cast<std::int64_t>(label));
+          }
+        }
+        out.emplace_back(std::move(held));
+      }
+      return out;
     }
     if (t == "RemoveAll") {
       std::int64_t removed = 0;
@@ -2693,7 +2741,7 @@ class Vm {
   /// files to save to and load from, and the memory a space holds.
   static bool space_basis(const std::string& fn, std::size_t args) {
     static const std::set<std::string> names = {
-        "insert_cap",  "insert_caps",  "remove_all",      "insert_all",   "nearest_all",     "nearest_where",    "exact_where",   "tag",
+        "insert_cap",  "insert_caps",  "fit_caps",        "remove_all",      "insert_all",   "nearest_all",     "nearest_where",    "exact_where",   "tag",
         "untag",       "tags",         "cap_radius",      "set_radius",       "cap_relation",  "cap_gap",
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
@@ -2784,6 +2832,66 @@ class Vm {
         (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
         throw;
       }  // GCOVR_EXCL_STOP
+    }
+    if (fn == "fit_caps") {
+      const ValueList& names = std::get<ValueList>(a.at(1).v);
+      const ValueList& centres = std::get<ValueList>(a.at(2).v);
+      Vec radii;
+      if (a.at(3).is<Vec>()) {
+        radii = a.at(3).as<Vec>();
+      } else {
+        for (const RuntimeValue& r : std::get<ValueList>(a.at(3).v)) radii.push_back(to_double(r));
+      }
+      const ValueList& withins = std::get<ValueList>(a.at(4).v);
+      if (names.size() != centres.size() || names.size() != radii.size() || names.size() != withins.size()) {
+        throw RuntimeError("`fit_caps` needs one centre, one radius and one list of spheres to lie in for each name: " +
+                               std::to_string(names.size()) + " names, " + std::to_string(centres.size()) + " centres, " +
+                               std::to_string(radii.size()) + " radii, " + std::to_string(withins.size()) + " lists",
+                           span);
+      }
+      ValueList vs;
+      ValueList rs;
+      vs.reserve(centres.size());
+      rs.reserve(radii.size());
+      for (const RuntimeValue& c : centres) vs.emplace_back(position(space, c));
+      for (const double radius : radii) {
+        if (!(radius > 0.0) || !std::isfinite(radius)) throw RuntimeError("a sphere's radius must be a finite number greater than 0", span);
+        rs.emplace_back(radius);
+      }
+      for (const RuntimeValue& within : withins) {
+        if (std::get<ValueList>(within.v).empty()) throw RuntimeError("`fit_caps` fits each sphere within one sphere at least", span);
+      }
+      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      RuntimeValue held;
+      try {
+        // Each sphere to lie in by its label: a name of the batch is reserved already.
+        const RuntimeValue within_labels = request(sys_, coordinator, "LabelsOf", {a.at(4)});
+        held = request(sys_, router, "FitCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), within_labels, a.at(1)});
+      } catch (...) {
+        (void)request(sys_, coordinator, "UnreserveAll", {a.at(1)});
+        throw;
+      }
+      // The names it found no place for let go; for the rest, the spheres each lies in by name.
+      const ValueList& lists = std::get<ValueList>(held.v);
+      ValueList unplaced;
+      ValueList flat;
+      for (std::size_t i = 0; i < lists.size(); ++i) {
+        const ValueList& one = std::get<ValueList>(lists[i].v);
+        if (one.empty()) unplaced.push_back(names[i]);
+        flat.insert(flat.end(), one.begin(), one.end());
+      }
+      if (!unplaced.empty()) (void)request(sys_, coordinator, "UnreserveAll", {RuntimeValue(std::move(unplaced))});
+      const RuntimeValue flat_names = names_of(RuntimeValue(std::move(flat)));
+      const ValueList& all = std::get<ValueList>(flat_names.v);
+      ValueList out;
+      out.reserve(lists.size());
+      std::size_t at = 0;
+      for (const RuntimeValue& list : lists) {
+        const std::size_t n = std::get<ValueList>(list.v).size();
+        out.emplace_back(ValueList(all.begin() + static_cast<std::ptrdiff_t>(at), all.begin() + static_cast<std::ptrdiff_t>(at + n)));
+        at += n;
+      }
+      return out;
     }
     if (fn == "remove_all") {
       const RuntimeValue labels = request(sys_, coordinator, "RemoveAll", {a.at(1)});

@@ -561,6 +561,17 @@ class EcHnsw {
   /// A sphere (grade 4): the closed ball of geodesic radius `radius` > 0 about `centre` (a
   /// radius of a quarter turn, pi / (2 sqrt(kappa)), is a plane: its boundary is a great sphere).
   int insert_sphere(Label label, const Vec& centre, double radius, std::uint64_t key, const std::vector<std::string>& tags = {});
+  /// A sphere put where it fits, with its spheres of `within` (each a live sphere; the first
+  /// at least). It fits where it lies in the first of `within`, in no sphere but those of
+  /// `within` and the spheres that hold them, and holds no entry. It goes at `centre` with
+  /// `radius` when that fits and lies in every sphere of `within`; else in the lens of as many
+  /// of them as can hold it together, the first and then each of the rest in turn that can
+  /// join: about the point deepest inside them, no larger than `radius` nor than half of how
+  /// deep that point is. With one sphere left the proposal, when it fits, is kept. Returns the
+  /// labels of `within` it lies in, in their order; none when it fits nowhere, and then it is
+  /// not put in.
+  std::vector<Label> fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
+                                const std::vector<std::string>& tags = {});
   /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;
   /// its radius is half the arc. In an elliptic space b is taken on a's side.
   int insert_pair(Label label, Label a, Label b, std::uint64_t key);
@@ -813,6 +824,22 @@ class EcHnsw {
   int link_new(std::uint32_t id);
   /// Whether the closed ball of the sphere s holds the node x; *on: x is a point on its boundary.
   bool ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const;
+  /// Whether the closed ball about `centre` of radius r holds the node x (ball_holds for a
+  /// sphere s, `older` whether s is older than x: of two equal balls the older holds the newer).
+  bool holds_at(const double* centre, double r, std::uint32_t x, bool older, bool* on) const;
+  /// Whether the sphere s holds the closed ball about c of radius r (a ball not yet put in).
+  bool holds_ball(std::uint32_t s, const double* c, double r) const;
+  /// Whether the ball about c of radius r fits (fit_sphere): it lies in `first`, every smallest
+  /// sphere that holds it is in `allowed` (sorted), and it holds no entry.
+  bool ball_fits(const Vec& c, double r, std::uint32_t first, const std::vector<std::uint32_t>& allowed) const;
+  /// The point deepest inside the spheres `in`, from `start`: where the least of r_s - d(x, c_s)
+  /// is greatest, that least in *depth (0 or less: they have no lens).
+  Vec deepest_point(const std::vector<std::uint32_t>& in, const Vec& start, double* depth) const;
+  /// A ball that fits (ball_fits) in the lens of the spheres `in`: about the point deepest
+  /// inside them, then about it in each of the directions of the tangent space, nearer and
+  /// smaller in turn. False when none fits.
+  bool fit_in(const std::vector<std::uint32_t>& in, const Vec& start, double radius, std::uint32_t first,
+              const std::vector<std::uint32_t>& allowed, Vec* centre, double* r) const;
   /// Whether the closed balls of two spheres meet.
   bool balls_meet(std::uint32_t s, std::uint32_t t) const;
   /// Whether two spheres cross: they share more than a point and neither holds the other.

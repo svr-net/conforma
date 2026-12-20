@@ -27,6 +27,27 @@ notes of a release are its section here (see `.github/release.sh`).
   `channels_lang.grades_meets_walks_and_searches_in_a_program` and
   `tests/native/space_channels.conforma` read them.
 
+### Spheres fitted where they lie
+
+- `fit_caps(S, names, centres, radii, within)` puts many spheres in a space with channels
+  in one message, each where it fits: in the first sphere of its list, in no sphere but
+  those of the list and the spheres that hold them, and holding no entry. A sphere to lie
+  in two spheres that cross goes in their lens. It gives, for each name, the spheres of its
+  list it lies in; a name it found no place for is not put in.
+- A sphere goes at the centre and radius proposed when that fits and lies in every sphere of
+  its list. Otherwise it goes in the lens of the whole list, or of the first sphere and each
+  of the rest in turn that can join it: about the point deepest inside them (on the arc
+  between two centres; for more, steps toward the centre of the sphere it is least deep in),
+  then about that point in each direction of the space, nearer, then smaller.
+- The check is the walks of the links: the smallest spheres that would hold it, down from
+  the spheres nothing holds, and what it would hold, down from the one of those with the
+  fewest links.
+- Tests: `channels.a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in`,
+  `channels.a_fitted_sphere_finds_the_lens_of_more_spheres` (spherical and elliptic),
+  `channels.a_sphere_that_fits_nowhere_is_not_put_in`,
+  `channels.fitting_a_sphere_checks_what_it_is_given`,
+  `cov_b_engine.spheres_fitted_in_batches`, and `tests/native/space_channels.conforma`.
+
 ## 0.11.0
 
 No message left behind in an actor's mailbox, and a new sphere's meets found from the sphere

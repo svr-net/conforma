@@ -3600,6 +3600,7 @@ contains inside overlaps disjoint
 | `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
 | `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
 | `insert_caps(S, names, centres, radii)` | many caps in one message, inserted in the order given as `insert_cap` inserts each (a radius of 0 is a point); every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number inserted |
+| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together. Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below |
 | `remove_all(S, names)` | the entries of those names removed in one message, as `remove` removes each; a name the space does not hold is left out. Gives the number removed |
 
 `insert_caps` and `remove_all` are for many entries at once: each `insert_cap` or `remove` is
@@ -3621,6 +3622,34 @@ prints
 3
 [inner] [outer] 3
 1 [outer] 2
+```
+
+`fit_caps` puts a sphere in a space with channels where it fits, so that what holds it is
+what it is given to lie in: it lies in the first sphere of its list `within`, in no sphere but
+those of the list and the spheres that hold them, and it holds no entry. A sphere that is to
+lie in two spheres that cross goes in their lens, and needs no copy in each. It goes at the
+centre and radius proposed when that fits and lies in every sphere of the list. Otherwise it
+goes in the lens of the whole list when there is room; else of the first sphere and of each
+of the rest in turn that can join it. In a lens it goes about the point deepest inside the
+spheres, no wider than its radius nor than half of how deep that point is, or about that point
+in one of the directions of the space, nearer, then smaller, where it would lie in another
+sphere or hold an entry. A sphere of the list may be one of the batch, fitted before it.
+A name it found no place for is let go:
+
+```conforma
+space Lens { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+insert_cap(Lens, "a", [0.479425538604203, 0.0, 0.8775825618903728], 0.6);
+insert_cap(Lens, "b", [-0.479425538604203, 0.0, 0.8775825618903728], 0.6);
+print(fit_caps(Lens, ["both", "one"], [[0.0, 0.0, 1.0], [0.3, 0.3, 0.9]], [0.2, 0.05], [["a", "b"], ["a"]]));
+print(meets(Lens, "both", "inside"), meets(Lens, "a", "overlaps"), cap_radius(Lens, "both") < 0.051);
+```
+
+prints
+
+```
+[[a, b], [a]]
+[a, b] [b] true
 ```
 
 The cap queries are exact: each is one pass over the caps (`caps_under` over every

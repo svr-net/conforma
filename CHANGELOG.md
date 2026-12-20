@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.9.0
+
+Router channels by grade in the EC-HNSW index: points, pairs, circles and lines, spheres and
+planes each searched in a graph of its own, linked where they meet, with walks up and down
+what holds what. The website explains every function of the language, in the format of the
+meaning page, and the tests run 99.8% of the lines of the source.
+
 ### Test coverage
 
 - `tests/cli.sh` runs what no check ran before: no command, `help` and `version`; each option

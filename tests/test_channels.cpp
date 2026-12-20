@@ -173,7 +173,7 @@ constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
 }  // namespace
 
 TEST(channels, meets_have_names_and_keys_give_levels) {
-  for (const Meet how : {Meet::Inside, Meet::Holds, Meet::On, Meet::Through, Meet::End, Meet::Joins}) {
+  for (const Meet how : {Meet::Inside, Meet::Holds, Meet::On, Meet::Through, Meet::End, Meet::Joins, Meet::Overlaps}) {
     Meet back = Meet::Joins;
     CHECK(meet_from_name(meet_name(how), back));
     CHECK(back == how);
@@ -334,10 +334,31 @@ Labels smallest_holders(const std::vector<std::pair<Label, std::pair<Vec, double
   return out;
 }
 
+/// The spheres a sphere crosses as a scan of every pair finds them: more than a point in common
+/// and neither holding the other.
+Labels crossing(const std::vector<std::pair<Label, std::pair<Vec, double>>>& entries, Label x) {
+  Labels out;
+  const std::pair<Vec, double>* ex = nullptr;
+  for (const auto& e : entries) if (e.first == x) ex = &e.second;
+  if (ex == nullptr || ex->second <= 0.0) return out;
+  for (const auto& [t, tv] : entries) {
+    if (t == x || tv.second <= 0.0) continue;
+    double ip = 0.0;
+    for (std::size_t i = 0; i < tv.first.size(); ++i) ip += tv.first[i] * ex->first[i];
+    const double d = std::acos(std::max(-1.0, std::min(1.0, ip)));
+    const double eps = 1e-9 * kPi;
+    const bool one_holds = d + tv.second <= ex->second + eps || d + ex->second <= tv.second + eps;
+    if (d < ex->second + tv.second - eps && !one_holds) out.push_back(t);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 TEST(channels, the_links_inside_are_those_a_scan_of_every_pair_finds) {
   // Spheres nested several deep, and spheres and points scattered over them, put in an order
   // that is not the outermost first, then some taken out: after each step every entry is
-  // linked inside exactly its smallest holders.
+  // linked inside exactly its smallest holders, and every sphere to exactly the spheres it
+  // crosses.
   EcHnsw index(space_of(Model::Spherical, 4), channel_params());
   std::uint64_t state = 0x9e3779b97f4a7c15ULL;
   const auto next = [&]() {
@@ -401,6 +422,9 @@ TEST(channels, the_links_inside_are_those_a_scan_of_every_pair_finds) {
       for (const Label l : index.meets(x, Meet::On)) got.push_back(l);
       std::sort(got.begin(), got.end());
       if (got != smallest_holders(in, x)) return false;
+      Labels crossed = index.meets(x, Meet::Overlaps);
+      std::sort(crossed.begin(), crossed.end());
+      if (crossed != crossing(in, x)) return false;
     }
     return true;
   };
@@ -424,6 +448,46 @@ TEST(channels, the_links_inside_are_those_a_scan_of_every_pair_finds) {
   }
   CHECK(sound(index));
   CHECK(agree());
+}
+
+TEST(channels, spheres_that_cross_are_linked_both_ways) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(10, polar(0.5, 0.0), 0.6, 1);   // a
+  index.insert_sphere(11, polar(0.5, kPi), 0.6, 2);   // b: crosses a over the pole
+  CHECK(index.meets(10, Meet::Overlaps) == Labels{11});
+  CHECK(index.meets(11, Meet::Overlaps) == Labels{10});
+  // Inside a and crossing b: found through b, which crosses a, the sphere that holds it.
+  index.insert_sphere(12, polar(0.25, 0.0), 0.3, 3);
+  CHECK(index.meets(12, Meet::Inside) == Labels{10});
+  CHECK(index.meets(12, Meet::Overlaps) == Labels{11});
+  // In the lens of a and b, and inside 12: its smallest holders are 12 and b; it crosses none.
+  index.insert_sphere(13, kNorth, 0.04, 4);
+  CHECK(index.meets(13, Meet::Inside) == (Labels{11, 12}));
+  CHECK(index.meets(13, Meet::Overlaps).empty());
+  // Touching a from outside: one point in common is no crossing.
+  index.insert_sphere(14, polar(1.6, 0.0), 0.5, 5);
+  CHECK(index.meets(14, Meet::Overlaps).empty());
+  index.insert_sphere(15, polar(1.6, 0.0), 0.6, 6);   // larger, about the same centre: it crosses a and holds 14
+  CHECK(index.meets(15, Meet::Overlaps) == Labels{10});
+  CHECK(index.meets(14, Meet::Inside) == Labels{15});
+  CHECK(sound(index));
+  // Taken out, made smaller, moved: the links follow.
+  CHECK(index.remove(11));
+  CHECK(index.meets(10, Meet::Overlaps) == Labels{15});
+  CHECK(index.meets(12, Meet::Overlaps).empty());
+  CHECK(index.set_radius(15, 0.5));
+  CHECK(index.meets(10, Meet::Overlaps).empty());
+  CHECK(index.update_vec(12, polar(0.5, kPi / 2.0)));  // now partly out of a, apart from the rest
+  CHECK(index.meets(12, Meet::Overlaps) == Labels{10});
+  CHECK(sound(index));
+  // Kept through a save and a load.
+  const std::string path = temp_path("overlaps");
+  save_to(index, path, true);
+  auto loaded = load_from(path, space_of(Model::Spherical), channel_params());
+  CHECK(loaded->meets(12, Meet::Overlaps) == Labels{10});
+  CHECK(loaded->meets(10, Meet::Overlaps) == Labels{12});
+  CHECK(sound(*loaded));
+  std::remove(path.c_str());
 }
 
 TEST(channels, a_removed_sphere_gives_nothing_to_a_holder_over_another_holder) {
@@ -910,7 +974,7 @@ TEST(channels, a_saved_index_with_channels_that_does_not_fit_does_not_load) {
   g.u8(0);
   g.u32(1000);
   fits(with_grade(g), "a list of meets runs past its record");
-  fits(with_grade(grade_record(0, 1, {{0, 7}})), "a meet out of range");
+  fits(with_grade(grade_record(0, 1, {{0, 8}})), "a meet out of range");
   fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
                {spacefile::kGrade, grade_record(0, 1, {{5, 1}})},
                {spacefile::kState, state_record(1, 1)},
@@ -1061,6 +1125,8 @@ let up = level_up(Shapes, "far");
 print(layer(Shapes, up) >= layer(Shapes, "far"), len(level_down(Shapes, "far")) == 0 || layer(Shapes, "far") > 0);
 print(insert_all(Shapes, ["x1", "x2"], [[0.1, 0.0, 1.0], [0.0, 0.0, -1.0]]), meets(Shapes, "x1", "inside"));
 print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"), set_radius(Shapes, "near", 0.5), meets(Shapes, "e", "inside"));
+insert_cap(Shapes, "side", [1.0, 0.0, 0.0], 1.2);
+print(meets(Shapes, "side", "overlaps"), meets(Shapes, "near", "overlaps"));
 )");
   CHECK_MSG(run.ok, run.errors);
   const std::vector<std::string> want = {
@@ -1074,6 +1140,7 @@ print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"), set_radius(Shapes,
       "true true",
       "2 [top]",
       "true [near] true []",
+      "[near] [side]",
   };
   CHECK_EQ(run.lines.size(), want.size());
   for (std::size_t i = 0; i < want.size() && i < run.lines.size(); ++i) CHECK_EQ(run.lines[i], want[i]);

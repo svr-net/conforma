@@ -344,8 +344,10 @@ enum class Grade : std::uint8_t { None = 0, Point = 1, Pair = 2, Circle = 3, Sph
 /// plane is a sphere whose radius is a quarter turn); Holds: the converse. On: a point on a
 /// sphere's boundary, a point on a circle or a line, a pair whose ends are on a circle;
 /// Through: the converse. End: a point that ends a pair; Joins: a pair, of its ends.
-enum class Meet : std::uint8_t { Inside = 1, Holds = 2, On = 3, Through = 4, End = 5, Joins = 6 };
-/// "inside", "holds", "on", "through", "end", "joins".
+/// Overlaps: two spheres that cross (they share more than a point and neither holds the
+/// other: some of one are the other); its own converse.
+enum class Meet : std::uint8_t { Inside = 1, Holds = 2, On = 3, Through = 4, End = 5, Joins = 6, Overlaps = 7 };
+/// "inside", "holds", "on", "through", "end", "joins", "overlaps".
 const char* meet_name(Meet how) noexcept;
 /// The Meet of a name meet_name gives; false for any other name.
 bool meet_from_name(const std::string& name, Meet& out) noexcept;
@@ -813,6 +815,8 @@ class EcHnsw {
   bool ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const;
   /// Whether the closed balls of two spheres meet.
   bool balls_meet(std::uint32_t s, std::uint32_t t) const;
+  /// Whether two spheres cross: they share more than a point and neither holds the other.
+  bool balls_cross(std::uint32_t s, std::uint32_t t) const;
   /// Whether the point p lies on the circle c.
   bool on_circle(std::uint32_t c, const double* p) const;
   /// The smallest spheres that hold the node x (x left out): a walk down from the roots.
@@ -824,8 +828,15 @@ class EcHnsw {
   void put_inside(std::uint32_t x, const std::vector<std::uint32_t>& holders);
   /// The spheres x lies directly inside or on.
   std::vector<std::uint32_t> holders_linked(std::uint32_t x) const;
-  /// What the new sphere s now holds directly, linked, and the links it makes indirect dropped.
-  void gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders);
+  /// What the new sphere s now holds directly, linked, and the links it makes indirect dropped;
+  /// in `met` (when given), the spheres the walk passed through that s does not hold (they
+  /// meet s), and in `start` the holder it started from (kNone: from the roots).
+  void gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders,
+                     std::vector<std::uint32_t>* met = nullptr, std::uint32_t* start = nullptr);
+  /// The spheres the new sphere s crosses, linked: those the walk of gather_inside passed
+  /// through (`met`), and those that cross the holder it started from (a sphere that crosses
+  /// s and is not inside that holder crosses the holder).
+  void cross_new(std::uint32_t s, std::uint32_t start, const std::vector<std::uint32_t>& met);
   /// Everything the new node x meets, linked (the node is linked in its channel already).
   void meet_new(std::uint32_t x);
   /// What x meets, unlinked: what a sphere held goes to the spheres that held it.

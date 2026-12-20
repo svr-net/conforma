@@ -1055,7 +1055,8 @@ class LayerRouterActor final : public Actor {
     if (t == "Meets" || t == "LevelDown") {
       Meet how = Meet::Inside;
       if (t == "Meets" && !meet_from_name(to_text(m.args.at(1)), how)) {
-        throw std::runtime_error("entries meet as \"inside\", \"holds\", \"on\", \"through\", \"end\" or \"joins\", not \"" + to_text(m.args.at(1)) + "\"");
+        throw std::runtime_error("entries meet as \"inside\", \"holds\", \"on\", \"through\", \"end\", \"joins\" or \"overlaps\", not \"" +
+                                 to_text(m.args.at(1)) + "\"");
       }
       const std::vector<Label> labels = t == "Meets" ? index.meets(label_of(m.args.at(0)), how) : index.level_down(label_of(m.args.at(0)));
       ValueList out;

@@ -12,4 +12,5 @@ true true
 true
 10
 [e, n, w, e-n, s] 2 []
+[near] [side]
 exit 0

@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.10.0
+
+Caps in batches: `insert_caps` puts many caps in a space in one message and `remove_all`
+takes many entries out, where `insert_cap` and `remove` are two messages each; in a space
+with channels each cap of a batch meets those before it, as one at a time.
+
 ### Caps in batches
 
 - `insert_caps(S, names, centres, radii)` puts many caps in a space in one message, in the

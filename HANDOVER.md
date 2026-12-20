@@ -145,7 +145,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0 and 0.9.0 are released (0.9.0 by pull request
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0 and 0.10.0 are released (0.10.0 by pull
+  request 66: the caps in batches of pull request 65; 0.9.0 by pull request
   64: the router channels by grade of pull request 60, the page of every function of 61, the
   website in the meaning page's format of 62 and the coverage of 63; 0.8.0 by pull request
   52: ParMap, ParSet and ParIndex of pull request 48 in the chunks of pull request 51, and the
@@ -186,7 +187,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 65 once it is merged (64 before it). Merged so far:
+`main` is at the merge of pull request 66 once it is merged (65 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -228,6 +229,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 66 | release 0.10.0: the version number and the section `## 0.10.0` of `CHANGELOG.md` (pull request 65); the website describes 0.10.0 (its header, the download links and commands, the releases page, the page of limits) |
 | 65 | caps in batches: `insert_caps(S, names, centres, radii)` and `remove_all(S, names)`, each one message to the space's actors where `insert_cap` and `remove` are two for each entry; in a space with channels each cap of a batch meets those before it, as one at a time |
 | 64 | release 0.9.0: the version number and the section `## 0.9.0` of `CHANGELOG.md` (pull requests 60, 61, 62 and 63); the website describes 0.9.0 (its header, the download links and commands, the releases page, and on the page of limits the README's limit of the router channels) |
 | 63 | test coverage: `main.cpp` (66 lines left by pull request 56) by checks in `tests/cli.sh` - no command, `help`, `version`, each option without its value, `bench`'s errors (one thrown: more points than a list holds), `fmt` of a program it cannot parse, `--check` and to standard output, `export-qasm` to standard output, `emit-cpp -o`, an actor that fails with no restart left, the REPL's commands and brackets in strings and comments, `build` with no runtime, from standard input, of a name with no stem, with an `extern` C++ file in a library and in WebAssembly when the compiler (`--cxx false`) fails, `run` with no temporary directory and of a program that aborts; unit tests for the order keys of every kind of ParMap key (through the interpreter: a compiled program of six key types added 474 template functions, most never called, and took the functions under the floor), an empty index with channels, `memory_bytes` with shapes, and six accessors nothing called. `space_threads` gets `ask_timeout: 120s`: it failed under coverage on CI (d030172) as it did locally. Left out with the reason beside each marker: the Vulkan lines of `math.cpp` and the stubs of `math_vulkan.cpp` (a build without `CONFORMA_GPU`), `insert_all`'s rollback and the coordinator's `UnreserveAll` (reached before only by `space_threads` timing out). Measured (docker target `coverage`, 4 processors): lines 28874 of 28912 (99.8%), functions 5625 of 6128 (91.7%), branches 46071 of 52498; before, CI on d030172: 28791 of 28929, 5619 of 6133. Left: 24 lines of `par.hpp` and 11 of `native.hpp` (compare-exchange retries reached only by a race; cases the checker does not let through), `actor.cpp` 1471-1472 (a race), `main.cpp` 653 (a shell that is itself killed by the signal: `/bin/sh` here reports 128 + the signal as its exit). The floor rises to lines 99.5, functions 91.6 |

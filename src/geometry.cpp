@@ -747,12 +747,13 @@ const char* meet_name(Meet how) noexcept {
     case Meet::Through: return "through";
     case Meet::End: return "end";
     case Meet::Joins: return "joins";
+    case Meet::Overlaps: return "overlaps";
   }
   return "inside";  // GCOVR_EXCL_LINE: every Meet is named above
 }
 
 bool meet_from_name(const std::string& name, Meet& out) noexcept {
-  for (const Meet how : {Meet::Inside, Meet::Holds, Meet::On, Meet::Through, Meet::End, Meet::Joins}) {
+  for (const Meet how : {Meet::Inside, Meet::Holds, Meet::On, Meet::Through, Meet::End, Meet::Joins, Meet::Overlaps}) {
     if (name == meet_name(how)) {
       out = how;
       return true;
@@ -760,6 +761,17 @@ bool meet_from_name(const std::string& name, Meet& out) noexcept {
   }
   return false;
 }
+
+namespace {
+
+/// The converse of a meet: Inside and Holds, On and Through, End and Joins; Overlaps is its own.
+Meet converse(Meet how) noexcept {
+  if (how == Meet::Overlaps) return how;
+  const int n = static_cast<int>(how);
+  return static_cast<Meet>(n % 2 == 1 ? n + 1 : n - 1);
+}
+
+}  // namespace
 
 namespace {
 
@@ -1875,7 +1887,7 @@ bool EcHnsw::check_invariants(std::string* why) const {
     if ((g == Grade::Pair || g == Grade::Circle) != (shapes_.count(id) != 0)) return fail("a pair or a circle without its shape");
     for (const MeetRef& m : meets_[id]) {
       if (m.id >= nodes_.size() || dead(m.id) || m.id == id) return fail("a meet with no live entry");
-      const Meet back = static_cast<Meet>(static_cast<int>(m.how) % 2 == 1 ? static_cast<int>(m.how) + 1 : static_cast<int>(m.how) - 1);
+      const Meet back = converse(m.how);
       const auto& theirs = meets_[m.id];
       if (std::none_of(theirs.begin(), theirs.end(), [&](const MeetRef& t) { return t.id == id && t.how == back; })) {
         return fail("a meet kept one way");
@@ -2647,16 +2659,6 @@ void EcHnsw::IdSet::erase(std::uint32_t id) {
   at[id] = kNone;
 }
 
-namespace {
-
-/// The converse of a meet: Inside and Holds, On and Through, End and Joins.
-Meet converse(Meet how) noexcept {
-  const int n = static_cast<int>(how);
-  return static_cast<Meet>(n % 2 == 1 ? n + 1 : n - 1);
-}
-
-}  // namespace
-
 void EcHnsw::need_channels(const char* what) const {
   if (!params_.channels) throw std::invalid_argument(std::string(what) + " needs an index with channels (channels: grade)");
 }
@@ -2885,6 +2887,15 @@ bool EcHnsw::balls_meet(std::uint32_t s, std::uint32_t t) const {
   return between(m, row(s), row(t), dim_) <= nodes_[s].radius + nodes_[t].radius + 1e-9 * m.diameter();
 }
 
+bool EcHnsw::balls_cross(std::uint32_t s, std::uint32_t t) const {
+  // More than a point in common (beyond the 1e-9 of the diameter that "on" allows), and
+  // neither holds the other.
+  const Manifold& m = space_.manifold;
+  const double d = between(m, row(s), row(t), dim_);
+  if (!(d < nodes_[s].radius + nodes_[t].radius - 1e-9 * m.diameter())) return false;
+  return !ball_holds(s, t, nullptr) && !ball_holds(t, s, nullptr);
+}
+
 bool EcHnsw::on_circle(std::uint32_t c, const double* p) const {
   // The distance from p (and, elliptic, -p) to the plane of the circle: p is on the sphere.
   const Shape& sh = shapes_.at(c);
@@ -2980,7 +2991,8 @@ std::vector<std::uint32_t> EcHnsw::holders_linked(std::uint32_t x) const {
   return out;
 }
 
-void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders) {
+void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders, std::vector<std::uint32_t>* met,
+                           std::uint32_t* start) {
   // Every entry s holds whose smallest holders do not include a sphere s holds: reached down
   // the links through the spheres that meet s (each holder of such an entry meets s, and so
   // does every sphere above it). What s holds lies in every sphere that holds s, so when one
@@ -2997,6 +3009,7 @@ void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& ho
       held.push_back(y);
     } else if (grade_at(y) == Grade::Sphere && balls_meet(s, y)) {
       stack.push_back(y);
+      if (met != nullptr) met->push_back(y);
     }
   };
   if (holders.empty()) {
@@ -3010,6 +3023,7 @@ void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& ho
     }
     marks.set(from, kWalked);
     stack.push_back(from);
+    if (start != nullptr) *start = from;
   }
   while (!stack.empty()) {
     const std::uint32_t t = stack.back();
@@ -3027,6 +3041,25 @@ void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& ho
     }
     put_inside(y, {s});
   }
+}
+
+void EcHnsw::cross_new(std::uint32_t s, std::uint32_t start, const std::vector<std::uint32_t>& met) {
+  // A sphere t that crosses s meets s, and so does every sphere that holds t: t is reached
+  // down the links from a sphere that holds s or from a root, through spheres that meet s
+  // (`met`). With a holder h of s, a t that is not inside h meets h (s is in h), does not hold
+  // it (it would hold s) and is not inside it, so it crosses h: it is one of h's own crossings.
+  std::vector<std::uint32_t> cross;
+  for (const std::uint32_t t : met) {
+    if (balls_cross(s, t)) cross.push_back(t);
+  }
+  if (start != kNone) {
+    for (const MeetRef& m : meets_[start]) {
+      if (m.how == Meet::Overlaps && balls_cross(s, m.id)) cross.push_back(m.id);
+    }
+  }
+  std::sort(cross.begin(), cross.end());
+  cross.erase(std::unique(cross.begin(), cross.end()), cross.end());
+  for (const std::uint32_t t : cross) link_meet(s, t, Meet::Overlaps);
 }
 
 void EcHnsw::meet_new(std::uint32_t x) {
@@ -3080,9 +3113,13 @@ void EcHnsw::meet_new(std::uint32_t x) {
       }
       break;
     }
-    default:
-      gather_inside(x, holders);
+    default: {
+      std::vector<std::uint32_t> met;
+      std::uint32_t start = kNone;
+      gather_inside(x, holders, &met, &start);
+      cross_new(x, start, met);
       break;
+    }
   }
 }
 
@@ -3540,7 +3577,7 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
       for (MeetRef& m : meets) {
         m.id = in.u32();
         const std::uint8_t how = in.u8();
-        if (how < 1 || how > 6) bad_record("a meet out of range");
+        if (how < 1 || how > 7) bad_record("a meet out of range");
         m.how = static_cast<Meet>(how);
       }
       meets_[id] = std::move(meets);

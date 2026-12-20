@@ -5,6 +5,28 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Spheres that cross, linked
+
+- In a space with channels, two spheres that cross (they share more than a point and
+  neither holds the other: some of one are the other) are linked to each other, and
+  `meets(S, name, "overlaps")` gives the spheres an entry crosses. A conformal map keeps
+  what holds what, but it cannot keep every pair of spheres apart; the space says which
+  ones cross.
+- The links are found as a sphere comes in, without a scan. A sphere that crosses the new
+  one meets it, and so does every sphere that holds it: it lies inside the holder that the
+  walk for what the new sphere holds starts from, and that walk passes it, or it crosses
+  that holder and is one of the holder's own links. With no holder, the walk starts from the
+  spheres that nothing holds. Removing a sphere, moving it or changing its radius drops its
+  links and finds them again.
+- A saved space keeps the links; a space saved with them does not load in 0.11.0 or earlier
+  ("a meet out of range").
+- Tests: `channels.spheres_that_cross_are_linked_both_ways` (crossing, touching, a lens, a
+  removal, a radius, a move, a save and a load);
+  `channels.the_links_inside_are_those_a_scan_of_every_pair_finds` now also checks every
+  sphere's crossings against a scan of every pair; the program of
+  `channels_lang.grades_meets_walks_and_searches_in_a_program` and
+  `tests/native/space_channels.conforma` read them.
+
 ## 0.11.0
 
 No message left behind in an actor's mailbox, and a new sphere's meets found from the sphere

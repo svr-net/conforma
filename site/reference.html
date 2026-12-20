@@ -517,7 +517,7 @@
 <dd>Removes the entries of those names in one message, each as <code>remove</code> removes it; a name the space does not hold is left out. Gives the number removed. Needs the effect <code>actor_io</code>.</dd>
 </dl>
 <h3 id="space-channels">Spaces: channels by grade</h3>
-<p>In a space declared with <code>channels: grade</code>, each grade of entry has a graph of its own: points (1), pairs (2), circles and lines (3), spheres and planes (4). An entry is linked to what it meets: inside and holds, on and through, end and joins. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<p>In a space declared with <code>channels: grade</code>, each grade of entry has a graph of its own: points (1), pairs (2), circles and lines (3), spheres and planes (4). An entry is linked to what it meets: inside and holds, on and through, end and joins, and two spheres that cross, overlaps. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
 <dt id="fn-insert_pair"><code>insert_pair(S, name: String, a: String, b: String) -&gt; Int</code></dt>
 <dd>The pair of the points <code>a</code> and <code>b</code>, as an entry; its top layer. An error when <code>a</code> or <code>b</code> is no point, when they are one point, or when they are antipodal (no one arc joins them). Needs the effect <code>actor_io</code>.</dd>
@@ -526,7 +526,7 @@
 <dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
 <dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The names the entry meets as <code>how</code> (<code>"inside"</code>, <code>"holds"</code>, <code>"on"</code>, <code>"through"</code>, <code>"end"</code> or <code>"joins"</code>), directly, in the order they came in. Needs the effect <code>actor_io</code>.</dd>
+<dd>The names the entry meets as <code>how</code> (<code>"inside"</code>, <code>"holds"</code>, <code>"on"</code>, <code>"through"</code>, <code>"end"</code>, <code>"joins"</code> or <code>"overlaps"</code>: spheres that cross, sharing more than a point with neither holding the other), directly, in the order they came in. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-over"><code>over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
 <dd>Every sphere that holds the entry, the smallest radius first (<code>.dist</code> is the radius). Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-under"><code>under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>

@@ -283,8 +283,9 @@ print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kin
 <tr><td><code>"inside"</code> / <code>"holds"</code></td><td><code>a</code> is in the closed ball of the sphere <code>b</code>: a point, a pair (both its points), a circle (all of it), a sphere (<code>d + ra &lt;= rb</code>)</td></tr>
 <tr><td><code>"on"</code> / <code>"through"</code></td><td><code>a</code> is a point on the sphere <code>b</code>'s boundary or on the circle <code>b</code>, or a pair whose points are both on the circle <code>b</code></td></tr>
 <tr><td><code>"end"</code> / <code>"joins"</code></td><td><code>a</code> is one of the two points the pair <code>b</code> was made from</td></tr>
+<tr><td><code>"overlaps"</code></td><td><code>a</code> and <code>b</code> are spheres that cross: they share more than a point and neither holds the other (some <code>a</code> are <code>b</code>)</td></tr>
 </tbody></table></div>
-<p>An entry links to the smallest spheres that hold it, and a sphere to what it holds directly, so <code>over</code> and <code>under</code> walk the links instead of scanning the space. A sphere put between two takes what it holds from the outer one; a removed sphere gives what it held back.</p>
+<p>An entry links to the smallest spheres that hold it, and a sphere to what it holds directly, so <code>over</code> and <code>under</code> walk the links instead of scanning the space. A sphere put between two takes what it holds from the outer one; a removed sphere gives what it held back. Spheres that cross are linked to each other when one comes in, found down the links from a sphere that holds it, or among the spheres that cross that one, without a scan: a conformal map keeps what holds what, but it cannot keep every pair of spheres apart, and a space says which ones cross.</p>
 <figure class="code">
 <figcaption><a href="examples/channels.conforma">channels.conforma</a><span>conforma run channels.conforma</span></figcaption>
 <pre data-example="channels"><code>space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }

@@ -51,5 +51,9 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
     Err(e) => { return Err(e); }
   }
   print(meets(T, "ring", "through"), grade(T, "e-n"), meets(T, "far", "inside"));
+
+  // Two spheres that cross: neither holds the other, and they share more than a point.
+  insert_cap(S, "side", [1.0, 0.0, 0.0], 0.9);
+  print(meets(S, "side", "overlaps"), meets(S, "near", "overlaps"));
   return Ok();
 }

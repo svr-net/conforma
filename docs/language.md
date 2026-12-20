@@ -3643,13 +3643,17 @@ links are found exactly when an entry comes in:
 | `"inside"` / `"holds"` | `a` is in the closed ball of the sphere `b`: a point, a pair (both its points), a circle (all of it), or a sphere (`d + ra <= rb`; of two equal spheres the older holds the newer) |
 | `"on"` / `"through"` | `a` is a point on the boundary of the sphere `b`, a point on the circle `b`, or a pair whose points are both on the circle `b` |
 | `"end"` / `"joins"` | `a` is one of the two points the pair `b` was made from |
+| `"overlaps"` | `a` and `b` are spheres that cross: they share more than a point (`d < ra + rb`, beyond the 1e-9 of the diameter that "on" allows) and neither holds the other. It is its own converse |
 
 Containment is kept as its direct links only: an entry links to the smallest spheres that
 hold it, and a sphere to what it holds directly. So `over` and `under`, which walk those
 links, give every sphere that holds an entry and everything a sphere holds, without
 scanning the space. A new sphere between two takes what it holds from the outer one, and a
 removed sphere gives what it held to the spheres that held it. "On" allows 1e-9 of the
-diameter. `insert` makes a point, `insert_cap` with a radius above 0 a sphere (a radius
+diameter. Spheres that cross are linked to each other as a sphere comes in: a sphere that
+crosses the new one meets it, and so does every sphere that holds it, so it is found down the
+links from a holder of the new sphere through the spheres that meet it, or, when it lies
+outside that holder, among the spheres that cross the holder. Nothing is scanned. `insert` makes a point, `insert_cap` with a radius above 0 a sphere (a radius
 of a quarter turn, pi / (2 sqrt(kappa)), is a plane), and `insert_pair` and `insert_circle`
 make pairs and circles from points that are there. A pair is routed at the middle of the
 arc between its points; a circle at its centre on the sphere (a great circle, a line, at
@@ -3705,7 +3709,7 @@ true [near]
 | `insert_pair(S, name, a, b)` | the pair of the points `a` and `b`, as an entry: its top layer. An error when `a` or `b` is no point, when they are one point, or when they are antipodal (no one arc joins them) |
 | `insert_circle(S, name, a, b, c)` | the circle through the points `a`, `b` and `c`: its top layer. An error when two of them are one point |
 | `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
-| `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"` or `"joins"`), directly, in the order they came in |
+| `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"`, `"joins"` or `"overlaps"`), directly, in the order they came in |
 | `over(S, name)` | every sphere that holds the entry, the smallest radius first (`.dist` is the radius) |
 | `under(S, name)` | everything inside the sphere, nearest its centre first (`.dist` is `d`); nothing for an entry that is no sphere |
 | `nearest_grade(S, g, q, k)` | the `k` entries of grade `g` nearest `q`, searched in that channel only |

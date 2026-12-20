@@ -47,6 +47,7 @@
 <p class="nav-group" id="nav-library-and-interop">Library and interop</p>
 <ul aria-labelledby="nav-library-and-interop">
 <li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
 <li><a href="interop.html">C, C++ and JavaScript</a></li>
 <li><a href="binary.html">Binary data and files</a></li>
 </ul>
@@ -136,7 +137,7 @@ print([1, 2, 3], len("abc"), "a" + "b", 7 / 2, 7.0 / 2, 7 % 3);
 <p>Dividing two angles or two durations gives a number; <code>int(d)</code> is a duration in nanoseconds. <code>print</code> writes its arguments separated by one space, numbers with six significant digits. <code>/</code> on two integers is integer division.</p>
 
 <h2 id="integers">Integers of a fixed width</h2>
-<p><code>I8 I16 I32 I64</code> and <code>U8 U16 U32 U64</code> wrap in their own width: <code>U8</code> 250 plus 10 is 4. A literal takes the type the place asks for, <code>u8(x)</code> … <code>i64(x)</code> convert and wrap, and two different widths do not mix without a conversion. <code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code> work on the bits; <code>&gt;&gt;</code> of a signed integer keeps the sign. Literals may be written in hexadecimal.</p>
+<p><code>I8 I16 I32 I64</code> and <code>U8 U16 U32 U64</code> wrap in their own width: <code>U8</code> 250 plus 10 is 4. A literal takes the type the place asks for, <code>u8(x)</code> … <code>i32(x)</code> and <code>int(x)</code> (for <code>I64</code>) convert and wrap, and two different widths do not mix without a conversion. <code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code> work on the bits; <code>&gt;&gt;</code> of a signed integer keeps the sign. Literals may be written in hexadecimal.</p>
 <figure class="code">
 <figcaption><a href="examples/integers.conforma">integers.conforma</a><span>conforma run integers.conforma</span></figcaption>
 <pre data-example="integers"><code>def fnv1a(data: Bytes) -&gt; U64 {

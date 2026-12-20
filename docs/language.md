@@ -562,8 +562,8 @@ twice: 24
 A `Result` cannot be dropped without a look (E0316): a call whose result is a `Result`
 is not a statement by itself. `try f();` passes a failure on, `let _ = f();` says the
 outcome does not matter. `is_some is_none is_ok is_err` ask which case a value is,
-`unwrap_or(value, otherwise)` gives the inside or the second argument, and `unwrap` and
-`unwrap_err` stop the program with an error when the value is the other case. `Ok()` is
+`unwrap_or(value, otherwise)` gives the inside or the second argument, and `unwrap`
+stops the program with an error when the value is the other case. `Ok()` is
 the success of a `Result<Unit, E>`.
 
 What still stops a program while it runs is a fault of the program, not of its input: an
@@ -576,8 +576,9 @@ exit status is 1.
 `I8 I16 I32 I64` and `U8 U16 U32 U64` wrap in their own width: `U8` 250 plus 10 is 4
 (`I128` and `U128`, [below](#128-bit-integers-i128-and-u128), too).
 `Int` is `I64`. A literal takes the type the place asks for (`var h: U64 = 0xcbf2...;`),
-`u8(x) ... i64(x)` convert and wrap, and two different widths do not mix without a
-conversion. `& | ^ ~ << >>` work on the bits; `>>` of a signed integer keeps the sign.
+`u8(x)`, `u16(x)`, `u32(x)`, `u64(x)`, `i8(x)`, `i16(x)`, `i32(x)` and `int(x)` (for `I64`)
+convert and wrap, and two different widths do not mix without a conversion.
+`& | ^ ~ << >>` work on the bits; `>>` of a signed integer keeps the sign.
 Literals may be written in hexadecimal.
 
 `Bytes` is `List<U8>`. `bytes(text)` gives the UTF-8 bytes of a string, `text(bytes)`

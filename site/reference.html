@@ -1,0 +1,1267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Every function — Conforma</title>
+<meta name="description" content="Every function of Conforma: the built-in functions, the gates and the functions of the standard library, each with what it takes, what it gives and what it does.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.className += ' js';</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="site-header">
+<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
+<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="header-links" aria-label="Source">
+<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/svr-net/conforma/releases">Releases</a>
+<a href="https://github.com/svr-net/conforma">GitHub</a>
+</nav>
+<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+</header>
+<div class="layout">
+<nav class="sidebar" id="site-nav" aria-label="Site">
+<p class="nav-group" id="nav-start">Start</p>
+<ul aria-labelledby="nav-start">
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p class="nav-group" id="nav-language">Language</p>
+<ul aria-labelledby="nav-language">
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums and match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Modules, effects and I/O</a></li>
+</ul>
+<p class="nav-group" id="nav-built-in">Built in</p>
+<ul aria-labelledby="nav-built-in">
+<li><a href="concurrency.html">Concurrency</a></li>
+<li><a href="math.html">Math and geometric algebra</a></li>
+<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
+<ul aria-labelledby="nav-library-and-interop">
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html" aria-current="page">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data and files</a></li>
+</ul>
+<p class="nav-group" id="nav-project">Project</p>
+<ul aria-labelledby="nav-project">
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">Releases</a></li>
+</ul>
+<div class="menu-links">
+<p class="nav-group" id="nav-source">Source</p>
+<ul aria-labelledby="nav-source">
+<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
+<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
+<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
+</ul>
+</div>
+</nav>
+<main class="content has-toc" id="main">
+<div class="page-head">
+<h1>Every function</h1>
+<p class="lead">Each of the 277 functions built into the language, the 24 methods of its shared maps and sets, its 20 gates, and the 173 functions of the standard library: what each takes, what it gives and what it does. The pages before this one show them at work; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">the language reference</a> has the rest of the detail.</p>
+</div>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">On this page</p>
+<ul>
+<li><a href="#built-in">Built in</a>
+<ul>
+<li><a href="#options">Option and Result</a></li>
+<li><a href="#numbers">Numbers</a></li>
+<li><a href="#conversions">Conversions, and numbers as text</a></li>
+<li><a href="#bits">The bits of an integer</a></li>
+<li><a href="#containers">Lists, strings and maps</a></li>
+<li><a href="#packing">Packed records</a></li>
+<li><a href="#program">The program and its surroundings</a></li>
+<li><a href="#files">Files and directories</a></li>
+<li><a href="#atomics">Atomics</a></li>
+<li><a href="#parmaps">ParMap, ParSet and ParIndex</a></li>
+<li><a href="#parops">ParMap, ParSet and ParIndex: the methods</a></li>
+<li><a href="#actors">Actors</a></li>
+<li><a href="#vectors">Vectors and matrices</a></li>
+<li><a href="#space-points">Spaces: points and distances</a></li>
+<li><a href="#space-entries">Spaces: entries</a></li>
+<li><a href="#space-search">Spaces: search</a></li>
+<li><a href="#space-caps">Spaces: caps</a></li>
+<li><a href="#space-channels">Spaces: channels by grade</a></li>
+<li><a href="#space-graph">Spaces: the graph</a></li>
+<li><a href="#ga">Geometric algebra: the algebra</a></li>
+<li><a href="#ga-objects">Geometric algebra: objects and relations</a></li>
+<li><a href="#ga-maps">Geometric algebra: conformal maps</a></li>
+<li><a href="#quantum">Quantum</a></li>
+<li><a href="#gates">Gates</a></li>
+</ul>
+</li>
+<li><a href="#library">The standard library</a>
+<ul>
+<li><a href="#lib-list">std:list</a></li>
+<li><a href="#lib-text">std:text</a></li>
+<li><a href="#lib-map">std:map</a></li>
+<li><a href="#lib-set">std:set</a></li>
+<li><a href="#lib-num">std:num</a></li>
+<li><a href="#lib-time">std:time</a></li>
+<li><a href="#lib-hash">std:hash</a></li>
+<li><a href="#lib-sign">std:sign</a></li>
+<li><a href="#lib-deflate">std:deflate</a></li>
+<li><a href="#lib-json">std:json</a></li>
+</ul>
+</li>
+</ul>
+</nav>
+<article>
+<h2 id="built-in">Built in</h2>
+<p>A built-in function needs no import. Those that read or change the world outside the function say which effect they need; a function that calls one declares that effect (<code>def f() with io</code>), and one without effects is pure. In a signature, <code>S</code> is a space and a position is a <code>Vec</code> or a <code>Point&lt;S&gt;</code>.</p>
+<h3 id="options">Option and Result</h3>
+<p>A value that may be missing is an <code>Option&lt;T&gt;</code>: <code>Some(x)</code> or <code>None</code>. An outcome that may fail is a <code>Result&lt;T, E&gt;</code>: <code>Ok(x)</code> or <code>Err(e)</code>. A <code>Result</code> is never dropped unread (E0316). At work: <a href="types.html">Structs, enums and match</a>.</p>
+<dl class="terms">
+<dt id="fn-Some"><code>Some(x: T) -&gt; Option&lt;T&gt;</code></dt>
+<dd>An <code>Option</code> that holds <code>x</code>. <code>None</code>, the empty case, is written without parentheses.</dd>
+<dt id="fn-Ok"><code>Ok(x: T) -&gt; Result&lt;T, E&gt;</code></dt>
+<dd>The success of a <code>Result</code>, holding <code>x</code>; <code>Ok()</code> is the success of a <code>Result&lt;Unit, E&gt;</code>. The place it goes to (a declared variable, a parameter, the function's result) says which <code>Result</code> it is (E0312 where nothing says).</dd>
+<dt id="fn-Err"><code>Err(e: E) -&gt; Result&lt;T, E&gt;</code></dt>
+<dd>The failure of a <code>Result</code>, holding the error <code>e</code>. As with <code>Ok</code>, the place says which <code>Result</code> it is.</dd>
+<dt id="fn-is_some"><code>is_some(o: Option&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Whether the <code>Option</code> holds a value.</dd>
+<dt id="fn-is_none"><code>is_none(o: Option&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Whether the <code>Option</code> is <code>None</code>.</dd>
+<dt id="fn-is_ok"><code>is_ok(r: Result&lt;T, E&gt;) -&gt; Bool</code></dt>
+<dd>Whether the <code>Result</code> is a success.</dd>
+<dt id="fn-is_err"><code>is_err(r: Result&lt;T, E&gt;) -&gt; Bool</code></dt>
+<dd>Whether the <code>Result</code> is a failure.</dd>
+<dt id="fn-unwrap"><code>unwrap(v: Option&lt;T&gt; or Result&lt;T, E&gt;) -&gt; T</code></dt>
+<dd>The value inside <code>Some</code> or <code>Ok</code>. Of <code>None</code> or an <code>Err</code> it stops the program with an error (E0900, exit status 1): use it where the other case is a fault of the program.</dd>
+<dt id="fn-unwrap_or"><code>unwrap_or(v: Option&lt;T&gt; or Result&lt;T, E&gt;, otherwise: T) -&gt; T</code></dt>
+<dd>The value inside <code>Some</code> or <code>Ok</code>, or <code>otherwise</code> for <code>None</code> or an <code>Err</code>.</dd>
+</dl>
+<h3 id="numbers">Numbers</h3>
+<p>These take an <code>Int</code>, a <code>Float</code> or an <code>F32</code>. Of an <code>F32</code> they give an <code>F32</code> (worked out as a <code>Float</code>, then rounded), of the others a <code>Float</code>, unless the entry says otherwise. <code>abs</code>, <code>sqrt</code>, <code>exp</code>, <code>acos</code> and <code>asin</code> also take a <code>Vec</code> and work on each item, as one fused kernel. At work: <a href="basics.html">Values and statements</a>.</p>
+<dl class="terms">
+<dt id="fn-abs"><code>abs(x) -&gt; same type</code></dt>
+<dd>The size of <code>x</code> without its sign. Of an <code>Int</code> an <code>Int</code>; of a <code>Vec</code>, each item's.</dd>
+<dt id="fn-sqrt"><code>sqrt(x) -&gt; Float</code></dt>
+<dd>The square root, correctly rounded; of a negative number, not a number (NaN). Of a <code>Vec</code>, each item's.</dd>
+<dt id="fn-exp"><code>exp(x) -&gt; Float</code></dt>
+<dd>e to the power <code>x</code>. Of a <code>Vec</code>, each item's.</dd>
+<dt id="fn-log"><code>log(x) -&gt; Float</code></dt>
+<dd>The natural logarithm (base e).</dd>
+<dt id="fn-log2"><code>log2(x) -&gt; Float</code></dt>
+<dd>The logarithm to the base 2.</dd>
+<dt id="fn-log10"><code>log10(x) -&gt; Float</code></dt>
+<dd>The logarithm to the base 10.</dd>
+<dt id="fn-sin"><code>sin(x) -&gt; Float</code></dt>
+<dd>The sine of <code>x</code>, in radians, or of an <code>Angle</code>.</dd>
+<dt id="fn-cos"><code>cos(x) -&gt; Float</code></dt>
+<dd>The cosine of <code>x</code>, in radians, or of an <code>Angle</code>.</dd>
+<dt id="fn-tan"><code>tan(x) -&gt; Float</code></dt>
+<dd>The tangent of <code>x</code>, in radians, or of an <code>Angle</code>.</dd>
+<dt id="fn-asin"><code>asin(x) -&gt; Float</code></dt>
+<dd>The angle whose sine is <code>x</code>, in radians, -pi/2 .. pi/2. Of a <code>Vec</code>, each item's, each first clipped to -1 .. 1.</dd>
+<dt id="fn-acos"><code>acos(x) -&gt; Float</code></dt>
+<dd>The angle whose cosine is <code>x</code>, in radians, 0 .. pi. Of a <code>Vec</code>, each item's, each first clipped to -1 .. 1 (so a cosine rounded past 1 gives 0, not NaN).</dd>
+<dt id="fn-atan"><code>atan(x) -&gt; Float</code></dt>
+<dd>The angle whose tangent is <code>x</code>, in radians, -pi/2 .. pi/2.</dd>
+<dt id="fn-atan2"><code>atan2(y, x) -&gt; Float</code></dt>
+<dd>The angle of the point (x, y) from the x axis, in radians, -pi .. pi.</dd>
+<dt id="fn-hypot"><code>hypot(x, y) -&gt; Float</code></dt>
+<dd>The square root of x² + y², without overflow on the way.</dd>
+<dt id="fn-fmod"><code>fmod(x, y) -&gt; Float</code></dt>
+<dd>The remainder of x / y, with the sign of <code>x</code> (<code>%</code> is for integers).</dd>
+<dt id="fn-floor"><code>floor(x) -&gt; Int</code></dt>
+<dd>The largest whole number not above <code>x</code>, as an <code>Int</code>.</dd>
+<dt id="fn-ceil"><code>ceil(x) -&gt; Int</code></dt>
+<dd>The smallest whole number not below <code>x</code>, as an <code>Int</code>.</dd>
+<dt id="fn-round"><code>round(x) -&gt; Int; round(x, decimals: Int) -&gt; Float</code></dt>
+<dd><code>x</code> rounded to the nearest whole number, as an <code>Int</code>; with <code>decimals</code>, rounded to that many digits after the point, as a <code>Float</code> (an <code>F32</code> for an <code>F32</code>).</dd>
+<dt id="fn-min"><code>min(a, b) -&gt; number</code></dt>
+<dd>The smaller of two numbers: an <code>Int</code> of two <code>Int</code>s, an integer of a fixed width of two of that width, an <code>F32</code> of two <code>F32</code>s, otherwise a <code>Float</code>.</dd>
+<dt id="fn-max"><code>max(a, b) -&gt; number</code></dt>
+<dd>The larger of two numbers, of the type <code>min</code> gives.</dd>
+<dt id="fn-pow"><code>pow(x, y) -&gt; Float</code></dt>
+<dd><code>x</code> to the power <code>y</code>, as a <code>Float</code> (an <code>F32</code> of two <code>F32</code>s). For an exact integer power, <code>ipow</code> of std:num.</dd>
+<dt id="fn-is_finite"><code>is_finite(x) -&gt; Bool</code></dt>
+<dd>Whether <code>x</code> is neither an infinity nor not a number.</dd>
+<dt id="fn-is_nan"><code>is_nan(x) -&gt; Bool</code></dt>
+<dd>Whether <code>x</code> is not a number (NaN).</dd>
+<dt id="fn-mantissa"><code>mantissa(x) -&gt; Float</code></dt>
+<dd>The <code>m</code> of x = m · 2^e, its size in 0.5 .. 1; 0, an infinity and NaN give themselves.</dd>
+<dt id="fn-exponent"><code>exponent(x) -&gt; Int</code></dt>
+<dd>The <code>e</code> of x = m · 2^e that goes with <code>mantissa</code>; 0 of 0, an infinity and NaN.</dd>
+<dt id="fn-ldexp"><code>ldexp(x, e: Int) -&gt; Float</code></dt>
+<dd>x · 2^e, exact where the result fits.</dd>
+<dt id="fn-deg"><code>deg(x) -&gt; Angle</code></dt>
+<dd>An <code>Angle</code> of <code>x</code> degrees (<code>deg(90)</code> is the same as <code>90deg</code>).</dd>
+<dt id="fn-rad"><code>rad(x) -&gt; Angle</code></dt>
+<dd>An <code>Angle</code> of <code>x</code> radians.</dd>
+</dl>
+<h3 id="conversions">Conversions, and numbers as text</h3>
+<p>Numbers of two types do not mix by themselves: these convert. The integer conversions keep the low bits; std:num's <code>to_u8</code> and the others say <code>None</code> instead where a value does not fit. At work: <a href="basics.html">Values and statements</a>.</p>
+<dl class="terms">
+<dt id="fn-int"><code>int(x) -&gt; Int</code></dt>
+<dd><code>x</code> as an <code>Int</code> (the 64-bit <code>I64</code>): a <code>Float</code> or <code>F32</code> loses its fraction, towards zero (one outside <code>Int</code>, an infinity or NaN stops the program); an integer of a fixed width keeps its low 64 bits; a <code>Bool</code> gives 0 or 1; an <code>Angle</code> its radians; a <code>Duration</code> its nanoseconds; a measured <code>CBit</code> or <code>CReg</code> the number its bits write.</dd>
+<dt id="fn-float"><code>float(x) -&gt; Float</code></dt>
+<dd><code>x</code> as the nearest <code>Float</code>. Takes what <code>int</code> takes; a <code>Duration</code> gives its seconds (<code>float(1500ms)</code> is 1.5), an <code>Angle</code> its radians.</dd>
+<dt id="fn-f32"><code>f32(x) -&gt; F32</code></dt>
+<dd><code>x</code> as the nearest <code>F32</code>, by way of a <code>Float</code>. Takes a number or a <code>Bool</code>.</dd>
+<dt id="fn-u8"><code>u8(x) -&gt; U8</code></dt>
+<dd>An integer or a <code>Bool</code> as a <code>U8</code>, keeping the low 8 bits.</dd>
+<dt id="fn-u16"><code>u16(x) -&gt; U16</code></dt>
+<dd>The same as a <code>U16</code>: the low 16 bits.</dd>
+<dt id="fn-u32"><code>u32(x) -&gt; U32</code></dt>
+<dd>The same as a <code>U32</code>: the low 32 bits.</dd>
+<dt id="fn-u64"><code>u64(x) -&gt; U64</code></dt>
+<dd>The same as a <code>U64</code>: the low 64 bits (<code>u64(-1)</code> is the largest <code>U64</code>).</dd>
+<dt id="fn-u128"><code>u128(x) -&gt; U128</code></dt>
+<dd>The same as a <code>U128</code>: an <code>Int</code> carries its sign up (<code>u128(-1)</code> is the largest <code>U128</code>), a <code>U64</code> does not.</dd>
+<dt id="fn-i8"><code>i8(x) -&gt; I8</code></dt>
+<dd>An integer or a <code>Bool</code> as an <code>I8</code>, keeping the low 8 bits.</dd>
+<dt id="fn-i16"><code>i16(x) -&gt; I16</code></dt>
+<dd>The same as an <code>I16</code>: the low 16 bits.</dd>
+<dt id="fn-i32"><code>i32(x) -&gt; I32</code></dt>
+<dd>The same as an <code>I32</code>: the low 32 bits. (An <code>Int</code> is the 64-bit integer: <code>int(x)</code>.)</dd>
+<dt id="fn-i128"><code>i128(x) -&gt; I128</code></dt>
+<dd>The same as an <code>I128</code>: an <code>Int</code> carries its sign up.</dd>
+<dt id="fn-str"><code>str(x) -&gt; String; str(x, digits: Int) -&gt; String</code></dt>
+<dd>Any value as text, as <code>print</code> writes it (a <code>Float</code> with six significant digits). With <code>digits</code>, a number with that many significant digits, 1 .. 17 (C's <code>%.*g</code>); 17 gives every <code>Float</code> back through <code>parse_float</code>.</dd>
+<dt id="fn-shortest"><code>shortest(x) -&gt; String</code></dt>
+<dd>A number as text with the fewest significant digits that give the same <code>Float</code> back through <code>parse_float</code>: <code>shortest(0.1)</code> is <code>0.1</code>.</dd>
+<dt id="fn-fixed"><code>fixed(x, decimals: Int) -&gt; String</code></dt>
+<dd>A number as text with <code>decimals</code> digits after the point, 0 .. 40 (C's <code>%.*f</code>); a value that comes out as zero has no minus sign.</dd>
+<dt id="fn-parse_float"><code>parse_float(s: String) -&gt; Option&lt;Float&gt;</code></dt>
+<dd>The <code>Float</code> a text writes: digits with a point and an exponent (<code>-1.5e-3</code>, <code>.5</code>, <code>5.</code>), or <code>inf</code>, <code>infinity</code> or <code>nan</code> in any case, after an optional sign. <code>None</code> for anything else, spaces included. (<code>parse_int</code> of std:text reads an <code>Int</code>.)</dd>
+<dt id="fn-float_bits"><code>float_bits(x: Float) -&gt; U64</code></dt>
+<dd>The 64 bits of a <code>Float</code>.</dd>
+<dt id="fn-float_from_bits"><code>float_from_bits(b: U64) -&gt; Float</code></dt>
+<dd>The <code>Float</code> of 64 bits: the reverse of <code>float_bits</code>.</dd>
+<dt id="fn-f32_bits"><code>f32_bits(x: F32) -&gt; U32</code></dt>
+<dd>The 32 bits of an <code>F32</code>.</dd>
+<dt id="fn-f32_from_bits"><code>f32_from_bits(b: U32) -&gt; F32</code></dt>
+<dd>The <code>F32</code> of 32 bits: the reverse of <code>f32_bits</code>.</dd>
+</dl>
+<h3 id="bits">The bits of an integer</h3>
+<p>These take any integer type: <code>Int</code>, the fixed widths, <code>I128</code> and <code>U128</code>. At work: <a href="basics.html">Values and statements</a>.</p>
+<dl class="terms">
+<dt id="fn-count_ones"><code>count_ones(n) -&gt; Int</code></dt>
+<dd>How many bits of <code>n</code> are 1.</dd>
+<dt id="fn-leading_zeros"><code>leading_zeros(n) -&gt; Int</code></dt>
+<dd>How many bits are 0 above the highest 1; of 0, the width of the type.</dd>
+<dt id="fn-trailing_zeros"><code>trailing_zeros(n) -&gt; Int</code></dt>
+<dd>How many bits are 0 below the lowest 1; of 0, the width of the type.</dd>
+<dt id="fn-rotate_left"><code>rotate_left(n, by: Int) -&gt; type of n</code></dt>
+<dd>The bits of <code>n</code> turned <code>by</code> places towards the high end, those that fall off coming back at the low end. A negative <code>by</code> turns the other way.</dd>
+<dt id="fn-rotate_right"><code>rotate_right(n, by: Int) -&gt; type of n</code></dt>
+<dd>The bits turned <code>by</code> places towards the low end.</dd>
+</dl>
+<h3 id="containers">Lists, strings and maps</h3>
+<p><code>append</code>, <code>pop</code>, <code>clear</code> and <code>erase</code> change their first argument where it is, so it is a variable, a field, an item or an entry, and the call stands alone in its statement (E0315). The others give a new value. The library adds many more: std:list, std:text, std:map and std:set below. At work: <a href="basics.html">Values and statements</a>.</p>
+<dl class="terms">
+<dt id="fn-len"><code>len(x) -&gt; Int</code></dt>
+<dd>How many items a list, an array or a <code>Vec</code> has, how many bytes a string, how many entries a map, how many qubits or bits a register.</dd>
+<dt id="fn-push"><code>push(xs: List&lt;T&gt;, item: T) -&gt; List&lt;T&gt;</code></dt>
+<dd>A new list: <code>xs</code> with <code>item</code> added at the end. <code>xs</code> itself is not changed (of an array, a list one longer).</dd>
+<dt id="fn-slice"><code>slice(xs, from: Int, to: Int) -&gt; List&lt;T&gt; or String</code></dt>
+<dd>The part of a list, an array, a <code>Vec</code> or a string from position <code>from</code> up to, not including, <code>to</code> (a string by bytes).</dd>
+<dt id="fn-append"><code>append(xs: List&lt;T&gt;, item: T)</code></dt>
+<dd>Adds <code>item</code> at the end of the caller's list, where it is.</dd>
+<dt id="fn-pop"><code>pop(xs: List&lt;T&gt;) -&gt; T</code></dt>
+<dd>Takes the last item off the caller's list and gives it; an empty list stops the program.</dd>
+<dt id="fn-clear"><code>clear(x: List&lt;T&gt; or Map&lt;K, V&gt;)</code></dt>
+<dd>Takes every item out of the caller's list or map.</dd>
+<dt id="fn-map"><code>map() -&gt; Map&lt;K, V&gt;</code></dt>
+<dd>An empty map, the same as <code>[:]</code>; the place it goes to says what it holds (E0312 where nothing says).</dd>
+<dt id="fn-has"><code>has(m: Map&lt;K, V&gt;, key: K) -&gt; Bool</code></dt>
+<dd>Whether the map has the key.</dd>
+<dt id="fn-get"><code>get(m: Map&lt;K, V&gt;, key: K) -&gt; Option&lt;V&gt;</code></dt>
+<dd>The value at <code>key</code>, or <code>None</code> where there is none (<code>m[key]</code> stops the program on a missing key).</dd>
+<dt id="fn-keys"><code>keys(m: Map&lt;K, V&gt;) -&gt; List&lt;K&gt;</code></dt>
+<dd>The keys, in the order they were first set. A <code>for</code> loop over <code>keys(m)</code> makes no list.</dd>
+<dt id="fn-values"><code>values(m: Map&lt;K, V&gt;) -&gt; List&lt;V&gt;</code></dt>
+<dd>The values, in the order their keys were first set.</dd>
+<dt id="fn-erase"><code>erase(m: Map&lt;K, V&gt;, key: K) -&gt; Bool</code></dt>
+<dd>Removes the entry of <code>key</code> from the caller's map; whether there was one.</dd>
+<dt id="fn-bytes"><code>bytes(s: String) -&gt; Bytes</code></dt>
+<dd>The UTF-8 bytes of a string (<code>Bytes</code> is <code>List&lt;U8&gt;</code>).</dd>
+<dt id="fn-text"><code>text(b: Bytes) -&gt; String</code></dt>
+<dd>The string the bytes are.</dd>
+</dl>
+<h3 id="packing">Packed records</h3>
+<p>A packed record holds no names and no type descriptions: the type, which both sides know from the program, is the layout. At work: <a href="binary.html">Binary data and files</a>.</p>
+<dl class="terms">
+<dt id="fn-pack"><code>pack(value: T) -&gt; Bytes</code></dt>
+<dd>The bytes of a value: numbers, <code>Bool</code>, <code>String</code>, lists, maps, structs, enums, <code>Option</code> and <code>Result</code> made of them (E0302 for anything else, a function or a map key that holds a <code>Float</code> among them).</dd>
+<dt id="fn-unpack"><code>unpack(b: Bytes) -&gt; Result&lt;T, String&gt;</code></dt>
+<dd>The value packed bytes hold, of the type the place says (<code>let f: Result&lt;Fact, String&gt; = unpack(data);</code>); an error when the bytes are not a whole value of that type.</dd>
+</dl>
+<h3 id="program">The program and its surroundings</h3>
+<p>Printing, checks that stop a program, and what a program reads from the machine it runs on. At work: <a href="programs.html">Modules, effects and I/O</a>.</p>
+<dl class="terms">
+<dt id="fn-print"><code>print(values...)</code></dt>
+<dd>Writes its arguments to standard output, separated by spaces, and a line end. Takes any number of values of any type but a qubit.</dd>
+<dt id="fn-assert"><code>assert(condition: Bool); assert(condition: Bool, message: String)</code></dt>
+<dd>Stops the program with an error (E0900, exit status 1) when <code>condition</code> is false, with <code>message</code> if there is one.</dd>
+<dt id="fn-fail"><code>fail(message: String)</code></dt>
+<dd>Stops the program with an error that says <code>message</code> (E0900, exit status 1).</dd>
+<dt id="fn-args"><code>args() -&gt; List&lt;String&gt;</code></dt>
+<dd>The program's command-line arguments, anywhere in the program (<code>main</code> may also take them as a parameter).</dd>
+<dt id="fn-env"><code>env(name: String) -&gt; Option&lt;String&gt;</code></dt>
+<dd>The variable <code>name</code> of the environment the program was started with, or <code>None</code>. Needs the effect <code>io</code>.</dd>
+<dt id="fn-random_bytes"><code>random_bytes(n: Int) -&gt; Bytes</code></dt>
+<dd><code>n</code> bytes from the operating system's source of randomness (<code>/dev/urandom</code>), for keys and nonces; at most 1073741824 at a time. Needs the effect <code>io</code>.</dd>
+<dt id="fn-clock_ns"><code>clock_ns() -&gt; Int</code></dt>
+<dd>Nanoseconds on a clock that never goes back, counted from a start of its own: two readings say how long something took. Needs the effect <code>io</code>.</dd>
+<dt id="fn-unix_ms"><code>unix_ms() -&gt; Int</code></dt>
+<dd>The machine's time of day, in milliseconds since 1970-01-01T00:00:00Z. Whoever sets the machine's clock can set it back. Needs the effect <code>io</code>.</dd>
+</dl>
+<h3 id="files">Files and directories</h3>
+<p>Each of these needs the effect <code>io</code>. A call that can fail gives a <code>Result</code> whose error is a text that says why. At work: <a href="programs.html">Modules, effects and I/O</a>.</p>
+<dl class="terms">
+<dt id="fn-open"><code>open(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
+<dd>Opens a file for reading. Needs the effect <code>io</code>.</dd>
+<dt id="fn-create"><code>create(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
+<dd>Opens a file for writing, made empty first (made if it is not there). Needs the effect <code>io</code>.</dd>
+<dt id="fn-open_append"><code>open_append(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
+<dd>Opens a file for writing at its end (made if it is not there). Needs the effect <code>io</code>.</dd>
+<dt id="fn-stdin"><code>stdin() -&gt; File</code></dt>
+<dd>The program's standard input. Needs the effect <code>io</code>.</dd>
+<dt id="fn-stdout"><code>stdout() -&gt; File</code></dt>
+<dd>The program's standard output. Needs the effect <code>io</code>.</dd>
+<dt id="fn-stderr"><code>stderr() -&gt; File</code></dt>
+<dd>The program's standard error. Needs the effect <code>io</code>.</dd>
+<dt id="fn-read"><code>read(f: File, most: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>At most <code>most</code> bytes from the file; none at its end. Needs the effect <code>io</code>.</dd>
+<dt id="fn-read_line"><code>read_line(f: File) -&gt; Result&lt;Option&lt;String&gt;, String&gt;</code></dt>
+<dd>The next line, without its end; <code>None</code> at the end of the file. Needs the effect <code>io</code>.</dd>
+<dt id="fn-write"><code>write(f: File, data: String or Bytes) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Writes a string or bytes to the file. Needs the effect <code>io</code>.</dd>
+<dt id="fn-flush"><code>flush(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Hands what was written to the operating system. Needs the effect <code>io</code>.</dd>
+<dt id="fn-sync"><code>sync(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Forces what was written to the device. Needs the effect <code>io</code>.</dd>
+<dt id="fn-close"><code>close(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Ends the use of the file. Needs the effect <code>io</code>.</dd>
+<dt id="fn-seek"><code>seek(f: File, at: Int) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Moves to the byte <code>at</code>, counted from the start. Needs the effect <code>io</code>.</dd>
+<dt id="fn-position"><code>position(f: File) -&gt; Result&lt;Int, String&gt;</code></dt>
+<dd>The byte the file is at, counted from the start. Needs the effect <code>io</code>.</dd>
+<dt id="fn-file_exists"><code>file_exists(path: String) -&gt; Bool</code></dt>
+<dd>Whether there is a file at <code>path</code>. Needs the effect <code>io</code>.</dd>
+<dt id="fn-file_size"><code>file_size(path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
+<dd>The size of the file in bytes. Needs the effect <code>io</code>.</dd>
+<dt id="fn-rename_file"><code>rename_file(from: String, to: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Renames a file; within one file system it replaces <code>to</code> in one step. Needs the effect <code>io</code>.</dd>
+<dt id="fn-remove_file"><code>remove_file(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Removes a file. Needs the effect <code>io</code>.</dd>
+<dt id="fn-list_dir"><code>list_dir(path: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
+<dd>The names in a directory, without <code>.</code> and <code>..</code>, in the order of their bytes, so every machine lists a directory alike. Needs the effect <code>io</code>.</dd>
+<dt id="fn-make_dir"><code>make_dir(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Makes each directory of the path that is not there yet; one that is there is kept, a file in the way is an error. Needs the effect <code>io</code>.</dd>
+<dt id="fn-remove_dir"><code>remove_dir(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
+<dd>Removes an empty directory. Needs the effect <code>io</code>.</dd>
+<dt id="fn-is_dir"><code>is_dir(path: String) -&gt; Bool</code></dt>
+<dd>Whether there is a directory at <code>path</code>. Needs the effect <code>io</code>.</dd>
+<dt id="fn-modified_ms"><code>modified_ms(path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
+<dd>When the file or directory was last changed, in milliseconds since 1970-01-01T00:00:00Z, as <code>unix_ms()</code> counts. Needs the effect <code>io</code>.</dd>
+</dl>
+<h3 id="atomics">Atomics</h3>
+<p>An <code>Atomic&lt;Int&gt;</code> or <code>Atomic&lt;U64&gt;</code> is one integer shared by every copy (a <code>let</code>, an argument, a message) and changed by atomic instructions, without a lock. Each operation can also be written as a method: <code>a.load()</code>, <code>a.fetch_add(1)</code>. At work: <a href="concurrency.html">Concurrency</a>.</p>
+<dl class="terms">
+<dt id="fn-atomic"><code>atomic(x: Int or U64) -&gt; Atomic&lt;Int&gt; or Atomic&lt;U64&gt;</code></dt>
+<dd>A new atomic integer holding <code>x</code>.</dd>
+<dt id="fn-load"><code>load(a: Atomic&lt;T&gt;) -&gt; T; load(S, path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
+<dd>Of an atomic, its value. Of a space and a path (effects <code>io</code> and <code>actor_io</code>): the entries of a file <code>save</code> wrote, read into the empty space <code>S</code>; how many; an error if <code>S</code> is not empty or the file does not fit it (its settings differ).</dd>
+<dt id="fn-store"><code>store(a: Atomic&lt;T&gt;, x: T)</code></dt>
+<dd>The value becomes <code>x</code>.</dd>
+<dt id="fn-exchange"><code>exchange(a: Atomic&lt;T&gt;, x: T) -&gt; T</code></dt>
+<dd>The value before; it becomes <code>x</code>.</dd>
+<dt id="fn-fetch_add"><code>fetch_add(a: Atomic&lt;T&gt;, x: T) -&gt; T</code></dt>
+<dd>The value before <code>x</code> was added; the sum wraps as the integer's does.</dd>
+<dt id="fn-fetch_sub"><code>fetch_sub(a: Atomic&lt;T&gt;, x: T) -&gt; T</code></dt>
+<dd>The value before <code>x</code> was taken away.</dd>
+<dt id="fn-compare_exchange"><code>compare_exchange(a: Atomic&lt;T&gt;, expected: T, x: T) -&gt; T</code></dt>
+<dd>The value it found; when that was <code>expected</code>, the value became <code>x</code>. The step of every lock-free loop: read, work out, put back only if nobody changed it.</dd>
+</dl>
+<h3 id="parmaps">ParMap, ParSet and ParIndex</h3>
+<p>Ordered maps and sets shared by threads and actors, lock-free: every copy is the same map. <code>par_map()</code> and <code>par_set()</code> make one; the rest are methods, called <code>m.put(k, v)</code>. A walk's function takes a map's key and value, <code>fn(k, v)</code>, or a set's value, <code>fn(x)</code>, and gives a <code>Bool</code>: <code>false</code> stops the walk. An index (<code>index</code>, <code>index_z</code>) reads as its map does: <code>get</code>, <code>has</code>, the firsts and lasts, the pops, the walks, <code>keys_from</code> and <code>values_from</code>, with its own key. At work: <a href="concurrency.html">Concurrency</a>.</p>
+<dl class="terms">
+<dt id="fn-par_map"><code>par_map() -&gt; ParMap&lt;K, V&gt;</code></dt>
+<dd>An empty <code>ParMap</code> of the type the place says (<code>let m: ParMap&lt;String, Int&gt; = par_map();</code>).</dd>
+<dt id="fn-par_set"><code>par_set() -&gt; ParSet&lt;T&gt;</code></dt>
+<dd>An empty <code>ParSet</code> of the type the place says.</dd>
+</dl>
+<h3 id="parops">ParMap, ParSet and ParIndex: the methods</h3>
+<p>Called on a map <code>m</code>, a set <code>s</code> or an index made from one. At work: <a href="concurrency.html">Concurrency</a>.</p>
+<dl class="terms">
+<dt id="par-put"><code>m.put(k: K, v: V) -&gt; Option&lt;V&gt;</code></dt>
+<dd>Puts <code>v</code> under <code>k</code>; the value <code>k</code> had before, or <code>None</code>.</dd>
+<dt id="par-put_new"><code>m.put_new(k: K, v: V) -&gt; Bool</code></dt>
+<dd>Puts <code>v</code> under <code>k</code> only when <code>k</code> is not there; whether it was new (a key that is there keeps its value).</dd>
+<dt id="par-add"><code>s.add(x: T) -&gt; Bool</code></dt>
+<dd>Puts <code>x</code> in the set; whether it was new.</dd>
+<dt id="par-remove"><code>m.remove(k: K) -&gt; Option&lt;V&gt;; s.remove(x: T) -&gt; Bool</code></dt>
+<dd>Takes out the entry of <code>k</code> and gives its value; of a set, whether <code>x</code> was there.</dd>
+<dt id="par-get"><code>m.get(k: K) -&gt; Option&lt;V&gt;</code></dt>
+<dd>The value of <code>k</code>, or <code>None</code>.</dd>
+<dt id="par-has"><code>m.has(k: K) -&gt; Bool</code></dt>
+<dd>Whether <code>k</code> is there (a set's value).</dd>
+<dt id="par-size"><code>m.size() -&gt; Int</code></dt>
+<dd>The number of entries.</dd>
+<dt id="par-first"><code>m.first() -&gt; Option&lt;V&gt;</code></dt>
+<dd>The value with the lowest key (of a set, the lowest value).</dd>
+<dt id="par-last"><code>m.last() -&gt; Option&lt;V&gt;</code></dt>
+<dd>The value with the highest key.</dd>
+<dt id="par-first_key"><code>m.first_key() -&gt; Option&lt;K&gt;</code></dt>
+<dd>The lowest key.</dd>
+<dt id="par-last_key"><code>m.last_key() -&gt; Option&lt;K&gt;</code></dt>
+<dd>The highest key.</dd>
+<dt id="par-pop_first"><code>m.pop_first() -&gt; Option&lt;V&gt;</code></dt>
+<dd>Takes out the entry with the lowest key and gives its value. Of an index, the entry leaves the map and every other index at one moment.</dd>
+<dt id="par-pop_last"><code>m.pop_last() -&gt; Option&lt;V&gt;</code></dt>
+<dd>Takes out the entry with the highest key and gives its value.</dd>
+<dt id="par-walk"><code>m.walk(f)</code></dt>
+<dd>Calls <code>f</code> with each entry, lowest key first, until it gives <code>false</code>.</dd>
+<dt id="par-walk_back"><code>m.walk_back(f)</code></dt>
+<dd>The same, highest key first.</dd>
+<dt id="par-walk_from"><code>m.walk_from(k: K, f)</code></dt>
+<dd>The same for the keys from <code>k</code> up.</dd>
+<dt id="par-walk_back_from"><code>m.walk_back_from(k: K, f)</code></dt>
+<dd>The same for the keys from <code>k</code> down.</dd>
+<dt id="par-walk_between"><code>m.walk_between(lo: K, hi: K, f)</code></dt>
+<dd>The same for the keys from <code>lo</code> to <code>hi</code>, both included, lowest first.</dd>
+<dt id="par-walk_back_between"><code>m.walk_back_between(lo: K, hi: K, f)</code></dt>
+<dd>The same, highest first.</dd>
+<dt id="par-keys_from"><code>m.keys_from(k: K, n: Int) -&gt; List&lt;K&gt;</code></dt>
+<dd>At most <code>n</code> keys, from <code>k</code> up.</dd>
+<dt id="par-values_from"><code>m.values_from(k: K, n: Int) -&gt; List&lt;V&gt;</code></dt>
+<dd>At most <code>n</code> values, of the keys from <code>k</code> up.</dd>
+<dt id="par-index"><code>m.index(f) -&gt; ParIndex&lt;I, K, V&gt;; s.index(f) -&gt; ParIndex&lt;I, T&gt;</code></dt>
+<dd>A second order of the same entries, by the key <code>f</code> works out from each value (<code>m.index(fn(v) =&gt; v.age)</code>). Made before the first value goes in; at most 7 to a map. <code>f</code> gives the key and does nothing else (E0327).</dd>
+<dt id="par-index_z"><code>m.index_z(f) -&gt; ParIndex&lt;P, K, V&gt;</code></dt>
+<dd>An order of the entries by a point <code>f</code> gives (a struct of 1 to 16 numbers), in Z order: the bits of the coordinates interleaved, the highest first. <code>within</code> walks a box of it.</dd>
+<dt id="par-within"><code>m.within(lo, hi, f)</code></dt>
+<dd>Calls <code>f</code> with each entry whose point lies in the box from <code>lo</code> to <code>hi</code> (each coordinate between those of <code>lo</code> and <code>hi</code>, both included). On a Z order it jumps over the stretches outside the box (BIGMIN); on an ordinary order by a number or a struct of numbers it walks the keys from <code>lo</code> to <code>hi</code>.</dd>
+</dl>
+<h3 id="actors">Actors</h3>
+<p>About the actors of a program. Each needs the effect <code>actor_io</code>. At work: <a href="concurrency.html">Concurrency</a>.</p>
+<dl class="terms">
+<dt id="fn-is_active"><code>is_active(a) -&gt; Bool</code></dt>
+<dd>Whether the actor is in memory now (not yet created, passivated and stopped actors are not). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-state_of"><code>state_of(a) -&gt; String</code></dt>
+<dd><code>idle</code>, <code>active</code>, <code>passive</code> or <code>stopped</code>. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-activations"><code>activations(a) -&gt; Int</code></dt>
+<dd>How many times the actor has been brought into memory. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-passivations"><code>passivations(a) -&gt; Int</code></dt>
+<dd>How many times it has been passivated: its state written out and its memory let go. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-restarts"><code>restarts(a) -&gt; Int</code></dt>
+<dd>How many times it was restarted after a failure (the <code>restart</code> policy). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-passivate"><code>passivate(a) -&gt; Bool</code></dt>
+<dd>Passivates the actor now: its snapshot is taken (written to the store if there is one) and it leaves memory; the next message brings it back. Whether it was passivated: false for an actor not in memory or one that is <code>pinned</code>. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-checkpoint"><code>checkpoint()</code></dt>
+<dd>Inside a handler: takes the running actor's snapshot now (and writes it to the store), so a restart starts from here (E0705 elsewhere). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-settle"><code>settle()</code></dt>
+<dd>At the top level: runs until no message is left anywhere (E0705 elsewhere). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-sweep"><code>sweep() -&gt; Int</code></dt>
+<dd>Passivates every actor that has been idle for its idle time; how many. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-advance"><code>advance(d: Duration)</code></dt>
+<dd>Moves the clock of a deterministic run forward by <code>d</code>, so timers and idle times fall due without waiting. Needs the effect <code>actor_io</code>.</dd>
+</dl>
+<h3 id="vectors">Vectors and matrices</h3>
+<p>A <code>Vec</code> is a list of <code>Float</code>s; a matrix is a <code>List&lt;Vec&gt;</code> of rows. Arithmetic on vectors (<code>+ - * /</code>) and these sums are fused kernels: one pass over the items, no list in between. At work: <a href="math.html">Math and geometric algebra</a>.</p>
+<dl class="terms">
+<dt id="fn-dot"><code>dot(x: Vec, y: Vec) -&gt; Float</code></dt>
+<dd>The sum of the products of the items of <code>x</code> and <code>y</code>.</dd>
+<dt id="fn-norm"><code>norm(x: Vec) -&gt; Float</code></dt>
+<dd>The length of <code>x</code>: the square root of <code>dot(x, x)</code>.</dd>
+<dt id="fn-normalize"><code>normalize(x: Vec) -&gt; Vec</code></dt>
+<dd><code>x</code> divided by its length: a vector of length 1 in the same direction.</dd>
+<dt id="fn-dot_accurate"><code>dot_accurate(x: Vec, y: Vec) -&gt; Float</code></dt>
+<dd><code>dot</code>, summed as if in about twice the precision of a double and rounded once: where the items cancel, it keeps the digits a plain sum loses.</dd>
+<dt id="fn-norm_accurate"><code>norm_accurate(x: Vec) -&gt; Float</code></dt>
+<dd><code>norm</code>, summed the same way.</dd>
+<dt id="fn-matvec"><code>matvec(m: List&lt;Vec&gt;, x: Vec) -&gt; Vec</code></dt>
+<dd>The dot of each row of <code>m</code> with <code>x</code>.</dd>
+<dt id="fn-dots"><code>dots(a: List&lt;Vec&gt;, b: List&lt;Vec&gt;) -&gt; List&lt;Vec&gt;</code></dt>
+<dd>Row <code>r</code> holds the dot of row <code>r</code> of <code>a</code> with each row of <code>b</code>.</dd>
+<dt id="fn-distances"><code>distances(m: List&lt;Vec&gt;, q: Vec) -&gt; Vec</code></dt>
+<dd>The distance from each row of <code>m</code> to the point <code>q</code>.</dd>
+<dt id="fn-math_backend"><code>math_backend() -&gt; String</code></dt>
+<dd>Which level ran the kernels: <code>cpu</code>, <code>shared</code> or the name of a registered backend (for a <code>math { backend: gpu }</code> or <code>qpu</code> program, the level that took it).</dd>
+</dl>
+<h3 id="space-points">Spaces: points and distances</h3>
+<p>A space (<code>space S { dim: 16 }</code>) holds named points of a curved space in an EC-HNSW index. A position is a <code>Vec</code> of <code>dim</code> coordinates, normalised to a unit vector; where a function takes a position, a <code>Vec</code> or a <code>Point&lt;S&gt;</code> may be given. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-point"><code>point(S, v: Vec) -&gt; Point&lt;S&gt;</code></dt>
+<dd>The point of the space <code>S</code> at the position <code>v</code>.</dd>
+<dt id="fn-embed"><code>embed(S, text: String) -&gt; Point&lt;S&gt;</code></dt>
+<dd>The point the space's <code>embedding</code> (<code>hash</code>, or a registered plugin) gives a text. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-dist"><code>dist(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Float</code></dt>
+<dd>The geodesic distance: <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space (without the absolute value in a spherical one), from the chord where the angle is small. Exact.</dd>
+<dt id="fn-angle"><code>angle(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Angle</code></dt>
+<dd>The angle between two points, seen from the centre.</dd>
+<dt id="fn-cdist"><code>cdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Float</code></dt>
+<dd>The conformal distance, also written <code>a ~ b</code>: <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-omega"><code>omega(p: Point&lt;S&gt;) -&gt; Float</code></dt>
+<dd>The conformal scale at <code>p</code>: <code>omega0</code> plus one Gaussian bump for each anchor, times the zoom. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-pathdist"><code>pathdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;, steps: Int) -&gt; Float</code></dt>
+<dd>The conformal scale integrated along the arc from <code>a</code> to <code>b</code> in <code>steps</code> steps. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-anchor"><code>anchor(S, position, weight: Float, width: Float) -&gt; Int</code></dt>
+<dd>Adds a bump of the conformal field, <code>weight · exp(-dist² / (2 width²))</code> around <code>position</code>; its index. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-set_anchor"><code>set_anchor(S, index: Int, weight: Float, width: Float) -&gt; Bool</code></dt>
+<dd>Changes the bump <code>index</code>; false when there is none. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-zoom"><code>zoom(S, factor: Float)</code></dt>
+<dd>Scales the whole conformal field by <code>factor</code>. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-adapt"><code>adapt(S, position, target: Float, rate: Float) -&gt; Float</code></dt>
+<dd>Moves the field at <code>position</code> towards <code>target</code> by <code>rate</code>; the new value there. Needs the effect <code>actor_io</code>.</dd>
+</dl>
+<h3 id="space-entries">Spaces: entries</h3>
+<p>An entry is a name and a point (or a cap, a pair, a circle). Every name is also a virtual actor, reached through a hit's <code>.entity</code>. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-insert"><code>insert(S, name: String, position) -&gt; Int; insert(S, name, position, tags: List&lt;String&gt;) -&gt; Int</code></dt>
+<dd>Puts the entry <code>name</code> at <code>position</code>, with <code>tags</code> if given; the entry's top layer in the index. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-update"><code>update(S, name: String, position) -&gt; Bool</code></dt>
+<dd>Moves the entry to a new position; false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-remove"><code>remove(S, name: String) -&gt; Bool</code></dt>
+<dd>Removes the entry (it is passed over until <code>compact</code>); false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-lookup"><code>lookup(S, name: String) -&gt; Point&lt;S&gt;</code></dt>
+<dd>The entry's point. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-size"><code>size(S) -&gt; Int</code></dt>
+<dd>How many entries the space holds. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-layers"><code>layers(S) -&gt; Int</code></dt>
+<dd>How many layers the index has: its top layer plus one. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-layer"><code>layer(S, name: String) -&gt; Int</code></dt>
+<dd>The entry's top layer. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-repair"><code>repair(S) -&gt; Int</code></dt>
+<dd>Relinks every entry that links to a removed one, through the removed one's own links; how many lists of links were rewritten. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-compact"><code>compact(S) -&gt; Int</code></dt>
+<dd><code>repair</code>, then drops the removed entries from memory; how many were dropped. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_all"><code>insert_all(S, names: List&lt;String&gt;, positions: List&lt;Vec&gt;) -&gt; Int</code></dt>
+<dd>Inserts many entries in one message, shared out among the program's threads; how many. The graph is the same on one thread or many. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-tag"><code>tag(S, name: String, tag: String) -&gt; Bool</code></dt>
+<dd>Gives the entry a tag; false when it had it already or the name is unknown. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-untag"><code>untag(S, name: String, tag: String) -&gt; Bool</code></dt>
+<dd>Takes a tag off the entry; false when it did not have it or the name is unknown. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-tags"><code>tags(S, name: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The entry's tags. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-save"><code>save(S, path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
+<dd>Writes the space to a file, or appends to it what changed since the last save; the bytes this save wrote. <a href="#fn-load"><code>load</code></a> reads it back. Needs the effects <code>io</code> and <code>actor_io</code>.</dd>
+<dt id="fn-space_bytes"><code>space_bytes(S) -&gt; Int</code></dt>
+<dd>The bytes the index and its names hold in memory. Needs the effect <code>actor_io</code>.</dd>
+</dl>
+<h3 id="space-search">Spaces: search</h3>
+<p>A search gives a list of hits, nearest first: each hit has <code>.name</code>, <code>.dist</code> and <code>.entity</code>. The searches through the index are approximate; <code>exact</code> and <code>exact_where</code> scan every entry. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-nearest"><code>nearest(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The <code>k</code> entries nearest <code>q</code> by conformal distance, found through the index: <code>take(refine(hop(S, q, 1), ef_search), k)</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-exact"><code>exact(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The same by scanning every point: exact, at the cost of a pass over the space. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-hop"><code>hop(S, q, layer: Int) -&gt; Route&lt;S&gt;</code></dt>
+<dd>A route: the greedy descent from the top layer down to <code>layer</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-refine"><code>refine(route: Route&lt;S&gt;, ef: Int) -&gt; Route&lt;S&gt;</code></dt>
+<dd>The route continued down to layer 0 with a beam of <code>ef</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-take"><code>take(route: Route&lt;S&gt;, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The best <code>k</code> hits of a route. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-within"><code>within(S, q, radius: Float) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>Every entry found within a conformal radius of <code>q</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-arc"><code>arc(S, a, b, steps: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The <code>k</code> nearest to each of <code>steps + 1</code> points along the arc from <code>a</code> to <code>b</code>, without repeats. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-recall"><code>recall(found: List&lt;Hit&lt;S&gt;&gt;, truth: List&lt;Hit&lt;S&gt;&gt;) -&gt; Float</code></dt>
+<dd>The share of <code>truth</code> that is in <code>found</code>: 1 when an approximate search found every exact hit.</dd>
+<dt id="fn-nearest_where"><code>nearest_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The <code>k</code> nearest entries that carry <code>tag</code>, filtered inside the search, so <code>k</code> come back where a filter afterwards would leave few. It scans the tagged entries instead when that costs fewer distances. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-exact_where"><code>exact_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The same by scanning the entries with the tag: exact. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-nearest_all"><code>nearest_all(S, queries: List&lt;Vec&gt;, k: Int) -&gt; List&lt;List&lt;Hit&lt;S&gt;&gt;&gt;</code></dt>
+<dd><code>nearest</code> for each query, shared out among the program's threads; the same hits as one <code>nearest</code> at a time. Needs the effect <code>approx_route</code>.</dd>
+</dl>
+<h3 id="space-caps">Spaces: caps</h3>
+<p>A cap is a region of the sphere: a centre and an angular radius. Caps nest, so they hold concepts and their kinds: a cap inside another is a kind of it. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-insert_cap"><code>insert_cap(S, name: String, centre, radius: Float) -&gt; Int; insert_cap(S, name, centre, radius, tags) -&gt; Int</code></dt>
+<dd>Puts a cap in the space; its top layer, as <code>insert</code> gives. A radius over the diameter is the diameter; a negative one or one not finite is an error. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cap_radius"><code>cap_radius(S, name: String) -&gt; Float</code></dt>
+<dd>The entry's radius; 0 for a point. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-set_radius"><code>set_radius(S, name: String, r: Float) -&gt; Bool</code></dt>
+<dd>Changes the radius (0 makes a cap a point again); false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cap_relation"><code>cap_relation(S, a: String, b: String) -&gt; String</code></dt>
+<dd>How <code>a</code> meets <code>b</code>, exactly, from the distance <code>d</code> of the centres and the radii: <code>"equal"</code> (the same centre and radius), <code>"contains"</code> (<code>a</code> holds <code>b</code>: <code>b</code> is an <code>a</code>), <code>"inside"</code> (<code>b</code> holds <code>a</code>), <code>"overlaps"</code> (some <code>a</code> are <code>b</code>), <code>"touches"</code> (the boundaries meet at one point) or <code>"disjoint"</code> (no <code>a</code> is a <code>b</code>). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cap_gap"><code>cap_gap(S, a: String, b: String) -&gt; Float</code></dt>
+<dd><code>max(0, d - ra - rb)</code>: how far apart the boundaries are. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cap_depth"><code>cap_depth(S, a: String, b: String) -&gt; Float</code></dt>
+<dd><code>ra - d - rb</code>: at least 0 exactly when <code>a</code> contains <code>b</code>, and how deep. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cap_lens"><code>cap_lens(S, a: String, b: String) -&gt; Float</code></dt>
+<dd>The length of the lens of two caps along the line of their centres: <code>max(0, min(ra + rb - d, 2 min(ra, rb)))</code>. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-caps_containing"><code>caps_containing(S, q) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The caps that hold the position <code>q</code>, the smallest radius first (<code>.dist</code> is the radius). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-caps_over"><code>caps_over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The caps that hold the entry, itself left out, the smallest first: its kinds, the most specific first. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-caps_under"><code>caps_under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The entries the cap holds, itself left out, nearest its centre first (<code>.dist</code> is the distance). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-caps_overlapping"><code>caps_overlapping(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The caps that cross the entry without either holding the other, the deepest lens first. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-caps_disjoint"><code>caps_disjoint(S, name: String, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The <code>k</code> caps nearest the entry that do not meet it, the smallest gap first. Needs the effect <code>actor_io</code>.</dd>
+</dl>
+<h3 id="space-channels">Spaces: channels by grade</h3>
+<p>In a space declared with <code>channels: grade</code>, each grade of entry has a graph of its own: points (1), pairs (2), circles and lines (3), spheres and planes (4). An entry is linked to what it meets: inside and holds, on and through, end and joins. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-insert_pair"><code>insert_pair(S, name: String, a: String, b: String) -&gt; Int</code></dt>
+<dd>The pair of the points <code>a</code> and <code>b</code>, as an entry; its top layer. An error when <code>a</code> or <code>b</code> is no point, when they are one point, or when they are antipodal (no one arc joins them). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_circle"><code>insert_circle(S, name: String, a: String, b: String, c: String) -&gt; Int</code></dt>
+<dd>The circle through the points <code>a</code>, <code>b</code> and <code>c</code>; its top layer. An error when two of them are one point. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
+<dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The names the entry meets as <code>how</code> (<code>"inside"</code>, <code>"holds"</code>, <code>"on"</code>, <code>"through"</code>, <code>"end"</code> or <code>"joins"</code>), directly, in the order they came in. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-over"><code>over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>Every sphere that holds the entry, the smallest radius first (<code>.dist</code> is the radius). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-under"><code>under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>Everything inside the sphere, nearest its centre first; nothing for an entry that is no sphere. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-nearest_grade"><code>nearest_grade(S, g: Int, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The <code>k</code> entries of grade <code>g</code> nearest <code>q</code>, searched in that channel only. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-nearest_across"><code>nearest_across(S, q, from: Int, to: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>The entries of grade <code>to</code> that the entries of grade <code>from</code> nearest <code>q</code> meet, the <code>k</code> nearest <code>q</code>. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-level_up"><code>level_up(S, name: String) -&gt; String</code></dt>
+<dd>The entry of the same channel that a search for this one reaches one level above its top: the express lane over it (itself on the channel's top level). Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-level_down"><code>level_down(S, name: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The entry's links one level below its top (none on level 0). Needs the effect <code>approx_route</code>.</dd>
+</dl>
+<h3 id="space-graph">Spaces: the graph</h3>
+<p>The index is a graph that a program can walk. Removed entries are passed over. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
+<dl class="terms">
+<dt id="fn-neighbors"><code>neighbors(S, name: String, layer: Int) -&gt; List&lt;String&gt;</code></dt>
+<dd>The entry's links on a layer; none above its top layer. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-expand"><code>expand(S, name: String, hops: Int, limit: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
+<dd>A breadth-first walk of layer 0 from the entry, as one call: those one link away first, then two, each hop by its distance from the start (<code>.dist</code>), at most <code>limit</code> of them; the start left out. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-graph_path"><code>graph_path(S, from: String, to: String, max_hops: Int) -&gt; List&lt;String&gt;</code></dt>
+<dd>The fewest links between two entries, both ends included; nothing when <code>to</code> is more than <code>max_hops</code> links away. Needs the effect <code>approx_route</code>.</dd>
+</dl>
+<h3 id="ga">Geometric algebra: the algebra</h3>
+<p>The conformal geometric algebra of n dimensions. A multivector is a <code>Vec</code> of its 2^(n+2) coordinates, one for each blade; a point of n dimensions is a <code>Vec</code> of n. At work: <a href="math.html">Math and geometric algebra</a>.</p>
+<dl class="terms">
+<dt id="fn-ga_point"><code>ga_point(x: Vec) -&gt; Vec</code></dt>
+<dd>The point <code>x</code> (a <code>Vec</code> of n) as a null vector of the algebra.</dd>
+<dt id="fn-ga_unpoint"><code>ga_unpoint(X: Vec) -&gt; Vec</code></dt>
+<dd>The <code>Vec</code> of n of a point: its <code>e(k)</code> coordinates over <code>-X . einf</code>.</dd>
+<dt id="fn-ga_euclid"><code>ga_euclid(X: Vec) -&gt; Vec</code></dt>
+<dd>The <code>e1 .. en</code> coordinates of any multivector (n of them).</dd>
+<dt id="fn-ga_e0"><code>ga_e0(n: Int) -&gt; Vec</code></dt>
+<dd>The origin of the algebra of n dimensions.</dd>
+<dt id="fn-ga_einf"><code>ga_einf(n: Int) -&gt; Vec</code></dt>
+<dd>The point at infinity of the algebra of n dimensions.</dd>
+<dt id="fn-ga_blade"><code>ga_blade(n: Int, i: Int) -&gt; Vec</code></dt>
+<dd>The blade of coordinate <code>i</code>: the multivector with 1 there and 0 elsewhere.</dd>
+<dt id="fn-ga_gp"><code>ga_gp(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The geometric product <code>a b</code>.</dd>
+<dt id="fn-ga_outer"><code>ga_outer(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The outer product <code>a ^ b</code>.</dd>
+<dt id="fn-ga_inner"><code>ga_inner(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The inner product, as the left contraction: <code>e_A . e_B</code> is <code>e_A e_B</code> when the vectors of <code>A</code> are among those of <code>B</code>, else 0.</dd>
+<dt id="fn-ga_rev"><code>ga_rev(a: Vec) -&gt; Vec</code></dt>
+<dd>The reverse: the part of grade <code>g</code> times <code>(-1)^(g (g - 1) / 2)</code>.</dd>
+<dt id="fn-ga_grade"><code>ga_grade(a: Vec, k: Int) -&gt; Vec</code></dt>
+<dd>The part of grade <code>k</code>.</dd>
+<dt id="fn-ga_norm"><code>ga_norm(a: Vec) -&gt; Float</code></dt>
+<dd><code>sqrt(abs(&lt;a ~a&gt;_0))</code>.</dd>
+<dt id="fn-ga_dual"><code>ga_dual(a: Vec) -&gt; Vec</code></dt>
+<dd>The dual <code>a I^-1</code>, <code>I</code> the pseudoscalar.</dd>
+<dt id="fn-ga_undual"><code>ga_undual(a: Vec) -&gt; Vec</code></dt>
+<dd><code>a I</code>: the reverse of <code>ga_dual</code>.</dd>
+<dt id="fn-ga_involute"><code>ga_involute(a: Vec) -&gt; Vec</code></dt>
+<dd>The grade involution: the part of grade <code>g</code> times <code>(-1)^g</code>.</dd>
+<dt id="fn-ga_conjugate"><code>ga_conjugate(a: Vec) -&gt; Vec</code></dt>
+<dd>The Clifford conjugate: the part of grade <code>g</code> times <code>(-1)^(g (g + 1) / 2)</code>.</dd>
+<dt id="fn-ga_scalar"><code>ga_scalar(a: Vec) -&gt; Float</code></dt>
+<dd>The scalar part.</dd>
+<dt id="fn-ga_grades"><code>ga_grades(a: Vec) -&gt; List&lt;Int&gt;</code></dt>
+<dd>The grades with a coordinate that is not 0, in increasing order.</dd>
+<dt id="fn-ga_even"><code>ga_even(a: Vec) -&gt; Vec</code></dt>
+<dd>The parts of even grade.</dd>
+<dt id="fn-ga_odd"><code>ga_odd(a: Vec) -&gt; Vec</code></dt>
+<dd>The parts of odd grade.</dd>
+<dt id="fn-ga_rcontract"><code>ga_rcontract(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The right contraction <code>a |_ b</code>: <code>e_A e_B</code> when the vectors of <code>B</code> are among those of <code>A</code>, else 0.</dd>
+<dt id="fn-ga_scalar_product"><code>ga_scalar_product(a: Vec, b: Vec) -&gt; Float</code></dt>
+<dd><code>&lt;a b&gt;_0</code>, the scalar part of the geometric product.</dd>
+<dt id="fn-ga_commutator"><code>ga_commutator(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd><code>(a b - b a) / 2</code>.</dd>
+<dt id="fn-ga_vee"><code>ga_vee(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The regressive product <code>undual(dual(a) ^ dual(b))</code>.</dd>
+<dt id="fn-ga_versor_inverse"><code>ga_versor_inverse(v: Vec) -&gt; Vec</code></dt>
+<dd><code>~v / &lt;v ~v&gt;_0</code> of a versor or a blade; an error when <code>v ~v</code> is not a number or is 0.</dd>
+<dt id="fn-ga_inverse"><code>ga_inverse(a: Vec) -&gt; Vec</code></dt>
+<dd>The inverse of any multivector that has one, from the matrix of its left product (LU with partial pivoting and one step of refinement); an error when it is singular.</dd>
+<dt id="fn-ga_normalize"><code>ga_normalize(a: Vec) -&gt; Vec</code></dt>
+<dd><code>a / sqrt(abs(&lt;a ~a&gt;_0))</code>.</dd>
+<dt id="fn-ga_project"><code>ga_project(a: Vec, B: Vec) -&gt; Vec</code></dt>
+<dd>The projection <code>(a _| B) _| B^-1</code> of <code>a</code> onto the blade <code>B</code>.</dd>
+<dt id="fn-ga_reject"><code>ga_reject(a: Vec, B: Vec) -&gt; Vec</code></dt>
+<dd>The rejection: <code>a</code> minus its projection onto <code>B</code>.</dd>
+<dt id="fn-ga_exp"><code>ga_exp(B: Vec) -&gt; Vec</code></dt>
+<dd><code>exp(B)</code> of a bivector: closed forms when <code>B</code> is at most two commuting planes (rotations, boosts, moves, scalings, transversions, screws, a rotation with a scaling), else the series scaled and squared, to the last digits.</dd>
+<dt id="fn-ga_log"><code>ga_log(V: Vec) -&gt; Vec</code></dt>
+<dd>A bivector <code>B</code> with <code>exp(B) = V</code>, of the smallest angle, for a rotor, a translator, a dilator, a boost, a motor or two commuting planes.</dd>
+<dt id="fn-ga_sqrt"><code>ga_sqrt(V: Vec) -&gt; Vec</code></dt>
+<dd><code>exp(log(V) / 2)</code>: the motion halfway.</dd>
+<dt id="fn-ga_interp"><code>ga_interp(V1: Vec, V2: Vec, t: Float) -&gt; Vec</code></dt>
+<dd><code>exp(t log(V2 V1^-1)) V1</code>: <code>V1</code> at <code>t = 0</code>, <code>V2</code> at <code>t = 1</code>, the motion between at constant speed.</dd>
+</dl>
+<h3 id="ga-objects">Geometric algebra: objects and relations</h3>
+<p>Spheres, planes, rounds and flats, and how two of them lie. At work: <a href="math.html">Math and geometric algebra</a>.</p>
+<dl class="terms">
+<dt id="fn-ga_sphere"><code>ga_sphere(c: Vec, r: Float) -&gt; Vec</code></dt>
+<dd>The sphere of centre <code>c</code> and radius <code>r</code>, as a vector <code>S</code>: a point <code>P</code> is on it when <code>P . S</code> is 0, inside when it is above 0.</dd>
+<dt id="fn-ga_plane"><code>ga_plane(n: Vec, d: Float) -&gt; Vec</code></dt>
+<dd>The plane <code>n . x = d</code> (<code>n</code> of unit length, <code>d</code> its distance from the origin), the vector <code>n + d einf</code>; the side <code>n . x &gt; d</code> is its inside.</dd>
+<dt id="fn-ga_meet"><code>ga_meet(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The meet <code>undual(dual(a) ^ dual(b))</code>: the intersection of two subspaces spanned by points.</dd>
+<dt id="fn-ga_join"><code>ga_join(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The join <code>a ^ b</code>: the span of two subspaces that share no direction (0 when they share one).</dd>
+<dt id="fn-ga_round"><code>ga_round(points: List&lt;Vec&gt;) -&gt; Vec</code></dt>
+<dd><code>P1 ^ ... ^ Pk</code> of 1 to n + 1 points: a point, a point pair, a circle, a sphere...</dd>
+<dt id="fn-ga_flat"><code>ga_flat(points: List&lt;Vec&gt;) -&gt; Vec</code></dt>
+<dd><code>P1 ^ ... ^ Pk ^ einf</code> of 1 to n points: a flat point, a line, a plane...</dd>
+<dt id="fn-ga_center"><code>ga_center(X: Vec) -&gt; Vec</code></dt>
+<dd>The centre of a round: a dual sphere (a vector) or a direct round of any grade.</dd>
+<dt id="fn-ga_radius2"><code>ga_radius2(X: Vec) -&gt; Float</code></dt>
+<dd>The signed squared radius of a round, below 0 for an imaginary one.</dd>
+<dt id="fn-ga_direction"><code>ga_direction(X: Vec) -&gt; Vec</code></dt>
+<dd>The direction of a flat (<code>(q - p) ^ (r - p) ^ ...</code> of the flat through <code>p, q, r, ...</code>); the normal of a dual plane.</dd>
+<dt id="fn-ga_location"><code>ga_location(X: Vec) -&gt; Vec</code></dt>
+<dd>The point of a flat nearest the origin; the centre of a round.</dd>
+<dt id="fn-ga_ends"><code>ga_ends(T: Vec) -&gt; List&lt;Vec&gt;</code></dt>
+<dd>The two points of the point pair <code>P ^ Q</code>, in that order.</dd>
+<dt id="fn-ga_other_end"><code>ga_other_end(T: Vec, p: Vec) -&gt; Vec</code></dt>
+<dd>The end of the point pair that is not <code>p</code>.</dd>
+<dt id="fn-ga_kind"><code>ga_kind(X: Vec) -&gt; String</code></dt>
+<dd>What <code>X</code> is: <code>"point"</code>, <code>"sphere"</code>, <code>"imaginary sphere"</code>, <code>"plane"</code>, <code>"infinity"</code>, <code>"point pair"</code>, <code>"circle"</code>, <code>"flat point"</code>, <code>"line"</code>, <code>"tangent"</code>, <code>"direction"</code>, <code>"scalar"</code>, <code>"pseudoscalar"</code>, <code>"zero"</code>, <code>"mixed grades"</code> and the others of higher dimension.</dd>
+<dt id="fn-ga_relation"><code>ga_relation(a: Vec, b: Vec) -&gt; String</code></dt>
+<dd>How the regions of two dual objects lie: <code>"equal"</code>, <code>"inside"</code> (<code>a</code>'s region in <code>b</code>'s: is-a), <code>"contains"</code>, <code>"overlap"</code> (some <code>a</code> are <code>b</code>), <code>"cover"</code> (they overlap and every point is in one), <code>"disjoint"</code> (no <code>a</code> is <code>b</code>); with <code>" touching"</code> added when the boundaries touch.</dd>
+<dt id="fn-ga_lens"><code>ga_lens(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>Where the boundaries of two dual objects meet, as a direct round: the rim of the lens of two overlapping balls (imaginary when they do not meet).</dd>
+<dt id="fn-ga_radical"><code>ga_radical(a: Vec, b: Vec) -&gt; Vec</code></dt>
+<dd>The radical plane of two spheres (unit normal): the points of equal power to both, <code>a</code>'s side inside.</dd>
+<dt id="fn-ga_signed_distance"><code>ga_signed_distance(p: Vec, X: Vec) -&gt; Float</code></dt>
+<dd>The distance from the point <code>p</code> (n coordinates) to the boundary of <code>X</code>'s region: above 0 inside, below 0 outside.</dd>
+<dt id="fn-ga_gap"><code>ga_gap(a: Vec, b: Vec) -&gt; Float</code></dt>
+<dd><code>abs(c_a - c_b) - r_a - r_b</code> of two spheres: the room between them; below 0, how far they reach into each other.</dd>
+<dt id="fn-ga_inversive"><code>ga_inversive(a: Vec, b: Vec) -&gt; Float</code></dt>
+<dd><code>&lt;a ~b&gt;_0 / sqrt(abs(&lt;a ~a&gt;_0 &lt;b ~b&gt;_0))</code>: the cosine of the angle between two objects of one grade, kept by every conformal map.</dd>
+<dt id="fn-ga_angle"><code>ga_angle(a: Vec, b: Vec) -&gt; Float</code></dt>
+<dd>The angle between two objects: <code>acos</code> of <code>ga_inversive</code>, clipped to -1 .. 1.</dd>
+<dt id="fn-ga_cap"><code>ga_cap(u: Vec, alpha: Float) -&gt; Vec</code></dt>
+<dd>The cap of the unit sphere about the direction <code>u</code>, of angular radius <code>alpha</code> (0 to pi): <code>u / abs(u) + cos(alpha) e-</code>.</dd>
+<dt id="fn-ga_cap_center"><code>ga_cap_center(a: Vec) -&gt; Vec</code></dt>
+<dd>A cap's centre, a unit vector.</dd>
+<dt id="fn-ga_cap_radius"><code>ga_cap_radius(a: Vec) -&gt; Float</code></dt>
+<dd>A cap's angular radius.</dd>
+<dt id="fn-ga_cap_distance"><code>ga_cap_distance(x: Vec, a: Vec) -&gt; Float</code></dt>
+<dd><code>alpha - angle(x, centre)</code>: above 0 inside the cap.</dd>
+<dt id="fn-ga_dist"><code>ga_dist(X: Vec, Y: Vec) -&gt; Float</code></dt>
+<dd>The elliptic geodesic distance between the points of the unit sphere that <code>X</code> and <code>Y</code> give (each normalised): <code>dist</code> in an elliptic space of dim n.</dd>
+</dl>
+<h3 id="ga-maps">Geometric algebra: conformal maps</h3>
+<p>A map is a versor <code>V</code>; <code>ga_apply</code> or <code>ga_sandwich</code> applies it. At work: <a href="math.html">Math and geometric algebra</a>.</p>
+<dl class="terms">
+<dt id="fn-ga_rotor"><code>ga_rotor(B: Vec, angle: Float) -&gt; Vec</code></dt>
+<dd><code>cos(angle / 2) - sin(angle / 2) B / norm(B)</code>: the rotation by <code>angle</code> in the plane of the bivector <code>B</code>.</dd>
+<dt id="fn-ga_translator"><code>ga_translator(t: Vec) -&gt; Vec</code></dt>
+<dd><code>1 - t einf / 2</code>: the move by <code>t</code>.</dd>
+<dt id="fn-ga_dilator"><code>ga_dilator(n: Int, s: Float) -&gt; Vec</code></dt>
+<dd>The scaling by <code>s</code> about the origin: <code>cosh(l / 2) - sinh(l / 2) e+ e-</code>, <code>l = ln(s)</code>.</dd>
+<dt id="fn-ga_dilator_at"><code>ga_dilator_at(c: Vec, s: Float) -&gt; Vec</code></dt>
+<dd>The scaling by <code>s</code> about the point <code>c</code>.</dd>
+<dt id="fn-ga_inversion"><code>ga_inversion(c: Vec, r: Float) -&gt; Vec</code></dt>
+<dd>The inversion in the sphere of centre <code>c</code> and radius <code>r</code>: <code>x -&gt; c + r^2 (x - c) / abs(x - c)^2</code>.</dd>
+<dt id="fn-ga_reflection"><code>ga_reflection(n: Vec, d: Float) -&gt; Vec</code></dt>
+<dd>The reflection in the plane <code>n . x = d</code>.</dd>
+<dt id="fn-ga_transversor"><code>ga_transversor(b: Vec) -&gt; Vec</code></dt>
+<dd><code>1 - b e0</code>: the special conformal map <code>x -&gt; (x + b abs(x)^2) / (1 + 2 b . x + abs(b)^2 abs(x)^2)</code>.</dd>
+<dt id="fn-ga_motor"><code>ga_motor(c: Vec, B: Vec, angle: Float) -&gt; Vec</code></dt>
+<dd>The rotation by <code>angle</code> in the plane of the bivector <code>B</code> about the point <code>c</code>.</dd>
+<dt id="fn-ga_sphere_rotor"><code>ga_sphere_rotor(u: Vec, v: Vec) -&gt; Vec</code></dt>
+<dd>The rotation of the unit sphere that takes the direction <code>u</code> to <code>v</code> along the great circle through them.</dd>
+<dt id="fn-ga_boost"><code>ga_boost(d: Vec, t: Float) -&gt; Vec</code></dt>
+<dd><code>cosh(t / 2) - sinh(t / 2) d e-</code>: a conformal (Moebius) map of the unit sphere onto itself, toward <code>d</code>.</dd>
+<dt id="fn-ga_apply"><code>ga_apply(V: Vec, X: Vec) -&gt; Vec</code></dt>
+<dd><code>V X ~V</code>: an even versor of norm 1 applied to <code>X</code>.</dd>
+<dt id="fn-ga_sandwich"><code>ga_sandwich(V: Vec, X: Vec) -&gt; Vec</code></dt>
+<dd><code>V^ X V^-1</code>: any versor <code>V</code>, even or odd, of any norm, applied to <code>X</code>.</dd>
+<dt id="fn-ga_apply_all"><code>ga_apply_all(V: Vec, xs: List&lt;Vec&gt;) -&gt; List&lt;Vec&gt;</code></dt>
+<dd><code>V X ~V</code> for each <code>X</code> of <code>xs</code>, as one kernel: the matrix of the map is built once.</dd>
+<dt id="fn-ga_gp_all"><code>ga_gp_all(a: Vec, xs: List&lt;Vec&gt;) -&gt; List&lt;Vec&gt;</code></dt>
+<dd>The geometric product <code>a X</code> for each <code>X</code> of <code>xs</code>, as one kernel.</dd>
+</dl>
+<h3 id="quantum">Quantum</h3>
+<p>Qubits are values with one owner each (the checker follows them). Gates are statements, below. At work: <a href="quantum.html">Quantum</a>.</p>
+<dl class="terms">
+<dt id="fn-qubit"><code>qubit() -&gt; Qubit</code></dt>
+<dd>A new qubit in state 0, released at the end of its scope.</dd>
+<dt id="fn-qreg"><code>qreg(n: Int) -&gt; QReg</code></dt>
+<dd>A register of <code>n</code> qubits (1 to 24), each in state 0.</dd>
+<dt id="fn-prob"><code>prob(q: Qubit) -&gt; Float</code></dt>
+<dd>The probability of reading 1 from the qubit, read from the simulated state: an exact number (of a noisy state, when noise is configured). Needs the effect <code>quantum_stochastic</code>.</dd>
+<dt id="fn-expect"><code>expect(observable: String, qubits...) -&gt; Float</code></dt>
+<dd>The expectation value of a Pauli string (the letters I, X, Y and Z, one for each qubit: <code>expect("ZZ", r)</code>), read from the simulated state. Needs the effect <code>quantum_stochastic</code>.</dd>
+<dt id="fn-q_swap_kernel"><code>q_swap_kernel(u, v, S) -&gt; Float</code></dt>
+<dd>Encodes two positions of the space <code>S</code> as quantum states and estimates their overlap <code>|&lt;u|v&gt;|^2</code> with a swap test: <code>cos^2</code> of their geodesic distance in an elliptic space. With <code>shots: 0</code> (the default) the exact probability; with <code>shots: N</code> an estimate from <code>N</code> runs. Needs the effect <code>quantum_stochastic</code>.</dd>
+<dt id="fn-q_angle_sim"><code>q_angle_sim(a: QReg, b: QReg) -&gt; Float</code></dt>
+<dd>The same swap test for the states of two different registers (or qubits) of one size. Needs the effect <code>quantum_stochastic</code>.</dd>
+</dl>
+<h3 id="gates">Gates</h3>
+<p>A gate is a statement, not a call: <code>h q;</code>, <code>rx(0.5) q;</code>, <code>cx a, b;</code>. It takes single qubits (<code>r[0]</code>), and the modifiers <code>ctrl @</code>, <code>ctrl(n) @</code>, <code>negctrl @</code>, <code>inv @</code> and <code>pow(k) @</code> stand before it, the controls the first operands. A program declares gates of its own with <code>gate name(parameters) qubits { ... }</code>. A state is written with 0 and 1 for the states of a qubit. At work: <a href="quantum.html">Quantum</a>.</p>
+<dl class="terms">
+<dt id="gate-h"><code>h q;</code></dt>
+<dd>Hadamard: takes 0 to (0 + 1)/√2 and 1 to (0 − 1)/√2.</dd>
+<dt id="gate-x"><code>x q;</code></dt>
+<dd>Pauli X, the bit flip: 0 and 1 change places.</dd>
+<dt id="gate-y"><code>y q;</code></dt>
+<dd>Pauli Y: a bit flip and a phase flip, the matrix [[0, −i], [i, 0]].</dd>
+<dt id="gate-z"><code>z q;</code></dt>
+<dd>Pauli Z, the phase flip: 1 takes the sign −1.</dd>
+<dt id="gate-s"><code>s q;</code></dt>
+<dd>The phase gate: 1 takes the phase i (a quarter turn).</dd>
+<dt id="gate-sdg"><code>sdg q;</code></dt>
+<dd>The reverse of <code>s</code>: 1 takes the phase −i.</dd>
+<dt id="gate-t"><code>t q;</code></dt>
+<dd>The T gate: 1 takes the phase e^(iπ/4) (an eighth of a turn).</dd>
+<dt id="gate-tdg"><code>tdg q;</code></dt>
+<dd>The reverse of <code>t</code>: 1 takes the phase e^(−iπ/4).</dd>
+<dt id="gate-id"><code>id q;</code></dt>
+<dd>The identity: nothing changes (a place holder, e.g. for noise).</dd>
+<dt id="gate-rx"><code>rx(a) q;</code></dt>
+<dd>The rotation by the angle <code>a</code> about the X axis: [[cos(a/2), −i sin(a/2)], [−i sin(a/2), cos(a/2)]].</dd>
+<dt id="gate-ry"><code>ry(a) q;</code></dt>
+<dd>The rotation by <code>a</code> about the Y axis: [[cos(a/2), −sin(a/2)], [sin(a/2), cos(a/2)]].</dd>
+<dt id="gate-rz"><code>rz(a) q;</code></dt>
+<dd>The rotation by <code>a</code> about the Z axis: 0 takes the phase e^(−ia/2), 1 the phase e^(ia/2).</dd>
+<dt id="gate-p"><code>p(a) q;</code></dt>
+<dd>The phase gate of the angle <code>a</code>: 1 takes the phase e^(ia).</dd>
+<dt id="gate-u"><code>u(a, b, c) q;</code></dt>
+<dd>Any gate of one qubit, of three angles: [[cos(a/2), −e^(ic) sin(a/2)], [e^(ib) sin(a/2), e^(i(b+c)) cos(a/2)]].</dd>
+<dt id="gate-gphase"><code>gphase(a);</code></dt>
+<dd>Multiplies the whole state by e^(ia); it takes no qubit.</dd>
+<dt id="gate-cx"><code>cx c, t;</code></dt>
+<dd>Controlled X (also written <code>cnot</code>): flips <code>t</code> when <code>c</code> is 1.</dd>
+<dt id="gate-cz"><code>cz a, b;</code></dt>
+<dd>Controlled Z: the sign −1 when both are 1.</dd>
+<dt id="gate-swap"><code>swap a, b;</code></dt>
+<dd>Swaps the states of two qubits.</dd>
+<dt id="gate-iswap"><code>iswap a, b;</code></dt>
+<dd>Swaps two qubits and gives the swapped 01 and 10 the phase i.</dd>
+<dt id="gate-ccx"><code>ccx c1, c2, t;</code></dt>
+<dd>Toffoli (also written <code>toffoli</code>): flips <code>t</code> when <code>c1</code> and <code>c2</code> are both 1.</dd>
+</dl>
+<h2 id="library">The standard library</h2>
+<p>Ten modules written in Conforma. <code>import "std:list";</code> joins one to a program; <code>conforma lib std:list</code> prints its source. A function named <code>Type.name</code> is called on a value of the type: <code>s.add(x)</code>. At work: <a href="library.html">Standard library</a>.</p>
+<h3 id="lib-list">std:list - working on lists.</h3>
+<p>Each function is made for the types and the functions it is used with, so a call costs what the loop written by hand costs. A function that gives a list back makes a new one; one that takes its list <code>inout</code> changes the caller's own.</p>
+<dl class="terms">
+<dt id="std-list-each"><code>each&lt;T&gt;(xs: List&lt;T&gt;, f: Fn(T))</code></dt>
+<dd>Calls <code>f</code> with each item, first to last.</dd>
+<dt id="std-list-collect"><code>collect&lt;T, U&gt;(xs: List&lt;T&gt;, f: Fn(T) -&gt; U) -&gt; List&lt;U&gt;</code></dt>
+<dd>What <code>f</code> gives for each item, in order.</dd>
+<dt id="std-list-par_collect"><code>par_collect&lt;T, U&gt;(xs: List&lt;T&gt;, f: Fn(T) -&gt; U) -&gt; List&lt;U&gt;</code></dt>
+<dd>What <code>f</code> gives for each item, in order, as <code>collect</code> gives it. A compiled program with a pool of threads (<code>system { threads: 4 }</code>) shares the calls out among them, so <code>f</code> gives a value and does nothing else: it has no effect, does not print, uses no qubit, changes no variable around it and calls no function kept as a value (E0327).</dd>
+<dt id="std-list-par_collect_range"><code>par_collect_range&lt;U&gt;(from: Int, to: Int, f: Fn(Int) -&gt; U) -&gt; List&lt;U&gt;</code></dt>
+<dd>What <code>f</code> gives for each integer from <code>from</code> up to, not including, <code>to</code>, in order: what <code>par_collect(range(from, to), f)</code> gives, and that call is this one, so the list of the integers is never made. Its calls are shared out as those of <code>par_collect</code> are.</dd>
+<dt id="std-list-par_fold"><code>par_fold&lt;T, A&gt;(xs: List&lt;T&gt;, init: A, step: Fn(A, T) -&gt; A, combine: Fn(A, A) -&gt; A) -&gt; A</code></dt>
+<dd>One value worked out of all items, in parts. The parts are decided by the number of items alone: up to 1024 items make one part; more make at most 1024 parts of equal size, the last one shorter. Each part is folded with <code>step</code> from <code>init</code>, and the values of the parts are joined first to last with <code>combine</code>. A compiled program with a pool of threads folds the parts on its threads, and the value is the same on any number of threads, Floats included. <code>step</code> and <code>combine</code> give a value and do nothing else (E0327).</dd>
+<dt id="std-list-par_fold_range"><code>par_fold_range&lt;A&gt;(from: Int, to: Int, init: A, step: Fn(A, Int) -&gt; A, combine: Fn(A, A) -&gt; A) -&gt; A</code></dt>
+<dd><code>par_fold</code> over the integers from <code>from</code> up to, not including, <code>to</code>: what <code>par_fold(range(from, to), init, step, combine)</code> gives, and that call is this one, so the list of the integers is never made.</dd>
+<dt id="std-list-par_for"><code>par_for&lt;T&gt;(xs: List&lt;T&gt;, f: Fn(T))</code></dt>
+<dd>Calls <code>f</code> with each item. A compiled program with a pool of threads shares the calls out among them, in no fixed order, so <code>f</code> does nothing but give a value it drops, or change an <code>Atomic</code> (E0327).</dd>
+<dt id="std-list-par_for_range"><code>par_for_range(from: Int, to: Int, f: Fn(Int))</code></dt>
+<dd><code>par_for</code> over the integers from <code>from</code> up to, not including, <code>to</code>: what <code>par_for(range(from, to), f)</code> does, and that call is this one, so the list of the integers is never made.</dd>
+<dt id="std-list-keep"><code>keep&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; List&lt;T&gt;</code></dt>
+<dd>The items <code>test</code> holds for, in order.</dd>
+<dt id="std-list-fold"><code>fold&lt;T, A&gt;(xs: List&lt;T&gt;, start: A, step: Fn(A, T) -&gt; A) -&gt; A</code></dt>
+<dd>One value worked out of all items: <code>step(step(start, xs[0]), xs[1]) ...</code>.</dd>
+<dt id="std-list-any"><code>any&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; Bool</code></dt>
+<dd>Whether <code>test</code> holds for at least one item; stops at the first.</dd>
+<dt id="std-list-all"><code>all&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; Bool</code></dt>
+<dd>Whether <code>test</code> holds for every item; stops at the first it does not hold for.</dd>
+<dt id="std-list-count"><code>count&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; Int</code></dt>
+<dd>How many items <code>test</code> holds for.</dd>
+<dt id="std-list-find"><code>find&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; Option&lt;T&gt;</code></dt>
+<dd>The first item <code>test</code> holds for.</dd>
+<dt id="std-list-find_index"><code>find_index&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>Where the first item <code>test</code> holds for stands.</dd>
+<dt id="std-list-index_of"><code>index_of&lt;T&gt;(xs: List&lt;T&gt;, item: T) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>Where the first item equal to <code>item</code> stands.</dd>
+<dt id="std-list-contains"><code>contains&lt;T&gt;(xs: List&lt;T&gt;, item: T) -&gt; Bool</code></dt>
+<dd>Whether an item equal to <code>item</code> is in the list.</dd>
+<dt id="std-list-first"><code>first&lt;T&gt;(xs: List&lt;T&gt;) -&gt; Option&lt;T&gt;</code></dt>
+<dd>The first item; <code>None</code> of an empty list.</dd>
+<dt id="std-list-last"><code>last&lt;T&gt;(xs: List&lt;T&gt;) -&gt; Option&lt;T&gt;</code></dt>
+<dd>The last item; <code>None</code> of an empty list.</dd>
+<dt id="std-list-concat"><code>concat&lt;T&gt;(a: List&lt;T&gt;, b: List&lt;T&gt;) -&gt; List&lt;T&gt;</code></dt>
+<dd>The items of <code>a</code>, then those of <code>b</code>.</dd>
+<dt id="std-list-reverse"><code>reverse&lt;T&gt;(inout xs: List&lt;T&gt;)</code></dt>
+<dd>Turns the caller's list around where it is.</dd>
+<dt id="std-list-reversed"><code>reversed&lt;T&gt;(xs: List&lt;T&gt;) -&gt; List&lt;T&gt;</code></dt>
+<dd>The items last to first, as a new list.</dd>
+<dt id="std-list-range"><code>range(from: Int, to: Int) -&gt; List&lt;Int&gt;</code></dt>
+<dd>The integers from <code>from</code> up to, not including, <code>to</code>.</dd>
+<dt id="std-list-sort_by"><code>sort_by&lt;T&gt;(inout xs: List&lt;T&gt;, less: Fn(T, T) -&gt; Bool)</code></dt>
+<dd>Sorts the caller's list where it is, by <code>less(a, b)</code>: whether <code>a</code> comes before <code>b</code>. Items neither of which comes before the other keep the order they had (a merge sort: n log n calls of <code>less</code>, one copy of the list per pass).</dd>
+<dt id="std-list-sort"><code>sort&lt;T: Ordered&gt;(inout xs: List&lt;T&gt;)</code></dt>
+<dd>Sorts the caller's list where it is, smallest first, by <code>&lt;</code>.</dd>
+<dt id="std-list-sorted"><code>sorted&lt;T: Ordered&gt;(xs: List&lt;T&gt;) -&gt; List&lt;T&gt;</code></dt>
+<dd>A new list of the items, smallest first by <code>&lt;</code>; <code>xs</code> is not changed.</dd>
+<dt id="std-list-sorted_by"><code>sorted_by&lt;T&gt;(xs: List&lt;T&gt;, less: Fn(T, T) -&gt; Bool) -&gt; List&lt;T&gt;</code></dt>
+<dd>A new list of the items in the order <code>sort_by</code> gives; <code>xs</code> is not changed.</dd>
+<dt id="std-list-is_sorted"><code>is_sorted&lt;T: Ordered&gt;(xs: List&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Whether no item is smaller than the one before it.</dd>
+<dt id="std-list-lower_bound"><code>lower_bound&lt;T: Ordered&gt;(xs: List&lt;T&gt;, item: T) -&gt; Int</code></dt>
+<dd>In a sorted list: where the first item not smaller than <code>item</code> stands (<code>len(xs)</code> if every item is smaller). Halves the list each step.</dd>
+<dt id="std-list-binary_search"><code>binary_search&lt;T: Ordered&gt;(xs: List&lt;T&gt;, item: T) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>In a sorted list: where an item equal to <code>item</code> stands.</dd>
+<dt id="std-list-dedup"><code>dedup&lt;T&gt;(xs: List&lt;T&gt;) -&gt; List&lt;T&gt;</code></dt>
+<dd>The list without the items that repeat the one before them: of a sorted list, each value once.</dd>
+<dt id="std-list-largest"><code>largest&lt;T: Ordered&gt;(xs: List&lt;T&gt;) -&gt; Option&lt;T&gt;</code></dt>
+<dd>The largest item by <code>&lt;</code>; <code>None</code> of an empty list.</dd>
+<dt id="std-list-smallest"><code>smallest&lt;T: Ordered&gt;(xs: List&lt;T&gt;) -&gt; Option&lt;T&gt;</code></dt>
+<dd>The smallest item by <code>&lt;</code>; <code>None</code> of an empty list.</dd>
+</dl>
+<h3 id="lib-text">std:text - working on strings.</h3>
+<p>A string is UTF-8. Positions and lengths count bytes, as <code>len</code> and <code>slice</code> do; the functions that look at letters (<code>upper</code>, <code>lower</code>, <code>trim</code>) know the ASCII ones.</p>
+<dl class="terms">
+<dt id="std-text-starts_with"><code>starts_with(s: String, head: String) -&gt; Bool</code></dt>
+<dd>Whether <code>s</code> begins with <code>head</code>.</dd>
+<dt id="std-text-ends_with"><code>ends_with(s: String, tail: String) -&gt; Bool</code></dt>
+<dd>Whether <code>s</code> ends with <code>tail</code>.</dd>
+<dt id="std-text-find_from"><code>find_from(s: String, part: String, from: Int) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>Where <code>part</code> first stands in <code>s</code> at or after the byte <code>from</code>.</dd>
+<dt id="std-text-find_text"><code>find_text(s: String, part: String) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>Where <code>part</code> first stands in <code>s</code>, counted in bytes; <code>None</code> where it does not.</dd>
+<dt id="std-text-contains_text"><code>contains_text(s: String, part: String) -&gt; Bool</code></dt>
+<dd>Whether <code>part</code> stands somewhere in <code>s</code>.</dd>
+<dt id="std-text-split"><code>split(s: String, sep: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The parts of <code>s</code> between each <code>sep</code>: one part more than there are separators, so "a,,b" gives "a", "" and "b". An empty <code>sep</code> gives <code>s</code> whole.</dd>
+<dt id="std-text-lines"><code>lines(s: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The lines of a text: split at each line end, a carriage return before it dropped; a last line without an end counts, an end at the very end starts no empty line.</dd>
+<dt id="std-text-join"><code>join(parts: List&lt;String&gt;, sep: String) -&gt; String</code></dt>
+<dd>The parts with <code>sep</code> between them.</dd>
+<dt id="std-text-repeat"><code>repeat(s: String, times: Int) -&gt; String</code></dt>
+<dd><code>s</code> written <code>times</code> times.</dd>
+<dt id="std-text-replace"><code>replace(s: String, from: String, to: String) -&gt; String</code></dt>
+<dd><code>s</code> with every <code>from</code> turned into <code>to</code>, left to right. An empty <code>from</code> changes nothing.</dd>
+<dt id="std-text-is_space"><code>is_space(b: U8) -&gt; Bool</code></dt>
+<dd>Whether a byte is a space, a tab, a line end or a carriage return.</dd>
+<dt id="std-text-is_digit"><code>is_digit(b: U8) -&gt; Bool</code></dt>
+<dd>Whether a byte is one of the digits <code>0</code> .. <code>9</code>.</dd>
+<dt id="std-text-is_letter"><code>is_letter(b: U8) -&gt; Bool</code></dt>
+<dd>Whether a byte is an ASCII letter, <code>A</code> .. <code>Z</code> or <code>a</code> .. <code>z</code>.</dd>
+<dt id="std-text-trim_start"><code>trim_start(s: String) -&gt; String</code></dt>
+<dd><code>s</code> without the spaces, tabs, line ends and carriage returns at its start.</dd>
+<dt id="std-text-trim_end"><code>trim_end(s: String) -&gt; String</code></dt>
+<dd><code>s</code> without them at its end.</dd>
+<dt id="std-text-trim"><code>trim(s: String) -&gt; String</code></dt>
+<dd><code>s</code> without them at both ends.</dd>
+<dt id="std-text-upper"><code>upper(s: String) -&gt; String</code></dt>
+<dd><code>s</code> with its ASCII letters in upper case; other bytes as they are.</dd>
+<dt id="std-text-lower"><code>lower(s: String) -&gt; String</code></dt>
+<dd><code>s</code> with its ASCII letters in lower case; other bytes as they are.</dd>
+<dt id="std-text-pad_left"><code>pad_left(s: String, width: Int, fill: String) -&gt; String</code></dt>
+<dd><code>s</code> with the byte <code>fill</code> in front until it is <code>width</code> bytes long; a longer <code>s</code> is given back as it is.</dd>
+<dt id="std-text-pad_right"><code>pad_right(s: String, width: Int, fill: String) -&gt; String</code></dt>
+<dd><code>s</code> with the byte <code>fill</code> behind until it is <code>width</code> bytes long; a longer <code>s</code> is given back as it is.</dd>
+<dt id="std-text-parse_int"><code>parse_int(s: String) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>The integer a string of digits writes, with <code>-</code> or <code>+</code> in front if it has one. <code>None</code> for anything else: no digits, another character, spaces, a number outside <code>Int</code>.</dd>
+</dl>
+<h3 id="lib-map">std:map - working on maps.</h3>
+<p>A map keeps its entries in the order their keys were first set, and every function here walks them in that order. A function that gives a map back makes a new one. The names follow std:list, with what they work on at the end where a list has the plain name (<code>keep_entries</code>, <code>collect_values</code>), so both modules can be imported side by side.</p>
+<dl class="terms">
+<dt id="std-map-get_or"><code>get_or&lt;K, V&gt;(m: Map&lt;K, V&gt;, key: K, otherwise: V) -&gt; V</code></dt>
+<dd>The value at <code>key</code>, or <code>otherwise</code> when the map has no such key.</dd>
+<dt id="std-map-each_entry"><code>each_entry&lt;K, V&gt;(m: Map&lt;K, V&gt;, f: Fn(K, V))</code></dt>
+<dd>Calls <code>f</code> with each key and its value.</dd>
+<dt id="std-map-keep_entries"><code>keep_entries&lt;K, V&gt;(m: Map&lt;K, V&gt;, test: Fn(K, V) -&gt; Bool) -&gt; Map&lt;K, V&gt;</code></dt>
+<dd>The entries <code>test</code> holds for.</dd>
+<dt id="std-map-collect_values"><code>collect_values&lt;K, V, U&gt;(m: Map&lt;K, V&gt;, f: Fn(V) -&gt; U) -&gt; Map&lt;K, U&gt;</code></dt>
+<dd>The same keys, each with what <code>f</code> gives for its value.</dd>
+<dt id="std-map-fold_entries"><code>fold_entries&lt;K, V, A&gt;(m: Map&lt;K, V&gt;, start: A, step: Fn(A, K, V) -&gt; A) -&gt; A</code></dt>
+<dd>One value worked out of all entries: <code>step(step(start, k0, v0), k1, v1) ...</code>.</dd>
+<dt id="std-map-any_entry"><code>any_entry&lt;K, V&gt;(m: Map&lt;K, V&gt;, test: Fn(K, V) -&gt; Bool) -&gt; Bool</code></dt>
+<dd>Whether <code>test(key, value)</code> holds for at least one entry.</dd>
+<dt id="std-map-all_entries"><code>all_entries&lt;K, V&gt;(m: Map&lt;K, V&gt;, test: Fn(K, V) -&gt; Bool) -&gt; Bool</code></dt>
+<dd>Whether <code>test(key, value)</code> holds for every entry.</dd>
+<dt id="std-map-count_entries"><code>count_entries&lt;K, V&gt;(m: Map&lt;K, V&gt;, test: Fn(K, V) -&gt; Bool) -&gt; Int</code></dt>
+<dd>For how many entries <code>test(key, value)</code> holds.</dd>
+<dt id="std-map-find_key"><code>find_key&lt;K, V&gt;(m: Map&lt;K, V&gt;, test: Fn(K, V) -&gt; Bool) -&gt; Option&lt;K&gt;</code></dt>
+<dd>The key of the first entry <code>test</code> holds for.</dd>
+<dt id="std-map-key_of"><code>key_of&lt;K, V&gt;(m: Map&lt;K, V&gt;, value: V) -&gt; Option&lt;K&gt;</code></dt>
+<dd>The key of the first entry whose value equals <code>value</code>.</dd>
+<dt id="std-map-merge"><code>merge&lt;K, V&gt;(a: Map&lt;K, V&gt;, b: Map&lt;K, V&gt;) -&gt; Map&lt;K, V&gt;</code></dt>
+<dd>The entries of <code>a</code> and of <code>b</code> in one map: those of <code>a</code> first, then the keys only <code>b</code> has. Where both have a key, the value is that of <code>b</code>.</dd>
+<dt id="std-map-merge_with"><code>merge_with&lt;K, V&gt;(a: Map&lt;K, V&gt;, b: Map&lt;K, V&gt;, both: Fn(V, V) -&gt; V) -&gt; Map&lt;K, V&gt;</code></dt>
+<dd>The same, but where both have a key the value is <code>both(value in a, value in b)</code>.</dd>
+<dt id="std-map-from_lists"><code>from_lists&lt;K, V&gt;(ks: List&lt;K&gt;, vs: List&lt;V&gt;) -&gt; Map&lt;K, V&gt;</code></dt>
+<dd>A map from two lists: <code>ks[i]</code> to <code>vs[i]</code>, as far as the shorter list goes. A key that comes twice keeps its first place and its last value.</dd>
+<dt id="std-map-invert"><code>invert&lt;K, V&gt;(m: Map&lt;K, V&gt;) -&gt; Map&lt;V, K&gt;</code></dt>
+<dd>The values as keys and the keys as values. A value that comes twice keeps its last key.</dd>
+<dt id="std-map-group_by"><code>group_by&lt;T, K&gt;(xs: List&lt;T&gt;, key: Fn(T) -&gt; K) -&gt; Map&lt;K, List&lt;T&gt;&gt;</code></dt>
+<dd>The items of a list under what <code>key</code> gives for each: every key with the list of its items, in the order they came.</dd>
+<dt id="std-map-count_by"><code>count_by&lt;T, K&gt;(xs: List&lt;T&gt;, key: Fn(T) -&gt; K) -&gt; Map&lt;K, Int&gt;</code></dt>
+<dd>How many items of a list give each key.</dd>
+<dt id="std-map-index_by"><code>index_by&lt;T, K&gt;(xs: List&lt;T&gt;, key: Fn(T) -&gt; K) -&gt; Map&lt;K, T&gt;</code></dt>
+<dd>The items of a list by what <code>key</code> gives for each. Of two items with one key the later one stays.</dd>
+</dl>
+<h3 id="lib-set">std:set - a set of values, each held once.</h3>
+<p>A set keeps its values in the order they were first added, and every function here walks them in that order. A value is what a map's key may be: an integer, a String, a Bool, or a struct, an enum, an Option, a Result or a List made of them. A map holds the values, so adding one, looking one up and taking one out take about the same time however large the set is. <code>T: Key</code> says so: a set of a type that cannot be a map's key is refused where it is written (E0324). Two sets are equal (<code>==</code>) when they hold the same values, in whatever order.</p>
+<p><code>var seen: Set&lt;String&gt; = empty_set();</code>, then <code>seen.add("a")</code>, <code>seen.has("a")</code>.</p>
+<dl class="terms">
+<dt id="std-set-empty_set"><code>empty_set&lt;T: Key&gt;() -&gt; Set&lt;T&gt;</code></dt>
+<dd>A set with no values.</dd>
+<dt id="std-set-set_of"><code>set_of&lt;T: Key&gt;(xs: List&lt;T&gt;) -&gt; Set&lt;T&gt;</code></dt>
+<dd>The items of a list, each once, in the order of their first place in it.</dd>
+<dt id="std-set-Set-add"><code>Set.add&lt;T: Key&gt;(inout s: Set&lt;T&gt;, x: T) -&gt; Bool</code></dt>
+<dd>Puts <code>x</code> in the set: true when it was not there before. Called <code>s.add(x)</code>.</dd>
+<dt id="std-set-Set-add_all"><code>Set.add_all&lt;T: Key&gt;(inout s: Set&lt;T&gt;, xs: List&lt;T&gt;) -&gt; Int</code></dt>
+<dd>Puts each item of <code>xs</code> in the set: how many were not there before. Called <code>s.add_all(xs)</code>.</dd>
+<dt id="std-set-Set-remove"><code>Set.remove&lt;T: Key&gt;(inout s: Set&lt;T&gt;, x: T) -&gt; Bool</code></dt>
+<dd>Takes <code>x</code> out of the set: true when it was there. Called <code>s.remove(x)</code>.</dd>
+<dt id="std-set-Set-clear"><code>Set.clear&lt;T: Key&gt;(inout s: Set&lt;T&gt;)</code></dt>
+<dd>Takes every value out. Called <code>s.clear()</code>.</dd>
+<dt id="std-set-Set-has"><code>Set.has&lt;T: Key&gt;(s: Set&lt;T&gt;, x: T) -&gt; Bool</code></dt>
+<dd>Is <code>x</code> in the set? Called <code>s.has(x)</code>.</dd>
+<dt id="std-set-Set-size"><code>Set.size&lt;T: Key&gt;(s: Set&lt;T&gt;) -&gt; Int</code></dt>
+<dd>How many values the set holds. Called <code>s.size()</code>.</dd>
+<dt id="std-set-Set-is_empty"><code>Set.is_empty&lt;T: Key&gt;(s: Set&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Whether the set holds no value. Called <code>s.is_empty()</code>.</dd>
+<dt id="std-set-Set-values"><code>Set.values&lt;T: Key&gt;(s: Set&lt;T&gt;) -&gt; List&lt;T&gt;</code></dt>
+<dd>The values, in the order they were first added. Called <code>s.values()</code>.</dd>
+<dt id="std-set-Set-union"><code>Set.union&lt;T: Key&gt;(a: Set&lt;T&gt;, b: Set&lt;T&gt;) -&gt; Set&lt;T&gt;</code></dt>
+<dd>The values of <code>a</code>, then those of <code>b</code> that <code>a</code> does not hold. Called <code>a.union(b)</code>.</dd>
+<dt id="std-set-Set-intersection"><code>Set.intersection&lt;T: Key&gt;(a: Set&lt;T&gt;, b: Set&lt;T&gt;) -&gt; Set&lt;T&gt;</code></dt>
+<dd>The values of <code>a</code> that <code>b</code> holds too, in the order of <code>a</code>. Called <code>a.intersection(b)</code>.</dd>
+<dt id="std-set-Set-difference"><code>Set.difference&lt;T: Key&gt;(a: Set&lt;T&gt;, b: Set&lt;T&gt;) -&gt; Set&lt;T&gt;</code></dt>
+<dd>The values of <code>a</code> that <code>b</code> does not hold, in the order of <code>a</code>. Called <code>a.difference(b)</code>.</dd>
+<dt id="std-set-Set-is_subset"><code>Set.is_subset&lt;T: Key&gt;(a: Set&lt;T&gt;, b: Set&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Does <code>b</code> hold every value of <code>a</code>? Called <code>a.is_subset(b)</code>.</dd>
+<dt id="std-set-Set-is_disjoint"><code>Set.is_disjoint&lt;T: Key&gt;(a: Set&lt;T&gt;, b: Set&lt;T&gt;) -&gt; Bool</code></dt>
+<dd>Do <code>a</code> and <code>b</code> hold no value in common? Called <code>a.is_disjoint(b)</code>.</dd>
+</dl>
+<h3 id="lib-num">std:num - working on numbers.</h3>
+<p><code>Int</code> wraps when a result does not fit, as the integers of a fixed width do; the <code>checked_</code> functions and the <code>to_</code> conversions say so with <code>None</code> instead. A function with a type parameter is made for the number type it is used with: <code>Int</code>, <code>Float</code>, <code>F32</code>, or an integer of a fixed width. Built in, and so not here: <code>abs</code>, <code>min</code>, <code>max</code>, <code>pow</code> (of Floats), <code>floor</code>, <code>ceil</code>, <code>round</code>; <code>smallest</code> and <code>largest</code> of a list are in std:list.</p>
+<dl class="terms">
+<dt id="std-num-clamp"><code>clamp&lt;T: Ordered&gt;(x: T, lo: T, hi: T) -&gt; T</code></dt>
+<dd><code>x</code> kept within <code>lo</code> and <code>hi</code>: <code>lo</code> if it is smaller, <code>hi</code> if it is larger.</dd>
+<dt id="std-num-sign"><code>sign&lt;T: Number&gt;(x: T) -&gt; Int</code></dt>
+<dd>-1, 0 or 1: whether <code>x</code> is below zero, zero, or above it.</dd>
+<dt id="std-num-div_floor"><code>div_floor(a: Int, b: Int) -&gt; Int</code></dt>
+<dd>The quotient <code>a / b</code> rounded down (<code>/</code> rounds towards zero): <code>div_floor(-7, 2)</code> is -4. <code>b</code> is not zero.</dd>
+<dt id="std-num-mod_floor"><code>mod_floor(a: Int, b: Int) -&gt; Int</code></dt>
+<dd>The remainder that goes with <code>div_floor</code>: 0 or of the sign of <code>b</code> (<code>%</code> has the sign of <code>a</code>): <code>mod_floor(-7, 2)</code> is 1.</dd>
+<dt id="std-num-gcd"><code>gcd&lt;T: Integer&gt;(a: T, b: T) -&gt; T</code></dt>
+<dd>The largest whole number that divides both; never negative, and <code>gcd(0, 0)</code> is 0.</dd>
+<dt id="std-num-lcm"><code>lcm&lt;T: Integer&gt;(a: T, b: T) -&gt; T</code></dt>
+<dd>The smallest number above zero that both divide; 0 if one of them is 0.</dd>
+<dt id="std-num-ipow"><code>ipow&lt;T: Number&gt;(base: T, exponent: Int) -&gt; T</code></dt>
+<dd><code>base</code> multiplied by itself <code>exponent</code> times, by squaring: about log2(exponent) multiplications. <code>ipow(x, 0)</code> is 1. A negative <code>exponent</code> stops the program.</dd>
+<dt id="std-num-sum"><code>sum&lt;T: Number&gt;(xs: List&lt;T&gt;) -&gt; T</code></dt>
+<dd>All items added up; 0 of an empty list.</dd>
+<dt id="std-num-product"><code>product&lt;T: Number&gt;(xs: List&lt;T&gt;) -&gt; T</code></dt>
+<dd>All items multiplied; 1 of an empty list.</dd>
+<dt id="std-num-checked_add"><code>checked_add(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></dt>
+<dd><code>a + b</code>, or <code>None</code> where the sum does not fit an <code>Int</code>.</dd>
+<dt id="std-num-checked_sub"><code>checked_sub(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></dt>
+<dd><code>a - b</code>, or <code>None</code> where the difference does not fit an <code>Int</code>.</dd>
+<dt id="std-num-checked_mul"><code>checked_mul(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></dt>
+<dd><code>a * b</code>, or <code>None</code> where the product does not fit an <code>Int</code>.</dd>
+<dt id="std-num-to_u8"><code>to_u8(n: Int) -&gt; Option&lt;U8&gt;</code></dt>
+<dd>An <code>Int</code> as a <code>U8</code>, or <code>None</code> where it is outside 0 .. 255 (<code>u8(n)</code> keeps the low bits instead).</dd>
+<dt id="std-num-to_u16"><code>to_u16(n: Int) -&gt; Option&lt;U16&gt;</code></dt>
+<dd>An <code>Int</code> as a <code>U16</code>, or <code>None</code> where it is outside 0 .. 65535.</dd>
+<dt id="std-num-to_u32"><code>to_u32(n: Int) -&gt; Option&lt;U32&gt;</code></dt>
+<dd>An <code>Int</code> as a <code>U32</code>, or <code>None</code> where it is outside 0 .. 4294967295.</dd>
+<dt id="std-num-to_u64"><code>to_u64(n: Int) -&gt; Option&lt;U64&gt;</code></dt>
+<dd>An <code>Int</code> as a <code>U64</code>, or <code>None</code> where it is below 0.</dd>
+<dt id="std-num-to_i8"><code>to_i8(n: Int) -&gt; Option&lt;I8&gt;</code></dt>
+<dd>An <code>Int</code> as an <code>I8</code>, or <code>None</code> where it is outside -128 .. 127.</dd>
+<dt id="std-num-to_i16"><code>to_i16(n: Int) -&gt; Option&lt;I16&gt;</code></dt>
+<dd>An <code>Int</code> as an <code>I16</code>, or <code>None</code> where it is outside -32768 .. 32767.</dd>
+<dt id="std-num-to_i32"><code>to_i32(n: Int) -&gt; Option&lt;I32&gt;</code></dt>
+<dd>An <code>Int</code> as an <code>I32</code>, or <code>None</code> where it is outside -2147483648 .. 2147483647.</dd>
+<dt id="std-num-to_int"><code>to_int(n: U64) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>A <code>U64</code> as an <code>Int</code>; <code>None</code> above the largest <code>Int</code>. Every other integer of a fixed width fits: <code>int(x)</code>.</dd>
+<dt id="std-num-truncated"><code>truncated(x: Float) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>The whole part of a <code>Float</code> as an <code>Int</code>: 2.9 gives 2 and -2.9 gives -2, as <code>int(x)</code> does. <code>None</code> for what <code>int(x)</code> stops the program on: a number outside <code>Int</code>, an infinity, not-a-number.</dd>
+</dl>
+<h3 id="lib-time">std:time - clocks and the calendar.</h3>
+<p>Two clocks are built into the language, both read with the <code>io</code> effect. <code>clock_ns()</code> counts nanoseconds from a start of its own and never goes back: it says how long something took. <code>unix_ms()</code> is the time of day, in milliseconds since 1970-01-01T00:00:00Z; whoever sets the machine's clock can set it back.</p>
+<p>The calendar needs no clock. It is arithmetic on a Unix time - seconds since 1970-01-01T00:00:00Z, negative before - in UTC, in the Gregorian calendar carried back before its start, every day 86400 seconds long (a Unix time has no leap seconds).</p>
+<dl class="terms">
+<dt id="std-time-elapsed_ns"><code>elapsed_ns(since: Int) -&gt; Int with io</code></dt>
+<dd>The nanoseconds since the reading <code>since</code> of <code>clock_ns()</code> was taken. Needs the effect <code>io</code>.</dd>
+<dt id="std-time-elapsed"><code>elapsed(since: Int) -&gt; Duration with io</code></dt>
+<dd>The same as a <code>Duration</code>: <code>elapsed(start) &gt; 2s</code>, <code>elapsed(start) / 1ms</code>. Needs the effect <code>io</code>.</dd>
+<dt id="std-time-is_leap_year"><code>is_leap_year(year: Int) -&gt; Bool</code></dt>
+<dd>Whether a year has 366 days: every fourth year, but of the years that end a century only every fourth.</dd>
+<dt id="std-time-days_in_month"><code>days_in_month(year: Int, month: Int) -&gt; Int</code></dt>
+<dd>How many days a month has; 0 for a month that is not 1 .. 12.</dd>
+<dt id="std-time-days_from_date"><code>days_from_date(year: Int, month: Int, day: Int) -&gt; Int</code></dt>
+<dd>The days from 1970-01-01 to a date: 0 for that day, negative before it. A <code>day</code> past the end of its month counts on into the next month.</dd>
+<dt id="std-time-DateTime-from_unix"><code>DateTime.from_unix(seconds: Int) -&gt; DateTime</code></dt>
+<dd>The date and the time of day of a Unix time.</dd>
+<dt id="std-time-DateTime-unix"><code>DateTime.unix(t: DateTime) -&gt; Int</code></dt>
+<dd>The Unix time of a moment: the reverse of <code>DateTime.from_unix</code>. Called <code>t.unix()</code>.</dd>
+<dt id="std-time-DateTime-is_valid"><code>DateTime.is_valid(t: DateTime) -&gt; Bool</code></dt>
+<dd>Whether every part is in its range, and the day one that its month has. Called <code>t.is_valid()</code>.</dd>
+<dt id="std-time-DateTime-weekday"><code>DateTime.weekday(t: DateTime) -&gt; Int</code></dt>
+<dd>The day of the week: 1 for Monday up to 7 for Sunday. Called <code>t.weekday()</code>.</dd>
+<dt id="std-time-DateTime-iso"><code>DateTime.iso(t: DateTime) -&gt; String</code></dt>
+<dd>The ISO 8601 text of a moment: <code>2000-02-29T12:00:00Z</code>. The year has four digits, more if it needs them, and <code>-</code> in front if it is before year 0. Called <code>t.iso()</code>.</dd>
+<dt id="std-time-iso_of_unix"><code>iso_of_unix(seconds: Int) -&gt; String</code></dt>
+<dd>The same of a Unix time.</dd>
+<dt id="std-time-DateTime-parse_iso"><code>DateTime.parse_iso(s: String) -&gt; Option&lt;DateTime&gt;</code></dt>
+<dd>The moment a text of exactly the form <code>2000-02-29T12:00:00Z</code> names: a year of four digits, whole seconds, UTC. <code>None</code> for any other text, and for a date or a time that does not exist (a 30th of February, an hour 24).</dd>
+<dt id="std-time-DateTime-now"><code>DateTime.now() -&gt; DateTime with io</code></dt>
+<dd>The moment the machine's clock shows, in UTC. Needs the effect <code>io</code>.</dd>
+</dl>
+<h3 id="lib-hash">std:hash - hashes of bytes.</h3>
+<p><code>fnv1a</code> and <code>crc32</code> are fast and short, for tables and checks against accidents; <code>sha1</code> is the 160-bit hash that names a content (it is no longer safe against someone who makes two contents with one hash on purpose); <code>sha256</code> and <code>sha512</code> are safe against that, and <code>hmac_sha256</code> and <code>hmac_sha512</code> sign data with a secret key. Each can take its data a piece at a time, so a file is hashed without holding it.</p>
+<p>The constant <code>FNV1A_START</code> is where FNV-1a starts: the hash of no bytes.</p>
+<dl class="terms">
+<dt id="std-hash-fnv1a_more"><code>fnv1a_more(h: U64, data: Bytes) -&gt; U64</code></dt>
+<dd>The 64-bit FNV-1a hash of <code>data</code>, continued from the hash <code>h</code> of what came before.</dd>
+<dt id="std-hash-fnv1a"><code>fnv1a(data: Bytes) -&gt; U64</code></dt>
+<dd>The 64-bit FNV-1a hash of <code>data</code>.</dd>
+<dt id="std-hash-Sha1-start"><code>Sha1.start() -&gt; Sha1</code></dt>
+<dd>A <code>Sha1</code>: a SHA-1 hash being worked out, of nothing yet. <code>add</code> takes the data piece by piece, <code>finish</code> gives the hash.</dd>
+<dt id="std-hash-Sha1-add"><code>Sha1.add(inout s: Sha1, data: Bytes)</code></dt>
+<dd>Takes the next piece of the data. What it holds on to is less than one block. Called <code>s.add(data)</code>.</dd>
+<dt id="std-hash-Sha1-finish"><code>Sha1.finish(s: Sha1) -&gt; Bytes</code></dt>
+<dd>The hash of everything taken: 20 bytes. The state itself is not changed, so more may be added to it afterwards. Called <code>s.finish()</code>.</dd>
+<dt id="std-hash-sha1"><code>sha1(data: Bytes) -&gt; Bytes</code></dt>
+<dd>The SHA-1 hash of <code>data</code>: 20 bytes.</dd>
+<dt id="std-hash-Sha256-start"><code>Sha256.start() -&gt; Sha256</code></dt>
+<dd>A <code>Sha256</code>: a SHA-256 hash being worked out, of nothing yet, with <code>add</code> and <code>finish</code> as a <code>Sha1</code> has.</dd>
+<dt id="std-hash-Sha256-add"><code>Sha256.add(inout s: Sha256, data: Bytes)</code></dt>
+<dd>Takes the next piece of the data. What it holds on to is less than one block. Called <code>s.add(data)</code>.</dd>
+<dt id="std-hash-Sha256-finish"><code>Sha256.finish(s: Sha256) -&gt; Bytes</code></dt>
+<dd>The hash of everything taken: 32 bytes. The state itself is not changed, so more may be added to it afterwards. Called <code>s.finish()</code>.</dd>
+<dt id="std-hash-sha256"><code>sha256(data: Bytes) -&gt; Bytes</code></dt>
+<dd>The SHA-256 hash of <code>data</code>: 32 bytes.</dd>
+<dt id="std-hash-Sha512-start"><code>Sha512.start() -&gt; Sha512</code></dt>
+<dd>A <code>Sha512</code>: a SHA-512 hash being worked out, of nothing yet, with <code>add</code> and <code>finish</code> as a <code>Sha1</code> has.</dd>
+<dt id="std-hash-Sha512-add"><code>Sha512.add(inout s: Sha512, data: Bytes)</code></dt>
+<dd>Takes the next piece of the data. What it holds on to is less than one block. Called <code>s.add(data)</code>.</dd>
+<dt id="std-hash-Sha512-finish"><code>Sha512.finish(s: Sha512) -&gt; Bytes</code></dt>
+<dd>The hash of everything taken: 64 bytes. The state itself is not changed, so more may be added to it afterwards. Called <code>s.finish()</code>.</dd>
+<dt id="std-hash-sha512"><code>sha512(data: Bytes) -&gt; Bytes</code></dt>
+<dd>The SHA-512 hash of <code>data</code>: 64 bytes.</dd>
+<dt id="std-hash-hmac_sha256"><code>hmac_sha256(key: Bytes, data: Bytes) -&gt; Bytes</code></dt>
+<dd>The HMAC of <code>data</code> under <code>key</code> with SHA-256 (RFC 2104): 32 bytes, which only someone holding the key can make.</dd>
+<dt id="std-hash-hmac_sha512"><code>hmac_sha512(key: Bytes, data: Bytes) -&gt; Bytes</code></dt>
+<dd>The HMAC of <code>data</code> under <code>key</code> with SHA-512: 64 bytes.</dd>
+<dt id="std-hash-crc32_more"><code>crc32_more(crc: U32, data: Bytes) -&gt; U32</code></dt>
+<dd>The CRC-32 of <code>data</code> (the one of zip, gzip and PNG), continued from the CRC-32 <code>crc</code> of what came before; the CRC-32 of no bytes is 0.</dd>
+<dt id="std-hash-crc32"><code>crc32(data: Bytes) -&gt; U32</code></dt>
+<dd>The CRC-32 of <code>data</code>.</dd>
+<dt id="std-hash-hex"><code>hex(data: Bytes) -&gt; String</code></dt>
+<dd>Bytes as text: two hexadecimal digits a byte, <code>0</code> .. <code>9</code> and <code>a</code> .. <code>f</code>.</dd>
+</dl>
+<h3 id="lib-sign">std:sign - signatures with Ed25519 (RFC 8032).</h3>
+<p>A seed is 32 secret bytes (<code>random_bytes(32)</code> makes one); its public key is 32 bytes and a signature 64. <code>ed25519_verify</code> says whether a signature was made with the seed of a public key over exactly that message. Written in Conforma: a number of the curve's field is five limbs of 51 bits, multiplied in 128 bits, and a multiple of a point takes the same steps whatever the bits of the number are.</p>
+<dl class="terms">
+<dt id="std-sign-ed25519_public_key"><code>ed25519_public_key(seed: Bytes) -&gt; Bytes</code></dt>
+<dd>The public key of a seed of 32 bytes: 32 bytes, which others use to check what the seed signs.</dd>
+<dt id="std-sign-ed25519_sign"><code>ed25519_sign(seed: Bytes, message: Bytes) -&gt; Bytes</code></dt>
+<dd>The signature of <code>message</code> with a seed of 32 bytes: 64 bytes.</dd>
+<dt id="std-sign-ed25519_verify"><code>ed25519_verify(public_key: Bytes, message: Bytes, signature: Bytes) -&gt; Bool</code></dt>
+<dd>Whether <code>signature</code> was made over <code>message</code> with the seed of <code>public_key</code>.</dd>
+</dl>
+<h3 id="lib-deflate">std:deflate - DEFLATE (RFC 1951), the compression of zip, gzip, zlib and PNG, with the zlib (RFC 1950) and gzip (RFC 1952) wrappers.</h3>
+<p><code>deflate</code> finds repeats of 3 to 258 bytes up to 32768 bytes back (hash chains and a lazy step) and writes each block of up to 16384 of them with codes of its own, with the fixed codes or stored, whichever is the shortest. <code>inflate</code> reads any DEFLATE stream. Both work a piece at a time: <code>deflate_piece</code> compresses a piece with the bytes before it as its window, and the pieces joined are one stream; an <code>Inflate</code> takes a stream in pieces and gives back the bytes as they come, holding the last 32768 of them.</p>
+<dl class="terms">
+<dt id="std-deflate-deflate_piece"><code>deflate_piece(window: Bytes, data: Bytes, last: Bool) -&gt; Bytes</code></dt>
+<dd>The DEFLATE stream of <code>data</code>, compressed with <code>window</code> - the bytes that come before it - as the history its repeats may reach back into; only the last 32768 bytes of <code>window</code> are used. When <code>last</code> is false the stream does not end: it stops on a byte with an empty stored block (a sync flush), and the stream of the bytes that follow, compressed with these as their window, may be joined to it. The pieces of a stream may so be compressed one after another, holding one at a time, or at once on many threads.</dd>
+<dt id="std-deflate-deflate"><code>deflate(data: Bytes) -&gt; Bytes</code></dt>
+<dd>The DEFLATE stream of <code>data</code>.</dd>
+<dt id="std-deflate-Inflate-start"><code>Inflate.start(limit: Int) -&gt; Inflate</code></dt>
+<dd>An <code>Inflate</code> that gives at most <code>limit</code> bytes in all.</dd>
+<dt id="std-deflate-Inflate-after"><code>Inflate.after(window: Bytes, limit: Int) -&gt; Inflate</code></dt>
+<dd>An <code>Inflate</code> for a stream compressed with <code>window</code> as the bytes before it (<code>deflate_piece</code>).</dd>
+<dt id="std-deflate-Inflate-add"><code>Inflate.add(inout s: Inflate, piece: Bytes) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>Takes the next piece of the stream; gives the bytes of the blocks it completes, which may be none. After the last block, the bytes that follow it are kept (<code>s.rest()</code>). Called <code>s.add(piece)</code>.</dd>
+<dt id="std-deflate-Inflate-finish"><code>Inflate.finish(inout s: Inflate) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The bytes of the blocks still held; an error when the stream has not ended. Called <code>s.finish()</code>.</dd>
+<dt id="std-deflate-Inflate-ended"><code>Inflate.ended(s: Inflate) -&gt; Bool</code></dt>
+<dd>Whether the last block of the stream has been read. Called <code>s.ended()</code>.</dd>
+<dt id="std-deflate-Inflate-rest"><code>Inflate.rest(s: Inflate) -&gt; Bytes</code></dt>
+<dd>The bytes taken after the end of the stream. Called <code>s.rest()</code>.</dd>
+<dt id="std-deflate-inflate"><code>inflate(data: Bytes, limit: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The bytes of a DEFLATE stream, at most <code>limit</code> of them.</dd>
+<dt id="std-deflate-inflate_after"><code>inflate_after(window: Bytes, data: Bytes, limit: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The bytes of a DEFLATE stream compressed with <code>window</code> as the bytes before it.</dd>
+<dt id="std-deflate-adler32_more"><code>adler32_more(adler: U32, data: Bytes) -&gt; U32</code></dt>
+<dd>The Adler-32 of <code>data</code> continued from the Adler-32 <code>adler</code> of what came before; that of no bytes is 1.</dd>
+<dt id="std-deflate-adler32"><code>adler32(data: Bytes) -&gt; U32</code></dt>
+<dd>The Adler-32 of <code>data</code>, a <code>U32</code>.</dd>
+<dt id="std-deflate-zlib_compress"><code>zlib_compress(data: Bytes) -&gt; Bytes</code></dt>
+<dd><code>data</code> in the zlib format: a header of 2 bytes, the DEFLATE stream, the Adler-32.</dd>
+<dt id="std-deflate-zlib_decompress"><code>zlib_decompress(data: Bytes, limit: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The bytes of a zlib stream, at most <code>limit</code> of them; an error when the stream is not whole, its check value does not match, or bytes follow it.</dd>
+<dt id="std-deflate-gzip"><code>gzip(data: Bytes) -&gt; Bytes</code></dt>
+<dd><code>data</code> in the gzip format: a header of 10 bytes (no name, no time), the DEFLATE stream, the CRC-32 and the length.</dd>
+<dt id="std-deflate-gunzip"><code>gunzip(data: Bytes, limit: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The bytes of a gzip file, every member of it one after another, at most <code>limit</code> of them; an error when a member is not whole or its CRC-32 or length does not match.</dd>
+</dl>
+<h3 id="lib-json">std:json - JSON (RFC 8259): a text read into a value, and a value written as a text.</h3>
+<p>A <code>Json</code> is one of seven variants. A number without a point or an exponent that an Int holds is read as an <code>Integer</code>, any other number as a <code>Number</code> (a Float). An <code>Object</code> keeps its names in the order of the text; a name given twice keeps its first place and its last value. A program that has a variant of these names of its own imports the module by a name (<code>import "std:json" as json;</code>), and its variants are <code>json.Text(...)</code> there.</p>
+<p><code>parse_json</code> is strict: one value with nothing after it but spaces, no comments, no comma after the last item, strings in UTF-8 without control characters, and arrays and objects nested at most 128 deep. An error says what was wrong and where: the line, and the column counted in bytes. A byte order mark in front of the text is passed over.</p>
+<p><code>json_text</code> writes a value on one line, <code>json_pretty</code> with each item on a line of its own, both as Python's <code>json.dumps</code> writes them (with <code>separators=(",", ":")</code>, and with <code>indent</code>): a <code>Number</code> with the fewest digits that give the same Float back, and with a point or an exponent, so that it is read back as a <code>Number</code>. A Float that is not finite, which JSON cannot write, is written <code>null</code>.</p>
+<dl class="terms">
+<dt id="std-json-parse_json"><code>parse_json(s: String) -&gt; Result&lt;Json, String&gt;</code></dt>
+<dd>The value the JSON text <code>s</code> writes. A byte order mark at its start is passed over.</dd>
+<dt id="std-json-json_text"><code>json_text(v: Json) -&gt; String</code></dt>
+<dd><code>v</code> as a JSON text on one line, without spaces.</dd>
+<dt id="std-json-json_pretty"><code>json_pretty(v: Json, indent: Int) -&gt; String</code></dt>
+<dd><code>v</code> as a JSON text with each item of an array or an object on a line of its own, <code>indent</code> spaces further in than the line of the array or object that holds it.</dd>
+<dt id="std-json-json_quote"><code>json_quote(s: String) -&gt; String</code></dt>
+<dd><code>s</code> as a JSON string, in quotes.</dd>
+<dt id="std-json-Json-field"><code>Json.field(v: Json, name: String) -&gt; Json</code></dt>
+<dd>The value of the name <code>name</code> of an object; <code>Null</code> when there is none. Called <code>v.field(name)</code>.</dd>
+<dt id="std-json-Json-item"><code>Json.item(v: Json, i: Int) -&gt; Json</code></dt>
+<dd>The item <code>i</code> of an array, counted from 0; <code>Null</code> when there is none. Called <code>v.item(i)</code>.</dd>
+<dt id="std-json-Json-has"><code>Json.has(v: Json, name: String) -&gt; Bool</code></dt>
+<dd>Whether <code>v</code> is an object with the name <code>name</code>. Called <code>v.has(name)</code>.</dd>
+<dt id="std-json-Json-size"><code>Json.size(v: Json) -&gt; Int</code></dt>
+<dd>How many items an array has, how many names an object; 0 for any other value. Called <code>v.size()</code>.</dd>
+<dt id="std-json-Json-items"><code>Json.items(v: Json) -&gt; List&lt;Json&gt;</code></dt>
+<dd>The items of an array; none for any other value. Called <code>v.items()</code>.</dd>
+<dt id="std-json-Json-names"><code>Json.names(v: Json) -&gt; List&lt;String&gt;</code></dt>
+<dd>The names of an object, in their order; none for any other value. Called <code>v.names()</code>.</dd>
+<dt id="std-json-Json-is_null"><code>Json.is_null(v: Json) -&gt; Bool</code></dt>
+<dd>Whether <code>v</code> is <code>Null</code>. Called <code>v.is_null()</code>.</dd>
+<dt id="std-json-Json-as_bool"><code>Json.as_bool(v: Json) -&gt; Option&lt;Bool&gt;</code></dt>
+<dd>The value of a <code>Boolean</code>; <code>None</code> for a value of another kind. Called <code>v.as_bool()</code>.</dd>
+<dt id="std-json-Json-as_int"><code>Json.as_int(v: Json) -&gt; Option&lt;Int&gt;</code></dt>
+<dd>The value of an <code>Integer</code>, or of a <code>Number</code> that is a whole number an <code>Int</code> holds; <code>None</code> otherwise. Called <code>v.as_int()</code>.</dd>
+<dt id="std-json-Json-as_float"><code>Json.as_float(v: Json) -&gt; Option&lt;Float&gt;</code></dt>
+<dd>The value of a <code>Number</code>, or of an <code>Integer</code> as a <code>Float</code>; <code>None</code> otherwise. Called <code>v.as_float()</code>.</dd>
+<dt id="std-json-Json-as_text"><code>Json.as_text(v: Json) -&gt; Option&lt;String&gt;</code></dt>
+<dd>The string of a <code>Text</code>; <code>None</code> for a value of another kind. Called <code>v.as_text()</code>.</dd>
+</dl>
+<nav class="pager" aria-label="Previous and next page">
+<a class="prev" href="library.html"><span class="pager-label">Previous</span><span class="pager-title">Standard library</span></a>
+<a class="next" href="interop.html"><span class="pager-label">Next</span><span class="pager-title">C, C++ and JavaScript</span></a>
+</nav>
+</article>
+</main>
+</div>
+<footer class="site-footer">
+<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+</footer>
+</body>
+</html>

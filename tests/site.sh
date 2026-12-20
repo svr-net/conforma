@@ -4,7 +4,12 @@
 # is compared with its file byte for byte, so the site cannot say what the language does
 # not do. The Dockerfile's test target runs it; its output is written to site.txt.
 #
-#   tests/site.sh <absolute path of conforma> <absolute path of site/>
+#   tests/site.sh <absolute path of conforma> <absolute path of site/> [<absolute path of src/>]
+#
+# Given src/, it also checks site/reference.html, the page of every function: it has an
+# entry (<dt id="...">) for each name the checker takes as a built-in function (src/typecheck.cpp),
+# each method of ParMap, ParSet and ParIndex, each gate (src/quantum.cpp) and each function of
+# the library (`conforma lib`), and no entry for anything else.
 #
 # What a file of site/examples/ asks for, by the files beside it:
 #   NAME.conforma               the program
@@ -33,6 +38,7 @@
 set -u
 bin=$1
 site=$2
+src=${3:-}
 examples=$site/examples
 tmp=$(mktemp -d)
 failures=0
@@ -253,8 +259,37 @@ for css in "$site"/assets/*.css "$site"/assets/*.js; do
   fi
 done
 
+# --- site/reference.html: every function, and nothing else ------------------------------
+reference=0
+if [ -n "$src" ]; then
+  # The names the checker takes as built-in functions: those it compares the called name with,
+  # and those of its tables (the math of one number, the integer conversions, the algebra).
+  {
+    grep -o 'fn == "[A-Za-z_0-9]*"' "$src/typecheck.cpp" | sed -e 's/^fn == "//' -e 's/"$//'
+    sed -n '/unary_math = {/,/};/p' "$src/typecheck.cpp" | grep -o '"[a-z0-9_]*"' | tr -d '"'
+    grep -o '{"[a-z0-9]*", K::' "$src/typecheck.cpp" | sed -e 's/^{"//' -e 's/", K::$//'
+    grep -o '{"ga_[a-z_0-9]*"' "$src/typecheck.cpp" | sed -e 's/^{"//' -e 's/"$//'
+  } | sed 's/^/fn-/' > "$tmp/want.txt"
+  sed -n '/static bool is_par_op/,/return ops.count/p' "$src/typecheck.cpp" | grep -o '"[a-z_]*"' | tr -d '"' |
+    sed 's/^/par-/' >> "$tmp/want.txt"
+  sed -n '/builtin_gates() noexcept {/,/};/p' "$src/quantum.cpp" | grep -o '{"[a-z]*", [0-9]' |
+    sed -e 's/^{"//' -e 's/", [0-9]$//' -e 's/^/gate-/' >> "$tmp/want.txt"
+  for module in $("$bin" lib | sed -n 's/^std:\([a-z]*\) - .*/\1/p'); do
+    "$bin" lib "std:$module" | sed -n 's/^def \([A-Za-z_][A-Za-z_0-9.]*\).*/\1/p' | tr . - |
+      sed "s/^/std-$module-/" >> "$tmp/want.txt"
+  done
+  sort -u "$tmp/want.txt" -o "$tmp/want.txt"
+  grep -o '<dt id="[^"]*"' "$site/reference.html" | sed -e 's/^<dt id="//' -e 's/"$//' | sort > "$tmp/have.txt"
+  reference=$(wc -l < "$tmp/want.txt")
+  [ "$reference" -gt 400 ] || fail "only $reference functions found in src/ and the library: the check reads them wrong"
+  for id in $(comm -23 "$tmp/want.txt" "$tmp/have.txt"); do fail "reference.html has no entry $id"; done
+  for id in $(comm -13 "$tmp/want.txt" "$tmp/have.txt"); do fail "reference.html has an entry $id for no function"; done
+  for id in $(uniq -d "$tmp/have.txt"); do fail "reference.html has two entries $id"; done
+  echo "ok    reference.html explains each of $reference functions and gates"
+fi
+
 echo
-echo "$programs programs, $blocks blocks on $(ls "$site"/*.html | wc -l) pages, $links internal links"
+echo "$programs programs, $blocks blocks on $(ls "$site"/*.html | wc -l) pages, $links internal links${src:+, $reference functions on reference.html}"
 if [ -s "$tmp/fragments.txt" ]; then
   echo "pieces of Conforma shown without being run or checked (data-fragment):"
   sed 's/^/  /' "$tmp/fragments.txt"

@@ -5,6 +5,21 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### No message left behind in an actor's mailbox
+
+- Fixed: an actor that gave up its turn, having read its mailbox empty, while a message was
+  sent to it could leave that message in the mailbox with nobody to run it: the sender saw
+  the actor still scheduled and left it to run the message, but the actor had read its
+  mailbox before the message was in it. It cleared its flag with a store, which can wait in
+  the processor's store buffer while the mailbox is read. The system then never became idle,
+  and `run_until_idle`, and so the end of every program, waited for good. Seen in
+  svr-net/meaning: `findings` over a program of 1.58 million facts finished its work and did
+  not exit; its process held one message in the mailbox of the space's coordinator, which was
+  not scheduled. The turn is now given up with an exchange, which reads the flag the sender
+  wrote and so sees its message.
+- Tests: `actor.no_message_is_left_behind_when_an_actor_hands_back_its_turn`: 1.2 million
+  messages from three threads to 64 actors whose handler does nothing, each handled.
+
 ## 0.10.0
 
 Caps in batches: `insert_caps` puts many caps in a space in one message and `remove_all`

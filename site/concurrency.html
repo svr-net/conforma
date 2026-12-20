@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Concurrency without locks — Conforma</title>
 <meta name="description" content="Actors, messages, parallel loops and folds, atomics, ParMap, ParSet and ParIndex, actor state in a store with a write-ahead log, and how the runtime works without a lock.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,93 +13,19 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html" aria-current="page">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" aria-current="page" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Concurrency without locks</h1>
-<p class="lead">No mutable state is shared between actors, and the runtime holds no lock: threads coordinate by compare-exchange and spin-wait only. Actors, parallel loops, atomics and ordered maps shared by threads are built on that.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#the-rule">The rule</a>
-</li>
-<li><a href="#actors">Actors</a>
-<ul>
-<li><a href="#supervision">Failure and supervision</a></li>
-<li><a href="#two-ways">Two ways to run</a></li>
-<li><a href="#ordering">Ordering and lifecycle</a></li>
-</ul></li>
-<li><a href="#store">State that outlasts the program</a>
-<ul>
-<li><a href="#log">The write-ahead log</a></li>
-</ul></li>
-<li><a href="#parallel">Parallel loops and folds</a>
-<ul>
-<li><a href="#atomics">Atomics</a></li>
-</ul></li>
-<li><a href="#parmap">ParMap, ParSet and ParIndex</a>
-</li>
-<li><a href="#no-locks">How the runtime works without locks</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">No mutable state is shared between actors, and the runtime holds no lock: threads coordinate by compare-exchange and spin-wait only. Actors, parallel loops, atomics and ordered maps shared by threads are built on that.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#the-rule">The rule</a><a href="#actors">Actors</a><a href="#supervision">Failure and supervision</a><a href="#two-ways">Two ways to run</a><a href="#ordering">Ordering and lifecycle</a><a href="#store">State that outlasts the program</a><a href="#log">The write-ahead log</a><a href="#parallel">Parallel loops and folds</a><a href="#atomics">Atomics</a><a href="#parmap">ParMap, ParSet and ParIndex</a><a href="#no-locks">How the runtime works without locks</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="the-rule">The rule</h2>
 <p>Every piece of state has exactly one owner, is read and written only inside that owner's handlers, and is reached from anywhere else by a message (<code>tell</code> or <code>ask</code>). An actor handles one message at a time. At run time a space is two actors (<code>SpaceCoordinator</code> for the field and the names, <code>LayerRouter</code> for the index), each entity is an <code>Entity</code> actor, searches are run by a <code>Query</code> actor, and all quantum instructions go to one <code>QuantumExecutor</code>. A declared actor owns its <code>state</code> variables. The values a program shares between threads on purpose - an <code>Atomic</code>, a <code>ParMap</code>, a <code>ParSet</code> - are made for it, and are lock-free.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="actors">Actors</h2>
 <figure class="code">
 <figcaption><a href="examples/actors.conforma">actors.conforma</a><span>conforma run actors.conforma</span></figcaption>
@@ -355,7 +281,8 @@ print("configured");
 <li><strong>Activation</strong> happens when the first message is handled: the object is built, restored from its snapshot if one exists, and <code>on activate</code> runs. <strong>Passivation</strong> stores a snapshot and destroys the object; it is requested by <code>passivate(a)</code>, by <code>sweep()</code> for actors idle longer than their <code>idle</code> time, or by the background sweeper of a pool (<code>system { sweep: 1s }</code>). The request is a message like any other: an actor that has received something newer in the meantime stays active.</li>
 <li>Errors a program causes inside an engine actor - a duplicate name, a qubit used after measurement, a box that is too short - are sent back as replies: the engine actor keeps its state, and the caller gets an E0900 with the line.</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="store">State that outlasts the program</h2>
 <p>With <code>system { store: "dir" }</code> (or <code>--store DIR</code>), the state of each declared actor is kept in a file of its own in the directory, <code>Tally@main.snap</code> for <code>Tally("main")</code>, and the next run starts where the last ended:</p>
 <figure class="code">
@@ -432,7 +359,8 @@ print(await Account("ada") ? Deposit(25));
 </code></pre>
 </figure>
 <p>The files of a store are described in <a href="binary.html#store-files">binary data and file formats</a>; what the log costs is <a href="performance.html#log">measured</a>.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="parallel">Parallel loops and folds</h2>
 <p><code>par_collect(xs, f)</code> (<code>import "std:list";</code>) gives what <code>collect(xs, f)</code> gives, and a compiled program with a pool of threads (<code>system { threads: 4 }</code> or <code>--threads 4</code>) shares the calls out among them: each result goes to the place of its own item, so the list is the same, in the same order, whichever thread ran which call. The interpreter, a program with <code>threads: 0</code> and a WebAssembly program make the calls one after another.</p>
 <figure class="code">
@@ -525,7 +453,8 @@ print(hits.load(), best.load(), hits, down.load(), down.exchange(7), down.compar
 <pre data-output="atomics.out"><code>1001 1000 Atomic(1001) 18446744073709551615 18446744073709551615 7 Atomic(8)
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="parmap">ParMap, ParSet and ParIndex</h2>
 <p><code>ParMap&lt;K, V&gt;</code> and <code>ParSet&lt;T&gt;</code> keep their entries in the order of their keys, and can keep them in other orders too - by a part of each value, or by a point in a Z order - each walked forwards and backwards, from a key, between two keys, stopping where the program says. <code>par_map()</code> and <code>par_set()</code> make an empty one. Like an Atomic, every copy is the same map, and every operation but the making of an index is lock-free: the calls of <code>par_for</code> on several threads, and actors, put, take out and walk one map at once.</p>
 <figure class="code">
@@ -607,7 +536,8 @@ p43 3 4
 </code></pre>
 </figure>
 <p>Underneath, each order keeps its keys in sorted chunks of up to 64 under a lock-free skip list: a new key at the end of a chunk with room is written in place and counted in by one compare-exchange of the header's word, any other change installs a copy of the chunk by one compare-exchange, a full chunk is split in two by steps any thread can finish, and a walk reads a chunk as an array. An entry taken out is freed once no thread can still be reading it (epoch-based reclamation). A map is not kept in an actor's state (E0704), is not compared and has no packed form.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="no-locks">How the runtime works without locks</h2>
 <p>The library holds no mutex, no condition variable and no <code>std::promise</code> / <code>std::future</code>, and no thread blocks: none sleeps in the kernel (no futex, no timed sleep) and none joins another. A thing is claimed by compare-exchange, and a thread that waits spins on a 32-bit word until another thread changes it.</p>
 <div class="table-wrap"><table>
@@ -624,16 +554,25 @@ p43 3 4
 <p>Waiting is a spin: 64 processor pauses, then the thread gives the rest of its time slice away and looks at the word again. A waiter reads the word before it looks for work and a waker changes it after the work is there, so a wake-up cannot be lost. The price of never blocking: a thread with nothing to do keeps asking for its processor, handing it back at once when another thread of the machine wants it.</p>
 <p>A handler that awaits a reply does not block its thread: while it waits, its thread runs only the actor it waits for (and, in a pool, actors whose type promises never to wait), so a valid schedule cannot deadlock. A real cycle - A waits for B while B waits for A - ends in a timeout after <code>ask_timeout</code>, not in a hang. <code>actor Name [mailbox: N]</code> bounds the messages that may wait; a sender to a full mailbox waits for room (in a pool up to the send timeout, in replay mode by running other actors) and otherwise gets <code>MailboxFull</code>, a run-time error at the <code>!</code> or <code>?</code>.</p>
 <p><code>docker build --target tsan</code> runs the whole suite under ThreadSanitizer, with pools of 1, 2 and 4 threads, eight threads creating the same 3,001 actors at once, and the snapshot store and both logs written by six threads. Not measured: fairness between actors under load, and more runnable actors than the run queue holds (65,536 by default). The full account is in <a href="https://github.com/svr-net/conforma/blob/main/docs/concurrency.md">docs/concurrency.md</a>.</p>
+</div></section>
+<section class="band b2 pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="programs.html"><span class="pager-label">Previous</span><span class="pager-title">Modules, effects and I/O</span></a>
 <a class="next" href="math.html"><span class="pager-label">Next</span><span class="pager-title">Math and geometric algebra</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html" aria-current="page">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

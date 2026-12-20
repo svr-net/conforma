@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Functions — Conforma</title>
 <meta name="description" content="Functions in Conforma: inout parameters, functions of a type, type parameters, traits, functions handed to functions and kept as values.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,86 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html" aria-current="page">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" aria-current="page" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Functions</h1>
-<p class="lead">Functions that change the caller's value in place, functions of a type, type parameters with traits, and functions handed around and kept as values. All of it is settled before the program runs: nothing is dispatched or boxed at run time.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#def">Functions and their effects</a>
-</li>
-<li><a href="#inout">Changing the caller's value: inout</a>
-</li>
-<li><a href="#methods">Functions of a type</a>
-</li>
-<li><a href="#generics">Type parameters</a>
-<ul>
-<li><a href="#generic-types">Structs and enums with type parameters</a></li>
-</ul></li>
-<li><a href="#traits">Traits</a>
-</li>
-<li><a href="#handed">Functions handed to functions</a>
-</li>
-<li><a href="#values">Functions kept as values</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">Functions that change the caller's value in place, functions of a type, type parameters with traits, and functions handed around and kept as values. All of it is settled before the program runs: nothing is dispatched or boxed at run time.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#def">Functions and their effects</a><a href="#inout">Changing the caller's value: inout</a><a href="#methods">Functions of a type</a><a href="#generics">Type parameters</a><a href="#generic-types">Structs and enums with type parameters</a><a href="#traits">Traits</a><a href="#handed">Functions handed to functions</a><a href="#values">Functions kept as values</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="def">Functions and their effects</h2>
 <p>A function is declared with <code>def</code>, its parameters typed, its result after <code>-&gt;</code>. A function's effects are part of its signature: a <code>def</code> without <code>with</code> is pure, and one that does I/O, routes through an index, measures a qubit or sends messages says so (<code>with io</code>, <code>with approx_route</code>, <code>with quantum_stochastic</code>, <code>with actor_io</code>). The checker reports anything a function does beyond its effects (E0401). See <a href="programs.html#effects">effects</a>.</p>
 <figure class="code">
@@ -127,7 +56,8 @@ print(round(halfway(p, lookup(Map, "x")), 3), closest(p), coin() &lt; 2);
 </code></pre>
 </figure>
 <p>A function sees its parameters, its own variables, the constants, the declared spaces, functions and actors - not the variables of the top level. A pure function's answer therefore depends on its arguments alone.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="inout">Changing the caller's value: inout</h2>
 <p>A function that should change the caller's value declares the parameter <code>inout</code>, and the call says <code>inout</code> too. The function then works on the caller's own list, map, struct or number: nothing is copied in, nothing is copied back.</p>
 <figure class="code">
@@ -159,7 +89,8 @@ true false
 </code></pre>
 </figure>
 <p>The rules of <code>inout</code> (E0320) keep one owner at a time: the argument is a variable, a field, an item or an entry; one call does not hold the same variable twice; a call with an <code>inout</code> argument stands alone as a statement (or is the whole value of a <code>let</code>, an assignment, a <code>return</code> or a condition); messages never carry <code>inout</code>. The interpreter moves the value into the call and back; a compiled program passes a reference. Reading never copies the container either: <code>m[k]</code>, <code>len(xs)</code>, <code>xs[i].field</code> and a value passed to a function that only reads it are served where the value sits.</p>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="methods">Functions of a type</h2>
 <p><code>def Account.deposit(...)</code> is the function <code>deposit</code> of <code>Account</code>. It is called on a value, <code>a.deposit(1250)</code>, and the value in front is its first argument; when that parameter is <code>inout</code>, the call changes the value where it is. A function with nothing in front (<code>def Account.open(owner: String)</code>) is called on the type: <code>Account.open("ada")</code>. The types that own functions are structs, enums, and the built-in types that take no parameter (<code>Int</code>, <code>String</code>, <code>Bytes</code>, <code>Vec</code>, ...). <code>x.name(args)</code> is also a way to write <code>name(x, args)</code>, so <code>xs.len()</code> and <code>text.slice(0, 3).len()</code> read from left to right.</p>
 <figure class="code">
@@ -216,7 +147,8 @@ print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());
 </code></pre>
 </figure>
 <p>Nothing is hidden in such a call: there is no implicit receiver, no inheritance and nothing looked up while the program runs.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="generics">Type parameters</h2>
 <p><code>def largest&lt;T&gt;(xs: List&lt;T&gt;, least: T) -&gt; T</code> works on a list of anything. A call does not write the types: they are told from the arguments, or from the place the result goes to (<code>let xs: List&lt;Int&gt; = empty();</code>); a call that leaves a type open is an error (E0322). The body is checked once, where it is written: of a <code>T</code> it knows only what every type shares (copy, <code>==</code>, print, keep in a collection). Anything more - <code>&lt;</code>, <code>+</code>, a function of its type - is asked for with a trait, as <code>T: Ordered</code> below.</p>
 <figure class="code">
@@ -335,7 +267,8 @@ print(table[1], table[1].second + 1, half, half.second == Leaf);
 Pair(first: fig, second: 7) 8 Pair(first: 1, second: Leaf) true
 </code></pre>
 </figure>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="traits">Traits</h2>
 <p>A trait lists functions, with what each takes and gives; <code>Self</code> stands for the type that has the trait. A type has a trait when it has each of those functions as a function of its own - nothing more is written. <code>&lt;T: Shape&gt;</code> asks for a trait, <code>+</code> for several. A use with a type that does not have it is an error at that use, naming the function that is missing (E0324).</p>
 <figure class="code">
@@ -439,7 +372,8 @@ circle of area 12 square of area 9
 <tr><td><code>Key</code></td><td>being a map's key</td><td>integers, <code>String</code>, <code>Bool</code>, and structs, enums, <code>Option</code>, <code>Result</code> and <code>List</code> made of them</td></tr>
 </tbody></table></div>
 <p>A trait is read by the checker and leaves nothing in the program: a value is not kept "as a <code>Shape</code>", a list holds one type of shape, and <code>x.area()</code> in a body made for <code>Circle</code> is a plain call of <code>Circle.area</code>.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="handed">Functions handed to functions</h2>
 <p>A parameter can take a function: <code>def keep&lt;T&gt;(xs: List&lt;T&gt;, test: Fn(T) -&gt; Bool)</code>. What is handed in is the name of a function (<code>is_high</code>, <code>Reading.place_of</code>), a <code>fn</code> written in place (<code>fn(r) =&gt; r.level &lt; floor</code>, or <code>fn(r: Reading) -&gt; Bool { ... }</code> with a body), or a function parameter handed on. A <code>fn</code> reads the variables around it, taking a copy, and may change a <code>var</code> around it, which is lent to it for the length of the call.</p>
 <figure class="code">
@@ -532,7 +466,8 @@ print(above, places);
 </code></pre>
 </figure>
 <p>Functions handed in are settled before the program runs: the checker makes one copy of the function that takes it, with every call of the parameter turned into a direct call, so a compiled program calls typed C++ functions the compiler can put in line.</p>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="values">Functions kept as values</h2>
 <p><code>Fn(A, B) -&gt; R</code> is also the type of a value: a variable, a field, an item of a list or a map, the result of a function. Such a value is a function and a copy of each variable it reads, taken when it is made. Effects are part of the type: <code>Fn(String) with io</code> may do <code>io</code>, and calling it needs <code>io</code>.</p>
 <figure class="code">
@@ -592,16 +527,25 @@ ok 4 Button(label: ok, on_click: &lt;fn&gt;)
 </code></pre>
 </figure>
 <p>What cannot be kept is E0325: a <code>fn</code> that changes a <code>var</code> around it, a function with <code>inout</code> parameters, one that takes or gives a qubit or a file. A value that holds a function does not travel in a message, is not actor state, is not packed, is not a map key and is not compared. In a compiled program it is a small object holding a pointer to the code and the copied values; calling it is a call through that pointer.</p>
+</div></section>
+<section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="types.html"><span class="pager-label">Previous</span><span class="pager-title">Structs, enums and match</span></a>
 <a class="next" href="programs.html"><span class="pager-label">Next</span><span class="pager-title">Modules, effects and I/O</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html" aria-current="page">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

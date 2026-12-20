@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Binary data and file formats — Conforma</title>
 <meta name="description" content="pack and unpack, the packed layout of every type, and the binary files of saved spaces and actor stores.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,78 +13,15 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="site-header">
-<a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a>
-<a class="version" href="releases.html" title="The release this site describes">0.8.0</a>
-<nav class="header-links" aria-label="Source">
-<a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a>
-<a href="https://github.com/svr-net/conforma/releases">Releases</a>
-<a href="https://github.com/svr-net/conforma">GitHub</a>
-</nav>
-<button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
-</header>
-<div class="layout">
-<nav class="sidebar" id="site-nav" aria-label="Site">
-<p class="nav-group" id="nav-start">Start</p>
-<ul aria-labelledby="nav-start">
-<li><a href="index.html">Overview</a></li>
-<li><a href="start.html">Getting started</a></li>
-</ul>
-<p class="nav-group" id="nav-language">Language</p>
-<ul aria-labelledby="nav-language">
-<li><a href="basics.html">Values and statements</a></li>
-<li><a href="types.html">Structs, enums and match</a></li>
-<li><a href="functions.html">Functions</a></li>
-<li><a href="programs.html">Modules, effects and I/O</a></li>
-</ul>
-<p class="nav-group" id="nav-built-in">Built in</p>
-<ul aria-labelledby="nav-built-in">
-<li><a href="concurrency.html">Concurrency</a></li>
-<li><a href="math.html">Math and geometric algebra</a></li>
-<li><a href="spaces.html">Spaces and EC-HNSW</a></li>
-<li><a href="quantum.html">Quantum</a></li>
-</ul>
-<p class="nav-group" id="nav-library-and-interop">Library and interop</p>
-<ul aria-labelledby="nav-library-and-interop">
-<li><a href="library.html">Standard library</a></li>
-<li><a href="reference.html">Every function</a></li>
-<li><a href="interop.html">C, C++ and JavaScript</a></li>
-<li><a href="binary.html" aria-current="page">Binary data and files</a></li>
-</ul>
-<p class="nav-group" id="nav-project">Project</p>
-<ul aria-labelledby="nav-project">
-<li><a href="performance.html">Performance</a></li>
-<li><a href="limits.html">Limits</a></li>
-<li><a href="releases.html">Releases</a></li>
-</ul>
-<div class="menu-links">
-<p class="nav-group" id="nav-source">Source</p>
-<ul aria-labelledby="nav-source">
-<li><a href="https://github.com/svr-net/conforma">Repository</a></li>
-<li><a href="https://github.com/svr-net/conforma/releases">Releases on GitHub</a></li>
-<li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a></li>
-</ul>
-</div>
-</nav>
-<main class="content has-toc" id="main">
-<div class="page-head">
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" aria-current="page" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<main id="main">
+<section class="band"><div class="in">
 <h1>Binary data and file formats</h1>
-<p class="lead">Conforma has its own binary forms and uses no JSON or text for what it keeps: <code>pack</code> and <code>unpack</code> turn any value of a plain type into bytes and back, spaces save to record files with a CRC-32 per record, and actor stores keep a write-ahead log and one file per actor in the same kind of records.</p>
-</div>
-<nav class="toc" aria-labelledby="toc-title">
-<p class="toc-title" id="toc-title">On this page</p>
-<ul>
-<li><a href="#pack">Packed records</a>
-</li>
-<li><a href="#space-files">Space files</a>
-</li>
-<li><a href="#store-files">Store files</a>
-</li>
-<li><a href="#hashes">Checksums, hashes and compression</a>
-</li>
-</ul>
-</nav>
-<article>
+<p class="lede">Conforma has its own binary forms and uses no JSON or text for what it keeps: <code>pack</code> and <code>unpack</code> turn any value of a plain type into bytes and back, spaces save to record files with a CRC-32 per record, and actor stores keep a write-ahead log and one file per actor in the same kind of records.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#pack">Packed records</a><a href="#space-files">Space files</a><a href="#store-files">Store files</a><a href="#hashes">Checksums, hashes and compression</a></nav>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="pack">Packed records</h2>
 <p><code>pack(value)</code> gives the bytes of a value; <code>unpack(bytes)</code> gives the value back, as a <code>Result</code>. The bytes hold no names and no type descriptions: the layout is the type, which both sides know from the program. A record is therefore as small as its content, and there is no text to parse.</p>
 <figure class="code">
@@ -156,7 +93,8 @@ print(pack(both), pack(1.0));
 <p>Everything else - a point, a qubit, a file, an actor, an angle - has no packed form (E0302). A value has one packed form, so equal values are equal bytes, on every machine.</p>
 <p><code>unpack</code> trusts nothing. A count larger than the bytes that follow, a number that does not fit its type or is not in its shortest form, a variant that the enum does not have, a key twice in a map, bytes left over, data nested more than 512 deep: each is an <code>Err</code> that says what and at which byte, and none of them makes the program reserve memory for what is not there.</p>
 <p class="note">The layout is the type: a field added to a struct changes the bytes. A program that has to read what an older version wrote keeps the older struct and converts, or packs a version number first.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="space-files">Space files</h2>
 <p><code>save(S, path)</code> and <code>load(S, path)</code> (see <a href="spaces.html#save-load">spaces</a>) use a binary file: a header (<code>CFSPACE</code>, the version of the format) and then records, each a type, a length, the payload and a CRC-32 of the three; a commit record ends each save.</p>
 <ul>
@@ -164,7 +102,8 @@ print(pack(both), pack(1.0));
 <li><strong>Loading.</strong> A load applies the records up to the last commit. A file cut short in its last save loads to the save before; a record whose CRC does not match anywhere else, a record that does not fit the space, and a file of another format are errors, and the space stays empty: the index and the names load together or not at all.</li>
 <li><strong>Memory.</strong> A load reads the file a record at a time and never holds the whole file: besides the space it builds, it holds one record - one entry with its links, or at most 4096 names or tag names (about 1 MiB).</li>
 </ul>
-
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="store-files">Store files</h2>
 <p>A program that names a store (<code>system { store: "dir" }</code>, see <a href="concurrency.html#store">concurrency</a>) keeps its actors' state in two kinds of file. Both are made of records, each followed by its CRC-32 - one byte of type, the length as four bytes, the payload, the CRC-32 of the three; integers little-endian - after a header of 16 bytes: eight bytes of magic, the version 1 as four bytes, four zero bytes.</p>
 <div class="table-wrap"><table>
@@ -174,19 +113,29 @@ print(pack(both), pack(1.0));
 <tr><td><code>Type@key.snap</code></td><td><code>CFSTATE</code></td><td>HEAD (1): the number of the last record the file holds and the number of fields; then FIELD (2) for each field</td></tr>
 </tbody></table></div>
 <p>A field is its name, its type as the program writes it, the hash of its shape and its value, in the binary form of snapshots (no JSON, no text). A record of the log that a killed process wrote only in part is told by its checksum and dropped (it was not acknowledged); a wrong checksum before the last record is damage, and the program stops with the name of the file. A later version of the program reads back the fields it still declares with the same type; a field whose type changed is refused, with the field named, and the file stays as it was.</p>
-
+</div></section>
+<section class="band"><div class="in">
 <h2 id="hashes">Checksums, hashes and compression</h2>
 <p>For a program's own formats, the library has <code>crc32</code>, <code>fnv1a</code>, SHA-1, SHA-256 and SHA-512 and HMAC in <a href="library.html#hash"><code>std:hash</code></a> (every hash takes its data whole or a piece at a time), Ed25519 signatures in <a href="library.html#sign"><code>std:sign</code></a>, and DEFLATE with the zlib and gzip formats in <a href="library.html#deflate"><code>std:deflate</code></a>. Files are read and written as bytes or lines through the <a href="programs.html#files">files and streams</a> built-ins.</p>
+</div></section>
+<section class="band b2 pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
 <a class="prev" href="interop.html"><span class="pager-label">Previous</span><span class="pager-title">C, C++ and JavaScript</span></a>
 <a class="next" href="performance.html"><span class="pager-label">Next</span><span class="pager-title">Performance</span></a>
 </nav>
-</article>
+</div></section>
 </main>
+<footer class="band foot"><div class="in">
+<div class="sitemap">
+<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
+<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
+<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
+<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html" aria-current="page">Binary data and files</a></li></ul></div>
+<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
+<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<footer class="site-footer">
 <p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
-</footer>
+</div></footer>
 </body>
 </html>

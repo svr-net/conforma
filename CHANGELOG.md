@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.11.0
+
+No message left behind in an actor's mailbox, and a new sphere's meets found from the sphere
+that holds it: an actor that gave up its turn as a message came in could leave the message
+unrun and the program waiting for good, and a sphere put in a space with channels now looks
+for what it holds from the sphere that holds it, not from the top of the space.
+
 ### A new sphere's meets found from the sphere that holds it
 
 - In a space with channels, a new sphere looks for what it holds down from the sphere that

@@ -5,6 +5,24 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A new sphere's meets found from the sphere that holds it
+
+- In a space with channels, a new sphere looks for what it holds down from the sphere that
+  holds it with the fewest links, not from the top of the space: what it holds lies inside
+  every sphere that holds it. Among nested spheres the walk passes over the new sphere's
+  siblings only, where it passed over the siblings of every sphere above it. The links are
+  the same.
+- The walks over the links (what holds a new entry, what a new sphere holds, `over`, `under`)
+  mark what they have seen in a list kept by each thread and numbered by walk, not in a hash
+  set made for each call; the walk for a batch of points still runs on the threads.
+- Measured in svr-net/meaning (a question places the spheres of the names it needs, then walks
+  them), on a program of 1.58 million facts, three runs each, the old and the new taking
+  turns: `ask water` 16.4-17.8 s before, 9.6-11.0 s after; `impact water` 6.2-7.8 s, then
+  5.4-6.2 s; `ask Paris` 8.0-9.4 s, then 8.2-8.6 s. The answers are the same line for line.
+- Tests: `channels.the_links_inside_are_those_a_scan_of_every_pair_finds` puts spheres nested
+  three deep, and spheres and points scattered over them, in a shuffled order, then takes a
+  third out, and checks each entry's links against a scan of every pair.
+
 ### No message left behind in an actor's mailbox
 
 - Fixed: an actor that gave up its turn, having read its mailbox empty, while a message was

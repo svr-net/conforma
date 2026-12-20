@@ -187,7 +187,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 67 once it is merged (66 before it). Merged so far:
+`main` is at the merge of pull request 68 once it is merged (67 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -229,6 +229,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 68 | a new sphere's meets found from the sphere that holds it: `gather_inside` walks down from the holder with the fewest links, not from the roots (what a sphere holds lies inside every sphere that holds it), so among nested spheres it passes over the new sphere's siblings only; `holders_of`, `gather_inside`, `over` and `under` mark what they have seen in `WalkMarks` (a list for each thread, numbered by walk), not in hash sets. The links are the same: `channels.the_links_inside_are_those_a_scan_of_every_pair_finds` checks them against a scan of every pair. Measured in svr-net/meaning on 1.58 million facts, three runs each: `ask water` 16.4-17.8 s, then 9.6-11.0 s; `impact water` 6.2-7.8 s, then 5.4-6.2 s; `ask Paris` unchanged (8.0-9.4 s, then 8.2-8.6 s) |
 | 67 | no message left behind in an actor's mailbox: an actor gives up its turn with an exchange of its `scheduled` flag, not a store (`run_cell` in `src/actor.cpp`). With the store, a message sent just as the actor read its mailbox empty could stay there with nobody to run it, and `run_until_idle` never return: seen in svr-net/meaning, whose `findings` over 1.58 million facts did its work and never exited (its process: one message in the user lane of `SpaceCoordinator`, `scheduled` 0, `pending` 1). Test: `actor.no_message_is_left_behind_when_an_actor_hands_back_its_turn` (1.2 million messages, three senders, 64 actors). It did not fail before the fix on the cloud machine (12 runs): the race needs a send to land in the few cycles a store waits in the store buffer |
 | 66 | release 0.10.0: the version number and the section `## 0.10.0` of `CHANGELOG.md` (pull request 65); the website describes 0.10.0 (its header, the download links and commands, the releases page, the page of limits) |
 | 65 | caps in batches: `insert_caps(S, names, centres, radii)` and `remove_all(S, names)`, each one message to the space's actors where `insert_cap` and `remove` are two for each entry; in a space with channels each cap of a batch meets those before it, as one at a time |

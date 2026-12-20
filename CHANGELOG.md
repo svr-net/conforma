@@ -38,10 +38,14 @@ notes of a release are its section here (see `.github/release.sh`).
   its list. Otherwise it goes in the lens of the whole list, or of the first sphere and each
   of the rest in turn that can join it: about the point deepest inside them (on the arc
   between two centres; for more, steps toward the centre of the sphere it is least deep in),
-  then about that point in each direction of the space, nearer, then smaller.
+  then about that point in 48 directions drawn from its label (between the axes and their
+  diagonals, where a program that places siblings along those has put them) and each axis
+  both ways, nearer, then smaller.
 - The check is the walks of the links: the smallest spheres that would hold it, down from
-  the spheres nothing holds, and what it would hold, down from the one of those with the
-  fewest links.
+  the first sphere of its list and the spheres that cross it (every crossing is linked), and
+  what it would hold, down from the one of those with the fewest links. On the meaning
+  engine's 10 GiB program (194,190 spheres) all the spheres are fitted in 25.4 s, where with
+  the walk from the spheres nothing holds and the 450 axes and diagonals they took 237.3 s.
 - Tests: `channels.a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in`,
   `channels.a_fitted_sphere_finds_the_lens_of_more_spheres` (spherical and elliptic),
   `channels.a_sphere_that_fits_nowhere_is_not_put_in`,

@@ -3633,7 +3633,8 @@ goes in the lens of the whole list when there is room; else of the first sphere 
 of the rest in turn that can join it. In a lens it goes about the point deepest inside the
 spheres, no wider than its radius nor than half of how deep that point is, or about that point
 in one of the directions of the space, nearer, then smaller, where it would lie in another
-sphere or hold an entry. A sphere of the list may be one of the batch, fitted before it.
+sphere or hold an entry: 48 directions drawn from its label, which fall between the axes and
+their diagonals, then each axis both ways. A sphere of the list may be one of the batch, fitted before it.
 A name it found no place for is let go:
 
 ```conforma

@@ -836,10 +836,10 @@ class EcHnsw {
   /// is greatest, that least in *depth (0 or less: they have no lens).
   Vec deepest_point(const std::vector<std::uint32_t>& in, const Vec& start, double* depth) const;
   /// A ball that fits (ball_fits) in the lens of the spheres `in`: about the point deepest
-  /// inside them, then about it in each of the directions of the tangent space, nearer and
-  /// smaller in turn. False when none fits.
+  /// inside them, then about it in directions of the tangent space drawn from `seed` and along
+  /// each axis, nearer and smaller in turn. False when none fits.
   bool fit_in(const std::vector<std::uint32_t>& in, const Vec& start, double radius, std::uint32_t first,
-              const std::vector<std::uint32_t>& allowed, Vec* centre, double* r) const;
+              const std::vector<std::uint32_t>& allowed, std::uint64_t seed, Vec* centre, double* r) const;
   /// Whether the closed balls of two spheres meet.
   bool balls_meet(std::uint32_t s, std::uint32_t t) const;
   /// Whether two spheres cross: they share more than a point and neither holds the other.

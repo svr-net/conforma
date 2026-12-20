@@ -307,6 +307,125 @@ TEST(channels, an_entry_in_overlapping_spheres_is_inside_each) {
   CHECK(sound(index));
 }
 
+/// Each entry's smallest holders as a scan of every pair finds them: the spheres that hold it
+/// (inside or on) with no other sphere between, by the labels the test gave them.
+Labels smallest_holders(const std::vector<std::pair<Label, std::pair<Vec, double>>>& entries, Label x) {
+  const auto at = [&](Label l) {
+    for (const auto& e : entries) if (e.first == l) return e.second;
+    return std::pair<Vec, double>{};
+  };
+  const auto holds = [](const std::pair<Vec, double>& s, const std::pair<Vec, double>& y) {
+    double ip = 0.0;
+    for (std::size_t i = 0; i < s.first.size(); ++i) ip += s.first[i] * y.first[i];
+    const double d = std::acos(std::max(-1.0, std::min(1.0, ip)));
+    return s.second > 0.0 && d + y.second <= s.second + 1e-9;
+  };
+  const auto ex = at(x);
+  Labels out;
+  for (const auto& [s, sv] : entries) {
+    if (s == x || !holds(sv, ex)) continue;
+    bool between = false;
+    for (const auto& [t, tv] : entries) {
+      if (t != s && t != x && holds(sv, tv) && holds(tv, ex)) between = true;
+    }
+    if (!between) out.push_back(s);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+TEST(channels, the_links_inside_are_those_a_scan_of_every_pair_finds) {
+  // Spheres nested several deep, and spheres and points scattered over them, put in an order
+  // that is not the outermost first, then some taken out: after each step every entry is
+  // linked inside exactly its smallest holders.
+  EcHnsw index(space_of(Model::Spherical, 4), channel_params());
+  std::uint64_t state = 0x9e3779b97f4a7c15ULL;
+  const auto next = [&]() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return static_cast<double>(state >> 11) / 9007199254740992.0;
+  };
+  const auto unit = [&]() {
+    Vec v(4);
+    double n = 0.0;
+    for (double& x : v) {
+      x = next() * 2.0 - 1.0;
+      n += x * x;
+    }
+    for (double& x : v) x /= std::sqrt(n);
+    return v;
+  };
+  // A point at angle `a` from `c`, in a direction drawn at random.
+  const auto away = [&](const Vec& c, double a) {
+    Vec t = unit();
+    double ip = 0.0;
+    for (std::size_t i = 0; i < 4; ++i) ip += t[i] * c[i];
+    double n = 0.0;
+    for (std::size_t i = 0; i < 4; ++i) {
+      t[i] -= ip * c[i];
+      n += t[i] * t[i];
+    }
+    Vec out(4);
+    for (std::size_t i = 0; i < 4; ++i) out[i] = c[i] * std::cos(a) + t[i] / std::sqrt(n) * std::sin(a);
+    return out;
+  };
+  std::vector<std::pair<Label, std::pair<Vec, double>>> entries;
+  Label next_label = 1;
+  // three trees of spheres, each child inside its parent, and spheres and points anywhere
+  for (int tree = 0; tree < 3; ++tree) {
+    std::vector<std::pair<Vec, double>> level{{unit(), 0.9}};
+    entries.push_back({next_label++, level[0]});
+    for (int depth = 0; depth < 3; ++depth) {
+      std::vector<std::pair<Vec, double>> below;
+      for (const auto& [c, r] : level) {
+        for (int k = 0; k < 3; ++k) {
+          const double child = r * (0.2 + 0.2 * next());
+          below.push_back({away(c, (r - child) * next() * 0.95), child});
+          entries.push_back({next_label++, below.back()});
+        }
+      }
+      level = below;
+    }
+  }
+  for (int i = 0; i < 25; ++i) entries.push_back({next_label++, {unit(), 0.05 + 0.6 * next()}});
+  for (int i = 0; i < 80; ++i) entries.push_back({next_label++, {unit(), 0.0}});
+  // put in a shuffled order
+  std::vector<std::size_t> order(entries.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  for (std::size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[static_cast<std::size_t>(next() * static_cast<double>(i))]);
+  std::vector<std::pair<Label, std::pair<Vec, double>>> in;
+  const auto agree = [&]() {
+    for (const auto& [x, xv] : in) {
+      Labels got = index.meets(x, Meet::Inside);
+      for (const Label l : index.meets(x, Meet::On)) got.push_back(l);
+      std::sort(got.begin(), got.end());
+      if (got != smallest_holders(in, x)) return false;
+    }
+    return true;
+  };
+  for (std::size_t n = 0; n < order.size(); ++n) {
+    const auto& e = entries[order[n]];
+    if (e.second.second > 0.0) {
+      index.insert_sphere(e.first, e.second.first, e.second.second, n + 1);
+    } else {
+      index.insert_point(e.first, e.second.first, n + 1);
+    }
+    in.push_back(e);
+    if (n % 16 == 15) CHECK(agree());
+  }
+  CHECK(sound(index));
+  CHECK(agree());
+  // every third entry taken out
+  for (std::size_t n = 0; n < order.size(); n += 3) {
+    const Label l = entries[order[n]].first;
+    CHECK(index.remove(l));
+    in.erase(std::find_if(in.begin(), in.end(), [&](const auto& e) { return e.first == l; }));
+  }
+  CHECK(sound(index));
+  CHECK(agree());
+}
+
 TEST(channels, a_removed_sphere_gives_nothing_to_a_holder_over_another_holder) {
   EcHnsw index(space_of(Model::Spherical), channel_params());
   index.insert_sphere(20, kNorth, 1.5, 1);              // holds both below

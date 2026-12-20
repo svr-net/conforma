@@ -2794,6 +2794,43 @@ double between(const Manifold& m, const double* a, const double* b, std::size_t 
   return m.geodesic(u, v);
 }
 
+/// Marks on the nodes for one walk of the links, left from one walk to the next instead of
+/// cleared: a mark counts only when it carries the number of the walk under way. Each thread
+/// has its own, so walks run on many threads at once (the points of a batch), without locks.
+struct WalkMarks {
+  std::vector<std::uint32_t> walk;  // the walk that marked each node
+  std::vector<std::uint8_t> bits;   // what that walk marked it with
+  std::uint32_t now = 0;
+
+  void start(std::size_t nodes) {
+    if (walk.size() < nodes) {
+      walk.resize(nodes, 0);
+      bits.resize(nodes, 0);
+    }
+    if (++now == 0) {  // the count went round: every old mark is cleared once
+      std::fill(walk.begin(), walk.end(), 0);
+      now = 1;
+    }
+  }
+  std::uint8_t get(std::uint32_t id) const { return walk[id] == now ? bits[id] : 0; }
+  void set(std::uint32_t id, std::uint8_t bit) {
+    if (walk[id] != now) {
+      walk[id] = now;
+      bits[id] = 0;
+    }
+    bits[id] = static_cast<std::uint8_t>(bits[id] | bit);
+  }
+};
+
+WalkMarks& walk_marks() {
+  thread_local WalkMarks marks;
+  return marks;
+}
+
+constexpr std::uint8_t kTested = 1;  // holders_of: whether the sphere holds x is known
+constexpr std::uint8_t kHolds = 2;   // holders_of: and it does
+constexpr std::uint8_t kWalked = 4;  // its links were walked (holders_of, over), or it was reached (gather_inside, under)
+
 }  // namespace
 
 bool EcHnsw::ball_holds(std::uint32_t s, std::uint32_t x, bool* on) const {
@@ -2870,22 +2907,25 @@ bool EcHnsw::on_circle(std::uint32_t c, const double* p) const {
 std::vector<std::uint32_t> EcHnsw::holders_of(std::uint32_t x) const {
   // A sphere that holds x and has no sphere directly inside it that holds x is a smallest one:
   // whatever sphere inside it held x would be reached down the links through spheres holding x.
-  std::unordered_map<std::uint32_t, bool> holds;
+  WalkMarks& marks = walk_marks();
+  marks.start(nodes_.size());
   const auto test = [&](std::uint32_t s) {
-    const auto [it, fresh] = holds.try_emplace(s, false);
-    if (fresh) it->second = s != x && ball_holds(s, x, nullptr);
-    return it->second;
+    const std::uint8_t b = marks.get(s);
+    if ((b & kTested) != 0) return (b & kHolds) != 0;
+    const bool holds = s != x && ball_holds(s, x, nullptr);
+    marks.set(s, holds ? kTested | kHolds : kTested);
+    return holds;
   };
   std::vector<std::uint32_t> out;
   std::vector<std::uint32_t> stack;
-  std::unordered_set<std::uint32_t> walked;
   for (const std::uint32_t r : roots_.ids) {
     if (test(r)) stack.push_back(r);
   }
   while (!stack.empty()) {
     const std::uint32_t s = stack.back();
     stack.pop_back();
-    if (!walked.insert(s).second) continue;
+    if ((marks.get(s) & kWalked) != 0) continue;
+    marks.set(s, kWalked);
     bool deeper = false;
     for (const MeetRef& m : meets_[s]) {
       if (m.how == Meet::Holds && grade_at(m.id) == Grade::Sphere && test(m.id)) {
@@ -2941,24 +2981,35 @@ std::vector<std::uint32_t> EcHnsw::holders_linked(std::uint32_t x) const {
 }
 
 void EcHnsw::gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders) {
-  // Every entry s holds whose smallest holders do not include a sphere s holds: reached from
-  // the top down through the spheres that meet s (each holder of such an entry meets s, and so
-  // does every sphere above it).
-  std::unordered_set<std::uint32_t> seen;
+  // Every entry s holds whose smallest holders do not include a sphere s holds: reached down
+  // the links through the spheres that meet s (each holder of such an entry meets s, and so
+  // does every sphere above it). What s holds lies in every sphere that holds s, so when one
+  // does the walk starts there, the one with the fewest links, and not at the top: in a space
+  // of nested spheres it then passes over s's siblings only, not those of every sphere above.
+  WalkMarks& marks = walk_marks();
+  marks.start(nodes_.size());
   std::vector<std::uint32_t> stack;
   std::vector<std::uint32_t> held;
   const auto offer = [&](std::uint32_t y) {
-    if (y == s || !seen.insert(y).second) return;
+    if (y == s || (marks.get(y) & kWalked) != 0) return;
+    marks.set(y, kWalked);
     if (ball_holds(s, y, nullptr)) {
       held.push_back(y);
     } else if (grade_at(y) == Grade::Sphere && balls_meet(s, y)) {
       stack.push_back(y);
     }
   };
-  for (const std::uint32_t r : roots_.ids) offer(r);
   if (holders.empty()) {
+    for (const std::uint32_t r : roots_.ids) offer(r);
     // An entry no sphere holds can be inside s only when no sphere holds s either.
     for (const std::uint32_t f : free_.ids) offer(f);
+  } else {
+    std::uint32_t from = holders[0];
+    for (const std::uint32_t h : holders) {
+      if (meets_[h].size() < meets_[from].size()) from = h;
+    }
+    marks.set(from, kWalked);
+    stack.push_back(from);
   }
   while (!stack.empty()) {
     const std::uint32_t t = stack.back();
@@ -3090,12 +3141,14 @@ std::vector<Label> EcHnsw::meets(Label label, Meet how) const {
 std::vector<Hit> EcHnsw::over(Label label) const {
   need_channels("over");
   std::vector<Hit> out;
-  std::unordered_set<std::uint32_t> seen;
+  WalkMarks& marks = walk_marks();
+  marks.start(nodes_.size());
   std::vector<std::uint32_t> stack = holders_linked(node_of(label));
   while (!stack.empty()) {
     const std::uint32_t s = stack.back();
     stack.pop_back();
-    if (!seen.insert(s).second) continue;
+    if ((marks.get(s) & kWalked) != 0) continue;
+    marks.set(s, kWalked);
     out.push_back(Hit{nodes_[s].label, nodes_[s].radius});
     for (const std::uint32_t h : holders_linked(s)) stack.push_back(h);
   }
@@ -3109,13 +3162,16 @@ std::vector<Hit> EcHnsw::under(Label label) const {
   std::vector<Hit> out;
   if (grade_at(s) != Grade::Sphere) return out;
   std::vector<std::uint32_t> found;
-  std::unordered_set<std::uint32_t> seen{s};
+  WalkMarks& marks = walk_marks();
+  marks.start(nodes_.size());
+  marks.set(s, kWalked);
   std::vector<std::uint32_t> stack{s};
   while (!stack.empty()) {
     const std::uint32_t t = stack.back();
     stack.pop_back();
     for (const MeetRef& m : meets_[t]) {
-      if ((m.how != Meet::Holds && m.how != Meet::Through) || !seen.insert(m.id).second) continue;
+      if ((m.how != Meet::Holds && m.how != Meet::Through) || (marks.get(m.id) & kWalked) != 0) continue;
+      marks.set(m.id, kWalked);
       found.push_back(m.id);
       if (grade_at(m.id) == Grade::Sphere) stack.push_back(m.id);
     }

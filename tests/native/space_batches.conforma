@@ -1,0 +1,37 @@
+// Caps put in and taken out in batches: `insert_caps` puts many caps in one message, in the
+// order given, so that in a space with channels each meets those before it as `insert_cap`
+// would; `remove_all` takes many out. A space without channels answers as caps put in one
+// at a time.
+space Nested { dim: 3, model: spherical, channels: grade, seed: 1 }
+space Plain { dim: 3, seed: 1 }
+
+def names(hits: List<Hit<Nested>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+def main() with actor_io {
+  var ns: List<String> = [];
+  var cs: List<Vec> = [];
+  var rs: List<Float> = [];
+  ns = push(ns, "world");
+  cs = push(cs, [0.0, 0.0, 1.0]);
+  rs = push(rs, 1.2);
+  for i in 0 .. 4 {
+    let a = float(i) * pi / 2.0;
+    ns = push(ns, "part" + str(i));
+    cs = push(cs, [0.5 * cos(a), 0.5 * sin(a), 1.0]);
+    rs = push(rs, 0.2);
+    ns = push(ns, "dot" + str(i));
+    cs = push(cs, [0.5 * cos(a), 0.5 * sin(a), 1.0]);
+    rs = push(rs, 0.0);
+  }
+  print(insert_caps(Nested, ns, cs, rs), size(Nested));
+  print(names(over(Nested, "dot2")), meets(Nested, "part2", "holds"), len(under(Nested, "world")));
+  print(remove_all(Nested, ["part0", "part1", "nobody"]), meets(Nested, "dot0", "inside"), size(Nested));
+  print(insert_caps(Plain, ["a", "b"], [[1.0, 0.0, 0.0], [1.0, 0.05, 0.0]], [0.5, 0.1]), cap_relation(Plain, "a", "b"));
+  print(remove_all(Plain, ["a", "b"]), size(Plain));
+}

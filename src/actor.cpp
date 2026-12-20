@@ -1465,7 +1465,13 @@ struct ActorSystem::Impl {
       enqueue(&cell);  // still the consumer: hand the cell on with the flag set
       return;
     }
-    cell.scheduled.store(false, std::memory_order_release);
+    // Gives up the turn with an exchange, not a store: a sender pushes its message and then
+    // exchanges the flag; when that sender found the flag still set (and so left the cell to
+    // this thread), this exchange reads what it wrote and so sees its message below. With a
+    // store, the store could wait in the processor's store buffer while the mailbox was read
+    // as empty, the sender meanwhile seeing the flag still set: the message was left in the
+    // mailbox with nobody to run it, and the system never idle.
+    cell.scheduled.exchange(false, std::memory_order_acq_rel);
     // From here on another thread may own the cell: only atomics are read.
     if ((cell.sys.has_pushed() || (!suspended && cell.user.has_pushed())) &&
         !cell.scheduled.exchange(true, std::memory_order_acq_rel)) {

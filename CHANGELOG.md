@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Fitted spheres cross no sphere past its centre
+
+- `fit_caps` puts a sphere where it crosses no sphere deeply: of a sphere it crosses,
+  neither holds the centre of the other. A sphere fitted later and larger could lie over
+  almost all of a sphere it crossed, which then had no room left for what it was to hold: on
+  the meaning engine's program of 10 GiB of text, 828 of 195,018 spheres found no place.
+  With the rule every one is placed (19.2 s for all).
+- The check is in the walk that looks for what a ball would hold, and in the crossings
+  linked to the sphere it is walked from: a sphere the ball would cross meets that sphere.
+- Tests: `channels.a_fitted_sphere_crosses_no_sphere_past_its_centre` (a ball that would
+  hold the centre of the sphere it crosses, one whose centre that sphere would hold, and one
+  that crosses it shallowly and stays where it was proposed).
+
 ## 0.12.0
 
 Spheres that cross, and spheres fitted where they lie: two spheres of a space with channels

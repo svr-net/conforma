@@ -551,6 +551,42 @@ TEST(channels, a_fitted_sphere_finds_the_lens_of_more_spheres) {
   }
 }
 
+TEST(channels, a_fitted_sphere_crosses_no_sphere_past_its_centre) {
+  // k, small, in a. Each proposal below crosses k: deeply (one holds the other's centre) it is moved; shallowly it is kept.
+  const auto space_with_k = [] {
+    auto index = std::make_unique<EcHnsw>(space_of(Model::Spherical), channel_params());
+    index->insert_sphere(10, kNorth, 1.0, 1);           // a
+    index->insert_sphere(11, polar(0.3, 0.0), 0.1, 2);  // k
+    return index;
+  };
+  Vec at;
+  {
+    // 0.12 wide, 0.05 from k's centre: it would hold k's centre.
+    auto index = space_with_k();
+    CHECK(index->fit_sphere(12, polar(0.35, 0.0), 0.12, {10}, 3) == Labels{10});
+    CHECK(index->point_of(12, at));
+    CHECK(apart(at, polar(0.3, 0.0)) >= index->radius_of(12) - 1e-9);
+    CHECK(sound(*index));
+  }
+  {
+    // 0.05 wide, 0.08 from k's centre: k would hold its centre.
+    auto index = space_with_k();
+    CHECK(index->fit_sphere(12, polar(0.38, 0.0), 0.05, {10}, 3) == Labels{10});
+    CHECK(index->point_of(12, at));
+    CHECK(apart(at, polar(0.3, 0.0)) >= 0.1 - 1e-9);
+    CHECK(sound(*index));
+  }
+  {
+    // 0.05 wide, 0.12 from k's centre: neither holds the other's centre, so it stays where proposed and crosses k.
+    auto index = space_with_k();
+    CHECK(index->fit_sphere(12, polar(0.18, 0.0), 0.05, {10}, 3) == Labels{10});
+    CHECK(index->point_of(12, at));
+    CHECK(apart(at, polar(0.18, 0.0)) < 1e-6);
+    CHECK(index->meets(12, Meet::Overlaps) == Labels{11});
+    CHECK(sound(*index));
+  }
+}
+
 TEST(channels, a_sphere_that_fits_nowhere_is_not_put_in) {
   // On a circle (dimension 2): a, and two arcs that cross it and between them cover it. Any arc in a lies in one of them.
   EcHnsw index(space_of(Model::Spherical, 2), channel_params());

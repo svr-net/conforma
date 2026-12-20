@@ -3600,7 +3600,7 @@ contains inside overlaps disjoint
 | `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
 | `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
 | `insert_caps(S, names, centres, radii)` | many caps in one message, inserted in the order given as `insert_cap` inserts each (a radius of 0 is a point); every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number inserted |
-| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together. Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below |
+| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only, crossing no sphere past its centre: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together. Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below |
 | `remove_all(S, names)` | the entries of those names removed in one message, as `remove` removes each; a name the space does not hold is left out. Gives the number removed |
 
 `insert_caps` and `remove_all` are for many entries at once: each `insert_cap` or `remove` is
@@ -3626,7 +3626,10 @@ prints
 
 `fit_caps` puts a sphere in a space with channels where it fits, so that what holds it is
 what it is given to lie in: it lies in the first sphere of its list `within`, in no sphere but
-those of the list and the spheres that hold them, and it holds no entry. A sphere that is to
+those of the list and the spheres that hold them, and it holds no entry. A sphere it crosses
+it crosses no deeper than to the centre: neither holds the centre of the other, so that a
+sphere crossed is never left almost all inside another, with no room for what it is to hold.
+A sphere that is to
 lie in two spheres that cross goes in their lens, and needs no copy in each. It goes at the
 centre and radius proposed when that fits and lies in every sphere of the list. Otherwise it
 goes in the lens of the whole list when there is room; else of the first sphere and of each

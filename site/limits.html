@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Limits: what it is not yet — Conforma</title>
-<meta name="description" content="What Conforma does not do yet, from the README of release 0.8.0.">
+<meta name="description" content="What Conforma does not do yet, from the README of release 0.9.0.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 <script>document.documentElement.className += ' js';</script>
@@ -13,13 +13,13 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.8.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">0.9.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" aria-current="page" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>What it is not yet</h1>
-<p class="lede">The limits of release 0.8.0, as the repository's README lists them. The list is kept with the code: when a limit is removed, the README changes with it.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#compiler">The compiler and the targets</a><a href="#interop">Interop</a><a href="#language">The language</a><a href="#library">Modules, packages and the library</a><a href="#concurrency">Concurrency and state</a><a href="#quantum-math">Quantum and math backends</a><a href="#not-measured">Not measured</a></nav>
+<p class="lede">The limits of release 0.9.0, as the repository's README lists them. The list is kept with the code: when a limit is removed, the README changes with it.</p>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#compiler">The compiler and the targets</a><a href="#interop">Interop</a><a href="#language">The language</a><a href="#library">Modules, packages and the library</a><a href="#concurrency">Concurrency and state</a><a href="#quantum-math">Quantum, math backends and spaces</a><a href="#not-measured">Not measured</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="compiler">The compiler and the targets</h2>
@@ -64,11 +64,12 @@
 </ul>
 </div></section>
 <section class="band"><div class="in">
-<h2 id="quantum-math">Quantum and math backends</h2>
+<h2 id="quantum-math">Quantum, math backends and spaces</h2>
 <ul>
 <li>The simulators are the only quantum backends. <code>export-qasm</code> writes the instructions that ran, with the branches that were taken - not the program with its <code>if</code>s.</li>
 <li>A <code>defcal</code> sets a gate's duration and noise; pulses are not simulated.</li>
 <li>Math backends <code>gpu</code> and <code>qpu</code>: the Vulkan level has run only on Mesa's lavapipe, a Vulkan device in software on the CPU (<code>docker build --target gpu</code>); no hardware GPU, and no real QPU, is in the docker stages, so the digits of a hardware device are not verified. The QPU is a simulation of its circuit (a state vector), run on the levels of <code>gpu</code>.</li>
+<li>Router channels by grade (<code>channels: grade</code>) find what a new entry meets by testing the round objects' own coordinates (inner products on the kernels), not through the meet and outer products of the geometric algebra. A new circle looks at every point, and a new sphere that no sphere holds at every entry no sphere holds; the rest walks the links. Pairs and circles are made from points only: no tangent objects, no flat points, and no entry made where two objects meet (the circle where two spheres cross). A pair or a circle stays where it was made when its points move. <code>insert_all</code> makes points only. <code>nearest</code> routes through the points' channel; <code>nearest_grade</code> searches the others.</li>
 </ul>
 </div></section>
 <section class="band b2"><div class="in">
@@ -95,7 +96,7 @@
 <div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html" aria-current="page">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
 <div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<p>Conforma 0.8.0 &middot; MIT License &middot; This site describes release 0.8.0 and the <code>main</code> branch it was made from.</p>
+<p>Conforma 0.9.0 &middot; MIT License &middot; This site describes release 0.9.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
 </div></footer>
 </body>

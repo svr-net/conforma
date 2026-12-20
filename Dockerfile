@@ -83,10 +83,11 @@ RUN mkdir -p /out && cp /build.txt /out/build.txt \
  && { sh tests/run_tests.sh build/test_conforma > /out/test.txt 2>&1; s=$?; if [ $s -eq 0 ]; then tail -n 60 /out/test.txt; else cat /out/test.txt; fi; exit $s; }
 # The binary itself: every example, every rejected program, one pass over each command.
 RUN { sh tests/cli.sh /app/build/conforma /app/examples > /out/cli.txt 2>&1; s=$?; cat /out/cli.txt; exit $s; }
-# The website: every program its pages show runs and prints what the page says (tests/site.sh).
+# The website: every program its pages show runs and prints what the page says, and the page of
+# every function has an entry for each built-in, gate and library function (tests/site.sh).
 # site/ comes in last, so that a change to the site builds nothing again; no other image holds it.
 COPY site/ site/
-RUN { sh tests/site.sh /app/build/conforma /app/site > /out/site.txt 2>&1; s=$?; cat /out/site.txt; exit $s; }
+RUN { sh tests/site.sh /app/build/conforma /app/site /app/src > /out/site.txt 2>&1; s=$?; cat /out/site.txt; exit $s; }
 
 FROM scratch AS test
 COPY --from=gcc-run /out/ /
@@ -253,7 +254,7 @@ RUN mkdir -p /cov/programs; t0=$(date +%s); \
 # runs only this again.
 COPY tests/site.sh tests/
 COPY site/ site/
-RUN t=$(date +%s); { sh tests/site.sh /app/build/conforma /app/site > /out/site.txt 2>&1; s=$?; }; \
+RUN t=$(date +%s); { sh tests/site.sh /app/build/conforma /app/site /app/src > /out/site.txt 2>&1; s=$?; }; \
     echo "$(($(date +%s) - t))" >> /steps; echo "tests/site.sh: exit $s, $(tail -n 1 /steps) s" >> /out/runs.txt; \
     grep -v '^ok ' /out/site.txt | tail -n 40
 

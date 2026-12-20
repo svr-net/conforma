@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Every function on the website
+
+- `site/reference.html`, "Every function": each of the 277 functions built into the
+  language, the 24 methods of `ParMap`, `ParSet` and `ParIndex`, the 20 gates and the 173
+  functions of the standard library, with its signature, what it does and the effect it
+  needs. Every page links it in the sidebar, after the standard library.
+- `tests/site.sh <conforma> <site/> <src/>` checks the page against the language: an entry
+  for each name the checker takes as a built-in function (`src/typecheck.cpp`), each method
+  of the shared maps and sets, each gate (`src/quantum.cpp`) and each function `conforma lib`
+  lists, and no entry for anything else. The `test` and `coverage` targets give it `src/`.
+- The language reference and the site named two functions that do not exist, `unwrap_err`
+  and `i64(x)`; they now name `unwrap` alone and `int(x)` for `I64`.
+
 ### Router channels by grade in the EC-HNSW index
 
 - `space S { ..., channels: grade }`: a router channel for each grade of entry - points (1),

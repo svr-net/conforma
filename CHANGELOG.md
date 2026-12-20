@@ -5,6 +5,33 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Router channels by grade in the EC-HNSW index
+
+- `space S { ..., channels: grade }`: a router channel for each grade of entry - points (1),
+  point pairs (2), circles and lines (3), spheres and planes (4). Each channel is a graph of
+  its own (an entry links only to entries of its grade) with its own entry point and levels,
+  and an entry's level comes from a hash of its name (`key_level`), so the same names make
+  the same levels in any order. `channels: one` (the default) is the one graph of before,
+  and its files are written byte for byte as before.
+- Entries that meet are linked across the channels, found exactly when an entry comes in: a
+  point, a pair, a circle or a sphere inside a sphere, a point on a sphere's boundary or on a
+  circle, a pair whose points are on a circle, a point that ends a pair. Containment is kept
+  as its direct links (to the smallest spheres that hold an entry), so a walk up or down
+  them is every sphere that holds an entry, or everything a sphere holds, without a scan.
+- New built-ins: `insert_pair(S, name, a, b)`, `insert_circle(S, name, a, b, c)`,
+  `grade(S, name)`, `meets(S, name, how)`, `over(S, name)`, `under(S, name)`,
+  `nearest_grade(S, g, q, k)`, `nearest_across(S, q, from, to, k)`, `level_up(S, name)`,
+  `level_down(S, name)`. In a space with channels `insert` makes a point and `insert_cap`
+  with a radius above 0 a sphere; `insert_all` finds what each new point meets on the
+  threads. `nearest` and the routes go through the points' channel.
+- Saved and loaded with the rest of a space: a record of each entry's grade, shape and
+  meets (type 11) and one of the channels' entry points (type 12); a space with channels
+  loaded into one declared without them, or the other way round, is an error that says so.
+- The C++ API: `HnswParams::channels`, `EcHnsw::insert_point`, `insert_sphere`,
+  `insert_pair`, `insert_circle`, `grade_of`, `meets`, `over`, `under`, `search_grade`,
+  `search_across`, `level_up`, `level_down`, and `insert_batch` with keys. New tests:
+  `tests/test_channels.cpp` (24) and `tests/native/space_channels`.
+
 ### A website
 
 - `site/`: the website of the language, static pages written by hand (HTML, CSS and a small

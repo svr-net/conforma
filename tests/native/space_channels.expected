@@ -1,0 +1,15 @@
+true true
+2
+1 2 3 4 0
+[e, n, w, e-n, s] [ring]
+[e, n] [e-n] [near]
+[near] [pole, ring, e-n, e, n, w, s]
+[top] [top, near] [e, n, w, e-n, ring, s, top]
+true [e, n, w, e-n, ring, s, top] true [near]
+[pole, n] [ring]
+[ring] [near]
+true true
+true
+10
+[e, n, w, e-n, s] 2 []
+exit 0

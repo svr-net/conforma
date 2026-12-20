@@ -1,0 +1,8 @@
+1 2 3 4 0
+[e, n, w, s, e-n]
+[e-n] [e, n] [near]
+[near] [pole, ring, e-n, e, n, w, s]
+[top] [top, near]
+[pole, n] [near, top]
+[ring]
+true [near]

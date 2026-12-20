@@ -1,0 +1,55 @@
+// Router channels by grade: points, pairs, circles and spheres each in a graph of their own,
+// linked across the channels where they meet; the walks up and down the spheres; a search
+// of one grade, and one that starts in a grade and answers in another; a saved space with
+// channels that another space loads. The first argument is a directory to write in.
+space S { dim: 3, model: spherical, channels: grade, seed: 1 }
+space T { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+def names_of(hits: List<Hit<S>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+def main() -> Result<Unit, String> with io, actor_io, approx_route {
+  let dir = args()[0];
+  insert_cap(S, "near", [0.0, 0.0, 1.0], 0.9);
+  insert(S, "e", [1.0, 0.0, 1.0]);
+  insert(S, "n", [0.0, 1.0, 1.0]);
+  insert(S, "w", [-1.0, 0.0, 1.0]);
+  insert(S, "pole", [0.0, 0.0, 1.0]);
+  insert(S, "far", [0.0, 0.0, -1.0]);
+  print(insert_pair(S, "e-n", "e", "n") >= 0, insert_circle(S, "ring", "e", "n", "w") >= 0);
+  print(insert_all(S, ["s", "x"], [[0.0, -1.0, 1.0], [0.1, 0.0, -1.0]]));
+
+  // What each is, what meets what.
+  print(grade(S, "pole"), grade(S, "e-n"), grade(S, "ring"), grade(S, "near"), grade(S, "nobody"));
+  print(meets(S, "ring", "through"), meets(S, "s", "on"));
+  print(meets(S, "e-n", "joins"), meets(S, "e", "end"), meets(S, "ring", "inside"));
+
+  // Up and down the spheres: a sphere between two moves what it holds under it.
+  print(names_of(over(S, "pole")), names_of(under(S, "near")));
+  insert_cap(S, "top", [0.0, 0.0, 1.0], 0.2, ["small"]);
+  print(meets(S, "pole", "inside"), names_of(over(S, "pole")), meets(S, "near", "holds"));
+  print(set_radius(S, "top", 0.05), meets(S, "near", "holds"), remove(S, "top"), meets(S, "pole", "inside"));
+
+  // Searches of one grade, and across.
+  print(names_of(nearest_grade(S, 1, [0.0, 0.1, 1.0], 2)), names_of(nearest_grade(S, 3, [0.0, 0.0, 1.0], 1)));
+  print(names_of(nearest_across(S, [1.0, 0.1, 1.0], 1, 3, 5)), names_of(nearest_across(S, [0.0, 0.0, 1.0], 1, 4, 5)));
+  print(layer(S, level_up(S, "far")) >= layer(S, "far"), len(level_down(S, "pole")) >= 0);
+
+  // Saved, and loaded into another space with channels.
+  let path = dir + "/channels.space";
+  match (save(S, path)) {
+    Ok(n) => { print(n > 0); }
+    Err(e) => { return Err(e); }
+  }
+  match (load(T, path)) {
+    Ok(n) => { print(n); }
+    Err(e) => { return Err(e); }
+  }
+  print(meets(T, "ring", "through"), grade(T, "e-n"), meets(T, "far", "inside"));
+  return Ok();
+}

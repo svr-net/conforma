@@ -1,0 +1,29 @@
+space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+def names(hits: List<Hit<Shapes>>) -> List<String> {
+  var out: List<String> = [];
+  for h in hits {
+    out = push(out, h.name);
+  }
+  return out;
+}
+
+insert_cap(Shapes, "near", [0.0, 0.0, 1.0], 0.9);   // a sphere: grade 4
+insert(Shapes, "e", [1.0, 0.0, 1.0]);                // points: grade 1
+insert(Shapes, "n", [0.0, 1.0, 1.0]);
+insert(Shapes, "w", [-1.0, 0.0, 1.0]);
+insert(Shapes, "s", [0.0, -1.0, 1.0]);
+insert(Shapes, "pole", [0.0, 0.0, 1.0]);
+insert(Shapes, "far", [0.0, 0.0, -1.0]);
+insert_pair(Shapes, "e-n", "e", "n");                // grade 2
+insert_circle(Shapes, "ring", "e", "n", "w");        // grade 3
+
+print(grade(Shapes, "pole"), grade(Shapes, "e-n"), grade(Shapes, "ring"), grade(Shapes, "near"), grade(Shapes, "nobody"));
+print(meets(Shapes, "ring", "through"));             // s lies on it too, and so does the pair
+print(meets(Shapes, "e", "end"), meets(Shapes, "e-n", "joins"), meets(Shapes, "ring", "inside"));
+print(names(over(Shapes, "pole")), names(under(Shapes, "near")));
+insert_cap(Shapes, "top", [0.0, 0.0, 1.0], 0.2);     // between near and the pole
+print(meets(Shapes, "pole", "inside"), names(over(Shapes, "pole")));
+print(names(nearest_grade(Shapes, 1, [0.0, 0.1, 1.0], 2)), names(nearest_grade(Shapes, 4, [0.0, 0.0, 1.0], 5)));
+print(names(nearest_across(Shapes, [1.0, 0.1, 1.0], 1, 3, 5)));
+print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"));

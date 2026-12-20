@@ -260,7 +260,7 @@ using Scopes = std::vector<std::map<std::string, Var>>;
 const std::set<std::string>& space_keys() {
   static const std::set<std::string> keys = {"dim", "kappa", "model", "omega0", "M", "M_max", "ef_construction",
                                             "ef_search", "alpha", "gamma", "min_angle_deg", "prune_mode", "backfill",
-                                            "seed", "max_level", "metric", "path_steps", "embedding"};
+                                            "seed", "max_level", "metric", "path_steps", "embedding", "channels"};
   return keys;
 }
 
@@ -1311,7 +1311,7 @@ struct Checker::Impl {
       if (space_keys().count(kv.key) == 0) {
         error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a space",
               "the settings are dim, kappa, model, omega0, M, M_max, ef_construction, ef_search, alpha, gamma, "
-              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps and embedding");
+              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps, embedding and channels");
         continue;
       }
       if (kv.key == "dim") {
@@ -1327,6 +1327,8 @@ struct Checker::Impl {
         check_word_setting(kv, {"elliptic", "spherical"});
       } else if (kv.key == "prune_mode") {
         check_word_setting(kv, {"point", "edge"});
+      } else if (kv.key == "channels") {
+        check_word_setting(kv, {"grade", "one"});
       } else if (kv.key == "metric" || kv.key == "embedding") {
         // midpoint, path, or the name of a registered plugin (checked when the space is created).
         if (kv.value->kind != Expr::Kind::Ident) {
@@ -5869,6 +5871,48 @@ struct Checker::Impl {
       expect_type(arg(2), make(K::String), "the last entity's name");
       expect_type(arg(3), make(K::Int), "the number of hops");
       return list_of(make(K::String));
+    }
+    // --- router channels by grade (`channels: grade`): pairs and circles made from points,
+    // what meets what, the walks up and down the spheres, and the search of one grade.
+    if (fn == "insert_pair" || fn == "insert_circle") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      const std::size_t n = fn == "insert_pair" ? 4 : 5;
+      if (!arity(e, n, n) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      for (std::size_t i = 2; i < n; ++i) expect_type(arg(i), make(K::String), "the name of a point");
+      return make(K::Int);
+    }
+    if (fn == "grade" || fn == "over" || fn == "under" || fn == "level_up" || fn == "level_down") {
+      need(fn == "level_up" || fn == "level_down" ? kApproxRoute : kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      if (fn == "grade") return make(K::Int);
+      if (fn == "level_up") return make(K::String);
+      return fn == "level_down" ? list_of(make(K::String)) : hits_of(space);
+    }
+    if (fn == "meets") {
+      need(kActorIo, &e, e.span, "`meets`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      expect_type(arg(2), make(K::String), "how they meet");
+      return list_of(make(K::String));
+    }
+    if (fn == "nearest_grade") {
+      need(kApproxRoute, &e, e.span, "`nearest_grade`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::Int), "the grade");
+      position_arg(arg(2), space, "the query");
+      expect_type(arg(3), make(K::Int), "the number of hits");
+      return hits_of(space);
+    }
+    if (fn == "nearest_across") {
+      need(kApproxRoute, &e, e.span, "`nearest_across`");
+      if (!arity(e, 5, 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      position_arg(arg(1), space, "the query");
+      expect_type(arg(2), make(K::Int), "the grade searched");
+      expect_type(arg(3), make(K::Int), "the grade of the answers");
+      expect_type(arg(4), make(K::Int), "the number of hits");
+      return hits_of(space);
     }
     if (fn == "space_bytes") {
       need(kActorIo, &e, e.span, "`space_bytes`");

@@ -5,6 +5,26 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Fitted spheres: the spheres to lie in are a set
+
+- `fit_caps` no longer needs a sphere to lie in the first sphere of its list `within`: it
+  lies in one of them at least, and which ones is decided by where they are, not by their
+  order. It goes where it is proposed when that fits and lies in all of them; else in the
+  lens of all of them, or of all but one, and so on, while that is more of them than the
+  proposal lies in. The one left out is the one that meets the fewest of the rest, missing
+  them by most; when each meets every other, the one the point deepest in them lies furthest
+  out of; then the smallest; then the one put in last. In none of them together, it goes in
+  one alone, the widest first.
+- On the meaning engine's program of 10 GiB of text, its code unchanged: 1,847 spheres lie
+  in two or more of their list (1,728 before), 38,855 spheres of a list are not lain in
+  (39,006), every sphere is placed, in 19.0 s (19.2 s). With the engine proposing a sphere
+  with several holders among them all, not in the first: 4,131 and 32,905, in 23.2 s.
+- Tests: `channels.the_spheres_a_fitted_sphere_lies_in_do_not_depend_on_their_order` (the
+  same spheres in three orders; two spheres apart in two orders, the proposal kept, and the
+  wider taken for a proposal in neither). In
+  `channels.a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in` the last case's
+  comment says why c is left out (it meets neither of the others); its checks are unchanged.
+
 ## 0.12.1
 
 Every sphere fitted finds its place: `fit_caps` puts a sphere where it crosses no sphere

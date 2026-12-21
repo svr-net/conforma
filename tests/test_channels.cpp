@@ -527,10 +527,42 @@ TEST(channels, a_fitted_sphere_goes_in_the_lens_of_the_spheres_it_lies_in) {
   CHECK(index.meets(24, Meet::Inside) == (Labels{10, 11}));
   CHECK(index.meets(24, Meet::Holds).empty());
   CHECK(index.meets(24, Meet::Overlaps) == Labels{20});
-  // The lens of all three is empty: it lies in a and in b, each that can join in turn, in the order asked.
+  // The lens of all three is empty: c, which meets neither of the others, is left out, and it lies in a and in b.
   CHECK(index.fit_sphere(25, polar(0.45, 0.0), 0.2, {10, 12, 11}, 9) == (Labels{10, 11}));
   CHECK(index.meets(25, Meet::Inside).size() >= 2);
   CHECK(sound(index));
+}
+
+TEST(channels, the_spheres_a_fitted_sphere_lies_in_do_not_depend_on_their_order) {
+  const auto space_abc = [] {
+    auto index = std::make_unique<EcHnsw>(space_of(Model::Spherical), channel_params());
+    index->insert_sphere(10, polar(0.5, 0.0), 0.6, 1);   // a
+    index->insert_sphere(11, polar(0.5, kPi), 0.6, 2);   // b: crosses a over the pole
+    index->insert_sphere(12, polar(2.0, 0.0), 0.3, 3);   // c: apart from both
+    return index;
+  };
+  Vec at;
+  for (const Labels& within : {Labels{10, 11, 12}, Labels{12, 11, 10}, Labels{11, 12, 10}}) {
+    // In any order, the lens of a and b; c is left out.
+    auto index = space_abc();
+    Labels lies = index->fit_sphere(20, polar(0.45, 0.0), 0.2, within, 4);
+    std::sort(lies.begin(), lies.end());
+    CHECK(lies == (Labels{10, 11}));
+    CHECK(index->point_of(20, at));
+    CHECK(apart(at, kNorth) < 1e-6);
+    CHECK(sound(*index));
+  }
+  for (const Labels& within : {Labels{10, 12}, Labels{12, 10}}) {
+    // a and c have no lens. Proposed in a, where it fits, it stays there whichever is named first.
+    auto index = space_abc();
+    CHECK(index->fit_sphere(21, polar(0.4, -0.5), 0.1, within, 5) == Labels{10});
+    CHECK(index->point_of(21, at));
+    CHECK(apart(at, polar(0.4, -0.5)) < 1e-6);
+    // Proposed in neither: it goes in a, the wider, whichever is named first.
+    CHECK(index->fit_sphere(22, polar(1.5, 0.0), 0.05, within, 6) == Labels{10});
+    CHECK(index->meets(22, Meet::Inside) == Labels{10});
+    CHECK(sound(*index));
+  }
 }
 
 TEST(channels, a_fitted_sphere_finds_the_lens_of_more_spheres) {

@@ -3318,7 +3318,7 @@ std::vector<Label> EcHnsw::fit_sphere(Label label, const Vec& centre, double rad
     }
     std::sort(allowed.begin(), allowed.end());
   }
-  const std::uint32_t first = in.front();
+  const Manifold& m = space_.manifold;
   const auto held = [&](const Vec& c, double r) {
     std::vector<std::uint32_t> out;
     for (const std::uint32_t s : in) {
@@ -3326,41 +3326,119 @@ std::vector<Label> EcHnsw::fit_sphere(Label label, const Vec& centre, double rad
     }
     return out;
   };
+  // The sphere of a set a ball in all of them is checked from: the smallest (it holds the least below it).
+  const auto smallest = [&](const std::vector<std::uint32_t>& set) {
+    std::uint32_t best = set.front();
+    for (const std::uint32_t s : set) {
+      if (nodes_[s].radius < nodes_[best].radius || (nodes_[s].radius == nodes_[best].radius && s < best)) best = s;
+    }
+    return best;
+  };
   const Vec c0 = normalize(centre);
   Vec at;
   double r = 0.0;
-  std::vector<std::uint32_t> lies;  // the spheres of `in` the ball found so far lies in
-  if (ball_fits(c0, r0, first, allowed)) {
-    at = c0;
-    r = r0;
-    lies = held(at, r);
+  std::vector<std::uint32_t> lies;  // the spheres of `in` the ball lies in
+  // Where it is proposed, when it fits there: in the spheres of `in` that hold it.
+  {
+    const std::vector<std::uint32_t> holding = held(c0, r0);
+    if (!holding.empty() && ball_fits(c0, r0, smallest(holding), allowed)) {
+      at = c0;
+      r = r0;
+      lies = holding;
+    }
   }
+  // Else, or when it does not lie in them all: in the lens of all of them when it fits there, else of all but one, and so
+  // on, as long as that is more of them than the proposal lies in. The one left out: of those that meet the fewest of the
+  // rest, the one that misses them by most; when each meets every other, the one the point deepest in them lies furthest
+  // out of; then the smallest; then the one put in last. Which spheres it lies in is decided by where they are, not by
+  // the order they are given in.
   if (lies.size() < in.size()) {
-    Vec c;
-    double rc = 0.0;
-    if (in.size() >= 2 && fit_in(in, c0, r0, first, allowed, label, &c, &rc)) {
-      at = std::move(c);
-      r = rc;
-      lies = in;
-    } else {
-      if (lies.empty()) {
-        if (!fit_in({first}, c0, r0, first, allowed, label, &c, &rc)) return {};
-        at = std::move(c);
-        r = rc;
-        lies = held(at, r);
+    const std::size_t k = in.size();
+    const double eps = 1e-9 * m.diameter();
+    std::vector<double> d(k * k, 0.0);
+    for (std::size_t i = 0; i < k; ++i) {
+      for (std::size_t j = i + 1; j < k; ++j) d[i * k + j] = d[j * k + i] = between(m, row(in[i]), row(in[j]), dim_);
+    }
+    std::vector<std::size_t> set(k);
+    for (std::size_t i = 0; i < k; ++i) set[i] = i;
+    const auto ids = [&] {
+      std::vector<std::uint32_t> out;
+      for (const std::size_t i : set) out.push_back(in[i]);
+      return out;
+    };
+    // Of candidates as good by the measure before, the smallest, then the one put in last.
+    const auto later = [&](std::size_t a, std::size_t b) {
+      const double ra = nodes_[in[a]].radius;
+      const double rb = nodes_[in[b]].radius;
+      return ra < rb || (ra == rb && in[a] > in[b]);
+    };
+    while (set.size() > lies.size()) {
+      bool all_meet = true;
+      std::vector<std::size_t> met(set.size(), 0);
+      std::vector<double> miss(set.size(), 0.0);
+      for (std::size_t a = 0; a < set.size(); ++a) {
+        for (std::size_t b = 0; b < set.size(); ++b) {
+          if (a == b) continue;
+          const double gap = d[set[a] * k + set[b]] - nodes_[in[set[a]]].radius - nodes_[in[set[b]]].radius;
+          if (gap <= eps) {
+            ++met[a];
+          } else {
+            miss[a] += gap;
+            all_meet = false;
+          }
+        }
       }
-      for (const std::uint32_t s : in) {
-        if (std::find(lies.begin(), lies.end(), s) != lies.end()) continue;
-        std::vector<std::uint32_t> more = lies;
-        more.push_back(s);
-        if (fit_in(more, at, r0, first, allowed, label, &c, &rc)) {
+      if (all_meet) {
+        const std::vector<std::uint32_t> spheres = ids();
+        Vec c;
+        double rc = 0.0;
+        if (fit_in(spheres, c0, r0, smallest(spheres), allowed, label, &c, &rc)) {
+          std::vector<std::uint32_t> now = held(c, rc);
+          if (now.size() > lies.size()) {
+            at = std::move(c);
+            r = rc;
+            lies = std::move(now);
+          }
+          break;
+        }
+      }
+      if (set.size() == 1) break;
+      std::size_t out = 0;
+      if (!all_meet) {
+        for (std::size_t a = 1; a < set.size(); ++a) {
+          const bool fewer = met[a] < met[out];
+          const bool same = met[a] == met[out];
+          if (fewer || (same && (miss[a] > miss[out] + eps || (miss[a] >= miss[out] - eps && later(set[a], set[out]))))) out = a;
+        }
+      } else {
+        double depth = 0.0;
+        const Vec x = deepest_point(ids(), c0, &depth);
+        std::vector<double> slack(set.size());
+        for (std::size_t a = 0; a < set.size(); ++a) slack[a] = nodes_[in[set[a]]].radius - between(m, row(in[set[a]]), x.data(), dim_);
+        for (std::size_t a = 1; a < set.size(); ++a) {
+          if (slack[a] < slack[out] - eps || (slack[a] <= slack[out] + eps && later(set[a], set[out]))) out = a;
+        }
+      }
+      set.erase(set.begin() + static_cast<std::ptrdiff_t>(out));
+    }
+    // None of them together: in one alone, the widest first.
+    if (lies.empty()) {
+      std::vector<std::size_t> order(k);
+      for (std::size_t i = 0; i < k; ++i) order[i] = i;
+      std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return later(b, a); });
+      for (const std::size_t i : order) {
+        Vec c;
+        double rc = 0.0;
+        if (fit_in({in[i]}, c0, r0, in[i], allowed, label, &c, &rc)) {
           at = std::move(c);
           r = rc;
           lies = held(at, r);
+          break;
         }
       }
     }
   }
+  if (lies.empty()) return {};
   std::vector<Label> out;
   for (const std::uint32_t s : in) {
     if (std::find(lies.begin(), lies.end(), s) != lies.end()) out.push_back(nodes_[s].label);

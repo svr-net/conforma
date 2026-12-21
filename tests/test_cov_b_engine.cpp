@@ -347,6 +347,19 @@ TEST(cov_b_engine, a_save_to_a_file_after_a_save_into_bytes_is_whole) {
              "true\ntrue\ntrue\n2 2\n");
 }
 
+TEST(cov_b_engine, a_renewed_space_is_as_declared) {
+  // Emptied by removals and compact, the labels and the random state go on; renewed, the same
+  // steps give the same bytes. An entity woken before is forgotten.
+  expect_out("space S { dim: 2, seed: 3 }\n"
+             "def build() -> Bytes with actor_io {\n  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n"
+             "  return save_bytes(S);\n}\n"
+             "def main() with actor_io, approx_route {\n  let first = build();\n"
+             "  let e = nearest(S, [1.0, 0.0], 1)[0].entity;\n  e ! Set(\"k\", 1);\n  print(await e ? Get(\"k\"));\n"
+             "  remove(S, \"a\");\n  remove(S, \"b\");\n  compact(S);\n  print(size(S), build() == first);\n"
+             "  renew(S);\n  print(size(S));\n  print(build() == first);\n  renew(S);\n  renew(S);\n  print(size(S));\n}\n",
+             "1\n0 false\n0\ntrue\n0\n");
+}
+
 TEST(cov_b_engine, files_the_operating_system_refuses) {
   // A directory opens for reading and refuses to be read; /dev/full takes no bytes.
   expect_out(

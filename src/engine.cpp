@@ -647,6 +647,7 @@ class SpaceCoordinatorActor final : public Actor {
       const auto& spec = payload_of<SpaceSpec>(m);
       space_.manifold = spec.manifold;
       space_.field = ConformalField(spec.omega0);
+      omega0_ = spec.omega0;
       if (!spec.embedding.empty()) {
         embedding_ = interop::find_embedding(spec.embedding);
         if (!embedding_) throw std::runtime_error("no embedding named `" + spec.embedding + "` is registered");
@@ -710,6 +711,20 @@ class SpaceCoordinatorActor final : public Actor {
         by_label_.erase(it->second);
         by_name_.erase(it);
       }
+      return UnitV{};
+    }
+    if (t == "Renew") {  // the space as declared, empty: no names, labels from 1, the declared field, nothing journaled
+      for (const auto& [entity, label] : by_name_) {
+        (void)label;
+        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
+      }
+      by_name_.clear();
+      by_label_.clear();
+      next_ = 1;
+      space_.field = ConformalField(omega0_);
+      journal_.clear();
+      journaling_ = false;
+      field_saved_ = ~std::uint64_t{0};
       return UnitV{};
     }
     if (t == "SaveNames") return save_names(to_text(m.args.at(0)), m.args.at(1).as<bool>());
@@ -975,6 +990,7 @@ class SpaceCoordinatorActor final : public Actor {
   std::map<std::string, Label> by_name_;
   std::map<Label, std::string> by_label_;
   Label next_ = 1;
+  double omega0_ = 1.0;  // the declared field's, which renew puts back
   std::vector<NameOp> journal_;
   bool journaling_ = false;
   std::uint64_t field_saved_ = ~std::uint64_t{0};
@@ -1001,6 +1017,14 @@ class LayerRouterActor final : public Actor {
       return UnitV{};
     }
     if (!index_) throw std::runtime_error("the space `" + name_ + "` does not exist");
+    if (t == "Renew") {  // a new index, as Init made it: no entries, the declared field, the random state of the seed
+      index_ = make_index(spec_.params, ConformalField(spec_.omega0));
+      before_load_.reset();
+      saved_path_.clear();
+      saved_size_ = 0;
+      saved_token_ = 0;
+      return UnitV{};
+    }
     EcHnsw& index = *index_;
     if (t == "SetField") {
       index.set_field(payload_of<FieldPayload>(m).field);
@@ -2817,7 +2841,7 @@ class Vm {
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
         "load",        "insert_pair",  "insert_circle",   "grade",            "meets",         "over",
         "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
-        "load_bytes"};
+        "load_bytes",  "renew"};
     return (fn == "insert" && args == 4) || names.count(fn) != 0;
   }
 
@@ -3097,6 +3121,11 @@ class Vm {
       } catch (const std::exception& e) {
         return result_err(e.what());
       }
+    }
+    if (fn == "renew") {
+      (void)request(sys_, coordinator, "Renew");
+      (void)request(sys_, router, "Renew");
+      return UnitV{};
     }
     if (fn == "save_bytes") {
       // The router's part (the header, the settings and the index), then the names' part, then

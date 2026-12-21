@@ -62,6 +62,8 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
   }
   print(meets(U, "ring", "through"), grade(U, "e-n"), save_bytes(U) == bytes, save_bytes(S) == bytes);
   print(load_bytes(U, bytes));
+  renew(U);
+  print(size(U), load_bytes(U, bytes), save_bytes(U) == bytes);
 
   // Two spheres that cross: neither holds the other, and they share more than a point.
   insert_cap(S, "side", [1.0, 0.0, 0.0], 0.9);

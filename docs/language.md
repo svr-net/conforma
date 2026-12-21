@@ -3962,12 +3962,46 @@ true
 Err(the data holds no complete save) 0
 ```
 
+`renew(S)` puts the space back as it was declared, empty: no entries and no names, labels
+from 1 again, the declared field and the random state of its seed. What a program does to
+it next it does as to a fresh space, so the same steps give the same space and the same
+bytes. Removing every entry and `compact` empty a space too, but the labels and the random
+state go on from where they were. An entity reached through a hit before is forgotten, as
+a removed one is.
+
+```conforma
+space S { dim: 3, seed: 4 }
+
+def build() -> Bytes with actor_io {
+  insert(S, "a", [1.0, 0.0, 0.0]);
+  insert(S, "b", [0.0, 1.0, 0.0]);
+  remove(S, "a");
+  insert(S, "c", [0.0, 0.0, 1.0]);
+  return save_bytes(S);
+}
+
+def main() with actor_io {
+  let first = build();
+  renew(S);
+  print(size(S));
+  print(build() == first);
+}
+```
+
+prints
+
+```
+0
+true
+```
+
 | Call | Gives |
 |---|---|
 | `save(S, path)` | `Result<Int, String>`: the bytes this save wrote (the whole file, or what it appended) |
 | `load(S, path)` | `Result<Int, String>`: the entries loaded; an error if `S` is not empty or the file does not fit it |
 | `save_bytes(S)` | `Bytes`: the whole space, saved as a file holds it |
 | `load_bytes(S, data)` | `Result<Int, String>`: the entries loaded; an error if `S` is not empty or the bytes do not fit it |
+| `renew(S)` | `Unit`: the space put back as declared, empty |
 | `space_bytes(S)` | `Int`: the bytes the index and its names hold in memory |
 
 

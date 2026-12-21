@@ -16,6 +16,12 @@ notes of a release are its section here (see `.github/release.sh`).
   file system, and a program can keep a space inside a file of its own.
 - After `save_bytes`, the next `save` to a file writes the whole space.
 
+### A space put back as declared
+
+- `renew(S)` empties a space and puts it back as declared: no entries or names, labels from
+  1, the declared field and the random state of its seed. The same steps after it give the
+  same space as in a fresh program, and the same `save_bytes`.
+
 ## 0.13.0
 
 A sphere fitted with `fit_caps` lies in the spheres of its list that fit where they are, the

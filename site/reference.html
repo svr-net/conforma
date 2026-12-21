@@ -457,6 +457,8 @@
 <dd>Writes the space to a file, or appends to it what changed since the last save; the bytes this save wrote. <a href="#fn-load"><code>load</code></a> reads it back. Needs the effects <code>io</code> and <code>actor_io</code>.</dd>
 <dt id="fn-save_bytes"><code>save_bytes(S) -&gt; Bytes</code></dt>
 <dd>The whole space saved into bytes, with no file: the same header, records and commit a file holds, and the same bytes for the same space. <a href="#fn-load_bytes"><code>load_bytes</code></a> reads them back. The next <code>save</code> to a file writes the whole space. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-renew"><code>renew(S)</code></dt>
+<dd>Puts the space back as it was declared, empty: no entries or names, labels from 1, the declared field and the random state of its seed, so that the same steps give the same space (and the same <a href="#fn-save_bytes"><code>save_bytes</code></a>) as in a fresh program. Entities reached before are forgotten, as removed ones are. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-load_bytes"><code>load_bytes(S, data: Bytes) -&gt; Result&lt;Int, String&gt;</code></dt>
 <dd>The entries of bytes <a href="#fn-save_bytes"><code>save_bytes</code></a> gave (or of a file <code>save</code> wrote), read into the empty space <code>S</code>, all or nothing; how many; an error if <code>S</code> is not empty or the bytes do not fit it. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-space_bytes"><code>space_bytes(S) -&gt; Int</code></dt>

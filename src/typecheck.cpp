@@ -5942,6 +5942,11 @@ struct Checker::Impl {
       if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
       return make(K::Int);
     }
+    if (fn == "renew") {
+      need(kActorIo, &e, e.span, "`renew`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return make(K::Unit);
+    }
     if (fn == "save_bytes") {
       need(kActorIo, &e, e.span, "`save_bytes`");
       if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);

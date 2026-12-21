@@ -279,6 +279,87 @@ TEST(cov_b_engine, a_saved_space_that_does_not_fit) {
   std::filesystem::remove(tampered);
 }
 
+TEST(cov_b_engine, a_space_saved_into_bytes_loads_from_them) {
+  const std::string path = (std::filesystem::temp_directory_path() / "cov_b_bytes.space").string();
+  // The same space gives the same bytes; another space loads them and saves the same bytes;
+  // the bytes are a space file, and a space file's bytes load.
+  expect_out("space S { dim: 2 }\nspace T { dim: 2 }\nspace U { dim: 2 }\nspace V { dim: 2 }\n"
+             "def main() -> Result<Unit, String> with io, actor_io, approx_route {\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n  remove(S, \"b\");\n  insert(S, \"c\", [0.6, 0.8]);\n"
+             "  let b = save_bytes(S);\n  print(len(b) > 0, save_bytes(S) == b);\n"
+             "  print(try load_bytes(T, b), size(T), nearest(T, [0.0, 1.0], 1)[0].name, save_bytes(T) == b);\n"
+             "  print(load_bytes(T, b));\n"
+             "  let p = \"" + path + "\";\n  let out = try create(p);\n  try write(out, b);\n  try close(out);\n"
+             "  print(try load(U, p), size(U));\n  print(try save(U, p) > 0);\n"
+             "  let f = try open(p);\n  let data = try read(f, 1 << 20);\n  try close(f);\n  print(try load_bytes(V, data), size(V));\n"
+             "  return remove_file(p);\n}\n",
+             "true true\n2 2 c true\nErr(`load` needs an empty space: `T` holds 2 entries)\n2 2\ntrue\n2 2\n");
+}
+
+TEST(cov_b_engine, bytes_that_are_not_a_whole_saved_space_do_not_load) {
+  expect_out("space S { dim: 2 }\nspace T { dim: 2 }\n"
+             "def main() with io, actor_io, approx_route {\n"
+             "  let none: List<U8> = [];\n  print(load_bytes(T, none));\n"
+             "  let v2: List<U8> = [67, 70, 83, 80, 65, 67, 69, 0, 2, 0, 0, 0, 0, 0, 0, 0];\n  print(load_bytes(T, v2));\n"
+             "  let empty: List<U8> = [67, 70, 83, 80, 65, 67, 69, 0, 1, 0, 0, 0, 0, 0, 0, 0];\n  print(load_bytes(T, empty));\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  var b = save_bytes(S);\n"
+             "  print(load_bytes(T, slice(b, 0, len(b) - 1)));\n"
+             "  if (b[30] == 7) { b[30] = 8; } else { b[30] = 7; }\n  print(load_bytes(T, b));\n  print(size(T));\n}\n",
+             "Err(the data is not a saved space)\n"
+             "Err(the data is a saved space of version 2; this build reads version 1)\n"
+             "Err(the data holds no complete save)\n"
+             "Err(the data holds no complete save)\n"
+             "Err(the data is damaged: the record at byte 16 does not match its checksum)\n"
+             "0\n");
+}
+
+TEST(cov_b_engine, bytes_whose_names_do_not_fit_load_nothing) {
+  // The bytes are a space file: written out, their names doubled, they are refused whole, and
+  // the space loads the good bytes after.
+  const std::string saved = (std::filesystem::temp_directory_path() / "cov_b_bytes_fit.space").string();
+  const std::string tampered = saved + ".bad";
+  expect_out("space S { dim: 2 }\ndef main() -> Result<Unit, String> with io, actor_io {\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n  let out = try create(\"" + saved + "\");\n"
+             "  try write(out, save_bytes(S));\n  return close(out);\n}\n",
+             "");
+  copy_space_file(saved, tampered, false, true);
+  expect_out("space T { dim: 2 }\n"
+             "def all(path: String) -> Result<Bytes, String> with io {\n  let f = try open(path);\n  let data = try read(f, 1 << 20);\n"
+             "  try close(f);\n  return Ok(data);\n}\n"
+             "def main() -> Result<Unit, String> with io, actor_io, approx_route {\n"
+             "  print(load_bytes(T, try all(\"" + tampered + "\")));\n  print(size(T));\n"
+             "  print(load_bytes(T, try all(\"" + saved + "\")));\n  print(size(T));\n  return Ok();\n}\n",
+             "Err(the data does not fit: a name or a label used twice)\n0\nOk(2)\n2\n");
+  std::filesystem::remove(saved);
+  std::filesystem::remove(tampered);
+}
+
+TEST(cov_b_engine, a_save_to_a_file_after_a_save_into_bytes_is_whole) {
+  // Without it the next save would append only what changed since the bytes, and the file
+  // would lack what changed between the file's last save and the bytes.
+  const std::string path = (std::filesystem::temp_directory_path() / "cov_b_bytes_then_file.space").string();
+  expect_out("space S { dim: 2 }\nspace T { dim: 2 }\n"
+             "def main() -> Result<Unit, String> with io, actor_io, approx_route {\n"
+             "  let p = \"" + path + "\";\n"
+             "  insert(S, \"a\", [1.0, 0.0]);\n  print(try save(S, p) > 0);\n"
+             "  insert(S, \"b\", [0.0, 1.0]);\n  print(len(save_bytes(S)) > 0);\n"
+             "  print(try save(S, p) > 0);\n  print(try load(T, p), size(T));\n  return remove_file(p);\n}\n",
+             "true\ntrue\ntrue\n2 2\n");
+}
+
+TEST(cov_b_engine, a_renewed_space_is_as_declared) {
+  // Emptied by removals and compact, the labels and the random state go on; renewed, the same
+  // steps give the same bytes. An entity woken before is forgotten.
+  expect_out("space S { dim: 2, seed: 3 }\n"
+             "def build() -> Bytes with actor_io {\n  insert(S, \"a\", [1.0, 0.0]);\n  insert(S, \"b\", [0.0, 1.0]);\n"
+             "  return save_bytes(S);\n}\n"
+             "def main() with actor_io, approx_route {\n  let first = build();\n"
+             "  let e = nearest(S, [1.0, 0.0], 1)[0].entity;\n  e ! Set(\"k\", 1);\n  print(await e ? Get(\"k\"));\n"
+             "  remove(S, \"a\");\n  remove(S, \"b\");\n  compact(S);\n  print(size(S), build() == first);\n"
+             "  renew(S);\n  print(size(S));\n  print(build() == first);\n  renew(S);\n  renew(S);\n  print(size(S));\n}\n",
+             "1\n0 false\n0\ntrue\n0\n");
+}
+
 TEST(cov_b_engine, files_the_operating_system_refuses) {
   // A directory opens for reading and refuses to be read; /dev/full takes no bytes.
   expect_out(

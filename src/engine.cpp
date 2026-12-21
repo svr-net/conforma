@@ -651,6 +651,7 @@ class SpaceCoordinatorActor final : public Actor {
       const auto& spec = payload_of<SpaceSpec>(m);
       space_.manifold = spec.manifold;
       space_.field = ConformalField(spec.omega0);
+      omega0_ = spec.omega0;
       if (!spec.embedding.empty()) {
         embedding_ = interop::find_embedding(spec.embedding);
         if (!embedding_) throw std::runtime_error("no embedding named `" + spec.embedding + "` is registered");
@@ -716,10 +717,43 @@ class SpaceCoordinatorActor final : public Actor {
       }
       return UnitV{};
     }
+    if (t == "Renew") {  // the space as declared, empty: no names, labels from 1, the declared field, nothing journaled
+      for (const auto& [entity, label] : by_name_) {
+        (void)label;
+        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
+      }
+      by_name_.clear();
+      by_label_.clear();
+      next_ = 1;
+      space_.field = ConformalField(omega0_);
+      journal_.clear();
+      journaling_ = false;
+      field_saved_ = ~std::uint64_t{0};
+      return UnitV{};
+    }
     if (t == "SaveNames") return save_names(to_text(m.args.at(0)), m.args.at(1).as<bool>());
-    if (t == "LoadNames") {
-      return load_names(ctx, to_text(m.args.at(0)), static_cast<std::uint64_t>(to_int(m.args.at(1))),
-                        static_cast<std::uint64_t>(to_int(m.args.at(2))), static_cast<std::uint64_t>(to_int(m.args.at(3))));
+    if (t == "SaveNamesBytes") {  // a whole save, into memory
+      spacefile::Writer w;
+      w.open_memory(false);
+      write_names(w, true);
+      return BytesV{w.take()};
+    }
+    if (t == "LoadNames" || t == "LoadNamesBytes") {
+      const auto limit = static_cast<std::uint64_t>(to_int(m.args.at(1)));
+      const auto entries = static_cast<std::uint64_t>(to_int(m.args.at(2)));
+      const auto digest = static_cast<std::uint64_t>(to_int(m.args.at(3)));
+      // The router refused a space that is not empty before it read anything.
+      if (!by_name_.empty()) throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(by_name_.size()) + " entities");
+      spacefile::Reader in;
+      std::string why;
+      if (t == "LoadNames") {
+        const std::string path = to_text(m.args.at(0));
+        if (!in.open(path, why)) throw std::runtime_error(why);
+        return load_names(ctx, in, path, limit, entries, digest);
+      }
+      const std::vector<std::uint8_t>& data = std::get<BytesV>(m.args.at(0).v).data;
+      (void)in.open_memory(data.data(), data.size(), why);  // the router has read the same bytes
+      return load_names(ctx, in, "the data", limit, entries, digest);
     }
     if (t == "Bytes") {
       // Two map nodes for each name (a red-black node: colour and three pointers, then the
@@ -837,6 +871,14 @@ class SpaceCoordinatorActor final : public Actor {
   RuntimeValue save_names(const std::string& file, bool full) {
     spacefile::Writer w;
     if (!w.open(file, false)) throw std::runtime_error(w.why());
+    write_names(w, full);
+    if (!w.close(false)) throw std::runtime_error(w.why());
+    return static_cast<std::int64_t>(w.written());
+  }
+
+  /// The records of the field, the directory and the next label, to `w`; what was saved is
+  /// then what the directory knows.
+  void write_names(spacefile::Writer& w, bool full) {
     spacefile::Out p;
     if (full || space_.field.version() != field_saved_) {
       encode_field(p, space_.field);
@@ -872,11 +914,9 @@ class SpaceCoordinatorActor final : public Actor {
     p.clear();
     p.u64(next_);
     (void)w.record(spacefile::kCoord, p);
-    if (!w.close(false)) throw std::runtime_error(w.why());
     journal_.clear();
     journaling_ = true;
     field_saved_ = space_.field.version();
-    return static_cast<std::int64_t>(w.written());
   }
 
   /// Reads the field, the directory and the next label from the records of `path` before
@@ -884,13 +924,9 @@ class SpaceCoordinatorActor final : public Actor {
   // Reads the names of a saved space into an empty directory: all of them or, on any error,
   // none (the directory is left as it was). `entries` and `digest` are what the router
   // loaded (EcHnsw::label_digest): the names must give exactly its labels.
-  RuntimeValue load_names(ActorContext& ctx, const std::string& path, std::uint64_t limit, std::uint64_t entries,
-                          std::uint64_t digest) {
-    // The router refused a space that is not empty before it read anything.
-    if (!by_name_.empty()) throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(by_name_.size()) + " entities");
-    spacefile::Reader in;
-    std::string why;
-    if (!in.open(path, why)) throw std::runtime_error(why);
+  // `in` reads the file or the bytes the router loaded; `path` names them.
+  RuntimeValue load_names(ActorContext& ctx, spacefile::Reader& in, const std::string& path, std::uint64_t limit,
+                          std::uint64_t entries, std::uint64_t digest) {
     std::uint8_t type = 0;
     std::vector<std::uint8_t> payload;
     bool have_field = false;
@@ -958,6 +994,7 @@ class SpaceCoordinatorActor final : public Actor {
   std::map<std::string, Label> by_name_;
   std::map<Label, std::string> by_label_;
   Label next_ = 1;
+  double omega0_ = 1.0;  // the declared field's, which renew puts back
   std::vector<NameOp> journal_;
   bool journaling_ = false;
   std::uint64_t field_saved_ = ~std::uint64_t{0};
@@ -984,6 +1021,14 @@ class LayerRouterActor final : public Actor {
       return UnitV{};
     }
     if (!index_) throw std::runtime_error("the space `" + name_ + "` does not exist");
+    if (t == "Renew") {  // a new index, as Init made it: no entries, the declared field, the random state of the seed
+      index_ = make_index(spec_.params, ConformalField(spec_.omega0));
+      before_load_.reset();
+      saved_path_.clear();
+      saved_size_ = 0;
+      saved_token_ = 0;
+      return UnitV{};
+    }
     EcHnsw& index = *index_;
     if (t == "SetField") {
       index.set_field(payload_of<FieldPayload>(m).field);
@@ -1145,7 +1190,9 @@ class LayerRouterActor final : public Actor {
       saved_token_ = static_cast<std::uint64_t>(to_int(m.args.at(2)));
       return UnitV{};
     }
+    if (t == "SaveIndexBytes") return save_index_bytes(index);
     if (t == "LoadIndex") return load_index(to_text(m.args.at(0)));
+    if (t == "LoadIndexBytes") return load_index_bytes(std::get<BytesV>(m.args.at(0).v).data);
     if (t == "Unload") {  // the names did not load: back to the index there was before
       if (before_load_) index_ = std::move(before_load_);
       saved_path_.clear();
@@ -1322,18 +1369,70 @@ class LayerRouterActor final : public Actor {
                      RuntimeValue(static_cast<std::int64_t>(w.written()))};
   }
 
+  /// The index's records, whole, into memory (after the header and its settings): the first
+  /// part of save_bytes. The file the last save left no longer holds what the index counts as
+  /// saved, so the next save to a file writes the space whole.
+  RuntimeValue save_index_bytes(EcHnsw& index) {
+    spacefile::Writer w;
+    w.open_memory(true);
+    spacefile::Out p;
+    encode_settings(p, index.params());
+    (void)w.record(spacefile::kSettings, p);
+    const bool ok = index.save_records(w, true);
+    saved_path_.clear();
+    saved_size_ = 0;
+    saved_token_ = 0;
+    if (!ok) throw std::runtime_error(w.why());  // GCOVR_EXCL_LINE: only a record longer than 64 MiB fails in memory
+    return BytesV{w.take()};
+  }
+
   /// Loads the index from every record of `path` up to its last COMMIT, into an empty space.
   /// The file is read twice, a record at a time: once to check every checksum and find the
-  /// last COMMIT, once to build the index. Returns [the end of the last COMMIT, the entries].
+  /// last COMMIT, once to build the index. Returns [the end of the last COMMIT, the entries,
+  /// the digest of the labels].
   RuntimeValue load_index(const std::string& path) {
-    if (index_->size() + index_->tombstones() != 0) {
-      throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(index_->size()) + " entries");
-    }
+    need_empty();
     spacefile::Scan scan;
     std::string why;
     if (!spacefile::scan(path, scan, why)) throw std::runtime_error(why);
     spacefile::Reader in;
     if (!in.open(path, why)) throw std::runtime_error(why);
+    read_index(in, scan, path);
+    saved_path_ = path;
+    saved_size_ = scan.limit;
+    saved_token_ = scan.token;
+    return loaded_reply(scan);
+  }
+
+  /// The same from bytes in memory (load_bytes): checked whole, then read.
+  RuntimeValue load_index_bytes(const std::vector<std::uint8_t>& data) {
+    need_empty();
+    spacefile::Scan scan;
+    std::string why;
+    if (!spacefile::scan(data.data(), data.size(), scan, why)) throw std::runtime_error(why);
+    spacefile::Reader in;
+    (void)in.open_memory(data.data(), data.size(), why);  // scan has checked the header
+    read_index(in, scan, "the data");
+    saved_path_.clear();
+    saved_size_ = 0;
+    saved_token_ = 0;
+    return loaded_reply(scan);
+  }
+
+  void need_empty() const {
+    if (index_->size() + index_->tombstones() != 0) {
+      throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(index_->size()) + " entries");
+    }
+  }
+
+  RuntimeValue loaded_reply(const spacefile::Scan& scan) const {
+    return ValueList{RuntimeValue(static_cast<std::int64_t>(scan.limit)), RuntimeValue(static_cast<std::int64_t>(index_->size())),
+                     RuntimeValue(static_cast<std::int64_t>(index_->label_digest()))};
+  }
+
+  /// Builds the index from the records `in` reads up to the scan's limit and puts it in place
+  /// of the empty one, which is kept until the names have loaded. `path` names what is read.
+  void read_index(spacefile::Reader& in, const spacefile::Scan& scan, const std::string& path) {
     std::unique_ptr<EcHnsw> loaded;
     ConformalField field(spec_.omega0);
     std::uint8_t type = 0;
@@ -1357,11 +1456,6 @@ class LayerRouterActor final : public Actor {
     loaded->finish_load();
     before_load_ = std::move(index_);
     index_ = std::move(loaded);
-    saved_path_ = path;
-    saved_size_ = scan.limit;
-    saved_token_ = scan.token;
-    return ValueList{RuntimeValue(static_cast<std::int64_t>(scan.limit)), RuntimeValue(static_cast<std::int64_t>(index_->size())),
-                     RuntimeValue(static_cast<std::int64_t>(index_->label_digest()))};
   }
 
   std::string name_;
@@ -2750,7 +2844,8 @@ class Vm {
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
         "load",        "insert_pair",  "insert_circle",   "grade",            "meets",         "over",
-        "under",       "nearest_grade", "nearest_across", "level_up",         "level_down"};
+        "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
+        "load_bytes",  "renew"};
     return (fn == "insert" && args == 4) || names.count(fn) != 0;
   }
 
@@ -3031,12 +3126,42 @@ class Vm {
         return result_err(e.what());
       }
     }
-    if (fn != "load") throw RuntimeError("there is no built-in `" + fn + "`", span);
+    if (fn == "renew") {
+      (void)request(sys_, coordinator, "Renew");
+      (void)request(sys_, router, "Renew");
+      return UnitV{};
+    }
+    if (fn == "save_bytes") {
+      // The router's part (the header, the settings and the index), then the names' part, then
+      // a COMMIT whose token comes from the bytes: the same space gives the same bytes.
+      RuntimeValue index_part;
+      RuntimeValue names_part;
+      try {
+        index_part = request(sys_, router, "SaveIndexBytes");
+        names_part = request(sys_, coordinator, "SaveNamesBytes");
+      } catch (const std::exception& e) {  // GCOVR_EXCL_LINE: only a record longer than 64 MiB fails in memory
+        throw RuntimeError(e.what(), span);  // GCOVR_EXCL_LINE
+      }
+      std::vector<std::uint8_t> out = std::move(std::get<BytesV>(index_part.v).data);
+      const std::vector<std::uint8_t>& names = std::get<BytesV>(names_part.v).data;
+      out.insert(out.end(), names.begin(), names.end());
+      spacefile::Out commit;
+      commit.u64(Rng::mix(spacefile::crc32(out.data(), out.size()), out.size()) & 0x7FFFFFFFFFFFFFFFull);
+      spacefile::Writer w;
+      w.open_memory(false);
+      (void)w.record(spacefile::kCommit, commit);
+      const std::vector<std::uint8_t> tail = w.take();
+      out.insert(out.end(), tail.begin(), tail.end());
+      return BytesV{std::move(out)};
+    }
+    if (fn != "load" && fn != "load_bytes") throw RuntimeError("there is no built-in `" + fn + "`", span);
+    const bool bytes = fn == "load_bytes";
     try {
-      const RuntimeValue got_reply = request(sys_, router, "LoadIndex", {a.at(1)});
+      const RuntimeValue from = bytes && !a.at(1).is<BytesV>() ? RuntimeValue(BytesV{to_bytes(a.at(1))}) : a.at(1);
+      const RuntimeValue got_reply = request(sys_, router, bytes ? "LoadIndexBytes" : "LoadIndex", {from});
       const ValueList& got = std::get<ValueList>(got_reply.v);
       try {
-        (void)request(sys_, coordinator, "LoadNames", {a.at(1), got.at(0), got.at(1), got.at(2)});
+        (void)request(sys_, coordinator, bytes ? "LoadNamesBytes" : "LoadNames", {from, got.at(0), got.at(1), got.at(2)});
       } catch (const std::exception& e) {
         (void)request(sys_, router, "Unload", {});  // all or nothing: the index goes too
         return result_err(e.what());

@@ -9,7 +9,9 @@
 // A save writes records and ends them with a COMMIT. The first save of a space to a file
 // writes everything into <path>.part and renames it over <path> (one step within a file
 // system: a reader sees the old file or the new one). Later saves to the same file append
-// only what changed, then a COMMIT. A load applies every record up to the last COMMIT:
+// only what changed, then a COMMIT. A space can also be saved into bytes in memory, and loaded
+// from them: the same header and records, always a whole save, ending with a COMMIT. A load
+// applies every record up to the last COMMIT:
 // records after it (a save cut short) are not part of the space. A record that runs past
 // the end of the file, or a last record whose checksum is wrong, is such a cut; a wrong
 // checksum anywhere else is damage, and the load fails.
@@ -34,6 +36,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace conforma::spacefile {
@@ -105,7 +108,8 @@ class In {
   std::size_t at_ = 0;
 };
 
-/// Appends records to a file. Every write is checked; the first failure is kept in why().
+/// Appends records to a file, or to bytes in memory. Every write is checked; the first failure
+/// is kept in why().
 class Writer {
  public:
   Writer() = default;
@@ -116,6 +120,11 @@ class Writer {
   /// Opens `path` to append to (it must exist) or, with `fresh`, empties or creates it and
   /// writes the header.
   bool open(const std::string& path, bool fresh);
+  /// Writes into memory instead of a file: the header first, with `header`; take() hands the
+  /// bytes over.
+  void open_memory(bool header);
+  /// The bytes written in memory, which the writer no longer holds.
+  std::vector<std::uint8_t> take() noexcept { return std::move(mem_); }
   bool record(std::uint8_t type, const Out& payload);
   /// Flushes the file (and with `sync` makes the device hold it), then closes it.
   bool close(bool sync);
@@ -126,12 +135,15 @@ class Writer {
  private:
   bool fail(const std::string& what);
   std::FILE* f_ = nullptr;
+  bool memory_ = false;
+  std::vector<std::uint8_t> mem_;
   std::string path_;
   std::string why_;
   std::uint64_t written_ = 0;
 };
 
-/// Reads the records of a file one at a time: one payload in memory, never the file.
+/// Reads the records of a file one at a time: one payload in memory, never the file. Or the
+/// records of bytes in memory, which the reader does not own: they must outlive it.
 class Reader {
  public:
   enum class Next { Record, End, Cut, Damaged };
@@ -144,6 +156,9 @@ class Reader {
   /// the actors' store has its own), `what` names the kind of file in `why`.
   bool open(const std::string& path, std::string& why, const char* magic = kMagic, std::uint32_t version = kVersion,
             const char* what = "a saved space");
+  /// Reads the `n` bytes at `data` instead of a file: a space saved into memory. `why` names
+  /// them "the data".
+  bool open_memory(const std::uint8_t* data, std::size_t n, std::string& why);
   /// The next record: its type and payload (reusing the buffer). End at the end of the
   /// file; Cut for a record that runs past the end or a last record with a wrong checksum;
   /// Damaged for a wrong checksum or length before the last record.
@@ -153,7 +168,10 @@ class Reader {
   std::uint64_t size() const noexcept { return size_; }
 
  private:
+  /// The `n` bytes at offset `at` (the next ones, in a file), into `to`.
+  bool get(std::uint8_t* to, std::size_t n, std::uint64_t at);
   std::FILE* f_ = nullptr;
+  const std::uint8_t* mem_ = nullptr;
   std::uint64_t at_ = 0;
   std::uint64_t size_ = 0;
 };
@@ -168,6 +186,8 @@ struct Scan {
 /// Reads the whole file once, record by record, checking each. Returns false with the reason
 /// when it is not a space file, is damaged, or holds no COMMIT.
 bool scan(const std::string& path, Scan& out, std::string& why);
+/// The same for the `n` bytes at `data`: a space saved into memory.
+bool scan(const std::uint8_t* data, std::size_t n, Scan& out, std::string& why);
 
 /// True when the file at `path` is `size` bytes long and ends with a COMMIT of `token`:
 /// the file a save left, unchanged since, so the next save can append to it.

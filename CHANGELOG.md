@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.1.0
+
+The browser's WebGPU as a level of the `gpu` chain, and of `qpu` on top of it: a WebAssembly
+library whose backend is `gpu` or `qpu` runs its kernels on the browser's GPU, with the CPU's
+digits (each double operation worked out exactly in WGSL), and its functions give Promises.
+
 ### The browser's WebGPU, a level of `gpu`
 
 - A WebAssembly library whose backend is `gpu` or `qpu`, in a browser that has WebGPU and

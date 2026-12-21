@@ -539,6 +539,28 @@ printf 'extern "stop.hpp", "stop.cpp" {\n  def stop(x: Int) -> Int;\n}\n\nprint(
 status=$?
 [ "$status" -eq 134 ] && echo "ok    run: a program that ends on SIGABRT exits with 134" || fail "run of a program that aborts exited with $status: $(head -n 2 "$tmp/out.txt")"
 
+# a program that answers each line it reads is read as it answers, while its standard input is
+# still open: reading stdin(), and flush(stdout()), hand over what it printed and wrote.
+mkfifo "$tmp/in"
+"$bin" run "$examples/../tests/native/stdout_flush.conforma" < "$tmp/in" > "$tmp/answers.txt" 2>&1 &
+answering=$!
+exec 3> "$tmp/in"
+seen() {
+  waited=0
+  until grep -qx "$1" "$tmp/answers.txt" 2> /dev/null || [ "$waited" -ge 200 ]; do sleep 0.1; waited=$((waited + 1)); done
+  grep -qx "$1" "$tmp/answers.txt" 2> /dev/null
+}
+seen "ready" && echo "ok    run: a line printed before the program reads its input is out while it waits" \
+  || fail "run: what was printed before reading stdin did not come out: $(head -c 200 "$tmp/answers.txt")"
+echo pear >&3
+seen "got pear" && echo "ok    run: flush(stdout()) hands an answer over while the input is still open" \
+  || fail "run: an answer flushed did not come out: $(head -c 200 "$tmp/answers.txt")"
+echo fig >&3
+seen "answered 1" && seen "got fig" && echo "ok    run: each answer, printed or written, comes out in order" \
+  || fail "run: the second answer did not come out: $(head -c 200 "$tmp/answers.txt")"
+exec 3>&-
+wait "$answering"
+
 "$bin" nonsense > /dev/null 2>&1
 [ $? -eq 2 ] && echo "ok    an unknown command exits with 2" || fail "an unknown command must exit with 2"
 

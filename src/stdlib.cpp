@@ -1400,14 +1400,16 @@ private def rotl(x: U32, n: Int) -> U32 {
 }
 
 // Works the 64 bytes of `data` that start at `at` into the state.
+// The schedule is an array of 80 words: a compiled program holds it where the function runs, so a block
+// allocates nothing.
 private def sha1_block(inout s: Sha1, data: Bytes, at: Int) {
-  var w: List<U32> = [];
+  var w: Array<U32, 80> = [0; 80];
   for i in 0 .. 16 {
     let j = at + 4 * i;
-    w.append(u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]));
+    w[i] = u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]);
   }
   for i in 16 .. 80 {
-    w.append(rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1));
+    w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
   }
   var a = s.h0;
   var b = s.h1;
@@ -1530,19 +1532,21 @@ private const K256: List<U32> = [
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 ];
 
-// Works the 64 bytes of `data` that start at `at` into the state.
+// Works the 64 bytes of `data` that start at `at` into the state. The schedule is an array of
+// 64 words, held where the function runs, and the state changes where it is: a block allocates
+// nothing.
 private def sha256_block(inout s: Sha256, k: List<U32>, data: Bytes, at: Int) {
-  var w: List<U32> = [];
+  var w: Array<U32, 64> = [0; 64];
   for i in 0 .. 16 {
     let j = at + 4 * i;
-    w.append(u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]));
+    w[i] = u32(data[j]) << 24 | u32(data[j + 1]) << 16 | u32(data[j + 2]) << 8 | u32(data[j + 3]);
   }
   for i in 16 .. 64 {
     let x = w[i - 15];
     let y = w[i - 2];
     let s0 = rotate_right(x, 7) ^ rotate_right(x, 18) ^ x >> 3;
     let s1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ y >> 10;
-    w.append(w[i - 16] + s0 + w[i - 7] + s1);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
   }
   var a = s.h[0];
   var b = s.h[1];
@@ -1564,7 +1568,14 @@ private def sha256_block(inout s: Sha256, k: List<U32>, data: Bytes, at: Int) {
     b = a;
     a = t1 + t2;
   }
-  s.h = [s.h[0] + a, s.h[1] + b, s.h[2] + c, s.h[3] + d, s.h[4] + e, s.h[5] + f, s.h[6] + g, s.h[7] + hh];
+  s.h[0] += a;
+  s.h[1] += b;
+  s.h[2] += c;
+  s.h[3] += d;
+  s.h[4] += e;
+  s.h[5] += f;
+  s.h[6] += g;
+  s.h[7] += hh;
 }
 
 def Sha256.start() -> Sha256 {
@@ -1669,23 +1680,25 @@ private const K512: List<U64> = [
   0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
 ];
 
-// Works the 128 bytes of `data` that start at `at` into the state.
+// Works the 128 bytes of `data` that start at `at` into the state. The schedule is an array of
+// 80 words, held where the function runs, and the state changes where it is: a block allocates
+// nothing.
 private def sha512_block(inout s: Sha512, k: List<U64>, data: Bytes, at: Int) {
-  var w: List<U64> = [];
+  var w: Array<U64, 80> = [0; 80];
   for i in 0 .. 16 {
     let j = at + 8 * i;
     var word: U64 = 0;
     for m in 0 .. 8 {
       word = word << 8 | u64(data[j + m]);
     }
-    w.append(word);
+    w[i] = word;
   }
   for i in 16 .. 80 {
     let x = w[i - 15];
     let y = w[i - 2];
     let s0 = rotate_right(x, 1) ^ rotate_right(x, 8) ^ x >> 7;
     let s1 = rotate_right(y, 19) ^ rotate_right(y, 61) ^ y >> 6;
-    w.append(w[i - 16] + s0 + w[i - 7] + s1);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
   }
   var a = s.h[0];
   var b = s.h[1];
@@ -1707,7 +1720,14 @@ private def sha512_block(inout s: Sha512, k: List<U64>, data: Bytes, at: Int) {
     b = a;
     a = t1 + t2;
   }
-  s.h = [s.h[0] + a, s.h[1] + b, s.h[2] + c, s.h[3] + d, s.h[4] + e, s.h[5] + f, s.h[6] + g, s.h[7] + hh];
+  s.h[0] += a;
+  s.h[1] += b;
+  s.h[2] += c;
+  s.h[3] += d;
+  s.h[4] += e;
+  s.h[5] += f;
+  s.h[6] += g;
+  s.h[7] += hh;
 }
 
 def Sha512.start() -> Sha512 {

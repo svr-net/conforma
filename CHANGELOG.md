@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.0.0
+
+The host chooses the math backend a program's kernels run on (`conforma_math_choose`,
+`CONFORMA_MATH`, `conformaLoad({ math })`), and compiled programs make fewer copies and
+allocations: a built-in's arguments stay where the call stands, `unpack` sizes what it makes
+once, and the hashes of `std:hash` allocate nothing per block.
+
 ### The host chooses the math backend
 
 - The host that starts a program may choose the backend its kernels run on, in place of the

@@ -396,11 +396,11 @@ TEST(cov_wasm, the_number_of_threads_is_worked_out_as_the_engine_does) {
 
 TEST(cov_wasm, a_library_exports_its_functions_and_the_runtime_s) {
   const std::string options = wasm::library_link_options({"add", "greet"});
-  CHECK(contains(options, "-sEXPORTED_FUNCTIONS=_malloc,_free,_conforma_error,_conforma_result,_conforma_close,_add,_greet "));
+  CHECK(contains(options, "-sEXPORTED_FUNCTIONS=_malloc,_free,_conforma_error,_conforma_result,_conforma_close,_conforma_math_choose,_add,_greet "));
   CHECK(contains(options, "--no-entry"));
   CHECK(contains(options, "-sWASM_BIGINT=1"));
   CHECK(!contains(options, "NODERAWFS"));  // a library's files are Emscripten's, in memory
-  CHECK(contains(wasm::library_link_options({}), "_conforma_close "));
+  CHECK(contains(wasm::library_link_options({}), "_conforma_close,_conforma_math_choose "));
 }
 
 TEST(cov_c_front, a_case_of_underscore_without_a_condition_takes_the_rest) {

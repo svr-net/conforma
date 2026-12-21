@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -701,6 +702,39 @@ TEST(math, a_program_and_the_report_say_which_level_ran) {
             report);
   std::tie(lines, report) = run_reported("print(1);\n");
   CHECK_EQ(report, std::string("math backend: cpu"));
+}
+
+// The host's choice (math.h: conforma_math_choose, else the environment's CONFORMA_MATH)
+// comes before the backend a program names, and every program it starts takes it.
+TEST(math, the_host_chooses_the_backend_of_the_programs_it_starts) {
+  register_counted();
+  const ChainsAsBefore restore;
+  (void)conforma_math_use_vulkan(0);
+  ::unsetenv("CONFORMA_MATH");
+  CHECK_EQ(conforma_math_choose("shared"), 1);
+  CHECK_EQ(run_ok("print(math_backend());\n").last(), std::string("shared"));
+  CHECK_EQ(run_ok("math { backend: cpu }\nprint(math_backend(), dot([1.0, 2.0], [3.0, 4.0]));\n").last(), std::string("shared 11"));
+  CHECK_EQ(conforma_math_choose("qpu"), 1);
+  CHECK_EQ(run_ok("print(math_backend(), norm([3.0, 4.0]));\n").last(), std::string("qpu simulated on the gpu simulated on the CPU 5"));
+  CHECK_EQ(conforma_math_choose("counted_for_tests"), 1);
+  CHECK_EQ(run_ok("math { backend: shared }\nprint(math_backend());\n").last(), std::string("counted_for_tests"));
+  // A name that is none of the backends changes nothing.
+  CHECK_EQ(conforma_math_choose("nowhere"), 0);
+  CHECK_EQ(conforma_math_choose("not a name"), 0);
+  CHECK_EQ(run_ok("print(math_backend());\n").last(), std::string("counted_for_tests"));
+  // Withdrawn, the choice is the environment's; without that, the program's.
+  CHECK_EQ(conforma_math_choose(nullptr), 1);
+  ::setenv("CONFORMA_MATH", "gpu", 1);
+  CHECK_EQ(run_ok("math { backend: shared }\nprint(math_backend());\n").last(), std::string("gpu simulated on the CPU"));
+  CHECK_EQ(conforma_math_choose("cpu"), 1);  // the host's own choice comes before the environment
+  CHECK_EQ(run_ok("math { backend: shared }\nprint(math_backend());\n").last(), std::string("cpu"));
+  CHECK_EQ(conforma_math_choose(""), 1);
+  ::setenv("CONFORMA_MATH", "nowhere", 1);
+  expect_error("print(1);\n", "E0900", 0, "no math backend named `nowhere` is registered (the host's choice, CONFORMA_MATH)");
+  ::setenv("CONFORMA_MATH", "", 1);
+  CHECK_EQ(run_ok("math { backend: shared }\nprint(math_backend());\n").last(), std::string("shared"));
+  ::unsetenv("CONFORMA_MATH");
+  CHECK_EQ(run_ok("print(math_backend());\n").last(), std::string("cpu"));
 }
 
 TEST(math, every_level_of_gpu_gives_the_digits_of_the_cpu) {

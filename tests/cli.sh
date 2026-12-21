@@ -80,6 +80,22 @@ printf 'math { backend: qpu }\nprint(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), math
 has "^32 qpu simulated on the gpu" "$tmp/out.txt" "run: math_backend() names the level"
 has "^math backend: qpu simulated on the gpu.* (1 kernel ran there, 0 handed back to the CPU)$" "$tmp/err.txt" "run --verbose: the level and what it ran"
 
+# The host's choice: CONFORMA_MATH comes before the backend the program names, in a run and in
+# a built program; without it, the program's own.
+printf 'math { backend: shared }\nprint(math_backend(), dot([1.0, 2.0], [3.0, 4.0]));\n' > "$tmp/host.conforma"
+CONFORMA_MATH=gpu "$bin" run "$tmp/host.conforma" > "$tmp/out.txt" 2>&1 || fail "run with CONFORMA_MATH=gpu"
+has "^gpu simulated on the CPU 11$" "$tmp/out.txt" "run: CONFORMA_MATH chooses the backend"
+CONFORMA_MATH=nowhere "$bin" run "$tmp/host.conforma" > "$tmp/out.txt" 2>&1 && fail "run: an unknown CONFORMA_MATH ran"
+has "no math backend named .nowhere. is registered" "$tmp/out.txt" "run: an unknown CONFORMA_MATH is an error"
+if "$bin" build "$tmp/host.conforma" -o "$tmp/host" > "$tmp/build.txt" 2>&1; then
+  CONFORMA_MATH=qpu "$tmp/host" > "$tmp/out.txt" 2>&1 || fail "a built program with CONFORMA_MATH=qpu"
+  has "^qpu simulated on the gpu simulated on the CPU 11$" "$tmp/out.txt" "build: CONFORMA_MATH chooses the backend of a built program"
+  "$tmp/host" > "$tmp/out.txt" 2>&1 || fail "a built program without CONFORMA_MATH"
+  has "^shared 11$" "$tmp/out.txt" "build: without CONFORMA_MATH, the program's own backend"
+else
+  fail "build of a program that names a backend: $(head -n 3 "$tmp/build.txt")"
+fi
+
 "$bin" bench --n 300 --queries 10 > "$tmp/bench.txt" 2>&1 || fail "bench"
 has "recall@10=" "$tmp/bench.txt" "bench"
 

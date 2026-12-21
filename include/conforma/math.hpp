@@ -63,6 +63,13 @@ struct Counts {
 /// built-in `shared`, the level the chain `gpu` or `qpu` resolves to now (math.h), or a
 /// registered one; null with *known false for any other name.
 const Backend* find_backend(const std::string& name, bool* known);
+/// Chooses the backend of every program started from then on, in place of its own (math.h,
+/// conforma_math_choose); empty withdraws the choice. False, changing nothing, when the name
+/// is not `cpu`, `shared`, `gpu`, `qpu` or a registered backend's.
+bool choose_backend(const std::string& name);
+/// The name of the backend a host chose for the programs it starts: the last choice of
+/// choose_backend, else the environment's CONFORMA_MATH; empty when there is neither.
+std::string chosen_backend();
 /// False if the name is not a name, is built in (`cpu`, `shared`, `gpu`, `qpu`) or is taken.
 bool register_backend(const std::string& name, const conforma_math_vtable& vtable, void* user);
 /// What a program's backend is, as `math_backend()` gives it: "cpu" for null, "shared", a

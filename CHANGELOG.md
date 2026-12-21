@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Actors of an opened program keep their own list of fields
+
+- A program opened for calls from C or JavaScript (`conforma build --lib`, and so every
+  WebAssembly build) registered its actors from a copy of the program that is freed once it
+  has opened. Each actor kept a pointer into that copy, to the names of its state's fields,
+  and read it when the actor was first asked for, after the program had opened. Once that
+  memory had been used again, the first ask failed ("activation failed: vector", or a
+  wrong count of fields), or an actor's state was saved or loaded wrong. Each actor now
+  holds its own copy of the list, shared by every activation of it. A program run with
+  `conforma run` or a native executable never did this: its copy lives until it ends.
+- Test: an actor of an opened program asked after the memory of that copy has been taken
+  and overwritten.
+
 ### A space saved into bytes, and loaded from them
 
 - `save_bytes(S)` gives the whole space as bytes, with no file: the header, the records and

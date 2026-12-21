@@ -5,7 +5,7 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
-## 0.15.0
+## 1.0.0
 
 The host chooses the math backend a program's kernels run on (`conforma_math_choose`,
 `CONFORMA_MATH`, `conformaLoad({ math })`), and compiled programs make fewer copies and

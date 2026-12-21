@@ -16,8 +16,18 @@ notes of a release are its section here (see `.github/release.sh`).
   the library's functions then give Promises, called one after another, and its `async` is
   `true`; `conformaLoad({ webgpu: false })` keeps to the simulated GPU. The Vulkan and
   WebGPU levels lay a kernel out alike (`gpu_layout`, `gpu_fill`, `gpu_finish`).
-- `tests/browser.sh` shows its pages with WebGPU (`--enable-unsafe-webgpu`, on SwiftShader)
-  and takes `<name>.browser.expected` where a library names another level in a browser.
+- `tests/browser.sh` shows its pages with WebGPU (`--enable-unsafe-webgpu`, on SwiftShader),
+  holds the shell's virtual clock while the GPU works, and takes `<name>.browser.expected`
+  where a library names another level in a browser; `tests/native.sh` takes
+  `<name>.wasm.expected` for a library's WebAssembly build, whose C library may give other
+  last digits (the QPU's circuit angles).
+
+## 1.0.0
+
+The host chooses the math backend a program's kernels run on (`conforma_math_choose`,
+`CONFORMA_MATH`, `conformaLoad({ math })`), and compiled programs make fewer copies and
+allocations: a built-in's arguments stay where the call stands, `unpack` sizes what it makes
+once, and the hashes of `std:hash` allocate nothing per block.
 
 ### The host chooses the math backend
 

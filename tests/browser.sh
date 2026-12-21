@@ -79,14 +79,18 @@ for page in "$site"/*/index.html; do
   name=$(basename "$(dirname "$page")")
   # --virtual-time-budget: the page's work (the module fetched and compiled, the calls)
   # is done before the page is dumped; the page holds the clock while the GPU works.
-  # --enable-unsafe-webgpu: WebGPU, which the shell keeps behind the flag.
-  timeout 120 chromium-headless-shell --no-sandbox --enable-unsafe-webgpu --disable-dev-shm-usage --user-data-dir="$tmp/profile" \
+  # --enable-unsafe-webgpu: WebGPU, which the shell keeps behind the flag. A page may take
+  # minutes: on SwiftShader each kernel of the QPU simulated on WebGPU waits for the GPU
+  # (webgpu_qpu took 73 s on 4 cores here).
+  started=$(date +%s)
+  timeout 600 chromium-headless-shell --no-sandbox --enable-unsafe-webgpu --disable-dev-shm-usage --user-data-dir="$tmp/profile" \
     --virtual-time-budget=60000 --dump-dom "http://127.0.0.1:8123/$name/index.html" > "$tmp/$name.dom" 2> "$tmp/$name.log"
   # What the page shows: the text of <pre id="out">, as it was written.
   awk '
     !inside { at = index($0, "<pre id=\"out\">"); if (!at) next; inside = 1; $0 = substr($0, at + 14) }
     { end = index($0, "</pre>"); if (end) { printf "%s", substr($0, 1, end - 1); exit } print }
   ' "$tmp/$name.dom" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&#39;/'/g" -e 's/&amp;/\&/g' > "$tmp/$name.txt"
+  echo "measured: $name took $(( $(date +%s) - started )) s"
   if ! grep -q "<title>done</title>" "$tmp/$name.dom"; then
     echo "FAIL  browser $name: the page did not finish"
     head -n 20 "$tmp/$name.txt" "$tmp/$name.log"

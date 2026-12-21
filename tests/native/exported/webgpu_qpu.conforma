@@ -1,0 +1,55 @@
+// The math backend `qpu` in a browser that has WebGPU and JSPI (src/math_webgpu.cpp): the
+// kernels of this library run on the browser's GPU, the circuits of the simulated QPU too, and
+// give the digits of the GPU simulated on the CPU. tests/native.sh runs the library natively
+// (webgpu_qpu.c, webgpu_qpu.expected) and in Node.js (webgpu_qpu.js, webgpu_qpu.wasm.expected),
+// where the level is the QPU simulated on the GPU simulated on the CPU; tests/browser.sh shows
+// it in headless Chromium on WebGPU (webgpu_qpu.browser.expected: the lines of Node.js but the
+// level's). The circuit's angles are the C library's atan2, sin and cos, so dot, matvec and
+// dots differ in their last digits between the native build and WebAssembly.
+math {
+  backend: qpu,
+}
+
+// n numbers from a seed, of many sizes, so that any other order of a sum gives other digits.
+def numbers(n: Int, seed: Int) -> Vec {
+  let scales = [0.000001, 0.001, 1.0, 1000.0, 1000000.0];
+  var out: Vec = [];
+  var s = seed;
+  for i in 0 .. n {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    out = push(out, (float(s) / 2147483648.0 - 0.5) * scales[s % 5]);
+  }
+  return out;
+}
+
+def bits(x: Float) -> String {
+  return str(float_bits(x));
+}
+
+def all_bits(xs: Vec) -> String {
+  var out = "";
+  for x in xs {
+    out = out + " " + bits(x);
+  }
+  return out;
+}
+
+// The 64 bits of what each kernel gives on n items: sums (dot, norm, matvec, distances, dots)
+// and a map.
+export def kernels(n: Int) -> String {
+  let a = numbers(n, 1);
+  let b = numbers(n, 2);
+  let m = [numbers(n, 3), numbers(n, 4), numbers(n, 5)];
+  let mapped = -(a * 0.5 - b) / 3.0;
+  var line = str(n) + ": dot " + bits(dot(a, b)) + " norm " + bits(norm(a));
+  line = line + " matvec" + all_bits(matvec(m, a)) + " distances" + all_bits(distances(m, b));
+  for row in dots(m, [a, b]) {
+    line = line + " dots" + all_bits(row);
+  }
+  return line + " map " + bits(mapped[0]) + " " + bits(mapped[n - 1]) + " " + bits(dot(mapped, a));
+}
+
+// The level that ran the kernels.
+export def level() -> String {
+  return math_backend();
+}

@@ -93,12 +93,13 @@ print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), [1.0, 2.0] * 3.0);
 <div class="table-wrap"><table>
 <thead><tr><th><code>math { backend: ... }</code></th><th>Its levels, in order</th></tr></thead>
 <tbody>
-<tr><td><code>gpu</code></td><td>1. the host's GPU device; 2. the engine's Vulkan GPU; 3. the GPU simulated on the CPU</td></tr>
-<tr><td><code>qpu</code></td><td>1. the host's QPU device; 2. the QPU simulated on the level <code>gpu</code> takes (1, 2 or 3)</td></tr>
+<tr><td><code>gpu</code></td><td>1. the host's GPU device; 2. the engine's Vulkan GPU; 3. the browser's WebGPU (WebAssembly); 4. the GPU simulated on the CPU</td></tr>
+<tr><td><code>qpu</code></td><td>1. the host's QPU device; 2. the QPU simulated on the level <code>gpu</code> takes (1, 2, 3 or 4)</td></tr>
 </tbody></table></div>
 <ul>
 <li><strong>A device of the host</strong> is one that C or C++ code in the process puts at the head of a chain with <code>conforma_register_math_device("gpu" or "qpu", &amp;device, user)</code>.</li>
 <li><strong>The engine's Vulkan GPU</strong> is in a build made with <code>-DCONFORMA_GPU=ON</code>; Vulkan is opened at run time, so the binary runs where there is none. It runs <code>NEG</code> and <code>ABS</code> in a compute shader and hands back kernels with <code>SQRT</code>, <code>EXP</code>, <code>ACOS</code>, <code>ASIN</code> and accurate sums, whose digits Vulkan's doubles do not promise.</li>
+<li><strong>The browser's WebGPU</strong> is the level of a WebAssembly library in a browser that has WebGPU and JavaScript Promise Integration (JSPI). The loader compiles the engine's shader in WGSL, the Vulkan level's with each <code>+</code>, <code>-</code>, <code>*</code> and <code>/</code> of doubles worked out exactly on pairs of 32-bit integers (WGSL has no 64-bit float), so it gives the CPU's digits. The module waits for the GPU through JSPI: the library's functions give Promises, run one after another, and its <code>async</code> is <code>true</code>. <code>conformaLoad({ webgpu: false })</code>, a browser without WebGPU or JSPI, and Node.js keep to the GPU simulated on the CPU.</li>
 <li><strong>The GPU simulated on the CPU</strong> runs what the compute shader runs, invocation by invocation, on the CPU's threads; it is always there.</li>
 <li><strong>The QPU simulated on the gpu</strong> takes a sum whose item is a product <code>X * Y</code> (<code>dot</code>, <code>norm</code>, <code>matvec</code>, <code>dots</code>, <code>distances</code>) of at most 65,536 items and 256 results: it amplitude-encodes X and Y, runs a Hadamard test between them and reads the overlap off the probability of the ancilla, every gate on the state vector a kernel run by the level <code>gpu</code> takes. Anything else is handed back to the CPU.</li>
 </ul>
@@ -119,7 +120,7 @@ print(starts_with(math_backend(), "qpu simulated on the gpu"));
 true
 </code></pre>
 </figure>
-<p class="note">The repository's Dockerfile target <code>gpu</code> builds the Vulkan level and runs it on Mesa's lavapipe, a Vulkan device in software on the CPU. A device of the host gives its own digits, and the QPU levels of the engine are simulations of their circuit.</p>
+<p class="note">The repository's Dockerfile target <code>gpu</code> builds the Vulkan level and runs it on Mesa's lavapipe, a Vulkan device in software on the CPU; the target <code>browser</code> runs the WebGPU level in Chromium's headless shell on SwiftShader, a GPU in software. A device of the host gives its own digits, and the QPU levels of the engine are simulations of their circuit.</p>
 <p><strong>The host's choice.</strong> The kernels are the same whatever runs them, so the host that starts a program may choose the backend in place of the one the program names: <code>conforma_math_choose(name)</code> in C or C++, the environment variable <code>CONFORMA_MATH</code> for <code>conforma run</code> and for a built program, or <code>conformaLoad({ math: name })</code> for a WebAssembly library. The name is <code>cpu</code>, <code>shared</code>, <code>gpu</code>, <code>qpu</code> or a registered backend's, and a chain still takes the first of its levels that is available. Run as <code>CONFORMA_MATH=qpu</code>, a program that names <code>backend: shared</code> prints <code>qpu simulated on the gpu simulated on the CPU</code> for <code>math_backend()</code> on a machine with neither a QPU nor a GPU. A name that is none of those is refused.</p>
 </div></section>
 <section class="band b2"><div class="in">

@@ -49,6 +49,7 @@
 #include "conforma/quantum.hpp"
 #include "fuse.hpp"
 
+#include "math_levels.hpp"
 #include "pack.hpp"
 
 namespace conforma::codegen {
@@ -3693,13 +3694,43 @@ std::string exports_header(const ast::Program& program, const ProgramInfo& info,
   return out;
 }
 
-std::string exports_js(const ast::Program& program, const ProgramInfo& info, const std::string& wasm_file) {
-  std::string file = "'";  // the module's file name as a string of JavaScript
-  for (const char c : wasm_file) {
-    if (c == '\\' || c == '\'') file += '\\';
-    file += c;
+namespace {
+
+/// Text as a string of JavaScript in single quotes.
+std::string js_quote(std::string_view text) {
+  std::string out = "'";
+  for (const char c : text) {
+    if (c == '\\' || c == '\'') {
+      out += '\\';
+      out += c;
+    } else if (c == '\n') {
+      out += "\\n";
+    } else {
+      out += c;
+    }
   }
-  file += "'";
+  return out + "'";
+}
+
+/// The backend the program's `math { backend: ... }` names, or none.
+std::string program_math_backend(const ast::Program& program) {
+  std::string backend;
+  for (const ast::Item& item : program.items) {
+    if (item.kind != ast::Item::Kind::Config || item.config == nullptr || item.config->section != "math") continue;
+    for (const ast::KeyValue& kv : item.config->props) {
+      if (kv.key == "backend") backend = kv.value->text;
+    }
+  }
+  return backend;
+}
+
+}  // namespace
+
+std::string exports_js(const ast::Program& program, const ProgramInfo& info, const std::string& wasm_file) {
+  const std::string file = js_quote(wasm_file);  // the module's file name as a string of JavaScript
+  std::string promised;                           // the module's functions that may wait for the GPU
+  for (const FuncDecl* fn : exported_functions(program)) promised += js_quote(fn->export_name) + ", ";
+  promised += "'conforma_close'";
   std::string out = R"js(
 // The functions the program exports, as JavaScript calls them: `conformaLoad(options)` starts
 // the module (options as Emscripten's) and gives a promise of an object with one function for
@@ -3708,14 +3739,153 @@ std::string exports_js(const ast::Program& program, const ProgramInfo& info, con
 // that is none of those rejects the promise. An Int or a U64 is a BigInt; a String is a string; Bytes are
 // a Uint8Array; a list of numbers is a typed array (a plain array is taken too). An error in a
 // call is thrown as an Error with the message.
+//
+// When the backend is `gpu` or `qpu` (the host's, else the program's own) and the browser has
+// WebGPU and JSPI (WebAssembly.Suspending and WebAssembly.promising), the kernels run on the
+// browser's GPU (src/math_webgpu.cpp): the library's `async` is true, each function gives a
+// Promise of what it gives, and the calls run one after another, so that the module is never
+// entered while it waits for the GPU. `options.webgpu: false` keeps to the GPU simulated on the
+// CPU. Elsewhere, or when the browser gives no device, `async` is false and each function gives
+// its result.
+var conformaScript = typeof document === 'object' && document.currentScript ? document.currentScript.src
+  : typeof self === 'object' && self.location ? self.location.href : '';
+// The browser's WebGPU device, with the shader of the level `gpu (WebGPU)` compiled; null when
+// there is none.
+function conformaWebgpu() {
+  if (typeof navigator !== 'object' || !navigator.gpu || typeof WebAssembly.Suspending !== 'function' ||
+      typeof WebAssembly.promising !== 'function') {
+    return Promise.resolve(null);
+  }
+  var adapter = null;
+  var device = null;
+  return navigator.gpu.requestAdapter().then(function (found) {
+    adapter = found;
+    if (!adapter) return null;
+    var limits = adapter.limits;
+    return adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
+                                                     maxBufferSize: limits.maxBufferSize } });
+  }).then(function (found) {
+    device = found;
+    if (!device) return null;
+    var shader = device.createShaderModule({ code: )js" + js_quote(math::webgpu_shader()) + R"js( });
+    return device.createComputePipelineAsync({ layout: 'auto', compute: { module: shader, entryPoint: 'main' } });
+  }).then(function (pipeline) {
+    if (!pipeline) return null;
+    var info = adapter.info || {};
+    var name = info.description || [info.vendor, info.architecture].filter(Boolean).join(' ') || 'an adapter';
+    var gpu = { memory: null };
+    // The buffers of each binding, kept from one kernel to the next: each grows to the next
+    // power of two that holds what a kernel gives it.
+    var buffers = {};
+    function buffer(key, bytes, usage) {
+      var size = 256;
+      while (size < bytes) size *= 2;
+      var held = buffers[key];
+      if (held && held.size >= size) return held;
+      if (held) held.destroy();
+      return (buffers[key] = device.createBuffer({ size: size, usage: usage }));
+    }
+    var put = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    // conforma_webgpu_device: the adapter's name, in UTF-8, at `at`.
+    gpu.name = function (at, capacity) {
+      var bytes = new TextEncoder().encode(name).subarray(0, capacity);
+      new Uint8Array(gpu.memory.buffer, at >>> 0, bytes.length).set(bytes);
+      return bytes.length;
+    };
+    // conforma_webgpu_run: the kernel math_webgpu.cpp laid out, in the module's memory; 1 once
+    // the `work` doubles the shader wrote are at `out`, 0 when the device refuses it.
+    gpu.run = function (code, codeWords, data, dataCount, meta, metaWords, scalars, scalarCount,
+                        shape, n, cols, blocks, work, out) {
+      code >>>= 0; data >>>= 0; meta >>>= 0; scalars >>>= 0; out >>>= 0; work >>>= 0;
+      var limit = device.limits.maxStorageBufferBindingSize;
+      var outBytes = work * 8;
+      if (dataCount * 8 > limit || outBytes > limit) return Promise.resolve(0);
+      try {
+        var memory = gpu.memory.buffer;
+        var bCode = buffer('code', codeWords * 4, put);
+        device.queue.writeBuffer(bCode, 0, memory, code, codeWords * 4);
+        var bData = buffer('data', dataCount * 8, put);
+        if (dataCount > 0) device.queue.writeBuffer(bData, 0, memory, data, dataCount * 8);
+        var bMeta = buffer('meta', metaWords * 4, put);
+        if (metaWords > 0) device.queue.writeBuffer(bMeta, 0, memory, meta, metaWords * 4);
+        var bScalars = buffer('scalars', scalarCount * 8, put);
+        if (scalarCount > 0) device.queue.writeBuffer(bScalars, 0, memory, scalars, scalarCount * 8);
+        var bOut = buffer('out', outBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+        var bRead = buffer('read', outBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+        // Dispatches of at most 65,535 groups of 64 invocations, each with its parameters in
+        // 256 bytes of its own.
+        var per = 65535 * 64;
+        var dispatches = Math.ceil(work / per);
+        var bParams = buffer('params', dispatches * 256, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+        var params = new Uint32Array(dispatches * 64);
+        for (var d = 0; d < dispatches; d++) params.set([shape, codeWords, n, cols, blocks, d * per, work, 0], d * 64);
+        device.queue.writeBuffer(bParams, 0, params);
+        var encoder = device.createCommandEncoder();
+        var pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        for (var e = 0; e < dispatches; e++) {
+          var bindings = [bCode, bData, bMeta, bScalars, bOut].map(function (b, i) { return { binding: i, resource: { buffer: b } }; });
+          bindings.push({ binding: 5, resource: { buffer: bParams, offset: e * 256, size: 32 } });
+          pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: bindings }));
+          pass.dispatchWorkgroups(Math.ceil(Math.min(per, work - e * per) / 64));
+        }
+        pass.end();
+        encoder.copyBufferToBuffer(bOut, 0, bRead, 0, outBytes);
+        device.queue.submit([encoder.finish()]);
+        return bRead.mapAsync(GPUMapMode.READ, 0, outBytes).then(function () {
+          new Uint8Array(gpu.memory.buffer, out, outBytes).set(new Uint8Array(bRead.getMappedRange(0, outBytes)));
+          bRead.unmap();
+          return 1;
+        }, function () { return 0; });
+      } catch (error) {
+        return Promise.resolve(0);
+      }
+    };
+    return gpu;
+  }).catch(function () { return null; });
+}
 var conformaLoad = function (options) {
   options = options || {};
+  var settings = Object.assign({}, options);
   // Emscripten 3.1.6 fetch()es the module wherever there is a fetch, and the one of Node.js
   // 18 takes no file: Node.js reads the module from beside this file instead.
-  if (!options.wasmBinary && typeof process === 'object' && process.versions && process.versions.node) {
-    options.wasmBinary = require('fs').readFileSync(require('path').join(__dirname, )js" + file + R"js());
+  if (!settings.wasmBinary && typeof process === 'object' && process.versions && process.versions.node) {
+    settings.wasmBinary = require('fs').readFileSync(require('path').join(__dirname, )js" + file + R"js());
   }
-  return conformaProgram(options).then(function (m) {
+  var wants = options.math !== undefined && options.math !== null ? String(options.math) : )js" +
+                    js_quote(program_math_backend(program)) + R"js(;
+  var gpu = null;
+  var started = (wants === 'gpu' || wants === 'qpu') && options.webgpu !== false ? conformaWebgpu() : Promise.resolve(null);
+  return started.then(function (found) {
+    gpu = found;
+    if (!gpu) return conformaProgram(settings);
+    // The module made here, so that the two imports of math_webgpu.cpp are the device's, one
+    // of them suspending the module, and the functions that may wait give Promises.
+    var bytes = settings.wasmBinary ? Promise.resolve(settings.wasmBinary) : fetch(settings.locateFile
+      ? settings.locateFile()js" + file + R"js(, conformaScript.slice(0, conformaScript.lastIndexOf('/') + 1))
+      : new URL()js" + file + R"js(, conformaScript || undefined).href).then(function (response) {
+        if (!response.ok) throw new Error('cannot fetch the module: ' + response.status);
+        return response.arrayBuffer();
+      });
+    return bytes.then(function (binary) { return WebAssembly.compile(binary); }).then(function (compiled) {
+      return new Promise(function (resolve, reject) {
+        settings.instantiateWasm = function (imports, done) {
+          imports.env.conforma_webgpu_device = gpu.name;
+          imports.env.conforma_webgpu_run = new WebAssembly.Suspending(gpu.run);
+          WebAssembly.instantiate(compiled, imports).then(function (instance) {
+            gpu.memory = instance.exports.memory;
+            var exports = Object.assign({}, instance.exports);
+            [)js" + promised + R"js(].forEach(function (name) {
+              exports[name] = WebAssembly.promising(instance.exports[name]);
+            });
+            done({ exports: exports }, compiled);
+          }, reject);
+          return {};
+        };
+        conformaProgram(settings).then(resolve, reject);
+      });
+    });
+  }).then(function (m) {
     var encoder = new TextEncoder();
     var decoder = new TextDecoder();
     function check() {
@@ -3738,6 +3908,31 @@ var conformaLoad = function (options) {
     }
     function release(held) { held.forEach(function (at) { m._free(at); }); }
     function result(n) { var at = m._conforma_result(); return m.HEAPU8.slice(at, at + n); }
+    // A call: `call` places the arguments (what it places goes in `held`) and calls the module;
+    // `give` makes what it gave JavaScript's. Without WebGPU it gives that; with it, a Promise,
+    // and each call starts once the one before has ended.
+    var queue = Promise.resolve();
+    function invoke(call, give) {
+      if (!gpu) {
+        var held = [];
+        try {
+          var r = call(held);
+          check();
+          return give(r);
+        } finally {
+          release(held);
+        }
+      }
+      var run = function () {
+        var waiting = [];
+        return new Promise(function (resolve) { resolve(call(waiting)); })
+          .then(function (r) { check(); return give(r); })
+          .finally(function () { release(waiting); });
+      };
+      var next = queue.then(run, run);
+      queue = next.then(function () {}, function () {});
+      return next;
+    }
     if (options.math !== undefined && options.math !== null) {
       var held = [];
       var chosen = m._conforma_math_choose(place(encoder.encode(String(options.math) + '\0'), held));
@@ -3745,23 +3940,22 @@ var conformaLoad = function (options) {
       if (!chosen) throw new Error('no math backend named `' + options.math + '` is registered');
     }
     return {
+      async: gpu !== null,
 )js";
   for (const FuncDecl* fn : exported_functions(program)) {
     const FuncSig& sig = info.funcs.at(fn->name);
     std::string params;
     std::string prepare;
     std::string args;
-    bool holds = false;
     for (std::size_t i = 0; i < fn->params.size(); ++i) {
       const Type& t = sig.params[i].second;
       const std::string p = "a" + std::to_string(i);
       params += std::string(params.empty() ? "" : ", ") + p;
       if (!args.empty()) args += ", ";
       if (t.kind == K::String || t.kind == K::List || t.kind == K::Vec) {
-        holds = true;
         const std::string array = t.kind == K::String ? "encoder.encode(String(" + p + "))"
                                                       : "items(" + (t.kind == K::Vec ? std::string("Float64Array") : js_array(*t.elem)) + ", " + p + ")";
-        prepare += "        var b" + std::to_string(i) + " = " + array + ";\n";
+        prepare += "          var b" + std::to_string(i) + " = " + array + ";\n";
         args += "place(b" + std::to_string(i) + ", held), b" + std::to_string(i) + ".length";
       } else if (t.kind == K::Int || t.kind == K::U64) {
         args += "BigInt(" + p + ")";
@@ -3787,15 +3981,13 @@ var conformaLoad = function (options) {
       default: give = "r"; break;
     }
     out += "      " + fn->export_name + ": function (" + params + ") {\n";
-    if (holds) {
-      out += "        var held = [];\n        try {\n" + prepare + "        var r = m._" + fn->export_name + "(" + args + ");\n";
-      out += "        check();\n        return " + give + ";\n        } finally {\n          release(held);\n        }\n";
-    } else {
-      out += "        var r = m._" + fn->export_name + "(" + args + ");\n        check();\n        return " + give + ";\n";
-    }
+    out += "        return invoke(function (held) {\n" + prepare + "          return m._" + fn->export_name + "(" + args + ");\n";
+    out += "        }, function (r) {\n          return " + give + ";\n        });\n";
     out += "      },\n";
   }
-  out += R"js(      close: function () { m._conforma_close(); check(); }
+  out += R"js(      close: function () {
+        return invoke(function () { return m._conforma_close(); }, function () { return undefined; });
+      }
     };
   });
 };

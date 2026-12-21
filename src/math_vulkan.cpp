@@ -459,87 +459,35 @@ std::string vulkan_device() { return ready ? gpu.name : std::string(); }
 
 bool vulkan_run(const conforma_math_kernel& k, double* out) {
   if (!ready) return false;
-  // An accurate sum is handed back: Vulkan does not promise a correctly rounded double fma.
-  if (accurate(k.shape)) return false;
-  const bool map = k.shape == CONFORMA_MATH_MAP;
-  const std::uint64_t results = map ? k.n : std::uint64_t{k.rows} * k.cols;
-  if (results == 0) return true;
-  const std::uint64_t blocks = std::max<std::uint64_t>(blocks_of(k.n), 1);
-  const std::uint64_t work = gpu_work(k);
-  // Indices are 32-bit in the shader.
-  if (k.n >= (std::uint64_t{1} << 31) || work >= (std::uint64_t{1} << 32)) return false;
-  // The shader runs NEG and ABS, exact in any double. SQRT, EXP, ACOS and ASIN are handed back:
-  // a GPU's doubles do not promise the CPU's digits for them (Vulkan has no double exp, acos
-  // or asin, and its double sqrt is not correctly rounded).
-  for (std::size_t p = 0; p < k.code_size; ++p) {
-    const std::uint8_t op = k.code[p];
-    if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
-      ++p;
-    } else if (op >= CONFORMA_MATH_SQRT && op <= CONFORMA_MATH_ASIN) {
-      return false;
-    }
-  }
+  // The kernel as the shader reads it, or handed back (math_levels.hpp, gpu_layout).
+  GpuLayout layout;
+  if (!gpu_layout(k, layout)) return false;
+  if (layout.results == 0) return true;
+  const std::uint64_t data_bytes = layout.items * sizeof(double);
+  const std::uint64_t out_bytes = layout.work * sizeof(double);
+  if (data_bytes > gpu.max_range || out_bytes > gpu.max_range) return false;
 
-  // The items of every input one after the other; meta says where each starts.
-  std::vector<std::uint32_t> meta(2 * k.n_inputs, 0);
-  std::vector<std::uint32_t> tables;
-  std::uint64_t at = 0;
-  for (std::size_t j = 0; j < k.n_inputs; ++j) {
-    const conforma_math_input& in = k.inputs[j];
-    meta[2 * j] = in.axis;
-    if (in.axis == CONFORMA_MATH_VECTOR) {
-      meta[2 * j + 1] = static_cast<std::uint32_t>(at);
-      at += k.n;
-    } else {
-      const std::size_t rows = in.axis == CONFORMA_MATH_BY_ROW ? k.rows : k.cols;
-      meta[2 * j + 1] = static_cast<std::uint32_t>(2 * k.n_inputs + tables.size());
-      for (std::size_t r = 0; r < rows; ++r) {
-        tables.push_back(static_cast<std::uint32_t>(at));
-        at += k.n;
-      }
-    }
-  }
-  meta.insert(meta.end(), tables.begin(), tables.end());
-  const std::uint64_t data_bytes = at * sizeof(double);
-  const std::uint64_t out_bytes = work * sizeof(double);
-  if (at >= (std::uint64_t{1} << 32) || data_bytes > gpu.max_range || out_bytes > gpu.max_range) return false;
-
-  const std::vector<std::uint32_t> code(k.code, k.code + k.code_size);
   Call call;
-  void* code_at = call.add(code.size() * sizeof(std::uint32_t));
+  void* code_at = call.add(layout.code.size() * sizeof(std::uint32_t));
   void* data_at = code_at != nullptr ? call.add(static_cast<std::size_t>(data_bytes)) : nullptr;
-  void* meta_at = data_at != nullptr ? call.add(meta.size() * sizeof(std::uint32_t)) : nullptr;
+  void* meta_at = data_at != nullptr ? call.add(layout.meta.size() * sizeof(std::uint32_t)) : nullptr;
   void* scalars_at = meta_at != nullptr ? call.add(k.n_scalars * sizeof(double)) : nullptr;
   void* out_at = scalars_at != nullptr ? call.add(static_cast<std::size_t>(out_bytes)) : nullptr;
   if (out_at == nullptr) return false;
-  std::memcpy(code_at, code.data(), code.size() * sizeof(std::uint32_t));
-  auto* data = static_cast<double*>(data_at);
-  for (std::size_t j = 0; j < k.n_inputs && k.n != 0; ++j) {
-    const conforma_math_input& in = k.inputs[j];
-    if (in.axis == CONFORMA_MATH_VECTOR) {
-      std::memcpy(data + meta[2 * j + 1], in.data, k.n * sizeof(double));
-    } else {
-      const std::size_t rows = in.axis == CONFORMA_MATH_BY_ROW ? k.rows : k.cols;
-      for (std::size_t r = 0; r < rows; ++r) std::memcpy(data + meta[meta[2 * j + 1] + r], in.rows[r], k.n * sizeof(double));
-    }
-  }
-  std::memcpy(meta_at, meta.data(), meta.size() * sizeof(std::uint32_t));
+  std::memcpy(code_at, layout.code.data(), layout.code.size() * sizeof(std::uint32_t));
+  gpu_fill(k, layout, static_cast<double*>(data_at));
+  std::memcpy(meta_at, layout.meta.data(), layout.meta.size() * sizeof(std::uint32_t));
   if (k.n_scalars != 0) std::memcpy(scalars_at, k.scalars, k.n_scalars * sizeof(double));
 
-  const Push push{map ? 0u : 1u,
-                  static_cast<std::uint32_t>(code.size()),
+  const Push push{layout.map ? 0u : 1u,
+                  static_cast<std::uint32_t>(layout.code.size()),
                   static_cast<std::uint32_t>(k.n),
-                  static_cast<std::uint32_t>(map ? 1 : k.cols),
-                  static_cast<std::uint32_t>(blocks),
+                  static_cast<std::uint32_t>(layout.map ? 1 : k.cols),
+                  static_cast<std::uint32_t>(layout.blocks),
                   0,
-                  static_cast<std::uint32_t>(work)};
-  if (!call.run(push, static_cast<std::uint32_t>(work))) return false;
-  const auto* got = static_cast<const double*>(out_at);
-  if (map) {
-    std::memcpy(out, got, k.n * sizeof(double));
-  } else {
-    join_lanes(got, static_cast<std::size_t>(results), static_cast<std::size_t>(blocks), k.shape == CONFORMA_MATH_SUM_SQRT, out);
-  }
+                  static_cast<std::uint32_t>(layout.work)};
+  if (!call.run(push, static_cast<std::uint32_t>(layout.work))) return false;
+  gpu_finish(k, layout, static_cast<const double*>(out_at), out);
   return true;
 }
 

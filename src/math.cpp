@@ -221,9 +221,11 @@ bool host_gpu_run(const conforma_math_kernel& k, double* out) {
 /// big for the device) is run by the next one down, with the same digits.
 bool gpu_on_host(const conforma_math_kernel& k, double* out) { return host_gpu_run(k, out) || simulated_gpu_run(k, out); }
 bool gpu_on_vulkan(const conforma_math_kernel& k, double* out) { return vulkan_run(k, out) || simulated_gpu_run(k, out); }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
+bool gpu_on_webgpu(const conforma_math_kernel& k, double* out) { return webgpu_run(k, out) || simulated_gpu_run(k, out); }  // GCOVR_EXCL_LINE: WebGPU only (a browser; the browser target runs it)
 
 int run_gpu_host(void*, const conforma_math_kernel* k, double* out) { return host_gpu_run(*k, out) ? 1 : 0; }
 int run_gpu_vulkan(void*, const conforma_math_kernel* k, double* out) { return vulkan_run(*k, out) ? 1 : 0; }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
+int run_gpu_webgpu(void*, const conforma_math_kernel* k, double* out) { return webgpu_run(*k, out) ? 1 : 0; }  // GCOVR_EXCL_LINE: WebGPU only (a browser; the browser target runs it)
 int run_gpu_simulated(void*, const conforma_math_kernel* k, double* out) { return simulated_gpu_run(*k, out) ? 1 : 0; }
 int run_qpu_host(void*, const conforma_math_kernel* k, double* out) {
   const HostDevice* d = host_qpu.load(std::memory_order_acquire);
@@ -231,6 +233,7 @@ int run_qpu_host(void*, const conforma_math_kernel* k, double* out) {
 }
 int run_qpu_on_host_gpu(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_host) ? 1 : 0; }
 int run_qpu_on_vulkan(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_vulkan) ? 1 : 0; }  // GCOVR_EXCL_LINE: Vulkan only (CONFORMA_GPU; the gpu target runs it)
+int run_qpu_on_webgpu(void*, const conforma_math_kernel* k, double* out) { return qpu_simulated_run(*k, out, &gpu_on_webgpu) ? 1 : 0; }  // GCOVR_EXCL_LINE: WebGPU only (a browser; the browser target runs it)
 int run_qpu_on_simulated(void*, const conforma_math_kernel* k, double* out) {
   return qpu_simulated_run(*k, out, &simulated_gpu_run) ? 1 : 0;
 }
@@ -246,15 +249,18 @@ struct Level {
 };
 Level gpu_host_level("gpu", "gpu (the host's device)", &run_gpu_host);
 Level gpu_vulkan_level("gpu", "gpu (Vulkan)", &run_gpu_vulkan);
+Level gpu_webgpu_level("gpu", "gpu (WebGPU)", &run_gpu_webgpu);
 Level gpu_simulated_level("gpu", "gpu simulated on the CPU", &run_gpu_simulated);
 Level qpu_host_level("qpu", "qpu (the host's device)", &run_qpu_host);
 Level qpu_on_host_gpu_level("qpu", "qpu simulated on the gpu (the host's device)", &run_qpu_on_host_gpu);
 Level qpu_on_vulkan_level("qpu", "qpu simulated on the gpu (Vulkan)", &run_qpu_on_vulkan);
+Level qpu_on_webgpu_level("qpu", "qpu simulated on the gpu (WebGPU)", &run_qpu_on_webgpu);
 Level qpu_on_simulated_level("qpu", "qpu simulated on the gpu simulated on the CPU", &run_qpu_on_simulated);
 
 const Backend* resolve_gpu() {
   if (host_available(host_gpu)) return &gpu_host_level.backend;
   if (vulkan_allowed.load(std::memory_order_acquire) && vulkan_ready()) return &gpu_vulkan_level.backend;
+  if (webgpu_ready()) return &gpu_webgpu_level.backend;  // GCOVR_EXCL_LINE: WebGPU only (a browser; the browser target runs it)
   return &gpu_simulated_level.backend;
 }
 
@@ -263,6 +269,7 @@ const Backend* resolve_qpu() {
   const Backend* gpu = resolve_gpu();
   if (gpu == &gpu_host_level.backend) return &qpu_on_host_gpu_level.backend;
   if (gpu == &gpu_vulkan_level.backend) return &qpu_on_vulkan_level.backend;
+  if (gpu == &gpu_webgpu_level.backend) return &qpu_on_webgpu_level.backend;  // GCOVR_EXCL_LINE: WebGPU only (a browser; the browser target runs it)
   return &qpu_on_simulated_level.backend;
 }
 
@@ -291,6 +298,12 @@ std::string level_of(const Backend* backend) {
     // GCOVR_EXCL_START: a Vulkan level, started only in a build with CONFORMA_GPU (the gpu target runs it)
     const std::string text = backend->level;
     return text.substr(0, text.size() - 1) + ": " + vulkan_device() + ")";
+    // GCOVR_EXCL_STOP
+  }
+  if (backend == &gpu_webgpu_level.backend || backend == &qpu_on_webgpu_level.backend) {
+    // GCOVR_EXCL_START: a WebGPU level, started only in a browser (the browser target runs it)
+    const std::string text = backend->level;
+    return text.substr(0, text.size() - 1) + ": " + webgpu_device() + ")";
     // GCOVR_EXCL_STOP
   }
   return backend->level;

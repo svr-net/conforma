@@ -4713,6 +4713,17 @@ struct Engine::Impl {
     }
   }
 
+  /// The backend the host chose (math.h: conforma_math_choose, else CONFORMA_MATH) comes
+  /// before the program's own.
+  void read_host_math() {
+    const std::string chosen = math::chosen_backend();
+    if (chosen.empty()) return;
+    bool known = false;
+    const math::Backend* backend = math::find_backend(chosen, &known);
+    if (!known) throw RuntimeError("no math backend named `" + chosen + "` is registered (the host's choice, CONFORMA_MATH)", Span{});
+    shared.math = backend;
+  }
+
   void read_quantum(const ast::ConfigDecl& decl) {
     quantum::MachineConfig& config = quantum.config;
     for (const ast::KeyValue& kv : decl.props) {
@@ -4929,6 +4940,7 @@ struct Engine::Impl {
         quantum_span = item.config->span;
       }
     }
+    read_host_math();
     if (!system) {
       start();
       quantum_changed = true;

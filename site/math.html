@@ -120,6 +120,7 @@ true
 </code></pre>
 </figure>
 <p class="note">The repository's Dockerfile target <code>gpu</code> builds the Vulkan level and runs it on Mesa's lavapipe, a Vulkan device in software on the CPU. A device of the host gives its own digits, and the QPU levels of the engine are simulations of their circuit.</p>
+<p><strong>The host's choice.</strong> The kernels are the same whatever runs them, so the host that starts a program may choose the backend in place of the one the program names: <code>conforma_math_choose(name)</code> in C or C++, the environment variable <code>CONFORMA_MATH</code> for <code>conforma run</code> and for a built program, or <code>conformaLoad({ math: name })</code> for a WebAssembly library. The name is <code>cpu</code>, <code>shared</code>, <code>gpu</code>, <code>qpu</code> or a registered backend's, and a chain still takes the first of its levels that is available. Run as <code>CONFORMA_MATH=qpu</code>, a program that names <code>backend: shared</code> prints <code>qpu simulated on the gpu simulated on the CPU</code> for <code>math_backend()</code> on a machine with neither a QPU nor a GPU. A name that is none of those is refused.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="geometric-algebra">Geometric algebra</h2>

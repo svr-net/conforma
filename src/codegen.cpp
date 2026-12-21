@@ -3683,7 +3683,9 @@ std::string exports_js(const ast::Program& program, const ProgramInfo& info, con
   std::string out = R"js(
 // The functions the program exports, as JavaScript calls them: `conformaLoad(options)` starts
 // the module (options as Emscripten's) and gives a promise of an object with one function for
-// each `export def`, and close(). An Int or a U64 is a BigInt; a String is a string; Bytes are
+// each `export def`, and close(). `options.math` names the math backend the program runs its
+// kernels on, in place of its own (`cpu`, `shared`, `gpu`, `qpu` or a registered one); a name
+// that is none of those rejects the promise. An Int or a U64 is a BigInt; a String is a string; Bytes are
 // a Uint8Array; a list of numbers is a typed array (a plain array is taken too). An error in a
 // call is thrown as an Error with the message.
 var conformaLoad = function (options) {
@@ -3716,6 +3718,12 @@ var conformaLoad = function (options) {
     }
     function release(held) { held.forEach(function (at) { m._free(at); }); }
     function result(n) { var at = m._conforma_result(); return m.HEAPU8.slice(at, at + n); }
+    if (options.math !== undefined && options.math !== null) {
+      var held = [];
+      var chosen = m._conforma_math_choose(place(encoder.encode(String(options.math) + '\0'), held));
+      release(held);
+      if (!chosen) throw new Error('no math backend named `' + options.math + '` is registered');
+    }
     return {
 )js";
   for (const FuncDecl* fn : exported_functions(program)) {

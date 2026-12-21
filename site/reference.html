@@ -396,7 +396,7 @@
 <dt id="fn-distances"><code>distances(m: List&lt;Vec&gt;, q: Vec) -&gt; Vec</code></dt>
 <dd>The distance from each row of <code>m</code> to the point <code>q</code>.</dd>
 <dt id="fn-math_backend"><code>math_backend() -&gt; String</code></dt>
-<dd>Which level ran the kernels: <code>cpu</code>, <code>shared</code> or the name of a registered backend (for a <code>math { backend: gpu }</code> or <code>qpu</code> program, the level that took it).</dd>
+<dd>Which level ran the kernels: <code>cpu</code>, <code>shared</code> or the name of a registered backend (for a <code>math { backend: gpu }</code> or <code>qpu</code> program, the level that took it). The backend is the host's when it chose one (<code>conforma_math_choose</code>, <code>CONFORMA_MATH</code> or <code>conformaLoad({ math })</code>), else the program's.</dd>
 </dl>
 <h3 id="space-points">Spaces: points and distances</h3>
 <p>A space (<code>space S { dim: 16 }</code>) holds named points of a curved space in an EC-HNSW index. A position is a <code>Vec</code> of <code>dim</code> coordinates, normalised to a unit vector; where a function takes a position, a <code>Vec</code> or a <code>Point&lt;S&gt;</code> may be given. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>

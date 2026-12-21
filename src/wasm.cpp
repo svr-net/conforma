@@ -81,7 +81,7 @@ std::string library_link_options(const std::vector<std::string>& exports) {
   //   the program (native::ExportCall).
   // WASM_BIGINT: an Int crosses as a BigInt, all 64 bits of it.
   // EXPORTED_RUNTIME_METHODS=HEAPU8: the loader reads and writes the module's memory.
-  std::string names = "_malloc,_free,_conforma_error,_conforma_result,_conforma_close";
+  std::string names = "_malloc,_free,_conforma_error,_conforma_result,_conforma_close,_conforma_math_choose";
   for (const std::string& name : exports) names += ",_" + name;
   return "-O1 -fwasm-exceptions -sENVIRONMENT=web,worker,node -sMODULARIZE=1 -sEXPORT_NAME=conformaProgram "
          "-sEXPORTED_FUNCTIONS=" + names + " -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sWASM_BIGINT=1 --no-entry "

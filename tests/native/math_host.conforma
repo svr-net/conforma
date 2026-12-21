@@ -1,0 +1,7 @@
+math {
+  backend: shared,
+}
+
+// The host may choose another backend (CONFORMA_MATH, conforma_math_choose); without a
+// choice the program's own runs, and the digits of `shared` are those of `cpu`.
+print(math_backend(), dot([1.0, 2.0], [3.0, 4.0]), norm([3.0, 4.0]));

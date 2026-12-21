@@ -3367,6 +3367,46 @@ prints
 true
 ```
 
+### The host's choice
+
+A program's kernels are the same whatever runs them, so the backend need not be the
+program's to name: the host that starts it may choose one, and every program it starts
+from then on offers its kernels to that backend in place of the one it names. The host
+chooses with
+
+```c
+int conforma_math_choose(const char* name);
+```
+
+in C or C++ (a library's host, a program's `extern` function before it starts another), or,
+without that, with the environment variable `CONFORMA_MATH`, for a program that
+`conforma run` runs and for a built one. A WebAssembly library's loader takes it as
+`conformaLoad({ math: "gpu" })`. The name is `cpu`, `shared`, `gpu`, `qpu` (each chain
+taking, when the program starts, the first level that is available) or a registered
+backend's; `NULL` or `""` withdraws the choice. A name that is none of those is refused
+(`conforma_math_choose` gives 0 and changes nothing, and the loader's promise is rejected);
+`CONFORMA_MATH` set to such a name stops the program as it starts, with E0900 "no math
+backend named `x` is registered (the host's choice, CONFORMA_MATH)". With neither, the
+program's own `math { backend }` is the backend, and without that `cpu`.
+
+```conforma
+math {
+  backend: shared,
+}
+
+print(math_backend(), dot([1.0, 2.0], [3.0, 4.0]));
+```
+
+prints
+
+```
+shared 11
+```
+
+and, run as `CONFORMA_MATH=qpu conforma run program.conforma` on a machine with neither a
+QPU nor a GPU, `qpu simulated on the gpu simulated on the CPU 11`. The host's choice is not
+a setting of the program: `conforma check` and the compiled code are the same either way.
+
 ## Spaces
 
 ```conforma

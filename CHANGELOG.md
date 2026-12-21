@@ -5,6 +5,15 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### The host chooses the math backend
+
+- The host that starts a program may choose the backend its kernels run on, in place of the
+  one the program names in `math { backend }`: `conforma_math_choose(name)` in C or C++, the
+  environment variable `CONFORMA_MATH` for `conforma run` and built programs, and
+  `conformaLoad({ math: name })` for a WebAssembly library. The name is `cpu`, `shared`,
+  `gpu`, `qpu` or a registered backend's; the chains `gpu` and `qpu` fall back level by level
+  as before, and `math_backend()` says which level ran.
+
 ## 0.14.0
 
 A space saved into bytes and loaded from them, with no file (`save_bytes`, `load_bytes`), and

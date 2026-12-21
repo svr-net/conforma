@@ -146,6 +146,14 @@ int conforma_register_math_device(const char* kind, const conforma_math_device* 
  * this build and this machine have a Vulkan GPU the chain can use, else 0. */
 int conforma_math_use_vulkan(int use);
 
+/* The host's choice of backend: every program started from then on in this process offers its
+ * kernels to it, in place of the one it names in `math { backend }`. The name is "cpu",
+ * "shared", "gpu", "qpu" (a chain, resolved when each program starts) or a registered
+ * backend's. NULL or "" withdraws the choice. Without a choice, the environment variable
+ * CONFORMA_MATH chooses when it is set and not empty; without that, the program does.
+ * Returns 1, or 0 (changing nothing) when the name is none of those. */
+int conforma_math_choose(const char* name);
+
 /* Runs a kernel on the CPU, from its description: what a backend calls for a kernel it
  * hands back, or to compare. Returns 1, or 0 if the description is not well formed (an
  * input or a scalar that is not there, an operation the stack cannot do, a shape that

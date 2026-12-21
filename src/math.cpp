@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 
 namespace conforma::math {
 
@@ -472,6 +473,40 @@ bool offer(const Backend* backend, const conforma_math_kernel& k, double* out) {
   return ran;
 }
 
+namespace {
+
+/// The host's choices, the newest first. A choice is added by compare-exchange and never
+/// freed: a program may be reading the one before, and a host chooses a few times at most.
+struct Choice {
+  std::string name;
+  const Choice* older = nullptr;
+};
+std::atomic<const Choice*> newest_choice{nullptr};
+
+}  // namespace
+
+bool choose_backend(const std::string& name) {
+  if (!name.empty()) {
+    bool known = built_in(name);
+    for (const Entry* e = newest.load(std::memory_order_acquire); e != nullptr && !known; e = e->older) {
+      known = e->backend.name == name;
+    }
+    if (!known) return false;
+  }
+  auto* choice = new Choice{name, newest_choice.load(std::memory_order_acquire)};
+  while (!newest_choice.compare_exchange_weak(choice->older, choice, std::memory_order_release, std::memory_order_relaxed)) {
+  }
+  return true;
+}
+
+std::string chosen_backend() {
+  if (const Choice* choice = newest_choice.load(std::memory_order_acquire); choice != nullptr && !choice->name.empty()) {
+    return choice->name;
+  }
+  const char* from_environment = std::getenv("CONFORMA_MATH");
+  return from_environment == nullptr ? std::string() : std::string(from_environment);
+}
+
 bool register_device(const std::string& kind, const conforma_math_device& device, void* user) {
   if ((kind != "gpu" && kind != "qpu") || device.available == nullptr || device.run == nullptr) return false;
   auto* d = new HostDevice{device, user};
@@ -497,6 +532,10 @@ extern "C" int conforma_register_math(const char* name, const conforma_math_vtab
 extern "C" int conforma_register_math_device(const char* kind, const conforma_math_device* device, void* user) {
   if (kind == nullptr || device == nullptr) return 0;
   return conforma::math::register_device(kind, *device, user) ? 1 : 0;
+}
+
+extern "C" int conforma_math_choose(const char* name) {
+  return conforma::math::choose_backend(name == nullptr ? std::string() : std::string(name)) ? 1 : 0;
 }
 
 extern "C" int conforma_math_use_vulkan(int use) { return conforma::math::use_vulkan(use != 0) ? 1 : 0; }

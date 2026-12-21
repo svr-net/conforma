@@ -3000,6 +3000,8 @@ export def is_even(n: I32) -> Bool {
   CHECK(js.find("return r !== 0;") != std::string::npos);
   CHECK(js.find("close: function () { m._conforma_close(); check(); }") != std::string::npos);
   CHECK(js.find("module.exports = conformaLoad;") != std::string::npos);
+  // options.math: the host's choice of math backend, before the program starts.
+  CHECK(js.find("var chosen = m._conforma_math_choose(place(encoder.encode(String(options.math) + '\\0'), held));") != std::string::npos);
 }
 
 TEST(codegen, arithmetic_on_vectors_is_a_fused_kernel_in_compiled_code) {

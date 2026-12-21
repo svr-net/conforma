@@ -12,6 +12,10 @@ true true
 true
 10
 [e, n, w, e-n, s] 2 []
+10
+[e, n, w, e-n, s] 2 true true
+Err(`load` needs an empty space: `U` holds 10 entries)
+0 Ok(10) true
 [near] [side]
 [[near, side], [lens]]
 [near, side] [lens] [inner]

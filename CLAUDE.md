@@ -13,6 +13,22 @@ what comes next. These are the rules that do not change.
   aot capabilities."
 - "Open PR and merge it on green. Start making releases at some point."
 
+## What belongs in Conforma (agreed with the owner)
+
+The border between Conforma and the programs written in it - the meaning engine
+(svr-net/meaning) first among them - stays sharp.
+
+- A change goes into Conforma only when a program that has nothing to do with meaning would
+  use it, and it can be explained, shown and tested without mentioning meaning: a language
+  feature, the runtime, a file format, or an operation on a space (its geometry, its index,
+  how its entries meet, saving and loading it).
+- Conforma knows nothing of what a program's entries stand for: no facts, kinds, relations
+  ("is a", "located in"), sources or text. What follows from what the entries mean is the
+  program's to work out, in Conforma.
+- Its docs, tests and examples are its own programs, not meaning's.
+- A need that comes from meaning is put in the pull request as the general need it is (to
+  save a space where there is no file system), not as meaning's.
+
 ## Build and test
 
 - Build and test only with `docker build` and the targets of the `Dockerfile`. No

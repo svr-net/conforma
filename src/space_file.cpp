@@ -134,8 +134,20 @@ bool Writer::open(const std::string& path, bool fresh) {
   return true;
 }
 
+void Writer::open_memory(bool header) {
+  memory_ = true;
+  path_ = "memory";
+  mem_.clear();
+  if (header) {
+    mem_.resize(kHeaderBytes);
+    std::memcpy(mem_.data(), kMagic, sizeof kMagic);
+    put32(mem_.data() + 8, kVersion);
+    written_ += kHeaderBytes;
+  }
+}
+
 bool Writer::record(std::uint8_t type, const Out& payload) {
-  if (f_ == nullptr || !why_.empty()) return false;
+  if ((f_ == nullptr && !memory_) || !why_.empty()) return false;
   const std::vector<std::uint8_t>& p = payload.bytes();
   if (p.size() > kMaxRecord) return fail("a record of " + std::to_string(p.size()) + " bytes is too long for " + path_);
   std::uint8_t head[5];
@@ -143,6 +155,13 @@ bool Writer::record(std::uint8_t type, const Out& payload) {
   put32(head + 1, static_cast<std::uint32_t>(p.size()));
   std::uint8_t tail[4];
   put32(tail, crc32(p.data(), p.size(), crc32(head, sizeof head)));
+  if (memory_) {
+    mem_.insert(mem_.end(), head, head + sizeof head);
+    mem_.insert(mem_.end(), p.begin(), p.end());
+    mem_.insert(mem_.end(), tail, tail + sizeof tail);
+    written_ += sizeof head + p.size() + sizeof tail;
+    return true;
+  }
   errno = 0;
   if (std::fwrite(head, 1, sizeof head, f_) != sizeof head || (!p.empty() && std::fwrite(p.data(), 1, p.size(), f_) != p.size()) ||
       std::fwrite(tail, 1, sizeof tail, f_) != sizeof tail) {
@@ -202,17 +221,41 @@ bool Reader::open(const std::string& path, std::string& why, const char* magic, 
   return true;
 }
 
+bool Reader::open_memory(const std::uint8_t* data, std::size_t n, std::string& why) {
+  if (n < kHeaderBytes || std::memcmp(data, kMagic, sizeof kMagic) != 0) {
+    why = "the data is not a saved space";
+    return false;
+  }
+  if (le32(data + 8) != kVersion) {
+    why = "the data is a saved space of version " + std::to_string(le32(data + 8)) + "; this build reads version " +
+          std::to_string(kVersion);
+    return false;
+  }
+  mem_ = data;
+  size_ = n;
+  at_ = kHeaderBytes;
+  return true;
+}
+
+bool Reader::get(std::uint8_t* to, std::size_t n, std::uint64_t at) {
+  if (mem_ != nullptr) {  // the caller has checked that the record lies within the bytes
+    std::memcpy(to, mem_ + at, n);
+    return true;
+  }
+  return std::fread(to, 1, n, f_) == n;
+}
+
 Reader::Next Reader::next(std::uint8_t& type, std::vector<std::uint8_t>& payload) {
   if (at_ == size_) return Next::End;
   if (size_ - at_ < kFrameBytes) return Next::Cut;
   std::uint8_t head[5];
-  if (std::fread(head, 1, sizeof head, f_) != sizeof head) return Next::Cut;
+  if (!get(head, sizeof head, at_)) return Next::Cut;
   const std::uint32_t n = le32(head + 1);
   if (n > kMaxRecord) return size_ - at_ <= kFrameBytes + 8 ? Next::Cut : Next::Damaged;
   if (size_ - at_ < kFrameBytes + static_cast<std::uint64_t>(n)) return Next::Cut;
   payload.resize(n);
   std::uint8_t tail[4];
-  if ((n > 0 && std::fread(payload.data(), 1, n, f_) != n) || std::fread(tail, 1, sizeof tail, f_) != sizeof tail) return Next::Cut;
+  if ((n > 0 && !get(payload.data(), n, at_ + 5)) || !get(tail, sizeof tail, at_ + 5 + n)) return Next::Cut;
   const bool last = at_ + kFrameBytes + n == size_;
   if (crc32(payload.data(), n, crc32(head, sizeof head)) != le32(tail)) return last ? Next::Cut : Next::Damaged;
   type = head[0];
@@ -220,9 +263,10 @@ Reader::Next Reader::next(std::uint8_t& type, std::vector<std::uint8_t>& payload
   return Next::Record;
 }
 
-bool scan(const std::string& path, Scan& out, std::string& why) {
-  Reader in;
-  if (!in.open(path, why)) return false;
+namespace {
+
+// Checks every record `in` reads; `path` names what it reads in `why`.
+bool scan_records(Reader& in, const std::string& path, Scan& out, std::string& why) {
   out = Scan{};
   out.size = in.size();
   std::uint8_t type = 0;
@@ -252,6 +296,18 @@ bool scan(const std::string& path, Scan& out, std::string& why) {
     return false;
   }
   return true;
+}
+
+}  // namespace
+
+bool scan(const std::string& path, Scan& out, std::string& why) {
+  Reader in;
+  return in.open(path, why) && scan_records(in, path, out, why);
+}
+
+bool scan(const std::uint8_t* data, std::size_t n, Scan& out, std::string& why) {
+  Reader in;
+  return in.open_memory(data, n, why) && scan_records(in, "the data", out, why);
 }
 
 bool ends_with_commit(const std::string& path, std::uint64_t size, std::uint64_t token) {

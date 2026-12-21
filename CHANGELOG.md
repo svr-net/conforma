@@ -22,6 +22,13 @@ notes of a release are its section here (see `.github/release.sh`).
   1, the declared field and the random state of its seed. The same steps after it give the
   same space as in a fresh program, and the same `save_bytes`.
 
+### Standard output handed over when asked
+
+- `flush(stdout())` returns once everything printed and written to `stdout()` before it is
+  handed to the operating system; it did nothing before, so a program that answers on a pipe
+  had its answers held back until it ended. Reading `stdin()` hands it over too, before it
+  waits, so a prompt or an answer is out while the program waits for its next line.
+
 ## 0.13.0
 
 A sphere fitted with `fit_caps` lies in the spheres of its list that fit where they are, the

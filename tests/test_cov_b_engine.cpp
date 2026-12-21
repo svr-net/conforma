@@ -380,6 +380,21 @@ TEST(cov_b_engine, files_the_operating_system_refuses) {
       "true true\ntrue true\ntrue\ntrue\n");
 }
 
+TEST(cov_b_engine, flushing_stdout_keeps_what_was_printed_and_written_in_order) {
+  // A host that takes the lines (each write one of them) has nothing to hand over: flush answers ok, and what was
+  // printed and written before it comes before what comes after.
+  expect_out(
+      "def main() -> Result<Unit, String> with io {\n"
+      "  print(\"one\");\n"
+      "  try write(stdout(), \"two\");\n"
+      "  print(is_ok(flush(stdout())));\n"
+      "  print(\"three\");\n"
+      "  try write(stdout(), \"four\");\n"
+      "  return flush(stdout());\n"
+      "}\n",
+      "one\ntwo\ntrue\nthree\nfour\n");
+}
+
 TEST(cov_b_engine, calls_through_a_function_value_nested_too_deep) {
   const std::string down = "def down(n: Int) -> Int {\n  let g: Fn(Int) -> Int = down;\n  if (n == 0) {\n    return 0;\n  }\n  return g(n - 1) + 1;\n}\n";
   expect_out(down + "print(down(150));\n", "150\n");

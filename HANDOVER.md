@@ -190,7 +190,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 74 once it is merged (73 before it). Merged so far:
+`main` is at the merge of pull request 75 once it is merged (74 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -232,6 +232,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 75 | the spheres `fit_caps` fits a sphere in are a set: no first sphere it must lie in; of the list, the one that meets the fewest of the rest is left out first (then the one the deepest point lies furthest out of, then the smallest), and in none together, one alone, the widest first; test `channels.the_spheres_a_fitted_sphere_lies_in_do_not_depend_on_their_order` |
 | 74 | release 0.12.1: the version number and the section `## 0.12.1` of `CHANGELOG.md` (pull request 73); the website describes 0.12.1 (its header, the download links and commands, the releases page, the page of limits) |
 | 73 | fitted spheres cross no sphere past its centre: of a sphere `fit_caps` puts in and one it crosses, neither holds the centre of the other, so a sphere crossed keeps room for what it holds (the meaning engine's 828 spheres with no place, of 195,018 at 10 GiB, all placed); the check in `ball_fits`, over the walk down from the smallest holder and its linked crossings; test `channels.a_fitted_sphere_crosses_no_sphere_past_its_centre` |
 | 72 | release 0.12.0: the version number and the section `## 0.12.0` of `CHANGELOG.md` (pull requests 70 and 71); the website describes 0.12.0 (its header, the download links and commands, the releases page, the page of limits) |

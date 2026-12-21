@@ -561,15 +561,18 @@ class EcHnsw {
   /// A sphere (grade 4): the closed ball of geodesic radius `radius` > 0 about `centre` (a
   /// radius of a quarter turn, pi / (2 sqrt(kappa)), is a plane: its boundary is a great sphere).
   int insert_sphere(Label label, const Vec& centre, double radius, std::uint64_t key, const std::vector<std::string>& tags = {});
-  /// A sphere put where it fits, with its spheres of `within` (each a live sphere; the first
-  /// at least). It fits where it lies in the first of `within`, in no sphere but those of
-  /// `within` and the spheres that hold them, and holds no entry. It goes at `centre` with
-  /// `radius` when that fits and lies in every sphere of `within`; else in the lens of as many
-  /// of them as can hold it together, the first and then each of the rest in turn that can
-  /// join: about the point deepest inside them, no larger than `radius` nor than half of how
-  /// deep that point is. With one sphere left the proposal, when it fits, is kept. Returns the
-  /// labels of `within` it lies in, in their order; none when it fits nowhere, and then it is
-  /// not put in.
+  /// A sphere put where it fits, with its spheres of `within` (each a live sphere; one at
+  /// least). It fits where it lies in one of `within` at least, in no sphere but those of
+  /// `within` and the spheres that hold them, holds no entry and crosses no sphere past its
+  /// centre. It goes at `centre` with `radius` when that fits and lies in every sphere of
+  /// `within`; else in the lens of all of them, or of all but one, and so on (left out first:
+  /// the one that meets the fewest of the rest, missing them by most; when each meets every
+  /// other, the one the point deepest in them lies furthest out of; then the smallest): about
+  /// the point deepest inside them, no larger than `radius` nor than half of how deep that
+  /// point is; the proposal, when it fits, is kept unless that lies in more of them; in none
+  /// together, in one alone, the widest first. Which of `within` it lies in does not depend on
+  /// their order. Returns the labels of `within` it lies in, in their order; none when it fits
+  /// nowhere, and then it is not put in.
   std::vector<Label> fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
                                 const std::vector<std::string>& tags = {});
   /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;

@@ -482,43 +482,46 @@ struct Unpacker {
     return false;
   }
   std::size_t left() const { return static_cast<std::size_t>(end - at); }
-  std::string here() const { return "byte " + std::to_string(at - begin); }
+  // Where a thing starts is kept as a number; the words for it are made only for a message.
+  std::size_t offset() const { return static_cast<std::size_t>(at - begin); }
+  static std::string at_byte(std::size_t where) { return "byte " + std::to_string(where); }
+  std::string here() const { return at_byte(offset()); }
   bool ended(const char* what) { return fail(std::string("the data ends inside ") + what + " (it is " + std::to_string(end - begin) + " bytes long)"); }
 
   bool varint(std::uint64_t& x) {
     x = 0;
-    const std::string start = here();
+    const std::size_t start = offset();
     for (int shift = 0;; shift += 7) {  // ends by the last byte that fits: a byte that says more follow does not
       if (at == end) return ended("a number");
       const std::uint8_t byte = *at++;
-      if (shift == 63 && byte > 1) return fail("the number at " + start + " does not fit in 64 bits");
+      if (shift == 63 && byte > 1) return fail("the number at " + at_byte(start) + " does not fit in 64 bits");
       x |= static_cast<std::uint64_t>(byte & 0x7F) << shift;
       if ((byte & 0x80) == 0) {
-        if (byte == 0 && shift != 0) return fail("the number at " + start + " is not in its shortest form");
+        if (byte == 0 && shift != 0) return fail("the number at " + at_byte(start) + " is not in its shortest form");
         return true;
       }
     }
   }
   bool varint128(uint128& x) {
     x = 0;
-    const std::string start = here();
+    const std::size_t start = offset();
     for (int shift = 0;; shift += 7) {  // ends by the last byte that fits: a byte that says more follow does not
       if (at == end) return ended("a number");
       const std::uint8_t byte = *at++;
-      if (shift == 126 && byte > 3) return fail("the number at " + start + " does not fit in 128 bits");
+      if (shift == 126 && byte > 3) return fail("the number at " + at_byte(start) + " does not fit in 128 bits");
       x |= static_cast<uint128>(byte & 0x7F) << shift;
       if ((byte & 0x80) == 0) {
-        if (byte == 0 && shift != 0) return fail("the number at " + start + " is not in its shortest form");
+        if (byte == 0 && shift != 0) return fail("the number at " + at_byte(start) + " is not in its shortest form");
         return true;
       }
     }
   }
   /// A count of things that take at least `least` bytes each: more than fit in what is left is an error.
   bool count(std::uint64_t& n, std::size_t least) {
-    const std::string start = here();
+    const std::size_t start = offset();
     if (!varint(n)) return false;
     if (n > left() / least) {
-      return fail("the count " + std::to_string(n) + " at " + start + " is more than the " + std::to_string(left()) + " bytes that follow can hold");
+      return fail("the count " + std::to_string(n) + " at " + at_byte(start) + " is more than the " + std::to_string(left()) + " bytes that follow can hold");
     }
     return true;
   }
@@ -537,17 +540,17 @@ struct Unpacker {
     return true;
   }
   bool is_signed(std::int64_t& out, std::int64_t low, std::int64_t high, const char* type) {
-    const std::string start = here();
+    const std::size_t start = offset();
     std::uint64_t x = 0;
     if (!varint(x)) return false;
     out = static_cast<std::int64_t>(x >> 1) ^ -static_cast<std::int64_t>(x & 1);
-    if (out < low || out > high) return fail("the number " + std::to_string(out) + " at " + start + " does not fit " + type);
+    if (out < low || out > high) return fail("the number " + std::to_string(out) + " at " + at_byte(start) + " does not fit " + type);
     return true;
   }
   bool is_unsigned(std::uint64_t& out, std::uint64_t high, const char* type) {
-    const std::string start = here();
+    const std::size_t start = offset();
     if (!varint(out)) return false;
-    if (out > high) return fail("the number " + std::to_string(out) + " at " + start + " does not fit " + type);
+    if (out > high) return fail("the number " + std::to_string(out) + " at " + at_byte(start) + " does not fit " + type);
     return true;
   }
   bool parts(const std::vector<int>& of, int depth, ValueList& fields) {
@@ -689,8 +692,10 @@ struct Unpacker {
       case Kind::List: {
         std::uint64_t size = 0;
         if (!count(size, 1)) return false;
+        // Room for every item at once: `count` has checked that each could take a byte of what is left, so this is no
+        // more than a list of that many one-byte items would need.
         ValueList items;
-        items.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(size, 4096)));
+        items.reserve(static_cast<std::size_t>(size));
         for (std::uint64_t i = 0; i < size; ++i) {
           RuntimeValue item;
           if (!get(n.a, depth + 1, item)) return false;
@@ -703,12 +708,13 @@ struct Unpacker {
         std::uint64_t size = 0;
         if (!count(size, 2)) return false;
         MapV map;
+        map.entries.reserve(static_cast<std::size_t>(size));  // the entries once, and the table at its final size
         for (std::uint64_t i = 0; i < size; ++i) {
-          const std::string start = here();
+          const std::size_t start = offset();
           RuntimeValue key;
           RuntimeValue value;
           if (!get(n.a, depth + 1, key) || !get(n.b, depth + 1, value)) return false;
-          if (map.entries.find(key) != nullptr) return fail("the key " + key.to_string() + " at " + start + " is in the map twice");
+          if (map.entries.find(key) != nullptr) return fail("the key " + key.to_string() + " at " + at_byte(start) + " is in the map twice");
           map.entries.slot(key) = std::move(value);
         }
         out = std::move(map);
@@ -735,10 +741,10 @@ struct Unpacker {
     r.type = shape.type;
     std::uint64_t which = 0;
     if (shape.type->is_enum) {
-      const std::string start = here();
+      const std::size_t start = offset();
       if (!varint(which)) return false;
       if (which >= shape.parts.size()) {
-        return fail("the variant " + std::to_string(which) + " at " + start + " is not one of " + shape.type->name + ": it has " +
+        return fail("the variant " + std::to_string(which) + " at " + at_byte(start) + " is not one of " + shape.type->name + ": it has " +
                     std::to_string(shape.parts.size()));
       }
       r.tag = static_cast<std::uint32_t>(which);

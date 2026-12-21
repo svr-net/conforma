@@ -5,6 +5,24 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Fewer copies and allocations in compiled programs
+
+- A built-in's arguments are made where the call stands and read there: nothing is
+  allocated to pass them, and a list of bytes or a text given to a built-in is no longer
+  copied into the list of arguments. A variable read for the last time moves into a
+  built-in, as it moves into a constructor. The runtime's call is `Ctx::builtin_of`, with
+  the values and their count; `ctx.builtin(name, {...}, where)` calls it.
+- A `match` statement that looks into a value of its own (what a call gave) and has no
+  case with a condition lets a name its case gives move out of that value where the name
+  is read for the last time (`match (find(n)) { Some(xs) => { return Ok(xs); } ... }`).
+- `unpack` gives a list or a map all its room at once, from the count the bytes carry, and
+  `Map` values boxed or unboxed are made at their size: `OrderedMap::reserve` sizes the
+  table once, to the smallest power of two that keeps it a quarter full. It no longer makes
+  the words for where each number starts unless they go into a message.
+- The SHA-1, SHA-256 and SHA-512 of `std:hash` hold their schedules in arrays and change
+  their state where it is: a block allocates nothing (it allocated eight or nine times).
+- Up to six arguments of a built-in in the interpreter are pointed to from the stack.
+
 ## 0.14.0
 
 A space saved into bytes and loaded from them, with no file (`save_bytes`, `load_bytes`), and

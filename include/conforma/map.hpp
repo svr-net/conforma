@@ -12,6 +12,13 @@
 // time the table is rebuilt (when it would exceed half full, or when the
 // removed ones outnumber the rest), which keeps insert, find and erase at
 // O(1) amortised. A key that is removed and inserted again goes to the end.
+//
+// Growing one entry at a time doubles the entries (2^n places for n doublings) and the table
+// with them, and each doubling copies what is there. Where the number of entries is known first
+// (a map read from packed bytes carries its count), `reserve` makes the room once: the entries
+// take exactly that many places, and the table the smallest power of two that keeps them a quarter
+// full, 2^ceil(log2(4 count)) = exp(ceil(log2(4 count)) ln 2) slots, so no insert after it moves
+// an entry or rebuilds the table.
 #pragma once
 
 #include <cstddef>
@@ -45,6 +52,14 @@ class OrderedMap {
     ++live_;
     place(entries_.size() - 1);
     return entries_.back().value;
+  }
+
+  /// Room for `count` entries in all, made at once: inserting up to `count` entries after it moves
+  /// no entry and rebuilds no table. Asking for less than the map holds changes nothing.
+  void reserve(std::size_t count) {
+    if (count <= entries_.size()) return;
+    entries_.reserve(count);
+    if (count * 2 > slots_.size()) rebuild(count);
   }
 
   bool erase(const K& key) {

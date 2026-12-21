@@ -2893,17 +2893,30 @@ statement), takes its arguments from the command line, and exits with the status
 returns.
 
 A value is moved, not copied, where a variable is read for the last time. When a `let`,
-an assignment, a `return`, `append`, a list or a constructor (`Some`, `Ok`, `Err`, a
-variant, a struct) keeps the value of a variable declared with `let` or `var`, and
-nothing reads that variable again on any path, the list, string or map changes owner and
-nothing is copied. The value inside a `try`'s result moves out of it too. Everywhere else
+an assignment, a `return`, `append`, a list, a constructor (`Some`, `Ok`, `Err`, a
+variant, a struct) or a built-in function keeps the value of a variable declared with
+`let` or `var`, and nothing reads that variable again on any path, the list, string or
+map changes owner and nothing is copied. The value inside a `try`'s result moves out of
+it too, and so do the parts of a value that a `match` statement looks into when that
+value is its own - what a call gave, not a variable or a part of one - and no case has a
+condition: a name the case gives, read for the last time, takes its part. Everywhere else
 the value is copied, as the language says:
 
 - a variable declared outside a loop and read inside it is read again each time round;
-- a name a case of `match` gives, and a loop variable, can look into the value the
-  `match` or the loop looks into, so that value stays as long as the name is read;
+- a name a case of `match` gives, when the `match` looks into a variable or a case has a
+  condition, and a loop variable, can look into the value the `match` or the loop looks
+  into, so that value stays as long as the name is read;
 - a variable read twice in one statement (`[row, row]`) is copied;
 - a parameter belongs to the caller and is never moved.
+
+What is small and lives for one call stays on the stack; what grows goes on the heap once,
+at its size where that is known. The arguments of a built-in are made where the call
+stands and read there, with nothing allocated to pass them (and up to six are pointed to
+from the stack); an `Array<T, N>` is held where it is declared, as the hashes of
+`std:hash` hold their schedules; `unpack` gives a list or a map, whose count it reads first,
+all its room at once - a map's table the smallest power of two that keeps it a quarter
+full, 2^ceil(log2 4n) slots for n entries - where growing one entry at a time doubles it
+and copies it each time.
 
 The program does the same either way: only copies are left out. Reading the 6.4 MB
 document of the `std:json` measurement in [the library](#the-library) took 436-459 ms

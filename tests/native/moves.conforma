@@ -185,6 +185,78 @@ def shadow(n: Int) -> List<Int> {
   return xs;
 }
 
+// A `match` that looks into what a call gave holds that value: the names of the case that runs may move out of
+// it where they are read for the last time. Read twice, in a case with a condition, or out of a variable, they are
+// copied.
+def find(n: Int) -> Option<List<Int>> {
+  if (n < 0) {
+    return None;
+  }
+  return Some([n, n + 1]);
+}
+
+def found(n: Int) -> Result<List<Int>, String> {
+  match (find(n)) {
+    Some(xs) => {
+      return Ok(xs);
+    }
+    None => {
+      return Err("none");
+    }
+  }
+}
+
+def both(n: Int) -> List<List<Int>> {
+  match (find(n)) {
+    Some(xs) => {
+      return [xs, xs];
+    }
+    None => {
+      return [];
+    }
+  }
+}
+
+def guarded(n: Int) -> List<Int> {
+  match (find(n)) {
+    Some(xs) if len(xs) > 5 => {
+      return [];
+    }
+    Some(xs) => {
+      return xs;
+    }
+    None => {
+      return [-1];
+    }
+  }
+}
+
+def summed(n: Int) -> Int {
+  var total = 0;
+  var i = 0;
+  while (i < n) {
+    match (find(i)) {
+      Some(xs) => {
+        let kept = xs;
+        total += kept[0] + kept[1];
+      }
+      None => {
+        total += 100;
+      }
+    }
+    i += 1;
+  }
+  return total;
+}
+
+// A variable read for the last time moves into the built-in it is given; read again after, it is copied.
+def unpacked(s: String) -> String {
+  let data = pack(s);
+  let a: Result<String, String> = unpack(data);
+  let b: Result<String, String> = unpack(data);
+  return str(a) + " " + str(b);
+}
+
 def main() -> Int with io {
   print(size(grow(4)), grow(2));
   print(again(7));
@@ -195,5 +267,6 @@ def main() -> Int with io {
   print(same([1, 2]), deeper(1), size(deeper(1)));
   print(branches(true), branches(false), loops(5));
   print(captured(10), walk([[1], [2, 3]]), table(["x", "y"]), shadow(9));
+  print(found(3), found(-1), both(2), guarded(4), guarded(-2), summed(3), unpacked("ab"));
   return 0;
 }

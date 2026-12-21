@@ -2737,6 +2737,83 @@ def table(names: List<String>) -> Map<String, List<String>> {
   CHECK(moves("table", "v_entry"));
 }
 
+TEST(codegen, a_case_of_a_match_on_a_value_of_its_own_moves_out_of_it_and_a_built_in_takes_a_last_read) {
+  // tests/native/moves.conforma runs these, natively and in the interpreter.
+  const std::string cpp = cpp_of(R"(def find(n: Int) -> Option<List<Int>> {
+  if (n < 0) {
+    return None;
+  }
+  return Some([n, n + 1]);
+}
+def found(n: Int) -> Result<List<Int>, String> {
+  match (find(n)) {
+    Some(xs) => {
+      return Ok(xs);
+    }
+    None => {
+      return Err("none");
+    }
+  }
+}
+def both(n: Int) -> List<List<Int>> {
+  match (find(n)) {
+    Some(xs) => {
+      return [xs, xs];
+    }
+    None => {
+      return [];
+    }
+  }
+}
+def guarded(n: Int) -> List<Int> {
+  match (find(n)) {
+    Some(xs) if len(xs) > 5 => {
+      return [];
+    }
+    Some(xs) => {
+      return xs;
+    }
+    None => {
+      return [-1];
+    }
+  }
+}
+def looked(o: Option<List<Int>>) -> List<Int> {
+  match (o) {
+    Some(xs) => {
+      return xs;
+    }
+    None => {
+      return [];
+    }
+  }
+}
+def unpacked(s: String) -> String {
+  let data = pack(s);
+  let a: Result<String, String> = unpack(data);
+  let b: Result<String, String> = unpack(data);
+  return str(a) + " " + str(b);
+}
+)");
+  const auto has = [&](const std::string& fn, const std::string& what) { return body_of(cpp, fn).find(what) != std::string::npos; };
+  // What the call gave is the statement's own: the case's name refers into it, and its one read moves it.
+  CHECK(has("found", "auto&& v_xs"));
+  CHECK(has("found", "std::move(v_xs)"));
+  // Read twice in one statement: copied.
+  CHECK(has("both", "auto&& v_xs"));
+  CHECK(!has("both", "std::move(v_xs)"));
+  // A case with a condition: a later case may read the value again, so nothing moves out of it.
+  CHECK(!has("guarded", "auto&& "));
+  CHECK(!has("guarded", "std::move("));
+  // A variable looked into: its parts stay where they are.
+  CHECK(!has("looked", "auto&& "));
+  CHECK(!has("looked", "std::move(v_xs)"));
+  // A built-in reads its arguments where they are made; the last read of `data` moves into its box, a parameter never.
+  CHECK(has("unpacked", "ctx.builtin(\"pack\", {cf::box(v_s), "));
+  CHECK(has("unpacked", "ctx.builtin(\"unpack\", {cf::box(v_data), "));
+  CHECK(has("unpacked", "ctx.builtin(\"unpack\", {cf::box(std::move(v_data)), "));
+}
+
 TEST(codegen, a_loop_walks_a_string_or_a_map_where_it_is_unless_the_body_changes_it) {
   // tests/native/walks.conforma runs these and more, natively and in the interpreter.
   const std::string cpp = cpp_of(R"(def total(s: String) -> Int {

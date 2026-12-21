@@ -23,6 +23,7 @@
 #include "conforma/engine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cerrno>
@@ -273,26 +274,44 @@ const RecordV& to_record(const RuntimeValue& v, const char* what) {
 std::string no_entry(const RuntimeValue& key) { return "the map has no entry for the key " + key.to_string(); }
 
 /// The arguments of a built-in function: each one is read where it is - a register, a
-/// variable, an item inside a variable - and none is copied to be passed.
+/// variable, an item inside a variable - and none is copied to be passed. Up to kHeld of them
+/// are pointed to from inside the Args, which lives on the stack; only a call with more puts
+/// its pointers on the heap.
 class Args {
  public:
   Args() = default;
-  /// The values of `values`, read in place; `values` must outlive this.
-  explicit Args(const std::vector<RuntimeValue>& values) {
-    items_.reserve(values.size());
-    for (const RuntimeValue& value : values) items_.push_back(&value);
+  /// The `n` values at `values`, read in place; they must outlive this.
+  Args(const RuntimeValue* values, std::size_t n) {
+    reserve(n);
+    for (std::size_t i = 0; i < n; ++i) add(values[i]);
   }
-  void reserve(std::size_t n) { items_.reserve(n); }
-  void add(const RuntimeValue& value) { items_.push_back(&value); }
+  explicit Args(const std::vector<RuntimeValue>& values) : Args(values.data(), values.size()) {}
+  Args(const Args&) = delete;
+  Args& operator=(const Args&) = delete;
+  void reserve(std::size_t n) {
+    if (n > kHeld) more_.reserve(n);
+  }
+  void add(const RuntimeValue& value) {
+    if (n_ < kHeld && more_.empty()) {
+      held_[n_] = &value;
+    } else {
+      if (more_.empty()) more_.assign(held_.begin(), held_.begin() + static_cast<std::ptrdiff_t>(n_));
+      more_.push_back(&value);
+    }
+    ++n_;
+  }
   const RuntimeValue& at(std::size_t i) const {
-    if (i >= items_.size()) throw std::runtime_error("a built-in function was called with too few arguments");
-    return *items_[i];
+    if (i >= n_) throw std::runtime_error("a built-in function was called with too few arguments");
+    return (*this)[i];
   }
-  const RuntimeValue& operator[](std::size_t i) const { return *items_[i]; }
-  std::size_t size() const noexcept { return items_.size(); }
+  const RuntimeValue& operator[](std::size_t i) const { return *(more_.empty() ? held_[i] : more_[i]); }
+  std::size_t size() const noexcept { return n_; }
 
  private:
-  std::vector<const RuntimeValue*> items_;
+  static constexpr std::size_t kHeld = 6;  ///< more than nearly every built-in takes
+  std::array<const RuntimeValue*, kHeld> held_{};
+  std::vector<const RuntimeValue*> more_;  ///< all of them, once there are more than kHeld
+  std::size_t n_ = 0;
 };
 
 std::size_t slice_bounds(const Args& a, std::size_t size, std::size_t& from) {
@@ -4408,8 +4427,8 @@ class NativeCtx final : public native::Ctx {
     pending = false;
   }
 
-  RuntimeValue builtin(const char* name, std::vector<RuntimeValue> args, Span where) override {
-    return guard(where, [&] { return vm_.builtin(name, Args(args), where); });
+  RuntimeValue builtin_of(const char* name, const RuntimeValue* args, std::size_t n, Span where) override {
+    return guard(where, [&] { return vm_.builtin(name, Args(args, n), where); });
   }
   RuntimeValue binary(const char* op, const RuntimeValue& a, const RuntimeValue& b, Span where) override {
     return guard(where, [&] { return vm_.binary(op, a, b); });
@@ -4424,8 +4443,8 @@ class NativeCtx final : public native::Ctx {
     return guard(where, [&] { return Vm::field(base, name); });
   }
   void print(std::string line) override {
-    const std::vector<RuntimeValue> one{RuntimeValue(std::move(line))};
-    guard(Span{}, [&] { (void)vm_.builtin("print", Args(one), Span{}); });
+    const RuntimeValue one(std::move(line));
+    guard(Span{}, [&] { (void)vm_.builtin("print", Args(&one, 1), Span{}); });
   }
 
   RuntimeValue route(const char* source, const char* space, std::vector<RuntimeValue> args, Span where) override {

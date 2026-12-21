@@ -3158,6 +3158,16 @@ loads in a browser as well as in Node.js; its program has no pool of threads.
 natively, and from JavaScript in Node.js and in a page that Chromium shows
 (`tests/browser.sh`), with every type above, an actor, an error and a `close()`.
 
+A library whose math backend is `gpu` or `qpu` runs its kernels on the browser's GPU where
+the browser has WebGPU and JavaScript Promise Integration (see "The chains `gpu` and `qpu`"
+below). Its functions then give Promises, run one after another, and the object's `async` is
+`true`; elsewhere `async` is `false` and each function gives its result. `await` takes both:
+
+```
+const geo = await conformaLoad({ math: 'gpu' });  // or { webgpu: false }: no WebGPU
+console.log(geo.async, await geo.add(40n, 2n));  // true 42n, in a browser with WebGPU
+```
+
 ## Math on vectors and matrices
 
 Arithmetic on vectors is done by fused kernels. An expression of `+ - * /` and unary `-`

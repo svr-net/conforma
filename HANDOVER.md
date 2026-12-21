@@ -145,7 +145,9 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0 and 0.14.0 are released (0.14.0 by
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0 and 0.15.0 are released (0.15.0 by
+  pull request 83: the host's choice of math backend of pull request 82 and the fewer copies and
+  allocations of 81; 0.14.0 by
   pull request 80: the space saved into bytes of pull request 77, standard output handed over of 78 and
   the actors of an opened program that keep their own fields of 79; 0.13.0 by pull request 76: the fitted spheres whose list is a set of pull request 75; 0.12.1 by
   pull request 74: the fitted spheres that cross no sphere past its centre of pull request 73;
@@ -192,7 +194,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 80 once it is merged (79 before it). Merged so far:
+`main` is at the merge of pull request 83 once it is merged (82 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -234,6 +236,9 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 83 | release 0.15.0: the version number and the section `## 0.15.0` of `CHANGELOG.md` (pull requests 81 and 82); the website describes 0.15.0 (its header, the download links and commands, the releases page, the page of limits) |
+| 82 | the host chooses the math backend of the programs it starts: `conforma_math_choose` (math.h), `CONFORMA_MATH` for `conforma run` and built programs, `conformaLoad({ math })` for a WebAssembly library; an unknown name is refused |
+| 81 | fewer copies and allocations in compiled programs: a built-in's arguments read where the call stands (six in the interpreter on the stack), a last read moved into a built-in or out of a `match`, `unpack` sized from its counts (`OrderedMap::reserve`: a table of 2^ceil(log2 4n) once), the hashes of `std:hash` with their schedules in arrays |
 | 80 | release 0.14.0: the version number and the section `## 0.14.0` of `CHANGELOG.md` (pull requests 77, 78 and 79); the website describes 0.14.0 (its header, the download links and commands, the releases page, the page of limits) |
 | 79 | the actors of a program opened for calls (`--lib`, WebAssembly) keep their own list of fields: they kept a pointer into a copy of the program freed once it had opened, and the first ask after the memory was used again could fail ("activation failed: vector"); a test that AddressSanitizer fails without the fix |
 | 78 | standard output handed over when asked: `flush(stdout())` returns once the console has given the operating system all that was printed before it, and reading `stdin()` does the same first, so a program can answer on a pipe |

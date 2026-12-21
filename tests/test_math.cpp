@@ -19,6 +19,7 @@
 #include "conforma/geometry.hpp"
 #include "conforma/math.hpp"
 #include "conforma/quantum.hpp"
+#include "math_levels.hpp"
 #include "test_framework.hpp"
 
 using namespace conforma;
@@ -757,6 +758,154 @@ TEST(math, every_level_of_gpu_gives_the_digits_of_the_cpu) {
   } else {
     std::printf("  not verified here: no Vulkan GPU in this build or on this machine\n");
   }
+}
+
+namespace {
+
+/// What the GPU levels' shaders (src/math_gpu.comp and math::webgpu_shader()) do, read from
+/// the layout alone: each invocation's item worked out from the code, meta, data and scalars
+/// the layout gives, and a sum's lanes as the shaders add them.
+std::vector<double> shaders_of(const math::GpuLayout& l, const std::vector<double>& data, const double* scalars, std::size_t n,
+                               std::size_t cols) {
+  const auto item = [&](std::size_t r, std::size_t c, std::size_t i) {
+    double stack[64];
+    std::size_t sp = 0;
+    for (std::size_t p = 0; p < l.code.size(); ++p) {
+      const std::uint32_t op = l.code[p];
+      if (op == CONFORMA_MATH_INPUT) {
+        const std::uint32_t k = l.code[++p];
+        const std::uint32_t axis = l.meta[2 * k];
+        const std::uint32_t at = l.meta[2 * k + 1];
+        const std::uint32_t base = axis == CONFORMA_MATH_VECTOR ? at : l.meta[at + (axis == CONFORMA_MATH_BY_ROW ? r : c)];
+        stack[sp++] = data[base + i];
+      } else if (op == CONFORMA_MATH_SCALAR) {
+        stack[sp++] = scalars[l.code[++p]];
+      } else if (op == CONFORMA_MATH_NEG) {
+        stack[sp - 1] = -stack[sp - 1];
+      } else if (op == CONFORMA_MATH_ABS) {
+        stack[sp - 1] = std::fabs(stack[sp - 1]);
+      } else {
+        --sp;
+        const double a = stack[sp - 1];
+        const double b = stack[sp];
+        stack[sp - 1] = op == CONFORMA_MATH_ADD ? a + b : op == CONFORMA_MATH_SUB ? a - b : op == CONFORMA_MATH_MUL ? a * b : a / b;
+      }
+    }
+    return stack[0];
+  };
+  std::vector<double> out(static_cast<std::size_t>(l.work));
+  for (std::size_t w = 0; w < out.size(); ++w) {
+    if (l.map) {
+      out[w] = item(0, 0, w);
+      continue;
+    }
+    const std::size_t blocks = static_cast<std::size_t>(l.blocks);
+    const std::size_t b = (w / math::kLanes) % blocks;
+    const std::size_t rc = w / math::kLanes / blocks;
+    const std::size_t end = std::min(n, (b + 1) * math::kBlock);
+    double sum = 0.0;
+    for (std::size_t i = b * math::kBlock + w % math::kLanes; i < end; i += math::kLanes) sum += item(rc / cols, rc % cols, i);
+    out[w] = sum;
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST(math, a_kernel_laid_out_for_a_gpu_shader_gives_the_digits_of_its_description) {
+  // Inputs of every axis, a scalar, NEG and ABS, a map and sums across blocks: the layout
+  // the Vulkan and WebGPU levels give their shaders, run as the shaders run it and finished
+  // (the lanes joined, the square root taken), gives the CPU's digits.
+  for (const std::size_t n : {std::size_t{1}, std::size_t{9}, std::size_t{4096}, std::size_t{9001}}) {
+    const std::size_t rows = 3;
+    const std::size_t cols = 2;
+    std::vector<std::vector<double>> by_row;
+    std::vector<std::vector<double>> by_col;
+    std::vector<const double*> prow;
+    std::vector<const double*> pcol;
+    for (std::size_t r = 0; r < rows; ++r) by_row.push_back(numbers(n, 500 + r));
+    for (std::size_t c = 0; c < cols; ++c) by_col.push_back(numbers(n, 600 + c));
+    for (const auto& v : by_row) prow.push_back(v.data());
+    for (const auto& v : by_col) pcol.push_back(v.data());
+    const std::vector<double> u = numbers(n, 700);
+    const double scalars[] = {0.75, -3.5};
+    // |row - col| * u / s0, negated
+    const std::uint8_t code[] = {CONFORMA_MATH_INPUT,  0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_SUB,    CONFORMA_MATH_ABS,
+                                 CONFORMA_MATH_INPUT,  2, CONFORMA_MATH_MUL,   CONFORMA_MATH_SCALAR, 0, CONFORMA_MATH_DIV,
+                                 CONFORMA_MATH_NEG};
+    const conforma_math_input in[] = {{CONFORMA_MATH_BY_ROW, nullptr, prow.data()},
+                                      {CONFORMA_MATH_BY_COL, nullptr, pcol.data()},
+                                      {CONFORMA_MATH_VECTOR, u.data(), nullptr}};
+    for (const std::uint32_t shape : {std::uint32_t{CONFORMA_MATH_SUM}, std::uint32_t{CONFORMA_MATH_SUM_SQRT}}) {
+      const conforma_math_kernel k{shape, code, sizeof code, in, 3, scalars, 2, n, rows, cols};
+      math::GpuLayout l;
+      CHECK(math::gpu_layout(k, l));
+      CHECK(!l.map);
+      CHECK_EQ(l.results, std::uint64_t{rows * cols});
+      CHECK_EQ(l.items, std::uint64_t{(rows + cols + 1) * n});
+      CHECK_EQ(l.meta.size(), std::size_t{2 * 3 + rows + cols});
+      std::vector<double> data(static_cast<std::size_t>(l.items));
+      math::gpu_fill(k, l, data.data());
+      std::vector<double> out(rows * cols);
+      math::gpu_finish(k, l, shaders_of(l, data, scalars, n, cols).data(), out.data());
+      std::vector<double> described(rows * cols);
+      math::run_described(k, described.data());
+      bool same = true;
+      for (std::size_t j = 0; j < out.size(); ++j) same = same && same_bits(out[j], described[j]);
+      CHECK_MSG(same, "n = " << n << ", shape " << shape);
+    }
+    // A map: u * s1 - u, its items the results.
+    const std::uint8_t map_code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_SCALAR, 1, CONFORMA_MATH_MUL, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_SUB};
+    const conforma_math_input map_in[] = {{CONFORMA_MATH_VECTOR, u.data(), nullptr}};
+    const conforma_math_kernel map{CONFORMA_MATH_MAP, map_code, sizeof map_code, map_in, 1, scalars, 2, n, 1, 1};
+    math::GpuLayout l;
+    CHECK(math::gpu_layout(map, l));
+    CHECK(l.map);
+    CHECK_EQ(l.work, std::uint64_t{n});
+    std::vector<double> data(static_cast<std::size_t>(l.items));
+    math::gpu_fill(map, l, data.data());
+    std::vector<double> out(n);
+    math::gpu_finish(map, l, shaders_of(l, data, scalars, n, 1).data(), out.data());
+    std::vector<double> described(n);
+    math::run_described(map, described.data());
+    bool same = true;
+    for (std::size_t i = 0; i < n; ++i) same = same && same_bits(out[i], described[i]);
+    CHECK_MSG(same, "n = " << n << ", a map");
+  }
+}
+
+TEST(math, a_gpu_level_hands_back_what_its_shader_does_not_promise) {
+  const double x[] = {1.0, 4.0};
+  const conforma_math_input in[] = {{CONFORMA_MATH_VECTOR, x, nullptr}};
+  math::GpuLayout l;
+  // An accurate sum: no GPU promises a correctly rounded fma of doubles.
+  const std::uint8_t product[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_MUL};
+  const conforma_math_kernel accurate{CONFORMA_MATH_SUM_ACCURATE, product, sizeof product, in, 1, nullptr, 0, 2, 1, 1};
+  CHECK(!math::gpu_layout(accurate, l));
+  // SQRT, EXP, ACOS, ASIN: a GPU's doubles do not promise the CPU's digits for them.
+  for (const std::uint8_t op : {std::uint8_t{CONFORMA_MATH_SQRT}, std::uint8_t{CONFORMA_MATH_EXP}, std::uint8_t{CONFORMA_MATH_ACOS},
+                                std::uint8_t{CONFORMA_MATH_ASIN}}) {
+    const std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, op};
+    const conforma_math_kernel k{CONFORMA_MATH_MAP, code, sizeof code, in, 1, nullptr, 0, 2, 1, 1};
+    CHECK_MSG(!math::gpu_layout(k, l), "operation " << int{op});
+  }
+  // No results: laid out, with nothing to run.
+  const conforma_math_kernel none{CONFORMA_MATH_SUM, product, sizeof product, in, 1, nullptr, 0, 2, 0, 1};
+  math::GpuLayout empty;
+  CHECK(math::gpu_layout(none, empty));
+  CHECK_EQ(empty.results, std::uint64_t{0});
+  CHECK_EQ(empty.work, std::uint64_t{0});
+  // Natively there is no browser: no WebGPU device, and the level hands every kernel back.
+  // The shader it would compile is there all the same, for the WebAssembly loader.
+  CHECK(!math::webgpu_ready());
+  CHECK_EQ(math::webgpu_device(), std::string());
+  double out[2] = {};
+  const std::uint8_t twice[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_ADD};
+  const conforma_math_kernel map{CONFORMA_MATH_MAP, twice, sizeof twice, in, 1, nullptr, 0, 2, 1, 1};
+  CHECK(!math::webgpu_run(map, out));
+  const std::string_view shader = math::webgpu_shader();
+  CHECK(shader.find("@compute @workgroup_size(64)") != std::string_view::npos);
+  CHECK(shader.find("fn f64_div(a: vec2<u32>, b: vec2<u32>) -> vec2<u32>") != std::string_view::npos);
 }
 
 TEST(math, every_simulated_level_of_qpu_gives_the_same_digits) {

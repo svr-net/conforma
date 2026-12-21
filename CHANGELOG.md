@@ -5,6 +5,23 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### The browser's WebGPU, a level of `gpu`
+
+- A WebAssembly library whose backend is `gpu` or `qpu`, in a browser that has WebGPU and
+  JavaScript Promise Integration, runs its kernels on the browser's GPU: the level
+  `gpu (WebGPU: <adapter>)`, between the engine's Vulkan GPU and the GPU simulated on the
+  CPU, and `qpu simulated on the gpu (WebGPU: ...)` on top of it. The shader is the Vulkan
+  level's in WGSL, with each `+`, `-`, `*` and `/` of doubles worked out exactly on pairs of
+  32-bit integers, so it gives the CPU's digits. The module waits for the GPU through JSPI:
+  the library's functions then give Promises, called one after another, and its `async` is
+  `true`; `conformaLoad({ webgpu: false })` keeps to the simulated GPU. The Vulkan and
+  WebGPU levels lay a kernel out alike (`gpu_layout`, `gpu_fill`, `gpu_finish`).
+- `tests/browser.sh` shows its pages with WebGPU (`--enable-unsafe-webgpu`, on SwiftShader),
+  holds the shell's virtual clock while the GPU works, and takes `<name>.browser.expected`
+  where a library names another level in a browser; `tests/native.sh` takes
+  `<name>.wasm.expected` for a library's WebAssembly build, whose C library may give other
+  last digits (the QPU's circuit angles).
+
 ## 1.0.0
 
 The host chooses the math backend a program's kernels run on (`conforma_math_choose`,

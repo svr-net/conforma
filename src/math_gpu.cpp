@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <thread>
 #include <vector>
@@ -185,6 +186,69 @@ void join_accurate_lanes(const double* pairs, std::size_t results, std::size_t b
 }
 
 }  // namespace
+
+bool gpu_layout(const conforma_math_kernel& k, GpuLayout& layout) {
+  if (accurate(k.shape)) return false;
+  layout.map = k.shape == CONFORMA_MATH_MAP;
+  layout.results = layout.map ? k.n : std::uint64_t{k.rows} * k.cols;
+  if (layout.results == 0) return true;
+  layout.blocks = std::max<std::uint64_t>(blocks_of(k.n), 1);
+  layout.work = gpu_work(k);
+  // Indices are 32-bit in the shaders.
+  if (k.n >= (std::uint64_t{1} << 31) || layout.work >= (std::uint64_t{1} << 32)) return false;
+  for (std::size_t p = 0; p < k.code_size; ++p) {
+    const std::uint8_t op = k.code[p];
+    if (op == CONFORMA_MATH_INPUT || op == CONFORMA_MATH_SCALAR) {
+      ++p;
+    } else if (op >= CONFORMA_MATH_SQRT && op <= CONFORMA_MATH_ASIN) {
+      return false;
+    }
+  }
+  layout.code.assign(k.code, k.code + k.code_size);
+  // The items of every input one after the other; meta says where each starts.
+  layout.meta.assign(2 * k.n_inputs, 0);
+  std::vector<std::uint32_t> tables;
+  std::uint64_t at = 0;
+  for (std::size_t j = 0; j < k.n_inputs; ++j) {
+    const conforma_math_input& in = k.inputs[j];
+    layout.meta[2 * j] = in.axis;
+    if (in.axis == CONFORMA_MATH_VECTOR) {
+      layout.meta[2 * j + 1] = static_cast<std::uint32_t>(at);
+      at += k.n;
+    } else {
+      const std::size_t rows = in.axis == CONFORMA_MATH_BY_ROW ? k.rows : k.cols;
+      layout.meta[2 * j + 1] = static_cast<std::uint32_t>(2 * k.n_inputs + tables.size());
+      for (std::size_t r = 0; r < rows; ++r) {
+        tables.push_back(static_cast<std::uint32_t>(at));
+        at += k.n;
+      }
+    }
+  }
+  layout.meta.insert(layout.meta.end(), tables.begin(), tables.end());
+  layout.items = at;
+  return at < (std::uint64_t{1} << 32);
+}
+
+void gpu_fill(const conforma_math_kernel& k, const GpuLayout& layout, double* data) {
+  if (k.n == 0) return;
+  for (std::size_t j = 0; j < k.n_inputs; ++j) {
+    const conforma_math_input& in = k.inputs[j];
+    if (in.axis == CONFORMA_MATH_VECTOR) {
+      std::memcpy(data + layout.meta[2 * j + 1], in.data, k.n * sizeof(double));
+    } else {
+      const std::size_t rows = in.axis == CONFORMA_MATH_BY_ROW ? k.rows : k.cols;
+      for (std::size_t r = 0; r < rows; ++r) std::memcpy(data + layout.meta[layout.meta[2 * j + 1] + r], in.rows[r], k.n * sizeof(double));
+    }
+  }
+}
+
+void gpu_finish(const conforma_math_kernel& k, const GpuLayout& layout, const double* got, double* out) {
+  if (layout.map) {
+    std::memcpy(out, got, k.n * sizeof(double));
+  } else {
+    join_lanes(got, static_cast<std::size_t>(layout.results), static_cast<std::size_t>(layout.blocks), k.shape == CONFORMA_MATH_SUM_SQRT, out);
+  }
+}
 
 bool simulated_gpu_run(const conforma_math_kernel& k, double* out) {
   const std::size_t work = gpu_work(k);

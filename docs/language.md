@@ -3158,6 +3158,16 @@ loads in a browser as well as in Node.js; its program has no pool of threads.
 natively, and from JavaScript in Node.js and in a page that Chromium shows
 (`tests/browser.sh`), with every type above, an actor, an error and a `close()`.
 
+A library whose math backend is `gpu` or `qpu` runs its kernels on the browser's GPU where
+the browser has WebGPU and JavaScript Promise Integration (see "The chains `gpu` and `qpu`"
+below). Its functions then give Promises, run one after another, and the object's `async` is
+`true`; elsewhere `async` is `false` and each function gives its result. `await` takes both:
+
+```
+const geo = await conformaLoad({ math: 'gpu' });  // or { webgpu: false }: no WebGPU
+console.log(geo.async, await geo.add(40n, 2n));  // true 42n, in a browser with WebGPU
+```
+
 ## Math on vectors and matrices
 
 Arithmetic on vectors is done by fused kernels. An expression of `+ - * /` and unary `-`
@@ -3311,8 +3321,8 @@ takes the first level that is available, and the program runs on it:
 
 | `math { backend: ... }` | its levels, in order |
 |---|---|
-| `gpu` | 1. the host's GPU device; 2. the engine's Vulkan GPU; 3. the GPU simulated on the CPU |
-| `qpu` | 1. the host's QPU device; 2. the QPU simulated on the level `gpu` takes (1, 2 or 3) |
+| `gpu` | 1. the host's GPU device; 2. the engine's Vulkan GPU; 3. the browser's WebGPU (WebAssembly); 4. the GPU simulated on the CPU |
+| `qpu` | 1. the host's QPU device; 2. the QPU simulated on the level `gpu` takes (1, 2, 3 or 4) |
 
 - **A device of the host** is one that C or C++ code in the process puts at the head of a
   chain, one of each kind, with `conforma_register_math_device("gpu" or "qpu", &device,
@@ -3330,6 +3340,23 @@ takes the first level that is available, and the program runs on it:
   `ACOS` or `ASIN` is handed back to the CPU, since Vulkan's doubles have no `exp`, `acos`
   or `asin` and its double `sqrt` is not correctly rounded. An accurate sum is handed back
   too: Vulkan does not promise a correctly rounded double `fma`, which its digits need.
+- **The browser's WebGPU** is the level of a WebAssembly library (`conforma build --target
+  wasm --lib`) in a browser that has WebGPU and JavaScript Promise Integration (JSPI:
+  `WebAssembly.Suspending` and `WebAssembly.promising`). When the backend is `gpu` or `qpu`
+  (the host's choice, else the program's own), the library's loader asks the browser for an
+  adapter and a device and compiles the engine's shader in WGSL, the shader of the Vulkan
+  level with each double operation worked out exactly on pairs of 32-bit integers (WGSL has
+  no 64-bit float): `+`, `-`, `*` and `/` as IEEE 754 binary64 rounds them, to nearest, ties to
+  even, subnormals, infinities and NaN included. The module then waits for the GPU at each
+  kernel: JSPI suspends it while the device runs the kernel and its results are read back,
+  so every function of the library gives a Promise and the loader runs the calls one after
+  another (the library's `async` is `true`). `conformaLoad({ webgpu: false })` keeps to the
+  GPU simulated on the CPU, and so does a browser without WebGPU or JSPI, Node.js, or a
+  device the browser does not give; then each function gives its result, as before. Like the
+  Vulkan level it hands back `SQRT`, `EXP`, `ACOS`, `ASIN` and an accurate sum, and a kernel
+  larger than the device's storage buffers. The Dockerfile's target `browser` runs it in
+  Chromium's headless shell on SwiftShader, a GPU in software on the CPU
+  (`tests/native/exported/webgpu.conforma` and `webgpu_qpu.conforma`).
 - **The GPU simulated on the CPU** runs what the compute shader runs, invocation by
   invocation, on the CPU's threads, and the operations on one value as the CPU computes
   them; it is always there.
@@ -3351,14 +3378,16 @@ compare every level bit for bit, on the device they run on). Every simulated lev
 `distances`) those are the digits of `cpu` too, since the overlap of a state with itself
 comes out as exactly 1. Otherwise (`dot`, `matvec`, `dots`) they are the circuit's: the
 vectors go through angles and back through their sines and cosines, so they differ from
-`cpu`'s by a few units of 2^-52 of the product of the two lengths. A device of the host
-gives its own digits.
+`cpu`'s by a few units of 2^-52 of the product of the two lengths. The angles, sines and
+cosines are the C library's (`atan2`, `sin`, `cos`), so those last digits are the build's:
+a WebAssembly build, on Emscripten's C library, can give others than a native one, the same
+on each of its levels. A device of the host gives its own digits.
 
 **Which level ran** is never hidden: `math_backend()` gives it as a `String`, and
 `conforma run --verbose` prints it on stderr after the run, with how many kernels it ran
 and how many it handed back to the CPU, e.g. `math backend: qpu simulated on the gpu
 simulated on the CPU (3 kernels ran there, 1 handed back to the CPU)`. The levels are
-named `gpu (the host's device)`, `gpu (Vulkan: <device>)`, `gpu simulated on the CPU`,
+named `gpu (the host's device)`, `gpu (Vulkan: <device>)`, `gpu (WebGPU: <adapter>)`, `gpu simulated on the CPU`,
 `qpu (the host's device)`, and `qpu simulated on the gpu ...` with the level of `gpu`.
 `math_backend()` gives `cpu`, `shared` or a registered backend's name for the others.
 

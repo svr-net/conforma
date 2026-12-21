@@ -81,7 +81,9 @@ if [ "${1:-}" = "--one" ]; then
   fi
 
   # A library (tests/native/exported/): its functions are called by the program beside it,
-  # <name>.c natively and <name>.js in WebAssembly, which prints what <name>.expected says.
+  # <name>.c natively and <name>.js in WebAssembly, which prints what <name>.expected says
+  # (in WebAssembly <name>.wasm.expected, if there is one: what the C library's functions
+  # give in the last digits is the build's, as the QPU simulated on the GPU shows).
   # Natively the library is <out>.a and <out>.h, and the C program compiles without a
   # warning; in WebAssembly it is <out>.wasm and <out>.js, the loader the program requires.
   # The build leaves nothing else.
@@ -104,6 +106,7 @@ if [ "${1:-}" = "--one" ]; then
     fi
     if [ "$(ls "$job/lib" | tr '\n' ' ')" != "$made " ]; then fail "$name: the build left $(ls "$job/lib" | tr '\n' ' ')"; fi
     if [ "$target" = wasm ]; then
+      if [ -f "$dir/$stem.wasm.expected" ]; then expected="$dir/$stem.wasm.expected"; fi
       (cd "$dir" && timeout "$limit" node "$stem.js" "$job/lib/$stem.js" > "$job/all.txt" 2>&1)
     else
       (cd "$dir" && timeout "$limit" "$job/host" > "$job/all.txt" 2>&1)

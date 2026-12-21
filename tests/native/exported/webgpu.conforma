@@ -1,0 +1,53 @@
+// The math backend `gpu` in a browser that has WebGPU and JSPI (src/math_webgpu.cpp): the
+// kernels of this library run on the browser's GPU and
+// give the CPU's digits. tests/native.sh runs the library natively (webgpu.c) and in Node.js
+// (webgpu.js), where the level is the GPU simulated on the CPU (webgpu.expected);
+// tests/browser.sh shows it in headless Chromium on WebGPU (webgpu.browser.expected: the same
+// lines but the level's).
+math {
+  backend: gpu,
+}
+
+// n numbers from a seed, of many sizes, so that any other order of a sum gives other digits.
+def numbers(n: Int, seed: Int) -> Vec {
+  let scales = [0.000001, 0.001, 1.0, 1000.0, 1000000.0];
+  var out: Vec = [];
+  var s = seed;
+  for i in 0 .. n {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    out = push(out, (float(s) / 2147483648.0 - 0.5) * scales[s % 5]);
+  }
+  return out;
+}
+
+def bits(x: Float) -> String {
+  return str(float_bits(x));
+}
+
+def all_bits(xs: Vec) -> String {
+  var out = "";
+  for x in xs {
+    out = out + " " + bits(x);
+  }
+  return out;
+}
+
+// The 64 bits of what each kernel gives on n items: sums (dot, norm, matvec, distances, dots)
+// and a map.
+export def kernels(n: Int) -> String {
+  let a = numbers(n, 1);
+  let b = numbers(n, 2);
+  let m = [numbers(n, 3), numbers(n, 4), numbers(n, 5)];
+  let mapped = -(a * 0.5 - b) / 3.0;
+  var line = str(n) + ": dot " + bits(dot(a, b)) + " norm " + bits(norm(a));
+  line = line + " matvec" + all_bits(matvec(m, a)) + " distances" + all_bits(distances(m, b));
+  for row in dots(m, [a, b]) {
+    line = line + " dots" + all_bits(row);
+  }
+  return line + " map " + bits(mapped[0]) + " " + bits(mapped[n - 1]) + " " + bits(dot(mapped, a));
+}
+
+// The level that ran the kernels.
+export def level() -> String {
+  return math_backend();
+}

@@ -60,6 +60,7 @@ set(CONFORMA_SOURCES
   src/math_gpu.cpp
   src/math_qpu.cpp
   src/math_vulkan.cpp
+  src/math_webgpu.cpp
   src/quantum.cpp
   src/value.cpp
   src/actor.cpp

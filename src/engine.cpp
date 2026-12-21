@@ -544,20 +544,24 @@ RuntimeValue guarded(Fn&& fn) {
 
 class ConsoleActor final : public Actor {
  public:
-  /// `sink` takes a printed line, `raw` what a program writes to `stdout()`, as written.
-  ConsoleActor(std::function<void(std::string_view)> sink, std::function<void(std::string_view)> raw)
-      : sink_(std::move(sink)), raw_(std::move(raw)) {}
+  /// `sink` takes a printed line, `raw` what a program writes to `stdout()`, as written; `flush` hands what they wrote to
+  /// the operating system (nothing, for a host that takes the lines itself).
+  ConsoleActor(std::function<void(std::string_view)> sink, std::function<void(std::string_view)> raw, std::function<void()> flush)
+      : sink_(std::move(sink)), raw_(std::move(raw)), flush_(std::move(flush)) {}
   RuntimeValue receive(ActorContext&, const ActorMessage& message) override {
     if (message.type == "Print" && !message.args.empty()) sink_(message.args[0].to_string());
     if (message.type == "Write" && !message.args.empty()) {
       if (const std::string* text = std::get_if<std::string>(&message.args[0].v)) raw_(*text);
     }
+    // asked for after the lines and writes it is to hand over: a client's messages arrive in the order it sent them
+    if (message.type == "Flush" && flush_) flush_();
     return UnitV{};
   }
 
  private:
   std::function<void(std::string_view)> sink_;
   std::function<void(std::string_view)> raw_;
+  std::function<void()> flush_;
 };
 
 class TraceActor final : public Actor {
@@ -3321,6 +3325,7 @@ class Vm {
         throw RuntimeError("`read` takes between 1 and 1073741824 bytes at a time, not " + std::to_string(most), span);
       }
       if (std::string why = unusable(f, true); !why.empty()) return result_err(std::move(why));
+      if (f.kind == FileHandle::Kind::Stdin) flush_console();  // a prompt or an answer is out before the program waits
       BytesV out;
       out.data.resize(static_cast<std::size_t>(most));
       errno = 0;
@@ -3336,6 +3341,7 @@ class Vm {
     if (fn == "read_line") {
       const FileHandle& f = to_file(a.at(0));
       if (std::string why = unusable(f, true); !why.empty()) return result_err(std::move(why));
+      if (f.kind == FileHandle::Kind::Stdin) flush_console();  // a prompt or an answer is out before the program waits
       std::string line;
       bool any = false;
       errno = 0;
@@ -3386,6 +3392,10 @@ class Vm {
     if (fn == "flush" || fn == "close" || fn == "sync") {
       const FileHandle& f = to_file(a.at(0));
       if (f.file == nullptr) return fn == "close" ? result_ok() : result_err("the file " + f.path + " is closed");
+      if (f.kind == FileHandle::Kind::Stdout && fn == "flush") {  // what was printed and written before is handed over
+        flush_console();
+        return result_ok();
+      }
       if (f.kind == FileHandle::Kind::Stdin || f.kind == FileHandle::Kind::Stdout) return result_ok();
       errno = 0;
       if (fn == "sync" && f.kind == FileHandle::Kind::Disk) {  // what was written is on the device when this returns
@@ -3716,6 +3726,10 @@ class Vm {
       throw std::runtime_error("the message " + name + " to " + to.str() + " was not accepted: " + to_string(status));
     }
   }
+
+  // What the program printed and wrote to `stdout()` before this, handed to the operating system: the console answers the
+  // Flush after the lines this client sent it before.
+  void flush_console() { (void)request(sys_, ActorId{kConsole, "main"}, "Flush"); }
 
   RuntimeValue ask(const RuntimeValue& target, const std::string& name, std::vector<RuntimeValue> args) {
     flush();
@@ -4657,15 +4671,18 @@ struct Engine::Impl {
     const bool record = options.record_quantum;
     std::function<void(std::string_view)> sink = options.out;
     std::function<void(std::string_view)> raw = options.out;  // a host that takes the lines takes the writes too
+    std::function<void()> to_system;                          // and has nothing to hand over
     if (!sink) {
       sink = [](std::string_view line) {
         std::fwrite(line.data(), 1, line.size(), stdout);
         std::fputc('\n', stdout);
       };
       raw = [](std::string_view data) { std::fwrite(data.data(), 1, data.size(), stdout); };
+      to_system = [] { std::fflush(stdout); };
     }
     system->register_virtual_actor(
-        kConsole, [sink, raw](const ActorId&) { return std::make_unique<ConsoleActor>(sink, raw); }, leaf);
+        kConsole, [sink, raw, to_system](const ActorId&) { return std::make_unique<ConsoleActor>(sink, raw, to_system); },
+        leaf);
     system->register_virtual_actor(kTrace, [](const ActorId&) { return std::make_unique<TraceActor>(); }, leaf);
     system->register_virtual_actor(
         kCoordinator, [](const ActorId& id) { return std::make_unique<SpaceCoordinatorActor>(id.key); }, leaf);

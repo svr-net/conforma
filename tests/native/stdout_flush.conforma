@@ -1,0 +1,26 @@
+// What a program prints and writes to `stdout()` goes out in the order it was given, through one writer;
+// `flush(stdout())` waits until all of it is handed to the operating system, and so does reading
+// `stdin()`, so that a program that answers one line at a time is read as it answers. Here every
+// line read is answered, with a flush after each answer, and the order shows nothing is lost or
+// moved; tests/cli.sh reads the answers while the input is still open.
+
+def main() -> Result<Unit, String> with io {
+  print("ready");
+  let input = stdin();
+  var n = 0;
+  while (true) {
+    match (try read_line(input)) {
+      None => {
+        break;
+      }
+      Some(line) => {
+        n += 1;
+        try write(stdout(), "got " + line + "\n");
+        try flush(stdout());
+        print("answered", n);
+      }
+    }
+  }
+  try write(stdout(), "done\n");
+  return Ok();
+}

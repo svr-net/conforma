@@ -2652,7 +2652,7 @@ what the operating system said.
 | `read(f, most)` | `Result<Bytes, String>`: at most `most` bytes, none at the end of the file |
 | `read_line(f)` | `Result<Option<String>, String>`: the next line without its end, `None` at the end of the file |
 | `write(f, data)` | `data` is a `String` or `Bytes`; `Result<Unit, String>` |
-| `flush(f)`, `sync(f)`, `close(f)` | hands what was written to the operating system; forces it to the device; ends the use of the file |
+| `flush(f)`, `sync(f)`, `close(f)` | hands what was written to the operating system; forces it to the device; ends the use of the file. `flush(stdout())` hands over what was printed and written to `stdout()` before it |
 | `seek(f, at)`, `position(f)` | moves to a byte position from the start; tells the position |
 | `file_exists(path)`, `file_size(path)` | a `Bool`; `Result<Int, String>` |
 | `rename_file(from, to)`, `remove_file(path)` | `Result<Unit, String>`; a rename within one file system replaces `to` in one step |
@@ -2705,6 +2705,53 @@ prints
 device, then given its name. A reader sees the old file or the new one, never half of
 one. A `File` stays in the function or handler that opened it, or goes to a function as
 an argument; it is not a field, not an item of a map and not part of a message.
+
+What `print` gives and what is written to `stdout()` go out through one writer, in the order
+the program gave them, and the operating system gets them when the writer gets to them:
+at the latest when the program ends. `flush(stdout())` returns once everything given before
+it is handed over, and reading `stdin()` does the same before it waits. So a program that
+answers what it reads, one line at a time, is read as it answers, while its input is still
+open. `answer` is such a program, given `stdin()`; here it is given a file:
+
+```conforma
+def answer(input: File) -> Result<Int, String> with io {
+  var answered = 0;
+  while (true) {
+    match (try read_line(input)) {
+      None => {
+        break;
+      }
+      Some(line) => {
+        print("got", line);
+        try flush(stdout());
+        answered += 1;
+      }
+    }
+  }
+  return Ok(answered);
+}
+
+def main() -> Result<Unit, String> with io {
+  print("ready");
+  let path = "language_answers.txt";
+  let out = try create(path);
+  try write(out, "pear\nfig\n");
+  try close(out);
+  let input = try open(path);
+  print("answered", try answer(input));
+  try close(input);
+  return remove_file(path);
+}
+```
+
+prints
+
+```
+ready
+got pear
+got fig
+answered 2
+```
 
 Directories, the environment and the operating system's random bytes need `io` too:
 

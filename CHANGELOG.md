@@ -5,6 +5,17 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A space saved into bytes, and loaded from them
+
+- `save_bytes(S)` gives the whole space as bytes, with no file: the header, the records and
+  the commit a file holds. The same space gives the same bytes: the commit's token comes
+  from them.
+- `load_bytes(S, data)` loads such bytes, or the bytes of a file `save` wrote, into an empty
+  space: checked as a file is, all or nothing.
+- Neither needs `io`, so a program compiled to WebAssembly keeps a space where there is no
+  file system, and a program can keep a space inside a file of its own.
+- After `save_bytes`, the next `save` to a file writes the whole space.
+
 ## 0.13.0
 
 A sphere fitted with `fit_caps` lies in the spheres of its list that fit where they are, the

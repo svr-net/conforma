@@ -3927,10 +3927,47 @@ build the index, to read the names), and never holds the whole file: besides the
 builds, it holds one record, which is one entry with its links, or at most 4096 names or
 tag names (about 1 MiB).
 
+`save_bytes(S)` gives the same save as bytes, with no file: the header, the records of the
+whole space and a commit. `load_bytes(S, data)` loads them into an empty space as `load`
+loads a file, checked the same way, all or nothing. Neither needs `io`: they serve where
+there is no file system (a program compiled to WebAssembly, in a browser), and a program
+that keeps a space inside a file of its own. The same space gives the same bytes, the
+commit's token included. The bytes are a space file: written to a file, `load` reads them,
+and `load_bytes` takes the bytes of a file `save` wrote. `save_bytes` holds the whole save
+in memory, beside the space; after it, the next `save` to a file writes the whole space.
+
+```conforma
+space S { dim: 3, seed: 2 }
+space Again { dim: 3, seed: 2 }
+space Other { dim: 3, seed: 2 }
+
+def main() with actor_io, approx_route {
+  insert(S, "a", [1.0, 0.0, 0.0]);
+  insert(S, "b", [0.0, 1.0, 0.0]);
+  insert_cap(S, "near_a", [1.0, 0.1, 0.0], 0.4, ["concept"]);
+  let data = save_bytes(S);
+  print(len(data) > 100, save_bytes(S) == data);
+  print(load_bytes(Again, data), size(Again), tags(Again, "near_a"));
+  print(save_bytes(Again) == data);
+  print(load_bytes(Other, slice(data, 0, len(data) - 1)), size(Other));
+}
+```
+
+prints
+
+```
+true true
+Ok(3) 3 [concept]
+true
+Err(the data holds no complete save) 0
+```
+
 | Call | Gives |
 |---|---|
 | `save(S, path)` | `Result<Int, String>`: the bytes this save wrote (the whole file, or what it appended) |
 | `load(S, path)` | `Result<Int, String>`: the entries loaded; an error if `S` is not empty or the file does not fit it |
+| `save_bytes(S)` | `Bytes`: the whole space, saved as a file holds it |
+| `load_bytes(S, data)` | `Result<Int, String>`: the entries loaded; an error if `S` is not empty or the bytes do not fit it |
 | `space_bytes(S)` | `Int`: the bytes the index and its names hold in memory |
 
 

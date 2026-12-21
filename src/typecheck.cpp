@@ -5942,6 +5942,17 @@ struct Checker::Impl {
       if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
       return make(K::Int);
     }
+    if (fn == "save_bytes") {
+      need(kActorIo, &e, e.span, "`save_bytes`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return list_of(make(K::U8));
+    }
+    if (fn == "load_bytes") {
+      need(kActorIo, &e, e.span, "`load_bytes`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::U8)), "the bytes");
+      return result_of(make(K::Int), make(K::String));
+    }
     if (fn == "save" || fn == "load") {
       need(kIo, &e, e.span, "`" + fn + "`");
       need(kActorIo, &e, e.span, "`" + fn + "`");

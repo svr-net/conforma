@@ -1,9 +1,11 @@
 // Router channels by grade: points, pairs, circles and spheres each in a graph of their own,
 // linked across the channels where they meet; the walks up and down the spheres; a search
 // of one grade, and one that starts in a grade and answers in another; a saved space with
-// channels that another space loads. The first argument is a directory to write in.
+// channels that another space loads, from a file and from bytes. The first argument is a
+// directory to write in.
 space S { dim: 3, model: spherical, channels: grade, seed: 1 }
 space T { dim: 3, model: spherical, channels: grade, seed: 1 }
+space U { dim: 3, model: spherical, channels: grade, seed: 1 }
 
 def names_of(hits: List<Hit<S>>) -> List<String> {
   var out: List<String> = [];
@@ -51,6 +53,15 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
     Err(e) => { return Err(e); }
   }
   print(meets(T, "ring", "through"), grade(T, "e-n"), meets(T, "far", "inside"));
+
+  // Saved into bytes and loaded from them: the same answers, and saved again the same bytes.
+  let bytes = save_bytes(S);
+  match (load_bytes(U, bytes)) {
+    Ok(n) => { print(n); }
+    Err(e) => { return Err(e); }
+  }
+  print(meets(U, "ring", "through"), grade(U, "e-n"), save_bytes(U) == bytes, save_bytes(S) == bytes);
+  print(load_bytes(U, bytes));
 
   // Two spheres that cross: neither holds the other, and they share more than a point.
   insert_cap(S, "side", [1.0, 0.0, 0.0], 0.9);

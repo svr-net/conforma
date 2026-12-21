@@ -4499,9 +4499,9 @@ class NativeCtx final : public native::Ctx {
 /// One activation of an actor whose handlers are compiled code.
 class NativeActorHost final : public Actor {
  public:
-  NativeActorHost(const Shared* shared, std::string type, const std::vector<StateField>* fields,
+  NativeActorHost(const Shared* shared, std::string type, std::shared_ptr<const std::vector<StateField>> fields,
                   std::unique_ptr<native::NativeActor> actor)
-      : shared_(shared), type_(std::move(type)), fields_(fields), actor_(std::move(actor)) {}
+      : shared_(shared), type_(std::move(type)), fields_(std::move(fields)), actor_(std::move(actor)) {}
 
   void on_activate(ActorContext& ctx) override {
     // The fields the stored state did not hold start from their initialisers.
@@ -4592,7 +4592,7 @@ class NativeActorHost final : public Actor {
 
   const Shared* shared_;
   std::string type_;
-  const std::vector<StateField>* fields_;
+  std::shared_ptr<const std::vector<StateField>> fields_;  // shared with the actor's factory, which owns a copy
   std::unique_ptr<native::NativeActor> actor_;
   std::vector<bool> restored_;  ///< by field: its value came from the stored state
 };
@@ -5145,7 +5145,9 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
     if (entry == nullptr) throw RuntimeError("the compiled program has no code for the actor `" + name + "`", item.actor->span);
     const Shared* code_base = &shared;
     const std::function<std::unique_ptr<native::NativeActor>()> make = entry->make;
-    const std::vector<StateField>* fields = &entry->fields;
+    // A copy of the fields, held by the factory and each activation: the program handed in may be gone before an actor
+    // is first activated, as a library's is once `open_native` returns.
+    const auto fields = std::make_shared<const std::vector<StateField>>(entry->fields);
     system->register_virtual_actor(
         name,
         [code_base, name, fields, make](const ActorId&) {

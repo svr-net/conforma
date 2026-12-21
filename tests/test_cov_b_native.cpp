@@ -233,6 +233,42 @@ TEST(cov_b_native, compiled_code_hands_vectors_and_lists_to_the_runtime) {
 }
 
 namespace {
+std::size_t g_fields_given = 0;  // how many fields the last activation of a StatefulActor was handed
+
+/// An actor with state, whose activation records how many fields its host handed it.
+class StatefulActor final : public native::NativeActor {
+ public:
+  void init(native::Ctx&, const std::vector<bool>& restored) override { g_fields_given = restored.size(); }
+  int arity(std::string_view message) const override { return message == "Hi" ? 1 : -1; }
+  RuntimeValue receive(native::Ctx&, std::string_view, const ValueList&) override { return UnitV{}; }
+  void save(ValueList&) const override {}
+  void load(const std::string&, const RuntimeValue&) override {}
+};
+}  // namespace
+
+TEST(cov_b_native, an_opened_program_activates_its_actors_with_their_fields_after_it_opened) {
+  // The actors of a program opened for calls (a library, or WebAssembly) are activated by the calls, after
+  // open_native has returned and freed the copy of the program it registered them from: each actor holds its own
+  // list of fields. The memory that copy used is taken back and overwritten before the actor is first asked.
+  native::Program program;
+  add_source(program, "actor S {\n  state count: Int = 0;\n  state name: String = \"\";\n  on Hi(n: Int) { }\n}\n");
+  program.actors.push_back(native::ActorEntry{"S", [] { return std::unique_ptr<native::NativeActor>(new StatefulActor()); },
+                                              {StateField{"count", "Int", 1}, StateField{"name", "String", 2}}});
+  program.main = [](native::Ctx&) {};
+  Engine engine;
+  std::vector<Diagnostic> diagnostics;
+  native::Ctx* ctx = engine.open_native(program, diagnostics);
+  CHECK_MSG(ctx != nullptr, errors(diagnostics));
+  std::vector<std::vector<unsigned char>> overwritten;
+  for (std::size_t size = 16; size <= 1024; size += 8) {
+    for (int i = 0; i < 16; ++i) overwritten.emplace_back(size, static_cast<unsigned char>(0xFF));
+  }
+  g_fields_given = 0;
+  (void)ctx->await(ctx->ask(RuntimeValue(ActorId{"S", "s"}), "Hi", {RuntimeValue(std::int64_t{1})}, Span{}), Span{});
+  CHECK_EQ(g_fields_given, std::size_t{2});
+}
+
+namespace {
 std::atomic<int> g_small_stack{0};
 void build_actors_for_stack(native::Program& program) {
   add_source(program, "print(0);\n");

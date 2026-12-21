@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -94,7 +95,13 @@ class Ctx {
   virtual void flush() = 0;
 
   // Values of the engine's own types: the interpreter's operators and built-ins.
-  virtual RuntimeValue builtin(const char* name, std::vector<RuntimeValue> args, Span where) = 0;
+  /// A built-in called with the `n` values at `args`, read where they are: the caller keeps them, the built-in copies
+  /// what it keeps. Generated code calls it with a `{...}` list, whose values are made where the call stands (on the
+  /// stack) and passed with no copy and no allocation.
+  virtual RuntimeValue builtin_of(const char* name, const RuntimeValue* args, std::size_t n, Span where) = 0;
+  RuntimeValue builtin(const char* name, std::initializer_list<RuntimeValue> args, Span where) {
+    return builtin_of(name, args.begin(), args.size(), where);
+  }
   virtual RuntimeValue binary(const char* op, const RuntimeValue& a, const RuntimeValue& b, Span where) = 0;
   virtual RuntimeValue unary(const char* op, const RuntimeValue& a, Span where) = 0;
   virtual RuntimeValue index(const RuntimeValue& base, const RuntimeValue& at, Span where) = 0;
@@ -272,6 +279,12 @@ template <class T>
 RuntimeValue box(const T& value) {
   return Boxer<T>::box(value);
 }
+// A value that is not read again (what a call gave, or a variable read for the last time) moves into the box: the
+// bytes, the text or the numbers are not copied.
+inline RuntimeValue box(std::vector<std::uint8_t>&& bytes) { return BytesV{std::move(bytes)}; }
+inline RuntimeValue box(std::string&& text) { return RuntimeValue(std::move(text)); }
+inline RuntimeValue box(std::vector<double>&& numbers) { return RuntimeValue(std::move(numbers)); }
+
 template <class T>
 T unbox(const RuntimeValue& value) {
   return Boxer<T>::unbox(value);
@@ -501,6 +514,8 @@ struct Result {
   bool is_ok() const noexcept { return v.index() == 0; }
   const T& value() const { return *std::get_if<0>(&v); }
   const E& error() const { return *std::get_if<1>(&v); }
+  T& value() { return *std::get_if<0>(&v); }  // a case of a `match` on a result of its own: the value may move out
+  E& error() { return *std::get_if<1>(&v); }
   friend bool operator==(const Result&, const Result&) = default;
 };
 template <class T, class E>
@@ -542,11 +557,13 @@ template <class K, class V>
 struct Boxer<OrderedMap<K, V, KeyHash<K>>> {
   static RuntimeValue box(const Map<K, V>& m) {
     MapV out;
+    out.entries.reserve(m.size());
     m.each([&out](const K& key, const V& value) { out.entries.slot(Boxer<K>::box(key)) = Boxer<V>::box(value); });
     return out;
   }
   static Map<K, V> unbox(const RuntimeValue& v) {
     Map<K, V> out;
+    out.reserve(v.as<MapV>().entries.size());
     v.as<MapV>().entries.each([&out](const RuntimeValue& key, const RuntimeValue& value) {
       out.slot(Boxer<K>::unbox(key)) = Boxer<V>::unbox(value);
     });

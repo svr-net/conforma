@@ -984,6 +984,9 @@ class Generator {
   Code as(const Expr& e, const Type& want) { return convert(gen(e), type_of(e), want, e.span); }
   Code boxed(const Expr& e) { return as(e, make(K::Any)); }
 
+  /// The arguments of a built-in, boxed: a `{...}` list, made where the call stands and read there (Ctx::builtin_of).
+  static std::string builtin_args(const std::vector<std::string>& boxes) { return "{" + join(boxes) + "}"; }
+
   /// One operation on these operands. When two or more of them can fail or
   /// have an effect, they are evaluated into names first, left to right.
   std::string ordered(const std::vector<Code>& operands, const std::string& result,
@@ -1564,12 +1567,20 @@ class Generator {
   }
 
   /// The names of a case, each bound to the value it names.
-  void bind_held(const std::vector<Bound>& held) {
+  /// The names of a case. `owns`: the `match` statement whose value they are parts of (see owns_subject); each
+  /// is then a reference that its last read may move out of (`take`).
+  void bind_held(const std::vector<Bound>& held, const Stmt* owns = nullptr) {
     for (const Bound& b : held) {
       const std::string c = ctype(b.type);
       const std::string name = fresh(b.name);
-      line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + b.read + ";");
-      bind(b.name, name, b.type, false, true);
+      const bool moves = owns != nullptr && !is_scalar(c) && !affine(b.type);
+      if (moves) {
+        line("auto&& " + name + " = " + b.read + ";");
+      } else {
+        line((is_scalar(c) ? "const " + c + " " : "const " + c + "& ") + name + " = " + b.read + ";");
+      }
+      bind(b.name, name, b.type, moves, true);
+      if (moves) scopes_.back()[b.name].decl = owns;
     }
   }
 
@@ -2242,14 +2253,16 @@ class Generator {
       const Type packed = fn == "pack" ? arg_type(0) : (t.elem ? *t.elem : make(K::Any));
       const std::string layout = "([]() -> const Value& { static const Value shape = cf::layout(" + quote(pack_layout(packed, info_)) +
                                  "); return shape; }())";
-      return convert({"ctx.builtin(" + quote(fn) + ", {" + boxed(arg(0)).text + ", " + layout + "}, " + sp + ")", true}, make(K::Any), t,
-                     e.span);
+      return convert({"ctx.builtin(" + quote(fn) + ", " + builtin_args({take(arg(0), make(K::Any)).text, layout}) + ", " + sp + ")", true},
+                     make(K::Any), t, e.span);
     }
 
     // --- everything else is the engine's: the interpreter's built-in --------------------------
+    // An argument read for the last time moves into its box (`take`); the boxes are read where they are made: a list
+    // of bytes is not copied on its way in.
     std::vector<std::string> args;
-    for (const ExprPtr& a : e.args) args.push_back(boxed(*a).text);
-    return convert({"ctx.builtin(" + quote(fn) + ", {" + join(args) + "}, " + sp + ")", true}, make(K::Any), t, e.span);
+    for (const ExprPtr& a : e.args) args.push_back(take(*a, make(K::Any)).text);
+    return convert({"ctx.builtin(" + quote(fn) + ", " + builtin_args(args) + ", " + sp + ")", true}, make(K::Any), t, e.span);
   }
 
   // --- statements ---------------------------------------------------------------------------
@@ -2504,7 +2517,8 @@ class Generator {
         const std::string m = temp("m");
         line("{");
         ++indent_;
-        line(std::string(in_place ? "const auto& " : "const auto ") + m + " = " + x.text + ";");
+        const Stmt* owns = owns_subject(s) ? &s : nullptr;  // the value is the statement's: a case's names may take its parts
+        line(std::string(in_place ? "const auto& " : owns != nullptr ? "auto " : "const auto ") + m + " = " + x.text + ";");
         if (has_guard(s.arms)) {
           // Each case a test of its own, tried in turn (see the `match` that gives a value); the
           // case that runs goes to the end of the `match`.
@@ -2548,7 +2562,7 @@ class Generator {
           first = false;
           scopes_.emplace_back();
           ++indent_;
-          bind_held(held);
+          bind_held(held, owns);
           if (arm.body) {
             for (const auto& inner : arm.body->stmts) stmt(*inner);
           }
@@ -3068,10 +3082,16 @@ class Generator {
     }
   }
 
-  /// The names a case gives: each may be a reference into the variable the `match` looks into.
-  void case_names(const MatchArm& arm, int root) {
-    for (const std::string& name : arm.names()) declare(name, nullptr, root);
+  /// The names a case gives: each may be a reference into the variable the `match` looks into. When the `match`
+  /// holds a value of its own (`owns`: see owns_subject), its names are its parts, and each may move on its last read.
+  void case_names(const MatchArm& arm, int root, const Stmt* owns = nullptr) {
+    for (const std::string& name : arm.names()) declare(name, owns, owns != nullptr ? -1 : root);
   }
+
+  /// A `match` statement that looks into a value of its own (what a call gave, not a variable or a part of one) and
+  /// has no case with a condition: the value is the statement's, and no case reads it after another case has run,
+  /// so the names of the case that runs may take its parts.
+  static bool owns_subject(const Stmt& s) { return s.kind == Stmt::Kind::Match && root_name(*s.value).empty() && !has_guard(s.arms); }
 
   void read(const Expr& e, std::vector<Use>& unit, bool moves = true) {
     if (const auto made = info_.fn_values.find(&e); made != info_.fn_values.end()) {
@@ -3183,7 +3203,7 @@ class Generator {
         const int root = root_decl(*s.value);
         for (const MatchArm& arm : s.arms) {
           plan_.names.emplace_back();
-          case_names(arm, root);
+          case_names(arm, root, owns_subject(s) ? &s : nullptr);
           if (arm.guard) read(*arm.guard, plan_.units[&arm]);
           if (arm.body) read_stmts(*arm.body);
           plan_.names.pop_back();

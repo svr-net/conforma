@@ -411,3 +411,28 @@ TEST(cov_b_value, a_stored_state_splits_into_its_entries) {
   CHECK(failure(bad_count) != "<nothing thrown>");
   CHECK_EQ(failure(joined + "x"), refused);
 }
+
+TEST(cov_b_value, a_map_given_room_first_takes_its_entries_without_moving_one) {
+  MapV map;
+  map.entries.reserve(1000);
+  RuntimeValue& first = map.entries.slot(RuntimeValue(std::int64_t{0}));
+  first = RuntimeValue(std::string("zero"));
+  for (std::int64_t i = 1; i < 1000; ++i) map.entries.slot(RuntimeValue(i)) = RuntimeValue(i * i);
+  // The entry made first is where it was: no entry moved while the other 999 came in.
+  CHECK(map.entries.find(RuntimeValue(std::int64_t{0})) == &first);
+  CHECK_EQ(map.entries.size(), 1000u);
+  CHECK(*map.entries.find(RuntimeValue(std::int64_t{999})) == RuntimeValue(std::int64_t{998001}));
+  // Less room than it holds, or as much, changes nothing; the order of the entries stays.
+  map.entries.reserve(10);
+  map.entries.reserve(1000);
+  CHECK(map.entries.find(RuntimeValue(std::int64_t{0})) == &first);
+  CHECK(map.entries.key_at(0) == RuntimeValue(std::int64_t{0}));
+  CHECK(map.entries.key_at(999) == RuntimeValue(std::int64_t{999}));
+  // With removed entries, more room drops them and keeps the rest in order.
+  for (std::int64_t i = 0; i < 1000; i += 2) CHECK(map.entries.erase(RuntimeValue(i)));
+  map.entries.reserve(5000);
+  CHECK_EQ(map.entries.size(), 500u);
+  CHECK(map.entries.key_at(0) == RuntimeValue(std::int64_t{1}));
+  CHECK(map.entries.find(RuntimeValue(std::int64_t{2})) == nullptr);
+  CHECK(*map.entries.find(RuntimeValue(std::int64_t{3})) == RuntimeValue(std::int64_t{9}));
+}

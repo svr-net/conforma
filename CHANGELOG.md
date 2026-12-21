@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.14.0
+
+A space saved into bytes and loaded from them, with no file (`save_bytes`, `load_bytes`), and
+put back as declared (`renew`); standard output handed over when a program flushes it or reads
+its standard input, so a program can answer on a pipe; and the actors of a program opened for
+calls (a library, or WebAssembly) keep their own list of fields.
+
 ### Actors of an opened program keep their own list of fields
 
 - A program opened for calls from C or JavaScript (`conforma build --lib`, and so every

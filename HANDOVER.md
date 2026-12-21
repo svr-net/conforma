@@ -145,7 +145,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.12.1 are released (0.12.1 by
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1 and 0.13.0 are released (0.13.0 by
+  pull request 76: the fitted spheres whose list is a set of pull request 75; 0.12.1 by
   pull request 74: the fitted spheres that cross no sphere past its centre of pull request 73;
   0.12.0 by pull request 72: the crossing links of pull request 70 and `fit_caps` of 71; 0.11.0 by pull
   request 69: the message left behind of pull request 67 and the cheaper meets of 68; 0.10.0 by pull
@@ -190,7 +191,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 75 once it is merged (74 before it). Merged so far:
+`main` is at the merge of pull request 76 once it is merged (75 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -232,6 +233,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 76 | release 0.13.0: the version number and the section `## 0.13.0` of `CHANGELOG.md` (pull request 75); the website describes 0.13.0 (its header, the download links and commands, the releases page, the page of limits) |
 | 75 | the spheres `fit_caps` fits a sphere in are a set: no first sphere it must lie in; of the list, the one that meets the fewest of the rest is left out first (then the one the deepest point lies furthest out of, then the smallest), and in none together, one alone, the widest first; test `channels.the_spheres_a_fitted_sphere_lies_in_do_not_depend_on_their_order` |
 | 74 | release 0.12.1: the version number and the section `## 0.12.1` of `CHANGELOG.md` (pull request 73); the website describes 0.12.1 (its header, the download links and commands, the releases page, the page of limits) |
 | 73 | fitted spheres cross no sphere past its centre: of a sphere `fit_caps` puts in and one it crosses, neither holds the centre of the other, so a sphere crossed keeps room for what it holds (the meaning engine's 828 spheres with no place, of 195,018 at 10 GiB, all placed); the check in `ball_fits`, over the walk down from the smallest holder and its linked crossings; test `channels.a_fitted_sphere_crosses_no_sphere_past_its_centre` |

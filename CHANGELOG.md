@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 0.13.0
+
+A sphere fitted with `fit_caps` lies in the spheres of its list that fit where they are, the
+list taken as a set: no sphere of it must come first, and the order of the list does not
+change where the sphere goes.
+
 ### Fitted spheres: the spheres to lie in are a set
 
 - `fit_caps` no longer needs a sphere to lie in the first sphere of its list `within`: it

@@ -334,6 +334,10 @@ struct HnswParams {
   /// own entry point and levels, and an entry's level comes from its key (key_level), not
   /// from the Rng. Entries that meet are linked across the channels (EcHnsw::meets).
   bool channels = false;
+  /// The bytes the index's spans may hold in memory (0: no limit). Past it, trim() writes the
+  /// spans used least lately to a file of the index's own and lets them go; a span is read
+  /// back when it is next used.
+  std::size_t memory = 0;
 };
 
 /// What an entry of an index with channels is: a point (grade 1), a point pair (2), a circle
@@ -614,6 +618,12 @@ class EcHnsw {
   /// edge has no name and no place in the search graph. An edge made twice is there twice.
   /// Throws for a label the index does not hold, or an edge from an entry to itself.
   void insert_edge(Label from, Label to, const std::string& tag);
+  /// Many edges, as insert_edge one after another in the order given; each is checked before
+  /// any is made. The lists are filled span by span: with a memory limit, the spans out of
+  /// memory that the next ones need are read back ahead on `threads` threads (0: the cores, at
+  /// most 16), so that each span is read once a batch, not once an edge.
+  std::size_t insert_edges(const std::vector<Label>& froms, const std::vector<Label>& tos, const std::vector<std::string>& tags,
+                           unsigned threads = 0);
   /// Removes every edge from `from` to `to` with the tag: how many there were.
   std::size_t remove_edge(Label from, Label to, const std::string& tag);
   /// The edges out of `label` (to: the other end) or into it: the other end's label and the
@@ -679,6 +689,25 @@ class EcHnsw {
   /// duplicates, level consistency). Returns false and fills `why` on failure.
   bool check_invariants(std::string* why = nullptr) const;
 
+  // --- memory -------------------------------------------------------------------------
+  /// With a memory limit: the spans not used since the last trim are written out and let go,
+  /// the least lately used first, until those in memory fit the limit. Call it where no
+  /// pointer into the index's storage is held: between calls, as the engine does after each
+  /// message; the index calls it itself inside its own long runs (batches, loads, saves).
+  void trim();
+  /// The limit (0: none); setting it trims.
+  void set_memory(std::size_t bytes);
+  std::size_t memory_limit() const noexcept { return params_.memory; }
+  /// How many spans there are, how many are in memory, and how many times a span was written
+  /// out and read back.
+  struct SpanStats {
+    std::size_t spans = 0;
+    std::size_t in_memory = 0;
+    std::uint64_t written = 0;
+    std::uint64_t read = 0;
+  };
+  SpanStats span_stats() const;
+
  private:
   struct Node;
   struct Cand;
@@ -700,20 +729,65 @@ class EcHnsw {
   };
 
   std::size_t cap(int layer) const noexcept { return layer == 0 ? params_.M_max0 : params_.M; }
-  // --- storage: the arrays a search reads, indexed by node id ---
-  const double* row(std::uint32_t id) const noexcept { return coords_.data() + static_cast<std::size_t>(id) * dim_; }
-  double* row(std::uint32_t id) noexcept { return coords_.data() + static_cast<std::size_t>(id) * dim_; }
-  bool dead(std::uint32_t id) const noexcept { return dead_[id] != 0; }
+  // --- storage: what each node holds, in spans of kSpan node ids (see Span) ---
+  // The accessors are defined in geometry.cpp, the one file that uses them. A pointer or a
+  // reference they give stays good until the next trim(), which runs only where none is held.
+  struct Span;
+  struct Slot;
+  static constexpr std::uint32_t kSpanBits = 8;
+  static constexpr std::uint32_t kSpan = 1u << kSpanBits;
+  /// The span of node `id`, brought in when it is out; `write`: it will change (it is kept
+  /// until it is written out, before it may go).
+  Span& span_of(std::uint32_t id, bool write) const;
+  /// The bytes a span holds in memory.
+  static std::size_t span_bytes(const Span& s);
+  /// A span written out, read back into its slot (the copy another thread put there first wins).
+  Span* bring_in(Slot& slot) const;
+  void write_out(Slot& slot, const Span& span);
+  std::vector<std::uint8_t> encode_span(const Span& span) const;
+  std::unique_ptr<Span> decode_span(const std::vector<std::uint8_t>& bytes) const;
+  /// trim(), within the index's own runs: only when the spans in memory may have outgrown the
+  /// limit since the last one.
+  void trim_now();
+  std::size_t clock_ = 0;               ///< the clock's hand: where in resident_ trim looks next
+  // The slots whose spans are in memory, as trim knows them, and those that came into memory
+  // since (a stack any thread pushes onto by compare-exchange; trim takes it whole), so that a
+  // trim costs what is in memory, not the whole index.
+  std::vector<std::uint32_t> resident_;
+  struct Arrival {
+    std::uint32_t slot;
+    Arrival* next;
+  };
+  mutable std::atomic<Arrival*> arrivals_{nullptr};
+  void arrived(std::uint32_t slot) const;
+  void take_arrivals();
+  int spill_ = -1;                      ///< the file spans are written to (-1: none yet)
+  std::uint64_t spill_end_ = 0;         ///< its length
+  std::uint64_t written_ = 0;           ///< spans written out
+  mutable std::atomic<std::uint64_t> read_{0};  ///< spans read back
+  std::size_t since_trim_ = 0;          ///< nodes added or changed since the last trim (trim_now)
+  /// vector_of's copy of node id's point: dropped when the point changes or the node moves.
+  void drop_view(std::uint32_t id);
+  void move_view(std::uint32_t from, std::uint32_t to);  ///< compact: the copy goes with the node
+  inline const double* row(std::uint32_t id) const;
+  inline double* row(std::uint32_t id);
+  inline bool dead(std::uint32_t id) const;
+  inline void set_dead(std::uint32_t id, bool dead);
+  inline double omega_of(std::uint32_t id) const;
+  inline void set_omega(std::uint32_t id, double omega);
+  inline const Node& node(std::uint32_t id) const;
+  inline Node& node_w(std::uint32_t id);
+  inline std::uint8_t grade_byte(std::uint32_t id) const;
+  inline void set_grade(std::uint32_t id, std::uint8_t grade);
+  inline const std::uint32_t* block0(std::uint32_t id) const;
+  inline std::uint32_t* block0_w(std::uint32_t id);
   /// The links of `id` on `layer` (at most its level): *count ids from the pointer.
-  const std::uint32_t* links(std::uint32_t id, int layer, std::size_t* count) const noexcept {
-    if (layer != 0) return upper_links(id, layer, count);
-    const std::uint32_t* block = links0_.data() + static_cast<std::size_t>(id) * stride0_;
-    *count = block[0];
-    return block + 1;
-  }
-  const std::uint32_t* upper_links(std::uint32_t id, int layer, std::size_t* count) const noexcept;
+  inline const std::uint32_t* links(std::uint32_t id, int layer, std::size_t* count) const;
+  const std::uint32_t* upper_links(std::uint32_t id, int layer, std::size_t* count) const;
   std::vector<std::uint32_t> links_of(std::uint32_t id, int layer) const;
   void set_links(std::uint32_t id, int layer, const std::uint32_t* ids, std::size_t count);
+  /// Keeps the first `kept` node ids, each as it is, and drops the rest.
+  void shrink_to(std::uint32_t kept);
   /// Appends a node and its storage (no links yet); returns its id.
   std::uint32_t add_node(Label label, const Vec& unit, double omega, int level);
   /// Omega at the node's point.
@@ -786,11 +860,9 @@ class EcHnsw {
   bool route_conformal_ = false;     ///< route_ is that of d_EC (else d_E)
   std::size_t dim_ = 0;
   std::size_t stride0_ = 0;  ///< words of a node's links on layer 0: the count, then M_max0 ids
-  std::vector<Node> nodes_;
-  std::vector<double, LineAllocator<double>> coords_;  ///< dim_ coordinates of each node, one node after another
-  std::vector<double> omegas_;                         ///< Omega at each node's point
-  std::vector<std::uint8_t> dead_;                     ///< 1 for a removed node (a tombstone)
-  std::vector<std::uint32_t> links0_;                  ///< stride0_ words of each node: its links on layer 0
+  std::uint32_t count_ = 0;  ///< node ids given out: 0 .. count_ - 1
+  /// The spans, one slot each (a slot stays where it is; its span may be out of memory).
+  mutable std::vector<std::unique_ptr<Slot>> slots_;
   std::unordered_map<Label, std::uint32_t> by_label_;
   // The router channels: channel 0 is the one graph of an index without channels; with
   // channels, channel g holds the entries of grade g. Each has its entry point, its top level
@@ -813,8 +885,6 @@ class EcHnsw {
     std::uint32_t other = 0;
     std::uint32_t tag = 0;
   };
-  std::vector<std::vector<EdgeRef>> edges_out_;  ///< by node id: the edges out, in the order made
-  std::vector<std::vector<EdgeRef>> edges_in_;   ///< by node id: the edges in, in the order made
   std::size_t edge_count_ = 0;
   /// An edge made or removed since the last save, in order: what the next save appends.
   struct EdgeOp {
@@ -824,6 +894,10 @@ class EcHnsw {
     bool removed = false;
   };
   std::vector<EdgeOp> edge_journal_;
+  // With a memory limit, a log of edges longer than an eighth of it is let go: the next save
+  // then writes every edge, after a mark that clears those the file holds.
+  bool edges_whole_ = false;
+  void journal_edge(const EdgeOp& op);
   /// Adds or removes one edge between node ids (removing: every such edge; how many).
   std::size_t apply_edge(const EdgeOp& op);
   /// The edges of a node that goes, removed (and written down for the next save).
@@ -865,13 +939,17 @@ class EcHnsw {
       at.clear();
     }
   };
-  std::vector<std::uint8_t> grade_;               ///< each node's Grade
-  std::vector<std::vector<MeetRef>> meets_;       ///< each node's links across the channels
   std::unordered_map<std::uint32_t, Shape> shapes_;  ///< the pairs and the circles
   IdSet roots_;  ///< live spheres that no sphere holds
   IdSet free_;   ///< live points, pairs and circles that no sphere holds
-  int channel_of(std::uint32_t id) const noexcept { return params_.channels ? static_cast<int>(grade_[id]) : 0; }
-  Grade grade_at(std::uint32_t id) const noexcept { return params_.channels ? static_cast<Grade>(grade_[id]) : Grade::None; }
+  inline int channel_of(std::uint32_t id) const;
+  inline Grade grade_at(std::uint32_t id) const;
+  inline const std::vector<MeetRef>& meet_list(std::uint32_t id) const;
+  inline std::vector<MeetRef>& meet_list_w(std::uint32_t id);
+  inline const std::vector<EdgeRef>& out_list(std::uint32_t id) const;
+  inline const std::vector<EdgeRef>& in_list(std::uint32_t id) const;
+  inline std::vector<EdgeRef>& out_list_w(std::uint32_t id);
+  inline std::vector<EdgeRef>& in_list_w(std::uint32_t id);
   void need_channels(const char* what) const;
   /// The node of a new entry of a channel (no links yet), its level from the key.
   std::uint32_t add_graded(Label label, const Vec& unit, Grade grade, std::uint64_t key);
@@ -942,8 +1020,9 @@ class EcHnsw {
   /// The first channel with live entries (0 without channels): where hop and refine route.
   int default_channel() const noexcept;
   RouteState descend_in(const Vec& q, int to_layer, SearchStats* stats, int ch) const;
-  // Persistence: what changed since the last save.
-  std::vector<std::uint8_t> dirty_;        ///< Dirty bits per node
+  // Persistence: what changed since the last save (each node's Dirty bits are in its span).
+  inline std::uint8_t dirty_bits(std::uint32_t id) const;
+  void clear_dirty();  ///< every node's Dirty bits off
   std::vector<std::uint32_t> dirty_list_;  ///< the nodes with bits set, each once
   std::size_t saved_nodes_ = 0;            ///< nodes_.size() at the last save
   std::size_t saved_tags_ = 0;             ///< tag_names_.size() at the last save

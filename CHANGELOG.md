@@ -5,6 +5,27 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A space larger than memory
+
+- A space keeps its entries in spans of 256 (each entry's point, links, meets and edges). With
+  the setting `memory: N` it keeps about N MiB of spans in memory: after each call on the space,
+  and within long ones (`insert_all`, `insert_edges`, `save`, `load`, `compact`), the spans used
+  least lately are written out to a file of its own (made in `TMPDIR`, gone with the program)
+  and read back when an entry of theirs is needed, by whichever thread needs one first, with
+  compare-exchange and no lock. The space answers as the same space without a limit, to the
+  bit; every unit test passes with every span let go at each chance
+  (`CONFORMA_SPACE_MEMORY=1`, a limit for every space that sets none).
+- `insert_edges` fills the lists span by span and reads the spans it needs next ahead on the
+  space's threads: 5,000,000 edges in batches of 100,000 took 1.8 s where they took 4.9 s one
+  by one.
+- `space_spans(S)`: `[spans, in memory, written out, read back]`.
+- An append save writes, after a mark that clears the edges in the file, every edge, when the
+  list of edges made since the last save outgrew an eighth of the limit and was let go.
+- Measured with 1,000,000 points of 16 numbers and 5,000,000 edges: peak resident memory
+  659 MB with no limit, 414 MB with 256 MiB, 281 MB with 128 MiB. With 256 MiB the edges took
+  32.5 s and 1,000 searches 12.6 s (1.8 s and 85 ms with no limit): a search walks the graph
+  wherever it leads and pays for each span it reads back.
+
 ### Edges: tagged links between entries, found from either end
 
 - `insert_edges(S, froms, tos, tags)` makes edges from one entry to another, each with a tag,

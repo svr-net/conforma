@@ -1,0 +1,35 @@
+again the same bytes true
+loaded twice
+Err(the name `small` holds another link grammar already)
+Err(not a link grammar: it does not begin as one at byte 0)
+[W, RW, X, A, D, S, O, J, MV]
+0 35 0 0 1 true true 0-3:Wd 0-10:Xp 1-3:D 2-3:A 3-4:Ss 4-6:O 4-7:MV 5-6:D 7-9:J 8-9:D 10-11:RW 
+  LEFT-WALL 0 0 [LEFT-WALL] [1] 1 false
+  the 0 3 [the] [1] 1 false
+  big 4 7 [big] [1] 1 false
+  dog 8 11 [dog] [1] 1 false
+  sees 12 16 [sees] [1] 1 false
+  a 17 18 [a] [1] 1 false
+  cat 19 22 [cat] [1] 1 false
+  in 23 25 [in] [1] 1 false
+  the 26 29 [the] [1] 1 false
+  park 30 34 [park] [1] 1 false
+  . 34 35 [.] [1] 1 false
+  RIGHT-WALL 35 35 [RIGHT-WALL] [1] 1 false
+36 48 0 0 1 true true 0-2:Wd 0-4:RW 1-2:D 2-3:Ss 
+  LEFT-WALL 36 36 [LEFT-WALL] [1] 1 false
+  the 36 39 [the] [1] 1 false
+  dog 40 43 [dog] [1] 1 false
+  runs 44 48 [runs] [1] 1 false
+  RIGHT-WALL 48 48 [RIGHT-WALL] [1] 1 false
+49 60 0 0 1 true true 0-2:Wd 0-4:RW 1-2:D 2-3:Ss 
+  LEFT-WALL 49 49 [LEFT-WALL] [1] 1 false
+  a 49 50 [a] [1] 1 false
+  fish 51 55 [<UNKNOWN-WORD>] [1] 1 true
+  runs 56 60 [runs] [1] 1 false
+  RIGHT-WALL 60 60 [RIGHT-WALL] [1] 1 false
+Err(no link grammar is loaded under the name `none`)
+Err(xx/4.0.dict, line 1: a formula that ends after an operator)
+Err(no file yy/4.0.dict)
+[5, 7, 0, 9]
+exit 0

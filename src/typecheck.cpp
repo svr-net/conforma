@@ -5195,6 +5195,34 @@ struct Checker::Impl {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
       return result_of(list_of(make(K::String)), make(K::String));
     }
+    // Grammars written as rules (std:links): compiling and reading are functions of their arguments; loading gives a
+    // name its grammar for the rest of the program.
+    if (fn == "links_compile") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), map_of(make(K::String), make(K::String)), "the dictionary's files, by their paths");
+        expect_type(arg(1), make(K::String), "the dictionary's language: the directory of its files");
+      }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "links_load") {
+      need(kIo, &e, e.span, "`links_load`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), list_of(make(K::U8)), "the grammar");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "links_read") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), make(K::String), "the text");
+      }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "links_names") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
+      return result_of(list_of(make(K::String)), make(K::String));
+    }
     if (fn == "bytes") {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`bytes`");
       return list_of(make(K::U8));

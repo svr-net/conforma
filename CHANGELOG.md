@@ -5,6 +5,15 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+- Link grammars (`std:links`): text read by a dictionary people write, which says for each word
+  the links it can make to the words on its left and right, with nothing learned. `links_compile`
+  compiles a dictionary in the format of the Link Grammar project's (the dictionary, affix, regex,
+  dialect and knowledge files) to bytes, `links_load` gives a name its grammar, and `read_links`
+  reads text into sentences, each with its words and the links of the cheapest linkages that pass
+  the dictionary's checks, with the fewest words left unlinked. With the project's English
+  dictionary (release 5.12.5), it left the same words unlinked as the project's own parser on 96 of
+  97 sentences of web text.
+
 ## 1.4.0
 
 A point fitted where spheres overlap, edges that come back from a saved space in the order they

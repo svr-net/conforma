@@ -565,6 +565,8 @@
 <dd>Every edge of the entry as <code>[from, tag, to]</code>: those out of it, then those into it, each in the order made. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-edge_count"><code>edge_count(S) -&gt; Int</code></dt>
 <dd>The number of edges in the space. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-space_spans"><code>space_spans(S) -&gt; List&lt;Int&gt;</code></dt>
+<dd><code>[spans, in memory, written out, read back]</code>: the space keeps its entries in spans of 256; with the setting <code>memory: N</code> it keeps about N MiB of them in memory, writes the spans used least lately out to a file of its own and reads them back when they are needed, by whichever thread needs one first. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
 <dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>

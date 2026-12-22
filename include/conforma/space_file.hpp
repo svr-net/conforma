@@ -31,7 +31,9 @@
 //             or alone when only what it meets changed
 //   CHANNELS  each channel's entry point and top layer (a space with channels; after STATE)
 //   EDGES     edges made or removed: from, to, tag, removed? (all of them in a full save;
-//             those since the last save in an append, in the order they were made)
+//             those since the last save in an append, in the order they were made). An edge
+//             0 to 0, tag 0, flag 2 clears every edge before it; an append writes it, then all
+//             the edges, when a memory limit let the list of changes go
 //   COMMIT    a token: the save is complete
 #pragma once
 

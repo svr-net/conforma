@@ -260,7 +260,7 @@ using Scopes = std::vector<std::map<std::string, Var>>;
 const std::set<std::string>& space_keys() {
   static const std::set<std::string> keys = {"dim", "kappa", "model", "omega0", "M", "M_max", "ef_construction",
                                             "ef_search", "alpha", "gamma", "min_angle_deg", "prune_mode", "backfill",
-                                            "seed", "max_level", "metric", "path_steps", "embedding", "channels"};
+                                            "seed", "max_level", "metric", "path_steps", "embedding", "channels", "memory"};
   return keys;
 }
 
@@ -1311,7 +1311,7 @@ struct Checker::Impl {
       if (space_keys().count(kv.key) == 0) {
         error(kv.span, "E0306", "`" + kv.key + "` is not a setting of a space",
               "the settings are dim, kappa, model, omega0, M, M_max, ef_construction, ef_search, alpha, gamma, "
-              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps, embedding and channels");
+              "min_angle_deg, prune_mode, backfill, seed, max_level, metric, path_steps, embedding, channels and memory");
         continue;
       }
       if (kv.key == "dim") {
@@ -1329,6 +1329,8 @@ struct Checker::Impl {
         check_word_setting(kv, {"point", "edge"});
       } else if (kv.key == "channels") {
         check_word_setting(kv, {"grade", "one"});
+      } else if (kv.key == "memory") {
+        check_number_setting(kv, 1, 1 << 30, true);  // MiB
       } else if (kv.key == "metric" || kv.key == "embedding") {
         // midpoint, path, or the name of a registered plugin (checked when the space is created).
         if (kv.value->kind != Expr::Kind::Ident) {
@@ -5968,6 +5970,11 @@ struct Checker::Impl {
       need(kActorIo, &e, e.span, "`edge_count`");
       if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
       return make(K::Int);
+    }
+    if (fn == "space_spans") {
+      need(kActorIo, &e, e.span, "`space_spans`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return list_of(make(K::Int));
     }
     if (fn == "ends") {
       need(kActorIo, &e, e.span, "`ends`");

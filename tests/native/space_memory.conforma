@@ -1,0 +1,58 @@
+// A space with a memory limit of 1 MiB, compiled (and in WebAssembly, where its file is in
+// the module's memory): its spans go out to its file and come back while points, edges and
+// searches run, and it answers as the same space without a limit, to the bit. A build for
+// coverage, on a busy machine, takes longer than the 5 s an ask waits by default.
+system {
+  ask_timeout: 120s,
+}
+
+space Big { dim: 8, M: 8, ef_construction: 48, ef_search: 32, seed: 3, memory: 1 }
+space Free { dim: 8, M: 8, ef_construction: 48, ef_search: 32, seed: 3 }
+
+def point(i: Int) -> Vec {
+  let t = float(i);
+  return [sin(t), cos(t * 1.7), sin(t * 0.3), cos(t * 2.9), sin(t * 5.1), cos(t * 0.11), sin(t * 3.3), cos(t * 0.7)];
+}
+
+var names: List<String> = [];
+var places: List<Vec> = [];
+for i in 0 .. 6000 {
+  names = push(names, "e" + str(i));
+  places = push(places, point(i));
+}
+print(insert_all(Big, names, places), insert_all(Free, names, places));
+var froms: List<String> = [];
+var tos: List<String> = [];
+var tags: List<String> = [];
+for i in 0 .. 30000 {
+  froms = push(froms, "e" + str(i % 6000));
+  tos = push(tos, "e" + str((i * 7919 + 13) % 6000));
+  tags = push(tags, "t" + str(i % 3));
+}
+print(insert_edges(Big, froms, tos, tags), insert_edges(Free, froms, tos, tags));
+let spans = space_spans(Big);
+print(spans[0], spans[1] < spans[0], spans[2] > 0, space_spans(Free)[2]);
+var queries: List<Vec> = [];
+for i in 0 .. 200 {
+  queries = push(queries, point(100000 + i * 7));
+}
+let a = nearest_all(Big, queries, 8);
+let b = nearest_all(Free, queries, 8);
+var same = true;
+for q in 0 .. 200 {
+  for k in 0 .. 8 {
+    if (a[q][k].name != b[q][k].name || a[q][k].dist != b[q][k].dist) {
+      same = false;
+    }
+  }
+}
+var edges_same = true;
+for i in 0 .. 6000 {
+  if (i % 97 == 0) {
+    let n = "e" + str(i);
+    if (edges_out(Big, n, "t1") != edges_out(Free, n, "t1") || edges_in(Big, n, "t2") != edges_in(Free, n, "t2")) {
+      edges_same = false;
+    }
+  }
+}
+print(same, edges_same, edge_count(Big), space_spans(Big)[3] > spans[3]);

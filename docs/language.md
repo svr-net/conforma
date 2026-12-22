@@ -3609,7 +3609,8 @@ point to upper layers), `gamma` and `min_angle_deg` and `prune_mode` (`point` or
 and `backfill` (neighbour selection), `max_level`, `seed`, `metric` (`midpoint`, `path`,
 or a registered plugin), `path_steps`, `embedding` (`hash` or a registered plugin),
 `channels` (`one`, the default, or `grade`: a graph for each grade, see
-[Channels by grade](#channels-by-grade)).
+[Channels by grade](#channels-by-grade)), `memory` (MiB the space keeps in memory, see
+[A space larger than memory](#a-space-larger-than-memory)).
 
 ### Points and distances
 
@@ -4019,6 +4020,7 @@ true [near]
 | `edges_out(S, name, tag)`, `edges_in(S, name, tag)` | the other ends of the entry's edges with the tag, out of it or into it, in the order made |
 | `edges_of(S, name)` | every edge of the entry as `[from, tag, to]`: those out of it, then those into it, each in the order made |
 | `edge_count(S)` | the number of edges |
+| `space_spans(S)` | `[spans, in memory, written out, read back]`: how the space's entries are kept (see [A space larger than memory](#a-space-larger-than-memory)) |
 | `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
 | `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"`, `"joins"` or `"overlaps"`), directly, in the order they came in |
 | `over(S, name)` | every sphere that holds the entry, the smallest radius first (`.dist` is the radius) |
@@ -4098,6 +4100,75 @@ prints
 1 3
 true 1 [[Dunoon, road, Ayr]]
 ```
+
+### A space larger than memory
+
+A space keeps its entries in spans of 256: each entry's point, links, meets and edges lie in
+its span. With `memory: N`, a space keeps at most about N MiB of spans in memory: after each
+call on the space (and within a long one, such as `insert_all`, `save` or `load`) the spans
+used least lately are written out to a file of the space's own, made in `TMPDIR` and gone
+with the program, and a span is read back when an entry of it is needed, by whichever
+thread needs it first, with no lock. The limit is the only reason a span leaves memory, and
+the space answers as the same space without one, to the bit. What stays in memory whatever
+the limit: each entry's name and where its span is, and the tags.
+
+`insert_edges` puts in a batch span by span: the spans it needs next are read back ahead on
+the space's threads, so a span is read once a batch, not once an edge. A search walks the
+graph wherever it leads, and pays for each span it reads back.
+`space_spans(S)` gives `[spans, in memory, written out, read back]`:
+
+```conforma
+space Big { dim: 8, seed: 1, memory: 1 }
+space Free { dim: 8, seed: 1 }
+
+def point_of(i: Int) -> List<Float> {
+  var v: List<Float> = [];
+  for k in 0..8 {
+    v = push(v, sin(float(i * 31 + k * 7) * 0.37));
+  }
+  return v;
+}
+
+var names: List<String> = [];
+var points: List<List<Float>> = [];
+for i in 0..5000 {
+  names = push(names, "p" + str(i));
+  points = push(points, point_of(i));
+}
+print(insert_all(Big, names, points), insert_all(Free, names, points));
+let spans = space_spans(Big);
+print(spans[0], spans[1] < spans[0], spans[2] > 0, space_spans(Free)[1]);
+let a = nearest(Big, lookup(Big, "p7"), 5);
+let b = nearest(Free, lookup(Free, "p7"), 5);
+var same = true;
+for i in 0..5 {
+  if (a[i].name != b[i].name || a[i].dist != b[i].dist) {
+    same = false;
+  }
+}
+print(a[0].name, same, space_spans(Big)[3] > spans[3]);
+```
+
+prints
+
+```
+5000 5000
+20 true true 20
+p7 true true
+```
+
+Measured (`docker build --target gcc-tree`, a program in C++ against the library, 4 cores): 1,000,000
+points of 16 numbers and 5,000,000 edges, in batches of 10,000 points and 100,000 edges.
+
+| Limit | Peak resident memory | Points | Edges | 10,000 `edges_out` | 1,000 searches |
+|---|---:|---:|---:|---:|---:|
+| none | 659 MB | 45.4 s | 1.8 s | 16 ms | 85 ms |
+| 256 MiB | 414 MB | 48.8 s | 32.5 s | 1,786 ms | 12,559 ms |
+| 128 MiB | 281 MB | 98.8 s | 35.4 s | 2,807 ms | 17,372 ms |
+
+Above the limit, what stays in memory: each entry's name (a map of 1,000,000 labels) and its
+slot, and the list of edges made since the last save, which is let go when it outgrows an
+eighth of the limit (the next save then writes every edge).
 
 ### The graph
 

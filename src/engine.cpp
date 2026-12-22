@@ -1031,7 +1031,13 @@ class LayerRouterActor final : public Actor {
   LayerRouterActor(std::string name, unsigned threads) : name_(std::move(name)), threads_(threads == 0 ? 1 : threads) {}
 
   RuntimeValue receive(ActorContext&, const ActorMessage& m) override {
-    return guarded([&] { return handle(m); });
+    return guarded([&] {
+      RuntimeValue out = handle(m);
+      // Between messages nothing holds the index's storage: with a memory limit, the spans
+      // used least lately go out here.
+      if (index_) index_->trim();
+      return out;
+    });
   }
 
  private:
@@ -1207,8 +1213,15 @@ class LayerRouterActor final : public Actor {
         for (std::size_t i = 0; i < froms.size(); ++i) {
           if (label_of(froms[i]) == label_of(tos[i])) throw std::runtime_error("an edge joins two entries, not an entry to itself");
         }
-        for (std::size_t i = 0; i < froms.size(); ++i) index.insert_edge(label_of(froms[i]), label_of(tos[i]), to_text(tags[i]));
-        return static_cast<std::int64_t>(froms.size());
+        std::vector<Label> a(froms.size());
+        std::vector<Label> b(froms.size());
+        std::vector<std::string> names(froms.size());
+        for (std::size_t i = 0; i < froms.size(); ++i) {
+          a[i] = label_of(froms[i]);
+          b[i] = label_of(tos[i]);
+          names[i] = to_text(tags[i]);
+        }
+        return static_cast<std::int64_t>(index.insert_edges(a, b, names, threads_));
       }
       for (std::size_t i = 0; i < froms.size(); ++i) {
         n += static_cast<std::int64_t>(index.remove_edge(label_of(froms[i]), label_of(tos[i]), to_text(tags[i])));
@@ -1237,6 +1250,12 @@ class LayerRouterActor final : public Actor {
       return out;
     }
     if (t == "EdgeCount") return static_cast<std::int64_t>(index.edge_count());
+    if (t == "Spans") {
+      // [spans, in memory, written out, read back], after the trim the message before ended with.
+      const EcHnsw::SpanStats s = index.span_stats();
+      return ValueList{static_cast<std::int64_t>(s.spans), static_cast<std::int64_t>(s.in_memory), static_cast<std::int64_t>(s.written),
+                       static_cast<std::int64_t>(s.read)};
+    }
     if (t == "Ends") {
       ValueList out;
       for (const Label label : index.ends(label_of(m.args.at(0)))) out.emplace_back(static_cast<std::int64_t>(label));
@@ -1426,6 +1445,7 @@ class LayerRouterActor final : public Actor {
     params.M_max0 = in.u32();
     params.ef_construction = in.u32();
     params.ef_search = spec_.params.ef_search;
+    params.memory = spec_.params.memory;  // the declaration's, as the beam width
     (void)in.u32();
     params.alpha = in.f64();
     params.gamma = in.f64();
@@ -2945,6 +2965,7 @@ class Vm {
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
         "load",        "insert_pair",  "insert_circle",   "insert_pairs",     "insert_circles", "ends",
         "insert_edges", "remove_edges", "edges_of",       "edges_out",        "edges_in",      "edge_count",
+        "space_spans",
         "grade",       "meets",        "over",
         "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
         "load_bytes",  "renew"};
@@ -3263,6 +3284,7 @@ class Vm {
     }
     if (fn == "edges_out" || fn == "edges_in") return names_of(request(sys_, router, fn == "edges_out" ? "EdgesOut" : "EdgesIn", {label(1), a.at(2)}));
     if (fn == "edge_count") return request(sys_, router, "EdgeCount", {});
+    if (fn == "space_spans") return request(sys_, router, "Spans", {});
     if (fn == "grade") {  // 0 for a name the space does not hold
       const RuntimeValue id = request(sys_, coordinator, "Find", {a.at(1)});
       return to_int(id) < 0 ? RuntimeValue(std::int64_t{0}) : request(sys_, router, "Grade", {id});
@@ -5084,6 +5106,7 @@ struct Engine::Impl {
       else if (kv.key == "prune_mode") spec->params.prune_mode = v.text == "edge" ? PruneAngleMode::EdgeAngle : PruneAngleMode::PointSeparation;
       else if (kv.key == "backfill") spec->params.backfill = v.boolean;
       else if (kv.key == "channels") spec->params.channels = v.text == "grade";
+      else if (kv.key == "memory") spec->params.memory = count() << 20;
       else if (kv.key == "seed") spec->params.seed = static_cast<std::uint64_t>(const_number(v));
       else if (kv.key == "max_level") spec->params.max_level = static_cast<int>(const_number(v));
       else if (kv.key == "path_steps") spec->path_steps = count();

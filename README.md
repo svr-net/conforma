@@ -13,7 +13,7 @@ The language is built around what a data engine keeps running into:
 | Problem | What the language does about it |
 |---|---|
 | shared state behind locks | no shared state: values are values, state lives in actors, and the runtime itself holds no mutex - compare-exchange and spin-wait only ([docs/concurrency.md](docs/concurrency.md)) |
-| a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)) |
+| a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)); a space with `memory: N` keeps about N MiB of its entries in memory and the rest in a file of its own, read back when needed ([docs](docs/language.md#a-space-larger-than-memory)) |
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
 | untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; arrays of a fixed length (`Array<Float, 32>`), held in place with nothing allocated in a compiled program; a struct or an enum is a map's key or a set's value as it is (`Map<Cell, Int>`, `Set<Edge>`), with no key made of text; `pack` and `unpack` store a record as bytes with no names and no text to parse |
 | a large program in one heap of names | a module is a file that keeps what it marks `private`, offers the files it imports by name (`geo.shapes.area(c)`), and belongs to a package that names its version and the versions of the packages it needs (`conforma.package`, `import "geometry:shapes";`) |

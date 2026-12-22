@@ -576,7 +576,9 @@ class EcHnsw {
   /// point is; the proposal, when it fits, is kept unless that lies in more of them; in none
   /// together, in one alone, the widest first. Which of `within` it lies in does not depend on
   /// their order. Returns the labels of `within` it lies in, in their order; none when it fits
-  /// nowhere, and then it is not put in.
+  /// nowhere, and then it is not put in. A radius of 0 is a point, put where it lies in the
+  /// spheres in the same way: in as many of `within` as it can lie in together, in no other
+  /// sphere, and not on an entry.
   std::vector<Label> fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
                                 const std::vector<std::string>& tags = {});
   /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;

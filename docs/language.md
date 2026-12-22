@@ -3863,7 +3863,7 @@ contains inside overlaps disjoint
 | `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
 | `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
 | `insert_caps(S, names, centres, radii)` | many caps in one message, inserted in the order given as `insert_cap` inserts each (a radius of 0 is a point); every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number inserted |
-| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only, crossing no sphere past its centre: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together, the list taken as a set (the sphere that meets the fewest of the rest left out first). Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below |
+| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only, crossing no sphere past its centre: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together, the list taken as a set (the sphere that meets the fewest of the rest left out first). Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below A radius of 0 fits a point the same way |
 | `remove_all(S, names)` | the entries of those names removed in one message, as `remove` removes each; a name the space does not hold is left out. Gives the number removed |
 
 `insert_caps` and `remove_all` are for many entries at once: each `insert_cap` or `remove` is
@@ -3900,7 +3900,10 @@ so on, as long as that is more spheres than the proposal lies in. The one left o
 that meets the fewest of the rest, missing them by most; when each meets every other, the one
 the point deepest inside them lies furthest out of; then the smallest. In none of them
 together, it goes in one alone, the widest first. Which spheres of the list it lies in is
-decided by where they are, not by their order in the list: the list is a set. In a lens it
+decided by where they are, not by their order in the list: the list is a set. A radius of 0
+is a point (as with `insert_caps`), put in the spheres in the same way: where it is proposed
+when it lies in each of them there, else at the point deepest inside as many of them as it can
+lie in together, never in another sphere and never on an entry. In a lens it
 goes about the point deepest inside the
 spheres, no wider than its radius nor than half of how deep that point is, or about that point
 in one of the directions of the space, nearer, then smaller, where it would lie in another
@@ -3915,6 +3918,7 @@ insert_cap(Lens, "a", [0.479425538604203, 0.0, 0.8775825618903728], 0.6);
 insert_cap(Lens, "b", [-0.479425538604203, 0.0, 0.8775825618903728], 0.6);
 print(fit_caps(Lens, ["both", "one"], [[0.0, 0.0, 1.0], [0.3, 0.3, 0.9]], [0.2, 0.05], [["a", "b"], ["a"]]));
 print(meets(Lens, "both", "inside"), meets(Lens, "a", "overlaps"), cap_radius(Lens, "both") < 0.051);
+print(fit_caps(Lens, ["dot"], [[0.4, 0.0, 0.9]], [0.0], [["a", "b"]]), grade(Lens, "dot"), meets(Lens, "dot", "inside"));
 ```
 
 prints
@@ -3922,6 +3926,7 @@ prints
 ```
 [[a, b], [a]]
 [a, b] [b] true
+[[a, b]] 1 [a, b]
 ```
 
 The cap queries are exact: each is one pass over the caps (`caps_under` over every

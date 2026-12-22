@@ -220,8 +220,8 @@ TEST(cov_b_engine, spheres_fitted_in_batches) {
   expect_error(circle + "let n: List<String> = [\"x\", \"y\"];\nlet c: List<Vec> = [[1.0, 0.0], [1.0, 0.0]];\nlet r: List<Float> = [0.1, 0.1];\n"
                         "let w: List<List<String>> = [[\"a\"]];\nprint(fit_caps(C, n, c, r, w));\n",
                "E0900", 10, "`fit_caps` needs one centre, one radius and one list of spheres to lie in for each name: 2 names, 2 centres, 2 radii, 1 lists");
-  expect_error(circle + "print(fit_caps(C, [\"x\"], [[1.0, 0.0]], [0.0], [[\"a\"]]));\n", "E0900", 6,
-               "a sphere's radius must be a finite number greater than 0");
+  expect_error(circle + "print(fit_caps(C, [\"x\"], [[1.0, 0.0]], [-0.1], [[\"a\"]]));\n", "E0900", 6,
+               "a radius must be a finite number of 0 or more (0: a point)");
   expect_error(circle + "let w: List<List<String>> = [[]];\nprint(fit_caps(C, [\"x\"], [[1.0, 0.0]], [0.1], w));\n", "E0900", 7,
                "`fit_caps` fits each sphere within one sphere at least");
   expect_error(circle + "print(fit_caps(C, [\"x\"], [[1.0, 0.0]], [0.1], [[\"nobody\"]]));\n", "E0900", 6,

@@ -5,6 +5,15 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### A point fitted where spheres overlap
+
+- `fit_caps` takes a radius of 0, as `insert_caps` does, and puts a point where it lies in the
+  spheres of its list: where it is proposed when it lies in each of them there, else at the
+  point deepest inside as many of them as it can lie in together, chosen by where they are and
+  not by their order; never in another sphere and never on an entry. Before, a radius of 0 was
+  an error. The test `channels.fitting_a_sphere_checks_what_it_is_given` checks a radius below
+  0 instead.
+
 ## 1.3.0
 
 Spaces that hold more than points and spheres, and spaces larger than memory: many pairs and

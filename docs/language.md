@@ -2472,13 +2472,30 @@ a value expected, found `}` at line 1, column 19
 `std:grammar` reads text by a grammar learned from a treebank: sentences that people have
 read, each word with its lemma, its part of speech and the relation that joins it to the
 word it depends on, written in CoNLL-U (the format of the Universal Dependencies
-treebanks, universaldependencies.org). `grammar_learn(treebank)` learns from it where
+treebanks, universaldependencies.org). `grammar_learn(treebank, text)` learns from it where
 words and sentences begin, each word's part of speech (`upos`, and the treebank's own
 `xpos`), its lemma and features, and the relation from each word to its head. The
 relations are the treebank's - in a Universal Dependencies treebank `nsubj` (the
 subject), `obj`, `appos` (a noun that names the same thing as the one before it), `conj`
 (an item of a list), `case` ("in", "of") and the others `grammar_relations` lists - so
 the grammar, not the program, says what kinds of relation a text holds.
+
+A treebank is small: the words it shows are a few of those a text uses. So a grammar
+first learns groups of words from the plain `text` it is given (any amount, the more the
+better; `""` learns none). It reads the text into words, and places each word seen at
+least 5 times (the 100,000 most frequent) by the words around it: which of the text's
+1,000 most frequent words stand two before it, one before, one after and two after. Then
+it splits the words in two by where they are placed (2-means by the cosine, from the most
+frequent word and the word least like it), and each half in two again, 12 times. A
+word's `group` is the path of its splits, bit l the side of split l, so words that share
+their first bits are used alike. Learned from 300 MB of English web text, "tennis" and
+"soccer" share all 12 bits, as do "occur" and "happen", "dog", "cat" and "horse", and
+"Paris" and "London"; "golf" shares 5 with "tennis". The tagger and the parser read a
+word's group with the word, and a word the treebank does not show is read like the words
+of its group. The dot
+products of the splits are fused kernels (`math`), run on the math backend the program
+runs with: the CPU, the GPU or the QPU. The perceptrons' sums are of a few weights looked
+up for each word, not of numbers in rows, and run on the CPU.
 
 A grammar is bytes, the same bytes from the same treebank on every machine: a program
 learns it once, stores it, and loads it where it runs. `grammar_load(name, grammar)`
@@ -2498,25 +2515,28 @@ which give one tree with one root. A grammar's weights are saved in two bytes ea
 whole steps of a scale each part has.
 
 Learned from the 12,544 sentences of the English Web Treebank (UD_English-EWT, release
-2.15), the grammar was 24.3 MB. On the treebank's 2,077 test sentences (25,094 words),
-none of which it learned from, it gave:
+2.15), the grammar was 24.3 MB; with the groups of 300 MB of English web text as well
+(from FineWeb-Edu), 25.3 MB. On the treebank's 2,077
+test sentences (25,094 words), none of which it learned from, they gave:
 
-| | Right |
-|---|---:|
-| the part of speech of a word | 94.56% |
-| its lemma | 96.64% |
-| its head | 84.60% |
-| its head and relation | 81.35% |
-| the words of the text (F1) | 98.79% |
-| its sentences (F1) | 87.61% |
+| | Right, without groups | Right, with groups |
+|---|---:|---:|
+| the part of speech of a word | 94.56% | 95.00% |
+| its lemma | 96.64% | 96.74% |
+| its head | 84.60% | 85.27% |
+| its head and relation | 81.35% | 82.09% |
+| the words of the text (F1) | 98.79% | 98.79% |
+| its sentences (F1) | 87.61% | 87.61% |
 
+Learning the grammar with groups took 863 s on one thread, while other builds ran.
 Reading 5.0 MB of English web text (944,809 words in 48,209 sentences) on one thread
-took 13.7 to 16.9 s over three runs, 56,000 to 69,000 words a second (in docker, on the
-machine these lines were written on).
+took 13.7 to 16.9 s over three runs without groups, 56,000 to 69,000 words a second, and
+15.4 s in one run with them, 61,000 words a second (in docker, on the machine these lines
+were written on).
 
 | Function | Gives |
 |---|---|
-| `grammar_learn(treebank)` | the grammar a treebank in CoNLL-U teaches, as bytes, or why not |
+| `grammar_learn(treebank, text)` | the grammar a treebank in CoNLL-U teaches, with the groups of words of a plain text, as bytes, or why not |
 | `grammar_load(name, grammar)` | gives `name` the grammar of the bytes for the rest of the program (the effect `io`) |
 | `sentences(name, text)` | the `Sentence`s of a text, read by the grammar of `name` |
 | `scores(name, treebank)` | the `Scores` of the grammar of `name` on the sentences of a treebank in CoNLL-U |
@@ -2526,8 +2546,8 @@ machine these lines were written on).
 A `Word` is its `form` as written, its `lemma`, `upos`, `xpos` and `feats`
 ("Number=Plur|Person=3"), its `head` - the number of the word it depends on in its
 sentence, 1 the first, 0 for the word the sentence hangs from - the relation `rel` it has
-to that word, and where it is in the text, `start` and `end` in bytes; the words of one
-token ("don't") share the token's. A `Sentence` is its `start`, its `end` and its
+to that word, where it is in the text, `start` and `end` in bytes - the words of one
+token ("don't") share the token's - and its `group` (-1 for a word that has none). A `Sentence` is its `start`, its `end` and its
 `words`. `Scores` holds how many `words` it was scored on, the share of them given the
 right `upos`, `xpos`, `lemma`, head (`uas`) and head and relation (`las`), and how well
 the words (`tokens`) and the sentences it finds in the treebank's text match the
@@ -2546,7 +2566,7 @@ def treebank() -> String {
 }
 
 def run() -> Result<Unit, String> with io {
-  let grammar = try grammar_learn(treebank());
+  let grammar = try grammar_learn(treebank(), "");
   try grammar_load("tiny", grammar);
   print(try grammar_relations("tiny"));
   let found = try sentences("tiny", "Tennis is a sport.");

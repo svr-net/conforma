@@ -15,6 +15,20 @@ notes of a release are its section here (see `.github/release.sh`).
   path of these kernels had not run in any test, and the functions it compiles to had brought
   the coverage of functions under its floor on `main` (91.2%, floor 91.6%) since pull request 84.
 
+### Groups of words learned from plain text
+
+- `grammar_learn(treebank, text)` learns groups of words from the plain text first: each word
+  seen at least 5 times (the 100,000 most frequent) is placed by which of the text's 1,000 most
+  frequent words stand around it, and the words are split in two by the cosine, 12 times; a
+  word's group is the path of its splits (`Word.group`, -1 for none). The tagger and the parser
+  read a word's group with the word, so a word the treebank does not show is read like the words
+  it is used like. The splits' dot products are fused kernels on the program's math backend; the
+  CPU, the GPU simulated on the CPU and the simulated QPU learn the same bytes. A grammar learned
+  from `""` has no groups and reads as it did. The grammar's bytes are format 3 (the groups
+  after the parser). Learned from the English Web Treebank (release 2.15) and 300 MB of English
+  web text, the test set's parts of speech went from 94.56% to 95.00% right, and its heads and
+  relations from 81.35% to 82.09%.
+
 ### Grammars learned from treebanks
 
 - Grammars learned from treebanks: `grammar_learn` learns from a treebank in CoNLL-U where

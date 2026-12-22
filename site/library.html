@@ -414,7 +414,7 @@ a value expected, found `}` at line 1, column 19
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="grammar">std:grammar</h2>
-<p>A treebank is sentences people have read: each word with its lemma, its part of speech and the relation that joins it to the word it depends on, in CoNLL-U. <code>grammar_learn</code> learns from one how to read text, as bytes a program stores; <code>grammar_load</code> gives a name its grammar, and <code>sentences</code> reads text with it into words, each with its part of speech, lemma, head and relation (<code>nsubj</code>, <code>obj</code>, <code>appos</code>, <code>conj</code>, ...: the treebank's relations, which <code>grammar_relations</code> lists). Learned from the 12,544 sentences of the English Web Treebank, a grammar gave the right part of speech to 94.5% of the words of its 2,001 development sentences and the right head and relation to 80.7%, and read 88,800 words a second on one thread. A grammar learned from two sentences, as here, reads little: it takes the full stop for a sentence of its own.</p>
+<p>A treebank is sentences people have read: each word with its lemma, its part of speech and the relation that joins it to the word it depends on, in CoNLL-U. <code>grammar_learn</code> learns from one how to read text, as bytes a program stores, and from plain text groups of words used alike, so that words the treebank does not show are read like the words of their group; <code>grammar_load</code> gives a name its grammar, and <code>sentences</code> reads text with it into words, each with its part of speech, lemma, head and relation (<code>nsubj</code>, <code>obj</code>, <code>appos</code>, <code>conj</code>, ...: the treebank's relations, which <code>grammar_relations</code> lists). Learned from the 12,544 sentences of the English Web Treebank, a grammar gave the right part of speech to 94.5% of the words of its 2,001 development sentences and the right head and relation to 80.7%, and read 88,800 words a second on one thread. A grammar learned from two sentences, as here, reads little: it takes the full stop for a sentence of its own.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_grammar.conforma">lib_grammar.conforma</a><span>conforma run lib_grammar.conforma</span></figcaption>
 <pre data-example="lib_grammar"><code>import "std:grammar";
@@ -426,7 +426,7 @@ def treebank() -&gt; String {
 }
 
 def run() -&gt; Result&lt;Unit, String&gt; with io {
-  let grammar = try grammar_learn(treebank());
+  let grammar = try grammar_learn(treebank(), "");
   try grammar_load("tiny", grammar);
   print(try grammar_relations("tiny"));
   let found = try sentences("tiny", "Tennis is a sport.");

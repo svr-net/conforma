@@ -4152,10 +4152,12 @@ const char kGrammar[] = R"conforma(// std:grammar - text read by a grammar learn
 //
 // A treebank is sentences that people have read: each word with its lemma, its part of speech
 // and the relation that joins it to the word it depends on, in CoNLL-U (universaldependencies.org).
-// `grammar_learn(treebank)` learns from it how to read text: where words and sentences begin,
-// each word's part of speech, lemma and features, and the relation from each word to its head.
-// The grammar is bytes, the same bytes from the same treebank on every machine, so a program
-// learns it once, stores it, and loads it when it runs.
+// `grammar_learn(treebank, text)` learns from it how to read text: where words and sentences
+// begin, each word's part of speech, lemma and features, and the relation from each word to its
+// head. From the plain text it learns groups of words first: words used alike, by the words seen
+// around them, so that a word the treebank does not have is read like the words it is used like
+// ("" learns none). The grammar is bytes, the same bytes from the same treebank and text on
+// every machine, so a program learns it once, stores it, and loads it when it runs.
 //
 // `grammar_load(name, grammar)` gives a name its grammar for the rest of the program;
 // `sentences` reads text with it. Reading is a function of the name and the text, so it may run
@@ -4167,7 +4169,9 @@ const char kGrammar[] = R"conforma(// std:grammar - text read by a grammar learn
 // on in its sentence (1 the first; 0 for the root) and `rel` the relation it has to that word
 // (nsubj, obj, appos, conj, ...: the relations the treebank uses, which `grammar_relations`
 // lists). `start` and `end` are where it is in the text, in bytes; words written as one token
-// ("don't": "do", "n't") share the token's.
+// ("don't": "do", "n't") share the token's. `group` is the word's group: bit l is the side of
+// split l it went to (the first split in bit 0), so words whose first bits are the same are
+// used alike; -1 for a word the grammar learned no group for.
 struct Word {
   form: String,
   lemma: String,
@@ -4178,6 +4182,7 @@ struct Word {
   rel: String,
   start: Int,
   end: Int,
+  group: Int,
 }
 
 // A sentence: where it is in the text, in bytes, and its words.

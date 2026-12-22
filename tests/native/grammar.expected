@@ -1,27 +1,28 @@
 learned true
 again the same bytes true
+other bytes without groups true
 loaded twice
 Err(the name `small` holds another grammar already)
 Err(not a grammar: the bytes end at byte 0)
 [nsubj, cop, det, punct, aux, advmod]
 [AUX, DET, NOUN, PART, PUNCT, VERB]
-0 16 Dogs/NOUN/3/nsubj are/AUX/3/cop animals/NOUN/0/root 
-  Dogs dog NNS Number=Plur 0 4
-  are be VBP _ 5 8
-  animals animal NNS Number=Plur 9 16
+0 16 Dogs/NOUN/0/root are/AUX/1/punct animals/NOUN/2/punct 
+  Dogs dog NNS Number=Plur 0 4 9
+  are be VBP _ 5 8 13
+  animals animal NNS Number=Plur 9 16 4
 16 17 ./PUNCT/0/root 
-  . . . _ 16 17
+  . . . _ 16 17 0
 18 25 Cats/NOUN/0/root do/AUX/1/punct 
-  Cats cat NNS Number=Plur 18 22
-  do do VBP _ 23 25
-25 33 n't/PART/0/root bark/VERB/1/punct 
-  n't not RB _ 25 28
-  bark bark VB _ 29 33
+  Cats cat NNS Number=Plur 18 22 1
+  do do VBP _ 23 25 -1
+25 33 n't/PART/2/advmod bark/PUNCT/0/root 
+  n't not RB _ 25 28 -1
+  bark bark . _ 29 33 3
 33 34 ./PUNCT/0/root 
-  . . . _ 33 34
+  . . . _ 33 34 0
 Err(no grammar is loaded under the name `none`)
 Err(line 1: a word is 10 fields separated by tabs, not 3)
 Err(a grammar learns from sentences, and there are none)
-scores 14 1 1 1 0.857143 1 0
+scores 14 1 1 1 1 1 0
 [5, 4, 5, 0, 7]
 exit 0

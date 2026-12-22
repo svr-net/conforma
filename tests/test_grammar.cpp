@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "conforma/grammar.hpp"
+#include "conforma/math.h"
+#include "conforma/math.hpp"
 #include "test_framework.hpp"
 
 using namespace conforma::grammar;
@@ -239,7 +241,7 @@ std::string load_error(const std::string& bytes) {
 /// The bytes of a grammar of no features up to and including its tags (one tag, "X\tY").
 Bytes up_to_tags() {
   Bytes x;
-  x.var(2).model(2).var(0).var(0).model(2).var(1).text("X\tY");
+  x.var(3).model(2).var(0).var(0).model(2).var(1).text("X\tY");
   return x;
 }
 
@@ -408,6 +410,65 @@ TEST(grammar, a_grammar_is_the_same_bytes_saved_loaded_and_saved_again) {
   CHECK(none.words.empty());
 }
 
+TEST(grammar, plain_text_teaches_groups_of_words_used_alike_on_every_math_level) {
+  // Plain text of the treebank's language that uses words the treebank never shows: "fox" and "owl" where its nouns
+  // stand, "greets" where its verbs do.
+  std::string text;
+  for (const Sentence& s : parse_bank(treebank(3, 400))) text += s.text + "\n";
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{" dog ", " fox "}, {" birds ", " owls "}, {" sees ", " greets "}}) {
+    std::size_t at = 0, k = 0;
+    while ((at = text.find(from, at)) != std::string::npos) {
+      if (++k % 2 == 0) text.replace(at, from.size(), to);
+      at += to.size();
+    }
+  }
+  Options o;
+  o.group_depth = 6;
+  const Grammar g = Grammar::train(parse_bank(treebank(1, 240)), o, text);
+  CHECK_EQ(g.group_depth(), 6);
+  CHECK_EQ(learned().group_depth(), 0);
+  const auto read_one = [&g](const std::string& t) {
+    const std::vector<Sentence> s = g.read(t);
+    std::vector<std::int64_t> groups;
+    for (const Sentence& x : s) {
+      for (const Word& w : x.words) groups.push_back(w.group);
+    }
+    return groups;
+  };
+  // the same first bits: how alike two words' groups say they are used
+  const auto shared = [](std::int64_t a, std::int64_t b) {
+    int n = 0;
+    while (n < 6 && ((a >> n) & 1) == ((b >> n) & 1)) ++n;
+    return n;
+  };
+  const std::vector<std::int64_t> one = read_one("the fox greets a dog .");
+  CHECK_EQ(one.size(), std::size_t{6});
+  if (one.size() != 6) return;
+  for (const std::int64_t x : one) CHECK(x >= 0 && x < 64);
+  const std::int64_t fox = one[1], greets = one[2], dog = one[4];
+  CHECK_MSG(shared(fox, dog) > shared(fox, greets), "fox " << fox << ", dog " << dog << ", greets " << greets);
+  // a word the text never has has no group
+  CHECK_EQ(read_one("zebra")[0], std::int64_t{-1});
+  // saved and loaded, the groups are the same; learning again gives the same bytes
+  const std::string bytes = g.save();
+  CHECK(Grammar::load(bytes).save() == bytes);
+  CHECK(Grammar::train(parse_bank(treebank(1, 240)), o, text).save() == bytes);
+  // the splits' kernels on the GPU simulated on the CPU, and on the simulated QPU, give the CPU's grammar
+  bool known = false;
+  (void)conforma_math_use_vulkan(0);
+  for (const char* level : {"gpu", "qpu"}) {
+    Options on = o;
+    on.backend = conforma::math::find_backend(level, &known);
+    CHECK(on.backend != nullptr && known);
+    CHECK_MSG(Grammar::train(parse_bank(treebank(1, 240)), on, text).save() == bytes, level);
+  }
+  // reading still scores as well as without groups on sentences it has not seen
+  const Scores with = g.evaluate(parse_bank(treebank(2, 60)));
+  CHECK_MSG(with.upos > 0.95 && with.las > 0.85, with.upos << " " << with.las);
+  // text too small to place two words teaches no groups
+  CHECK_EQ(Grammar::train(parse_bank(treebank(1, 240)), o, "one").group_depth(), 0);
+}
+
 TEST(grammar, a_treebank_with_sentences_it_cannot_learn_from_learns_from_the_rest) {
   // a sentence of two roots, one with a cycle, one without heads, one whose words do not spell its text, one with no
   // text, and one whose relations cross (it is learned with its arcs lifted until none crosses)
@@ -441,21 +502,21 @@ TEST(grammar, there_is_nothing_to_learn_from_no_sentences) {
 TEST(grammar, bytes_that_are_no_grammar_are_refused_with_the_reason) {
   CHECK(load_error("").find("the bytes end") != std::string::npos);
   CHECK(load_error("NOTAGRAMMAR").find("do not begin as a grammar's") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).b).find("another format") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).model(3).b).find("a token model") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(0).b).find("a model of no classes") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(2).f32(0).b).find("a model's scale") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(2).var(5).var(0).var(0).var(0).b).find("features out of order") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(2).var(~std::uint64_t{0}).var(0).var(5).var(0).b).find("features out of order") !=
+  CHECK(load_error(Bytes{}.var(2).b).find("another format") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).model(3).b).find("a token model") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(0).b).find("a model of no classes") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(2).f32(0).b).find("a model's scale") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(2).f32(1).var(2).var(5).var(0).var(0).var(0).b).find("features out of order") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(2).f32(1).var(2).var(~std::uint64_t{0}).var(0).var(5).var(0).b).find("features out of order") !=
         std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(1).var(5).var(1).var(2).b).find("a count too large") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(1).var(5).var(1).var(1).var(7).b).find("the bytes end") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(2).f32(1).var(1).var(5).var(1).var(2).b).find("a count too large") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).var(2).f32(1).var(1).var(5).var(1).var(1).var(7).b).find("the bytes end") != std::string::npos);
   std::string long_number = Bytes{}.b;
   long_number += std::string(10, '\xFF');
   CHECK(load_error(long_number).find("a number too long") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(3).b).find("a sentence model") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(2).var(0).b).find("no tags") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(2).var(1).text("X").b).find("a tag") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).model(2).var(0).var(0).model(3).b).find("a sentence model") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).model(2).var(0).var(0).model(2).var(0).b).find("no tags") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(3).model(2).var(0).var(0).model(2).var(1).text("X").b).find("a tag") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(2).b).find("a tag model") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(1).var(0).var(1).text("X\t-").text("nodelimiter").b).find("a lemma rule") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(1).var(0).var(0).var(2).b).find("a count too large") != std::string::npos);
@@ -464,7 +525,14 @@ TEST(grammar, bytes_that_are_no_grammar_are_refused_with_the_reason) {
   Bytes whole = up_to_tags();
   whole.var(0).model(1).var(0).var(0).var(1).var(0).var(1).text("_").var(0).var(1).text("dep");
   CHECK(load_error(Bytes(whole).model(2).b).find("a relation model") != std::string::npos);
-  const std::string good = Bytes(whole).model(3).b;
+  CHECK(load_error(Bytes(whole).model(3).var(17).b).find("a count too large") != std::string::npos);
+  CHECK(load_error(Bytes(whole).model(3).var(0).var(1).var(5).var(0).b).find("groups of no depth") != std::string::npos);
+  CHECK(load_error(Bytes(whole).model(3).var(2).var(2).var(5).var(0).var(0).var(1).b).find("groups out of order") != std::string::npos);
+  CHECK(load_error(Bytes(whole).model(3).var(2).var(2).var(5).var(0).var(~std::uint64_t{0}).var(1).b).find("groups out of order") !=
+        std::string::npos);
+  CHECK(load_error(Bytes(whole).model(3).var(2).var(1).var(5).var(4).b).find("deeper than its grammar's") != std::string::npos);
+  CHECK_EQ(load_error(Bytes(whole).model(3).var(2).var(2).var(0).var(3).var(5).var(1).b), std::string());
+  const std::string good = Bytes(whole).model(3).var(0).var(0).b;
   CHECK_EQ(load_error(good), std::string());
   CHECK(load_error(good + "x").find("bytes after the grammar") != std::string::npos);
   // a grammar of no features reads text all the same: every word a sentence's, none split
@@ -475,7 +543,7 @@ TEST(grammar, bytes_that_are_no_grammar_are_refused_with_the_reason) {
   const std::string bytes = learned().save();
   for (std::size_t n = 0; n < bytes.size(); n += 1 + n / 3) CHECK(!load_error(bytes.substr(0, n)).empty());
   // the plain splits and the multiword tokens of a grammar are checked too
-  CHECK(!load_error(Bytes{}.var(2).model(2).var(1).text("ab").var(1).var(9).b).empty());
+  CHECK(!load_error(Bytes{}.var(3).model(2).var(1).text("ab").var(1).var(9).b).empty());
 }
 
 TEST(grammar, a_name_holds_one_grammar_for_the_rest_of_the_program) {

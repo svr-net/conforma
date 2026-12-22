@@ -1,6 +1,9 @@
 // Conforma - grammars learned from treebanks (include/conforma/grammar.hpp says what they do).
 #include "conforma/grammar.hpp"
 
+#include "conforma/math.h"
+#include "conforma/math.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -820,15 +823,40 @@ constexpr std::size_t kEndFeatures = 13;
 
 // --- tags ----------------------------------------------------------------------------------------------------------
 
-constexpr std::size_t kTagFeatures = 24;
+constexpr std::size_t kTagFeatures = 32;
+
+/// The groups of words a grammar learned from plain text (learn_groups): a word's path, by the hash of its lower-cased
+/// form, and features of a path's first bits.
+struct Groups {
+  std::unordered_map<std::uint64_t, std::uint32_t> of;
+  int depth = 0;
+  std::int64_t path(std::uint64_t w) const {
+    const auto it = of.find(w);
+    return it == of.end() ? -1 : static_cast<std::int64_t>(it->second);
+  }
+  /// The first `bits` bits of a word's path, as a feature; one feature for every word without a group.
+  std::uint64_t at(std::uint64_t w, int bits) const {
+    const auto it = of.find(w);
+    if (it == of.end()) return mix(0x6e6f6e65ull + static_cast<std::uint64_t>(bits));
+    const int b = std::min(bits, depth);
+    const std::uint64_t first = it->second & ((std::uint64_t{1} << b) - 1);
+    return mix((first << 5 | static_cast<std::uint64_t>(b)) + 0x67726f7570ull);
+  }
+};
 
 struct TagContext {
   std::vector<std::uint64_t> w;    // lower-cased forms
   std::vector<std::uint64_t> s1, s2, s3, s4, p1, sh;
-  explicit TagContext(const std::vector<std::string>& forms) {
+  std::vector<std::uint64_t> g4, g8, g;  // the first 4 and 8 bits of the word's group, and all of them; none without groups
+  TagContext(const std::vector<std::string>& forms, const Groups& groups) {
     for (const std::string& form : forms) {
       const std::string lo = lower(form);
       w.push_back(hash_text(lo));
+      if (groups.depth > 0) {
+        g4.push_back(groups.at(w.back(), 4));
+        g8.push_back(groups.at(w.back(), 8));
+        g.push_back(groups.at(w.back(), 16));
+      }
       s1.push_back(hash_text(suffix(lo, 1)));
       s2.push_back(hash_text(suffix(lo, 2)));
       s3.push_back(hash_text(suffix(lo, 3)));
@@ -872,12 +900,21 @@ std::size_t tag_features(const TagContext& c, std::size_t i, std::uint64_t t1, s
   f[k++] = feat(61, at(c.sh, -1), at(c.sh, 0), at(c.sh, 1));
   f[k++] = feat(62, t1, at(c.s3, 0));
   f[k++] = feat(63, at(c.sh, 1), at(c.w, 1));
+  if (c.g.empty()) return k;  // a grammar without groups
+  f[k++] = feat(64, at(c.g4, 0));
+  f[k++] = feat(65, at(c.g8, 0));
+  f[k++] = feat(66, at(c.g, 0));
+  f[k++] = feat(67, at(c.g8, -1));
+  f[k++] = feat(68, at(c.g8, 1));
+  f[k++] = feat(69, at(c.g4, -1), at(c.g4, 0));
+  f[k++] = feat(70, at(c.g4, 0), at(c.g4, 1));
+  f[k++] = feat(71, t1, at(c.g8, 0));
   return k;
 }
 
 // --- relations: the arc-hybrid transition system --------------------------------------------------------------------
 
-constexpr std::size_t kParseFeatures = 70;
+constexpr std::size_t kParseFeatures = 80;
 
 struct ParseState {
   int n = 0;  // words; the root is n
@@ -938,7 +975,28 @@ struct ParseState {
 
 struct ParseContext {
   std::vector<std::uint64_t> w, p;  // per word, and the root at n
+  std::vector<std::uint64_t> g4, g8, g;  // the words' groups (TagContext), and the root at n
   std::vector<std::uint64_t> lab;   // per relation number + 1; 0: none
+  /// The words' lower-cased forms and tags, the root after them.
+  ParseContext(const std::vector<Word>& words, const std::vector<int>& tags, const Groups& groups, std::size_t relations) {
+    const std::size_t n = words.size();
+    for (std::vector<std::uint64_t>* v : {&w, &p, &g4, &g8, &g}) v->reserve(n + 1);
+    for (const Word& x : words) {
+      w.push_back(hash_text(lower(x.form)));
+      if (groups.depth > 0) {
+        g4.push_back(groups.at(w.back(), 4));
+        g8.push_back(groups.at(w.back(), 8));
+        g.push_back(groups.at(w.back(), 16));
+      }
+    }
+    for (const int t : tags) p.push_back(mix(static_cast<std::uint64_t>(t) + 991));
+    for (std::vector<std::uint64_t>* v : {&w, &p}) v->push_back(0x726f6f74ull);
+    if (groups.depth > 0) {
+      for (std::vector<std::uint64_t>* v : {&g4, &g8, &g}) v->push_back(0x726f6f74ull);
+    }
+    lab.resize(relations);
+    for (std::size_t l = 0; l < relations; ++l) lab[l] = mix(l + 5003);
+  }
 };
 
 std::size_t parse_features(const ParseState& st, const ParseContext& c, std::uint64_t* f) {
@@ -1040,6 +1098,20 @@ std::size_t parse_features(const ParseState& st, const ParseContext& c, std::uin
   f[k++] = feat(167, W(n0), W(n1));
   f[k++] = feat(168, P(s0), L(s0l1), P(n0));
   f[k++] = feat(169, sz == 0 ? 0 : sz == 1 ? 1 : 2, st.i == n ? 1 : 0, P(s0));
+  if (c.g.empty()) return k;  // a grammar without groups
+  const auto G4 = [&](int q) -> std::uint64_t { return q < 0 ? kNone : c.g4[static_cast<std::size_t>(q)]; };
+  const auto G8 = [&](int q) -> std::uint64_t { return q < 0 ? kNone : c.g8[static_cast<std::size_t>(q)]; };
+  const auto G = [&](int q) -> std::uint64_t { return q < 0 ? kNone : c.g[static_cast<std::size_t>(q)]; };
+  f[k++] = feat(170, G8(s0));
+  f[k++] = feat(171, G8(n0));
+  f[k++] = feat(172, G8(n1));
+  f[k++] = feat(173, G8(s1));
+  f[k++] = feat(174, G8(s0), P(n0));
+  f[k++] = feat(175, P(s0), G8(n0));
+  f[k++] = feat(176, G(s0), G(n0));
+  f[k++] = feat(177, G4(s0), G4(n0), d);
+  f[k++] = feat(178, G(s0), P(s0));
+  f[k++] = feat(179, G(n0), P(n0));
   return k;
 }
 
@@ -1115,6 +1187,8 @@ struct Grammar::Parts {
   // relations
   Names rels;
   Model parser;
+  // groups of words, from plain text
+  Groups groups;
   std::vector<std::string> upos_list;
 
   int classes() const { return 1 + 2 * static_cast<int>(rels.list.size()); }
@@ -1219,7 +1293,7 @@ struct Grammar::Parts {
   }
 
   std::vector<int> tag(const std::vector<std::string>& forms) const {
-    const TagContext c(forms);
+    const TagContext c(forms, groups);
     std::vector<int> out(forms.size(), 0);
     std::vector<float> sc(tags.list.size());
     std::uint64_t f[kTagFeatures];
@@ -1266,14 +1340,7 @@ struct Grammar::Parts {
 
   void parse(Sentence& s, const std::vector<int>& tagnums) const {
     const int n = static_cast<int>(s.words.size());
-    ParseContext c;
-    c.w.reserve(static_cast<std::size_t>(n) + 1);
-    for (const Word& w : s.words) c.w.push_back(hash_text(lower(w.form)));
-    for (const int t : tagnums) c.p.push_back(mix(static_cast<std::uint64_t>(t) + 991));
-    c.w.push_back(0x726f6f74ull);
-    c.p.push_back(0x726f6f74ull);
-    c.lab.resize(rels.list.size());
-    for (std::size_t l = 0; l < rels.list.size(); ++l) c.lab[l] = mix(l + 5003);
+    const ParseContext c(s.words, tagnums, groups, rels.list.size());
     ParseState st(n);
     const int classes_n = classes();
     const int nrel = static_cast<int>(rels.list.size());
@@ -1303,6 +1370,8 @@ struct Grammar::Parts {
     }
   }
 
+  Groups learn_groups(std::string_view text, const Options& options) const;
+
   void annotate(Sentence& s) const {
     std::vector<std::string> forms;
     forms.reserve(s.words.size());
@@ -1316,10 +1385,264 @@ struct Grammar::Parts {
       w.lemma = lemma(w.form, k);
       const auto it = word_feats.find(w.form + "\t" + tags.list[static_cast<std::size_t>(k)]);
       w.feats = it != word_feats.end() ? it->second : feats_of[static_cast<std::size_t>(k)];
+      w.group = groups.path(hash_text(lower(w.form)));
     }
     if (!s.words.empty()) parse(s, t);
   }
 };
+
+// --- groups of words ------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::size_t kAround = 1000;  // the words that place a word: the most frequent of the text
+constexpr std::size_t kPlaces = 4;     // two words before it and two after
+constexpr std::size_t kSlots = kAround + 2;  // one of them, another word, or none (a line's end)
+constexpr std::size_t kGroupDims = 128;      // the numbers a word is placed by
+constexpr std::uint64_t kSeenEnough = 5;
+
+/// Counts of keys (never 0), in a table that doubles.
+class KeyCounts {
+ public:
+  KeyCounts() : key_(1u << 16, 0), n_(1u << 16, 0) {}
+  void add(std::uint64_t k) {
+    std::size_t s = slot(k);
+    if (key_[s] == 0) {
+      if ((used_ + 1) * 2 > key_.size()) {
+        grow();
+        s = slot(k);
+      }
+      key_[s] = k;
+      ++used_;
+    }
+    ++n_[s];
+  }
+  template <class F>
+  void each(F&& f) const {
+    for (std::size_t s = 0; s < key_.size(); ++s) {
+      if (key_[s] != 0) f(key_[s], n_[s]);
+    }
+  }
+
+ private:
+  std::size_t slot(std::uint64_t k) const {
+    const std::size_t mask = key_.size() - 1;
+    std::size_t s = static_cast<std::size_t>(mix(k)) & mask;
+    while (key_[s] != 0 && key_[s] != k) s = (s + 1) & mask;
+    return s;
+  }
+  void grow() {
+    std::vector<std::uint64_t> keys = std::move(key_);
+    std::vector<std::uint32_t> ns = std::move(n_);
+    key_.assign(keys.size() * 2, 0);
+    n_.assign(keys.size() * 2, 0);
+    for (std::size_t s = 0; s < keys.size(); ++s) {
+      if (keys[s] == 0) continue;
+      const std::size_t t = slot(keys[s]);
+      key_[t] = keys[s];
+      n_[t] = ns[s];
+    }
+  }
+  std::vector<std::uint64_t> key_;
+  std::vector<std::uint32_t> n_;
+  std::size_t used_ = 0;
+};
+
+/// out[r] = the sum of rows[r][i] * u[i], i < n, for each r < count: one SUM kernel of one column, offered to
+/// `backend` (math.hpp), in the order of a sum math.h gives.
+void dots(const math::Backend* backend, const double* const* rows, std::size_t count, const double* u, std::size_t n, double* out) {
+  static constexpr std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 1, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_BY_ROW, nullptr, rows}, {CONFORMA_MATH_VECTOR, u, nullptr}};
+  const conforma_math_kernel k{CONFORMA_MATH_SUM, code, sizeof code, in, 2, nullptr, 0, n, count, 1};
+  math::offer_column(backend, k, out, [rows, u](std::size_t r, std::size_t, std::size_t i) { return rows[r][i] * u[i]; });
+}
+
+/// out[r] = the length of rows[r] (n numbers), for each r < count: one SUM_SQRT kernel of one column.
+void lengths(const math::Backend* backend, const double* const* rows, std::size_t count, std::size_t n, double* out) {
+  static constexpr std::uint8_t code[] = {CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_INPUT, 0, CONFORMA_MATH_MUL};
+  const conforma_math_input in[] = {{CONFORMA_MATH_BY_ROW, nullptr, rows}};
+  const conforma_math_kernel k{CONFORMA_MATH_SUM_SQRT, code, sizeof code, in, 1, nullptr, 0, n, count, 1};
+  math::offer_column(backend, k, out, [rows](std::size_t r, std::size_t, std::size_t i) { return rows[r][i] * rows[r][i]; });
+}
+
+/// v / |v|, or v as it is when it is 0.
+void unit(std::vector<double>& v) {
+  double n = 0;
+  for (const double x : v) n += x * x;
+  if (n == 0) return;
+  n = std::sqrt(n);
+  for (double& x : v) x /= n;
+}
+
+}  // namespace
+
+/// The groups of the words of a text. Each word seen at least 5 times (the most frequent first, at most
+/// options.group_words) is placed by the words around it: for each of the two places before it and the two after,
+/// which of the 1,000 most frequent words is there (or another, or none), each count's square root along a direction
+/// of its own (+1 or -1 in each of 128 numbers), and the sum made a unit. Then the words are split in two
+/// options.group_depth times: each group's most frequent word and the word least like it start the two halves, and
+/// each word goes to the half whose centre it is nearer (by the cosine), the centres made again from their words,
+/// until no word moves (at most 10 times). The words of a group are kept together, so that every dot product of a
+/// split is one kernel over a run of rows.
+Groups Grammar::Parts::learn_groups(std::string_view text, const Options& options) const {
+  Groups out;
+  const int depth = std::clamp(options.group_depth, 1, 16);
+  constexpr std::uint32_t kGap = 0xFFFFFFFFu;
+  // the words, as the grammar reads them, lower-cased, each as a number; a line's end as kGap
+  std::unordered_map<std::string, std::uint32_t> number;
+  std::vector<std::string> spelled;
+  std::vector<std::uint64_t> seen;
+  std::vector<std::uint32_t> words;
+  const auto add = [&](std::string_view form) {
+    auto [it, fresh] = number.try_emplace(lower(form), static_cast<std::uint32_t>(spelled.size()));
+    if (fresh) {
+      spelled.push_back(it->first);
+      seen.push_back(0);
+    }
+    ++seen[it->second];
+    words.push_back(it->second);
+  };
+  for (std::size_t at = 0; at < text.size();) {
+    std::size_t end = std::min(text.size(), at + (std::size_t{1} << 20));
+    while (end < text.size() && text[end] != ' ' && text[end] != '\n' && text[end] != '\t' && text[end] != '\r') ++end;
+    const std::string_view piece = text.substr(at, end - at);
+    std::vector<std::vector<std::string>> words_of;
+    const std::vector<Token> toks = tokenize(piece, &words_of);
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+      if (words_of[k].empty()) {
+        add(piece.substr(toks[k].start, toks[k].end - toks[k].start));
+      } else {
+        for (const std::string& w : words_of[k]) add(w);
+      }
+      if (toks[k].break_after) words.push_back(kGap);
+    }
+    at = end;
+  }
+  // the words given a group, by rank
+  std::vector<std::uint32_t> order(spelled.size());
+  std::iota(order.begin(), order.end(), 0u);
+  std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return seen[a] != seen[b] ? seen[a] > seen[b] : spelled[a] < spelled[b]; });
+  std::vector<std::uint32_t> rank(spelled.size(), kGap);
+  std::size_t n = 0;
+  for (const std::uint32_t w : order) {
+    if (n >= std::min<std::size_t>(options.group_words, std::size_t{1} << 24) || seen[w] < kSeenEnough) break;
+    rank[w] = static_cast<std::uint32_t>(n++);
+  }
+  if (n < 2) return out;
+  // how often each word is at each place around each word given a group
+  KeyCounts around;
+  for (std::size_t t = 0; t < words.size(); ++t) {
+    if (words[t] == kGap || rank[words[t]] == kGap) continue;
+    const std::uint64_t v = rank[words[t]];
+    for (std::size_t place = 0; place < kPlaces; ++place) {
+      const std::ptrdiff_t u = static_cast<std::ptrdiff_t>(t) + (place < 2 ? static_cast<std::ptrdiff_t>(place) - 2 : static_cast<std::ptrdiff_t>(place) - 1);
+      std::uint64_t c = kAround + 1;
+      if (u >= 0 && u < static_cast<std::ptrdiff_t>(words.size()) && words[static_cast<std::size_t>(u)] != kGap) {
+        const std::uint32_t r = rank[words[static_cast<std::size_t>(u)]];
+        c = r < kAround ? r : kAround;
+      }
+      around.add((v * kPlaces + place) * kSlots + c + 1);
+    }
+  }
+  words.clear();
+  words.shrink_to_fit();
+  // each word's numbers, rows in the order of `ids`
+  std::vector<double> sign(kPlaces * kSlots * kGroupDims);
+  for (std::size_t j = 0; j < kPlaces * kSlots; ++j) {
+    for (std::size_t d = 0; d < kGroupDims; ++d) sign[j * kGroupDims + d] = (mix(j * kGroupDims + d + 0x7369676eull) & 1) ? 1.0 : -1.0;
+  }
+  std::vector<double> x(n * kGroupDims, 0.0);
+  around.each([&](std::uint64_t key, std::uint32_t count) {
+    const std::uint64_t k = key - 1;
+    const std::size_t v = static_cast<std::size_t>(k / (kPlaces * kSlots));
+    const std::size_t j = static_cast<std::size_t>(k % (kPlaces * kSlots));
+    const double wt = std::sqrt(static_cast<double>(count));
+    double* row = &x[v * kGroupDims];
+    const double* s = &sign[j * kGroupDims];
+    for (std::size_t d = 0; d < kGroupDims; ++d) row[d] += wt * s[d];
+  });
+  std::vector<const double*> rows(n);
+  for (std::size_t v = 0; v < n; ++v) rows[v] = &x[v * kGroupDims];
+  {
+    std::vector<double> len(n);
+    lengths(options.backend, rows.data(), n, kGroupDims, len.data());
+    for (std::size_t v = 0; v < n; ++v) {
+      if (len[v] == 0) continue;
+      for (std::size_t d = 0; d < kGroupDims; ++d) x[v * kGroupDims + d] /= len[v];
+    }
+  }
+  std::vector<std::uint32_t> ids(n);
+  std::iota(ids.begin(), ids.end(), 0u);
+  std::vector<std::uint32_t> path(n, 0);
+  std::vector<std::pair<std::size_t, std::size_t>> ranges{{0, n}};
+  std::vector<double> xt(kGroupDims * n);
+  std::vector<const double*> trows(kGroupDims);
+  std::vector<double> d0, d1, a0, a1;
+  std::vector<char> side;
+  for (int level = 0; level < depth; ++level) {
+    for (std::size_t v = 0; v < n; ++v) {
+      for (std::size_t d = 0; d < kGroupDims; ++d) xt[d * n + v] = x[v * kGroupDims + d];
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> next;
+    std::vector<double> moved_x(x.size());
+    std::vector<std::uint32_t> moved_ids(n);
+    for (const auto& [lo, hi] : ranges) {
+      const std::size_t m = hi - lo;
+      side.assign(m, 0);
+      if (m >= 2) {
+        d0.resize(m);
+        d1.resize(m);
+        a0.resize(m);
+        a1.resize(m);
+        std::vector<double> c0(rows[lo], rows[lo] + kGroupDims);
+        dots(options.backend, &rows[lo], m, c0.data(), kGroupDims, d0.data());
+        const std::size_t far = static_cast<std::size_t>(std::min_element(d0.begin(), d0.end()) - d0.begin());
+        std::vector<double> c1(rows[lo + far], rows[lo + far] + kGroupDims);
+        for (int round = 0; round < 10; ++round) {
+          dots(options.backend, &rows[lo], m, c0.data(), kGroupDims, d0.data());
+          dots(options.backend, &rows[lo], m, c1.data(), kGroupDims, d1.data());
+          bool moved = round == 0;
+          for (std::size_t r = 0; r < m; ++r) {
+            const char sd = d1[r] > d0[r];
+            moved = moved || sd != side[r];
+            side[r] = sd;
+            a1[r] = sd ? 1.0 : 0.0;
+            a0[r] = sd ? 0.0 : 1.0;
+          }
+          if (!moved) break;
+          for (std::size_t d = 0; d < kGroupDims; ++d) trows[d] = &xt[d * n + lo];
+          dots(options.backend, trows.data(), kGroupDims, a0.data(), m, c0.data());
+          dots(options.backend, trows.data(), kGroupDims, a1.data(), m, c1.data());
+          unit(c0);
+          unit(c1);
+        }
+        std::size_t ones = 0;
+        for (const char sd : side) ones += static_cast<std::size_t>(sd);
+        if (ones == 0 || ones == m) {  // all alike: the first half and the second
+          for (std::size_t r = 0; r < m; ++r) side[r] = r >= m / 2;
+        }
+      }
+      std::size_t put = lo;
+      for (const char want : {char{0}, char{1}}) {
+        const std::size_t from = put;
+        for (std::size_t r = 0; r < m; ++r) {
+          if (side[r] != want) continue;
+          if (want) path[ids[lo + r]] |= 1u << level;
+          std::copy(rows[lo + r], rows[lo + r] + kGroupDims, &moved_x[put * kGroupDims]);
+          moved_ids[put++] = ids[lo + r];
+        }
+        if (put > from) next.emplace_back(from, put);
+      }
+    }
+    x.swap(moved_x);
+    ids.swap(moved_ids);
+    for (std::size_t v = 0; v < n; ++v) rows[v] = &x[v * kGroupDims];
+    ranges.swap(next);
+  }
+  out.depth = depth;
+  for (std::size_t r = 0; r < n; ++r) out.of.emplace(hash_text(spelled[order[r]]), path[r]);
+  return out;
+}
 
 Grammar::Grammar() : p_(std::make_unique<Parts>()) {}
 Grammar::~Grammar() = default;
@@ -1327,6 +1650,7 @@ Grammar::Grammar(Grammar&&) noexcept = default;
 Grammar& Grammar::operator=(Grammar&&) noexcept = default;
 
 const std::vector<std::string>& Grammar::upos_tags() const { return p_->upos_list; }
+int Grammar::group_depth() const { return p_->groups.depth; }
 const std::vector<std::string>& Grammar::relations() const { return p_->rels.list; }
 
 void Grammar::annotate(Sentence& sentence) const { p_->annotate(sentence); }
@@ -1435,7 +1759,7 @@ std::string join_words(const std::vector<std::string>& w) {
 
 }  // namespace
 
-Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& options) {
+Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& options, std::string_view text) {
   Grammar g;
   Parts& p = *g.p_;
   Rng rng(options.seed);
@@ -1602,6 +1926,9 @@ Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& opt
     p.ending = t.compile();
   }
 
+  // -- groups of words, from the text, read into words as the grammar reads them --
+  if (!text.empty()) p.groups = p.learn_groups(text, options);
+
   // -- tags --
   std::vector<std::vector<int>> gold_tags(data.size());
   {
@@ -1648,7 +1975,7 @@ Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& opt
       for (const std::size_t s : order) {
         std::vector<std::string> forms;
         for (const Word& w : data[s]->words) forms.push_back(w.form);
-        const TagContext c(forms);
+        const TagContext c(forms, p.groups);
         std::uint64_t t1 = 0x7374617274ull, t2 = 0x7374617274ull;
         for (std::size_t i = 0; i < forms.size(); ++i) {
           const int truth = gold_tags[s][i];
@@ -1788,13 +2115,7 @@ Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& opt
         const int n = static_cast<int>(sent.words.size());
         std::vector<std::vector<int>> kids(static_cast<std::size_t>(n) + 1);
         for (int d = 0; d < n; ++d) kids[static_cast<std::size_t>(e.heads[static_cast<std::size_t>(d)])].push_back(d);
-        ParseContext c;
-        for (const Word& w : sent.words) c.w.push_back(hash_text(lower(w.form)));
-        for (const int tg : parse_tags[e.s]) c.p.push_back(mix(static_cast<std::uint64_t>(tg) + 991));
-        c.w.push_back(0x726f6f74ull);
-        c.p.push_back(0x726f6f74ull);
-        c.lab.resize(static_cast<std::size_t>(nrel));
-        for (int l = 0; l < nrel; ++l) c.lab[static_cast<std::size_t>(l)] = mix(static_cast<std::uint64_t>(l) + 5003);
+        const ParseContext c(sent.words, parse_tags[e.s], p.groups, static_cast<std::size_t>(nrel));
         ParseState st(n);
         const auto gh = [&](int d) { return e.heads[static_cast<std::size_t>(d)]; };
         while (!st.done()) {
@@ -1859,7 +2180,7 @@ Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& opt
 
 namespace {
 constexpr char kMagic[8] = {'C', 'F', 'G', 'R', 'A', 'M', 'M', 'R'};
-constexpr std::uint64_t kFormat = 2;
+constexpr std::uint64_t kFormat = 3;
 
 template <class Map>
 void save_map(Writer& w, const Map& m) {
@@ -1904,6 +2225,17 @@ std::string Grammar::save() const {
   save_map(w, p.word_feats);
   p.rels.save(w);
   p.parser.save(w);
+  // the groups: their depth, then each word's hash (as its difference from the one before) and path
+  w.var(static_cast<std::uint64_t>(p.groups.depth));
+  std::vector<std::pair<std::uint64_t, std::uint32_t>> groups(p.groups.of.begin(), p.groups.of.end());
+  std::sort(groups.begin(), groups.end());
+  w.var(groups.size());
+  std::uint64_t last = 0;
+  for (const auto& [key, path] : groups) {
+    w.var(key - last);
+    w.var(path);
+    last = key;
+  }
   return w.out;
 }
 
@@ -1982,6 +2314,21 @@ Grammar Grammar::load(std::string_view bytes) {
   p.rels.load(r);
   p.parser = Model::load(r);
   if (p.parser.classes != p.classes()) r.bad("a relation model");
+  p.groups.depth = static_cast<int>(r.count(16));
+  {
+    const std::size_t n = r.count(bytes.size());
+    if (n > 0 && p.groups.depth == 0) r.bad("groups of no depth");
+    std::uint64_t last = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::uint64_t step = r.var();
+      const std::uint64_t key = last + step;
+      if ((step == 0 && i > 0) || key < last) r.bad("groups out of order");
+      const std::uint64_t path = r.var();
+      if (path >> p.groups.depth != 0) r.bad("a group deeper than its grammar's");
+      p.groups.of.emplace(key, static_cast<std::uint32_t>(path));
+      last = key;
+    }
+  }
   if (r.at != bytes.size()) r.bad("bytes after the grammar");
   return g;
 }
@@ -2168,6 +2515,7 @@ std::string pack_sentences(const std::vector<Sentence>& sentences) {
       w.text(x.rel);
       put_int(w, static_cast<std::int64_t>(x.start));
       put_int(w, static_cast<std::int64_t>(x.end));
+      put_int(w, x.group);
     }
   }
   return w.out;

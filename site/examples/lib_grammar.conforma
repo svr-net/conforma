@@ -7,7 +7,7 @@ def treebank() -> String {
 }
 
 def run() -> Result<Unit, String> with io {
-  let grammar = try grammar_learn(treebank());
+  let grammar = try grammar_learn(treebank(), "");
   try grammar_load("tiny", grammar);
   print(try grammar_relations("tiny"));
   let found = try sentences("tiny", "Tennis is a sport.");

@@ -3966,6 +3966,7 @@ bool EcHnsw::fit_in(const std::vector<std::uint32_t>& in, const Vec& start, doub
   // so a ball of radius rr there lies in all of them while delta <= depth - rr. Then smaller.
   double rr = std::min(radius, 0.5 * depth);
   for (int smaller = 0; smaller < 3; ++smaller, rr *= 0.5) {
+    if (smaller > 0 && rr == 0.0) break;  // a point is no smaller the second time
     if (ball_fits(x, rr, first, allowed)) {
       *centre = x;
       *r = rr;
@@ -3991,8 +3992,7 @@ bool EcHnsw::fit_in(const std::vector<std::uint32_t>& in, const Vec& start, doub
 std::vector<Label> EcHnsw::fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
                                       const std::vector<std::string>& tags) {
   need_channels("fit_sphere");
-  const double r0 = clamp_radius(radius);
-  if (r0 <= 0.0) throw std::invalid_argument("a sphere's radius must be greater than 0");
+  const double r0 = clamp_radius(radius);  // 0: a point
   if (centre.size() != dim_) throw std::invalid_argument("vector dimension does not match the space");
   if (by_label_.count(label) != 0) throw std::invalid_argument("label already present in the index");
   if (within.empty()) throw std::invalid_argument("a sphere is fitted within one sphere at least");
@@ -4143,7 +4143,11 @@ std::vector<Label> EcHnsw::fit_sphere(Label label, const Vec& centre, double rad
   for (const std::uint32_t s : in) {
     if (std::find(lies.begin(), lies.end(), s) != lies.end()) out.push_back(node(s).label);
   }
-  (void)insert_sphere(label, at, r, key, tags);
+  if (r > 0.0) {
+    (void)insert_sphere(label, at, r, key, tags);
+  } else {
+    (void)insert_point(label, at, key, tags);
+  }
   return out;
 }
 

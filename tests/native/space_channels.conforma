@@ -83,5 +83,8 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
   print(edges_of(S, "e"), edges_out(S, "n", "in"), edges_in(S, "e", "road"));
   let with_edges = save_bytes(S);
   print(load_bytes(W, with_edges), edge_count(W), remove_edges(S, ["e"], ["n"], ["road"]), edge_count(S));
+
+  // A radius of 0 fits a point: in the lens of near and side, on no entry.
+  print(fit_caps(S, ["spot"], [[0.0, 1.0, 0.0]], [0.0], [["near", "side"]]), grade(S, "spot"), meets(S, "spot", "inside"));
   return Ok();
 }

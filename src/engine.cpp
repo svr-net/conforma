@@ -3077,7 +3077,7 @@ class Vm {
       rs.reserve(radii.size());
       for (const RuntimeValue& c : centres) vs.emplace_back(position(space, c));
       for (const double radius : radii) {
-        if (!(radius > 0.0) || !std::isfinite(radius)) throw RuntimeError("a sphere's radius must be a finite number greater than 0", span);
+        if (!(radius >= 0.0) || !std::isfinite(radius)) throw RuntimeError("a radius must be a finite number of 0 or more (0: a point)", span);
         rs.emplace_back(radius);
       }
       for (const RuntimeValue& within : withins) {

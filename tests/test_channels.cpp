@@ -633,6 +633,42 @@ TEST(channels, a_sphere_that_fits_nowhere_is_not_put_in) {
   CHECK(sound(index));
 }
 
+TEST(channels, a_fitted_point_lies_where_its_spheres_overlap) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(10, polar(0.5, 0.0), 0.6, 1);    // a
+  index.insert_sphere(11, polar(0.5, kPi), 0.6, 2);    // b: crosses a over the pole
+  index.insert_sphere(12, polar(2.0, 0.0), 0.3, 3);    // c: apart from both
+  index.insert_sphere(13, polar(0.75, 0.0), 0.1, 4);   // d: in a, off its centre
+  Vec at;
+  // Proposed in a alone, to lie in a and b: a point, in their lens, at the pole.
+  CHECK(index.fit_sphere(20, polar(0.3, 0.0), 0.0, {10, 11}, 5) == (Labels{10, 11}));
+  CHECK(index.grade_of(20) == Grade::Point);
+  CHECK(index.meets(20, Meet::Inside) == (Labels{10, 11}));
+  CHECK(index.point_of(20, at));
+  CHECK(apart(at, kNorth) < 1e-6);
+  // Proposed where it lies in each sphere asked for: kept as proposed.
+  CHECK(index.fit_sphere(21, polar(0.3, 0.3), 0.0, {10}, 6) == Labels{10});
+  CHECK(index.point_of(21, at));
+  CHECK(apart(at, polar(0.3, 0.3)) < 1e-6);
+  // Proposed in d, which it may not lie in: moved to the centre of a, where nothing is.
+  CHECK(index.fit_sphere(22, polar(0.75, 0.0), 0.0, {10}, 7) == Labels{10});
+  CHECK(index.meets(22, Meet::Inside) == Labels{10});
+  CHECK(index.point_of(22, at));
+  CHECK(apart(at, polar(0.5, 0.0)) < 1e-6);
+  // Proposed on 21, and the centre of a holds 22: it goes elsewhere in a, on no entry and in no sphere but a.
+  CHECK(index.fit_sphere(23, polar(0.3, 0.3), 0.0, {10}, 8) == Labels{10});
+  CHECK(index.meets(23, Meet::Inside) == Labels{10});
+  CHECK(index.point_of(23, at));
+  CHECK(apart(at, polar(0.3, 0.3)) > 1e-6);
+  CHECK(apart(at, polar(0.5, 0.0)) > 1e-6);
+  // a and c have no lens: it lies in a, where it was proposed, and not in c.
+  CHECK(index.fit_sphere(24, polar(0.4, -0.5), 0.0, {10, 12}, 9) == Labels{10});
+  CHECK(index.point_of(24, at));
+  CHECK(apart(at, polar(0.4, -0.5)) < 1e-6);
+  CHECK(index.under(10).size() >= 5);
+  CHECK(sound(index));
+}
+
 TEST(channels, fitting_a_sphere_checks_what_it_is_given) {
   EcHnsw index(space_of(Model::Spherical), channel_params());
   index.insert_sphere(10, kNorth, 0.5, 1);
@@ -640,7 +676,7 @@ TEST(channels, fitting_a_sphere_checks_what_it_is_given) {
   CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {}, 3));                    // within nothing
   CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {1}, 3));                   // within a point
   CHECK_THROWS(index.fit_sphere(20, kNorth, 0.1, {99}, 3));                  // within nothing known
-  CHECK_THROWS(index.fit_sphere(20, kNorth, 0.0, {10}, 3));                  // no radius
+  CHECK_THROWS(index.fit_sphere(20, kNorth, -0.1, {10}, 3));                 // a radius below 0
   CHECK_THROWS(index.fit_sphere(10, kNorth, 0.1, {10}, 3));                  // a label it holds
   CHECK_THROWS(index.fit_sphere(20, Vec{1.0, 0.0}, 0.1, {10}, 3));           // the wrong dimension
   EcHnsw plain(space_of(Model::Spherical), HnswParams{});

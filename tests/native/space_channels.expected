@@ -24,4 +24,5 @@ Err(`load` needs an empty space: `U` holds 10 entries)
 3 3
 [[e, road, n], [pole, road, e]] [near] [pole]
 Ok(16) 3 1 2
+[[near, side]] 1 [near, side]
 exit 0

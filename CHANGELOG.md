@@ -5,6 +5,24 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Many pairs and circles in one message, with tags, and the points each was made from
+
+- `insert_pairs(S, names, as, bs[, tags])` and `insert_circles(S, names, as, bs, cs[, tags])`
+  put many pairs or circles in a space with channels in one message, in the order given; each
+  is checked before any is put in, and the error names the one that cannot be made.
+  `insert_pair` and `insert_circle` take tags too.
+- `ends(S, name)`: the points a pair or circle was made from, in the order given when it was
+  made, those still there.
+- A pair reads its points' coordinates while they are where they were, and keeps a copy of its
+  two ends only before one of them moves or is removed: in a space of 16 numbers a pair took
+  924 bytes and takes 604 (measured with `space_bytes`, 20,000 points and 40,000 pairs).
+- A new point is checked against the space's circles only: it looked at every pair and circle
+  of the space, so a space of many pairs grew slower with each point.
+- A point that moves still ends the pairs and circles made from it (`"end"` / `"joins"`), as
+  the reference says: it was made from it. Before, a point that moved away no longer ended
+  them, and ended them again when it came back to the same place. A removed point ends them
+  no longer, as before. The test `channels.a_pair_joins_two_points` is rewritten for it.
+
 ## 1.2.0
 
 Grammars learned from treebanks: a program learns from a treebank in CoNLL-U how to read text

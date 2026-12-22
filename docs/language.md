@@ -3942,7 +3942,7 @@ links are found exactly when an entry comes in:
 |---|---|
 | `"inside"` / `"holds"` | `a` is in the closed ball of the sphere `b`: a point, a pair (both its points), a circle (all of it), or a sphere (`d + ra <= rb`; of two equal spheres the older holds the newer) |
 | `"on"` / `"through"` | `a` is a point on the boundary of the sphere `b`, a point on the circle `b`, or a pair whose points are both on the circle `b` |
-| `"end"` / `"joins"` | `a` is one of the two points the pair `b` was made from |
+| `"end"` / `"joins"` | `a` is one of the points the pair or circle `b` was made from: it still is after it moves, and no longer once it is removed |
 | `"overlaps"` | `a` and `b` are spheres that cross: they share more than a point (`d < ra + rb`, beyond the 1e-9 of the diameter that "on" allows) and neither holds the other. It is its own converse |
 
 Containment is kept as its direct links only: an entry links to the smallest spheres that
@@ -3957,7 +3957,10 @@ outside that holder, among the spheres that cross the holder. Nothing is scanned
 of a quarter turn, pi / (2 sqrt(kappa)), is a plane), and `insert_pair` and `insert_circle`
 make pairs and circles from points that are there. A pair is routed at the middle of the
 arc between its points; a circle at its centre on the sphere (a great circle, a line, at
-its first point). A pair or a circle stays where it was made when its points move or go.
+its first point). A pair or a circle stays where it was made when its points move or go: a
+pair reads its points' coordinates while they are where they were, and keeps a copy of its
+two ends before one of them moves or is removed, so a space of many pairs between few points
+holds no coordinates twice. A new point is checked against the circles only, not the pairs.
 
 ```conforma
 space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }
@@ -4006,8 +4009,11 @@ true [near]
 
 | Call | Gives |
 |---|---|
-| `insert_pair(S, name, a, b)` | the pair of the points `a` and `b`, as an entry: its top layer. An error when `a` or `b` is no point, when they are one point, or when they are antipodal (no one arc joins them) |
-| `insert_circle(S, name, a, b, c)` | the circle through the points `a`, `b` and `c`: its top layer. An error when two of them are one point |
+| `insert_pair(S, name, a, b)`, `insert_pair(S, name, a, b, tags)` | the pair of the points `a` and `b`, as an entry: its top layer. An error when `a` or `b` is no point, when they are one point, or when they are antipodal (no one arc joins them) |
+| `insert_circle(S, name, a, b, c)`, `insert_circle(S, name, a, b, c, tags)` | the circle through the points `a`, `b` and `c`: its top layer. An error when two of them are one point |
+| `insert_pairs(S, names, as, bs)`, `insert_pairs(S, names, as, bs, tags)` | many pairs in one message, the pair `names[i]` of the points `as[i]` and `bs[i]` (with the tags `tags[i]`), in the order given; every one or none: each is checked before any is put in. The number inserted |
+| `insert_circles(S, names, as, bs, cs)`, `insert_circles(S, names, as, bs, cs, tags)` | many circles in one message, the same way |
+| `ends(S, name)` | the points the pair or circle was made from, in the order given when it was made, those still there; none for a point or a sphere |
 | `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
 | `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"`, `"joins"` or `"overlaps"`), directly, in the order they came in |
 | `over(S, name)` | every sphere that holds the entry, the smallest radius first (`.dist` is the radius) |
@@ -4026,6 +4032,33 @@ looks at every entry no sphere holds, or at every point; the rest walks the link
 with channels is saved and loaded as any other; loading it into a space declared without
 them, or the other way round, is an error that says so. `channels: one`, the default, is
 the one graph of every entry.
+
+Many pairs or circles come in one message with `insert_pairs` and `insert_circles`, each
+with its tags, and `ends` gives the points each was made from, in their order. A pair whose
+point moves stays where it was made, and the point still ends it:
+
+```conforma
+space Map { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+insert_cap(Map, "north", [0.0, 0.0, 1.0], 0.9);
+insert_all(Map, ["a", "b", "c", "d"], [[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [-1.0, 0.0, 1.0], [0.0, 0.0, -1.0]]);
+print(insert_pairs(Map, ["a-b", "b-c", "c-d"], ["a", "b", "c"], ["b", "c", "d"], [["road"], ["road"], ["ferry"]]));
+print(insert_circles(Map, ["ring"], ["a"], ["b"], ["c"]));
+print(ends(Map, "b-c"), ends(Map, "ring"), tags(Map, "c-d"));
+print(meets(Map, "b", "end"), meets(Map, "north", "holds"), meets(Map, "ring", "through"));
+update(Map, "c", [0.0, -1.0, 0.0]);                 // c moves out of north
+print(meets(Map, "c", "end"), meets(Map, "b-c", "inside"), meets(Map, "c", "inside"));
+```
+
+prints
+
+```
+3
+1
+[b, c] [a, b, c] [ferry]
+[a-b, b-c] [a, b, c, a-b, b-c, ring] [a, b, c, a-b, b-c]
+[b-c, c-d] [north] []
+```
 
 ### The graph
 

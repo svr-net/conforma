@@ -577,11 +577,17 @@ class EcHnsw {
                                 const std::vector<std::string>& tags = {});
   /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;
   /// its radius is half the arc. In an elliptic space b is taken on a's side.
-  int insert_pair(Label label, Label a, Label b, std::uint64_t key);
+  int insert_pair(Label label, Label a, Label b, std::uint64_t key, const std::vector<std::string>& tags = {});
   /// The circle through the points a, b and c (grade 3): the sphere's section by the plane of
   /// the three, routed at its centre on the sphere (a great circle, a line, at a). In an
   /// elliptic space b and c are taken on a's side. Throws when two of them are one point.
-  int insert_circle(Label label, Label a, Label b, Label c, std::uint64_t key);
+  int insert_circle(Label label, Label a, Label b, Label c, std::uint64_t key, const std::vector<std::string>& tags = {});
+  /// Why the pair (two points) or the circle (three) through `points` cannot be made: the
+  /// message insert_pair or insert_circle would throw, empty when it can.
+  std::string shape_error(const std::vector<Label>& points) const;
+  /// The points the pair or circle `label` was made from that are still there, in the order
+  /// given when it was made; none for any other entry.
+  std::vector<Label> ends(Label label) const;
   /// The entry's grade: None for an unknown label or an index without channels.
   Grade grade_of(Label label) const;
   /// The live entries `label` meets as `how` (direct links), by label.
@@ -788,18 +794,26 @@ class EcHnsw {
   void rebuild_tag_members();
   // Nodes that have had a radius > 0 (the scans of the caps look only at these).
   std::vector<std::uint32_t> cap_ids_;
+  std::vector<std::uint32_t> circle_ids_;  ///< the circles, in the order made (some may be removed)
   // --- channels by grade: what each node is and what it meets (empty without channels) ---
   struct MeetRef {
     std::uint32_t id = 0;
     Meet how = Meet::Inside;
   };
-  /// A pair or a circle: the points it was made from and its geometry, kept with it so that
-  /// it stays what it was when a point it was made from is removed.
+  /// A pair or a circle: the points it was made from and its geometry. A pair keeps no
+  /// coordinates of its own while its points are where they were when it was made: it reads
+  /// their rows. Before one of them moves or goes it keeps a copy of both ends, so that it
+  /// stays where it was made. A circle keeps the geometry of its plane.
   struct Shape {
-    std::vector<std::uint32_t> through;  ///< the points (a pair: 2, a circle: 3)
-    Vec a, b;      ///< a pair: its ends; a circle: an orthonormal basis of its plane's direction
-    Vec foot;      ///< a circle: the point of its plane nearest the origin (0 for a line)
-    double radius = 0.0;  ///< geodesic: half the pair's arc, the circle's radius
+    std::uint32_t through[3] = {kNone, kNone, kNone};  ///< the points (a pair: 2, a circle: 3)
+    std::uint32_t points = 0;  ///< how many of `through` there are
+    double radius = 0.0;       ///< geodesic: half the pair's arc, the circle's radius
+    /// A pair: nothing, or its two ends (dim numbers each) once a point moved or went. A
+    /// circle: an orthonormal basis u, v of its plane's directions, then the point of its
+    /// plane nearest the origin (0 for a line), dim numbers each.
+    Vec geo;
+    const std::uint32_t* begin() const noexcept { return through; }
+    const std::uint32_t* end() const noexcept { return through + points; }
   };
   /// Node ids with O(1) add, erase and membership (the place of each in `ids`).
   struct IdSet {
@@ -849,6 +863,17 @@ class EcHnsw {
   bool balls_cross(std::uint32_t s, std::uint32_t t) const;
   /// Whether the point p lies on the circle c.
   bool on_circle(std::uint32_t c, const double* p) const;
+  /// The ends of the pair x into a and b: its copies, or the rows of its points (in an
+  /// elliptic space the second on the first's side).
+  void pair_ends(std::uint32_t x, Vec& a, Vec& b) const;
+  /// The pairs made from the point p that read its row keep a copy of their ends: p is about
+  /// to move or go.
+  void keep_pair_ends(std::uint32_t p);
+  /// The shape of a pair (2 points) or a circle (3) through `points` and the centre it is routed
+  /// at, or why there is none: an error message, empty when the shape is made.
+  std::string make_shape(const std::vector<Label>& points, Shape* shape, Vec* centre) const;
+  /// Inserts the pair or circle made by make_shape: its top layer.
+  int insert_shape(Label label, Shape shape, const Vec& centre, Grade grade, std::uint64_t key, const std::vector<std::string>& tags);
   /// The smallest spheres that hold the node x (x left out): a walk down from the roots.
   std::vector<std::uint32_t> holders_of(std::uint32_t x) const;
   /// a meets b as `how`, and b meets a as its converse; both nodes are marked for the next save.
@@ -869,8 +894,9 @@ class EcHnsw {
   void cross_new(std::uint32_t s, std::uint32_t start, const std::vector<std::uint32_t>& met);
   /// Everything the new node x meets, linked (the node is linked in its channel already).
   void meet_new(std::uint32_t x);
-  /// What x meets, unlinked: what a sphere held goes to the spheres that held it.
-  void unmeet(std::uint32_t x);
+  /// What x meets, unlinked: what a sphere held goes to the spheres that held it. With
+  /// `keep_ends`, a point keeps ending the pairs and circles made from it.
+  void unmeet(std::uint32_t x, bool keep_ends = false);
   /// roots_ and free_ again from the links (after a load or compact).
   void rebuild_roots();
   /// The live nodes of `ch` nearest q: a channel's own search.

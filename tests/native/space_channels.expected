@@ -19,4 +19,6 @@ Err(`load` needs an empty space: `U` holds 10 entries)
 [near] [side]
 [[near, side], [lens]]
 [near, side] [lens] [inner]
+2 1
+[w, n] [s, n, w] [] [road] [e-n, w-n]
 exit 0

@@ -758,12 +758,69 @@ TEST(channels, a_pair_joins_two_points) {
   CHECK(index.remove(2));
   CHECK(index.meets(70, Meet::Joins) == Labels{1});
   CHECK(index.meets(70, Meet::Inside) == Labels{60});
-  // A point moved away from the pair it ends, and back.
+  // A point moved away from the pair it ends still ends it: the pair was made from it, and
+  // stays where it was made.
   CHECK(index.update_vec(1, kSouth));
-  CHECK(index.meets(70, Meet::Joins).empty());
+  CHECK(index.meets(70, Meet::Joins) == Labels{1});
+  CHECK(index.meets(70, Meet::Inside) == Labels{60});
   CHECK(index.update_vec(1, polar(0.1, 0.0)));
   CHECK(index.meets(70, Meet::Joins) == Labels{1});
   CHECK(sound(index));
+}
+
+TEST(channels, a_pair_reads_its_points_until_one_moves) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(60, kNorth, 0.3, 1);
+  index.insert_point(1, polar(0.1, 0.0), 2);
+  index.insert_point(2, polar(0.1, kPi / 2), 3);
+  index.insert_point(3, polar(0.2, kPi), 4);
+  const std::uint64_t before = index.memory_bytes();
+  index.insert_pair(70, 1, 2, 5, {"near"});
+  const std::uint64_t lean = index.memory_bytes() - before;
+  CHECK(index.ends(70) == (Labels{1, 2}));
+  CHECK(index.tags_of(70) == std::vector<std::string>{"near"});
+  CHECK(index.meets(70, Meet::Inside) == Labels{60});
+  // Moving point 1 out of the sphere leaves the pair where it was made: it keeps a copy of
+  // both ends (2 x 3 numbers more), and point 1 still ends it.
+  CHECK(index.update_vec(1, polar(1.0, 0.0)));
+  CHECK(index.memory_bytes() >= before + lean + 6 * sizeof(double));
+  CHECK(index.meets(70, Meet::Inside) == Labels{60});
+  CHECK(index.meets(1, Meet::End) == Labels{70});
+  CHECK(index.meets(1, Meet::Inside).empty());
+  CHECK(sound(index));
+  // A pair made after the move reads the moved point's row: it does not lie in the sphere.
+  index.insert_pair(71, 1, 3, 6);
+  CHECK(index.meets(71, Meet::Inside).empty());
+  CHECK(index.ends(71) == (Labels{1, 3}));
+  // Removing a point: the pairs made from it keep their place, and their other end.
+  CHECK(index.remove(3));
+  CHECK(index.ends(71) == Labels{1});
+  CHECK(index.meets(71, Meet::Joins) == Labels{1});
+  CHECK(sound(index));
+  CHECK(index.ends(1).empty());   // a point is made from nothing
+  CHECK(index.ends(999).empty()); // no such entry
+}
+
+TEST(channels, why_a_pair_or_a_circle_cannot_be_made) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(60, kNorth, 0.3, 1);
+  index.insert_point(1, polar(0.1, 0.0), 2);
+  index.insert_point(2, polar(0.1, kPi / 2), 3);
+  index.insert_point(3, polar(0.2, kPi), 4);
+  index.insert_point(4, kSouth, 5);
+  index.insert_point(5, kNorth, 6);
+  CHECK(index.shape_error({1, 2}).empty());
+  CHECK(index.shape_error({1, 2, 3}).empty());
+  CHECK(index.shape_error({1}) == "a pair is made from two points and a circle from three");
+  CHECK(index.shape_error({1, 999}) == "label not present in the index");
+  CHECK(index.shape_error({1, 60}) == "a pair or a circle is made from points");
+  CHECK(index.shape_error({1, 1}) == "the two points of a pair are one point");
+  CHECK(index.shape_error({4, 5}) == "the points of a pair are antipodal: no one arc joins them");
+  CHECK(index.shape_error({1, 2, 1}) == "two of the points of a circle are one point");
+  EcHnsw plain(space_of(Model::Spherical), {});
+  plain.insert(1, polar(0.1, 0.0));
+  plain.insert(2, polar(0.1, kPi / 2));
+  CHECK(plain.shape_error({1, 2}) == "pairs and circles need a space with channels (channels: grade)");
 }
 
 TEST(channels, in_an_elliptic_space_a_pair_is_taken_on_one_side) {
@@ -1075,6 +1132,50 @@ TEST(channels, an_index_with_channels_saves_and_loads) {
   std::filesystem::remove(path);
 }
 
+TEST(channels, a_pair_saved_while_it_reads_its_points_and_after_one_moved) {
+  const Space space = space_of(Model::Spherical);
+  EcHnsw index(space, channel_params());
+  index.insert_sphere(100, kNorth, 0.5, 1);
+  index.insert_point(1, polar(0.2, 0.0), 2);
+  index.insert_point(2, polar(0.2, 2.0), 3);
+  index.insert_pair(10, 1, 2, 4, {"road"});
+  const std::string path = temp_path("lean");
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->ends(10) == (Labels{1, 2}));
+    CHECK(loaded->tags_of(10) == std::vector<std::string>{"road"});
+    CHECK(loaded->meets(10, Meet::Inside) == Labels{100});
+  }
+  // Point 2 moves out of the sphere: the pair keeps its ends, and the next save says so.
+  CHECK(index.update_vec(2, polar(1.5, 2.0)));
+  save_to(index, path, false);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->meets(2, Meet::Inside).empty());
+    CHECK(loaded->meets(10, Meet::Inside) == Labels{100});
+    CHECK(loaded->meets(2, Meet::End) == Labels{10});
+    // Loaded, it still stays where it was made when the other point moves.
+    CHECK(loaded->update_vec(1, polar(1.5, 0.0)));
+    CHECK(loaded->meets(10, Meet::Inside) == Labels{100});
+  }
+  // Point 1 goes, and the space is compacted: the pair keeps its place and its other end.
+  CHECK(index.remove(1));
+  CHECK_EQ(index.compact(), std::size_t{1});
+  CHECK(sound(index));
+  CHECK(index.ends(10) == Labels{2});
+  CHECK(index.meets(10, Meet::Inside) == Labels{100});
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->ends(10) == Labels{2});
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(channels, a_saved_index_with_channels_that_does_not_fit_does_not_load) {
   const HnswParams params = channel_params();
   using Records = std::vector<std::pair<std::uint8_t, spacefile::Out>>;
@@ -1140,6 +1241,61 @@ TEST(channels, a_saved_index_with_channels_that_does_not_fit_does_not_load) {
                {spacefile::kState, state_record(1, 1)},
                {spacefile::kChannels, channels_record({{kNone, -1}, {0, 0}, {kNone, -1}, {kNone, -1}, {kNone, -1}})}},
        "a meet with an entry that does not exist");
+  // A circle saved without its plane, and a pair's ends with the first missing.
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(3);
+  g.u8(1);
+  g.u32(0);
+  for (int v = 0; v < 3; ++v) g.u32(0);
+  g.f64(0.5);
+  fits(with_grade(g), "a shape without its geometry");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(0);
+  g.u32(0);
+  g.u32(3);
+  for (int v = 0; v < 3; ++v) g.f64(0.0);
+  g.u32(0);
+  g.f64(0.5);
+  fits(with_grade(g), "a shape's vectors out of order");
+  g = spacefile::Out{};
+  g.u32(0);
+  g.u8(2);
+  g.u8(1);
+  g.u32(0);
+  g.u32(3);
+  for (int v = 0; v < 3; ++v) g.f64(0.0);
+  g.u32(0);
+  g.u32(0);
+  g.f64(0.5);
+  fits(with_grade(g), "a shape without its geometry");
+  // A pair that reads its points' rows, made from an entry that is no point, or from one point.
+  const auto lean_pair = [](std::vector<std::uint32_t> through) {
+    spacefile::Out o;
+    o.u32(0);
+    o.u8(2);
+    o.u8(1);
+    o.u32(static_cast<std::uint32_t>(through.size()));
+    for (const std::uint32_t t : through) o.u32(t);
+    for (int v = 0; v < 3; ++v) o.u32(0);
+    o.f64(0.5);
+    o.u32(0);
+    return o;
+  };
+  const auto pair_channel = channels_record({{kNone, -1}, {kNone, -1}, {0, 0}, {kNone, -1}, {kNone, -1}});
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, lean_pair({0, 0})},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, pair_channel}},
+       "a pair reads the row of an entry that is no point");
+  fits(Records{{spacefile::kNode, node_record(0, 1, kNorth)},
+               {spacefile::kGrade, lean_pair({0})},
+               {spacefile::kState, state_record(1, 1)},
+               {spacefile::kChannels, pair_channel}},
+       "a pair reads the row of a point that went");
   // A grade for an entry that is not there.
   fits(Records{{spacefile::kGrade, grade_record(3, 1)}}, "a change to an entry that does not exist");
   const auto chan = [](std::uint32_t point_entry, std::uint32_t sphere_entry) {

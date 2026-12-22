@@ -4160,7 +4160,7 @@ const char kGrammar[] = R"conforma(// std:grammar - text read by a grammar learn
 // `grammar_load(name, grammar)` gives a name its grammar for the rest of the program;
 // `sentences` reads text with it. Reading is a function of the name and the text, so it may run
 // in `par_collect`. Nothing in the text is kept by the grammar.
-
+//
 // A word as the grammar read it. `form` is the word as written, `lemma` its base form, `upos`
 // its part of speech (the universal tags: NOUN, VERB, PROPN, ...), `xpos` the treebank's own
 // tag, `feats` its features ("Number=Plur|Person=3"), `head` the number of the word it depends

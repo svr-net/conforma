@@ -24,3 +24,4 @@ Err(line 1: a word is 10 fields separated by tabs, not 3)
 Err(a grammar learns from sentences, and there are none)
 scores 14 1 1 1 0.857143 1 0
 [5, 4, 5, 0, 7]
+exit 0

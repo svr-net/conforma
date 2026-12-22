@@ -4519,19 +4519,26 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
     // made, so that a load gives both back in that order: an edge is written once it is the
     // first left of its start's edges out and the first left of its end's edges in. The order
     // the edges were made is one such order, so one of them always is.
+    // An entry is on `ready` once for each time its first edge left out becomes the first left
+    // into its end as well: when the entry's own edge before it is written, or when the edge
+    // before it into its end is; so it is never on it twice.
     std::vector<std::uint32_t> out_at(count_, 0);
     std::vector<std::uint32_t> in_at(count_, 0);
-    std::vector<std::uint32_t> ready;  // entries whose first edge left out is first at its end too
-    const auto first_at_both = [&](std::uint32_t from) {
+    std::vector<std::uint32_t> ready;
+    // Whether the first edge left out of `from` goes to `to` with `tag`.
+    const auto first_out = [&](std::uint32_t from, std::uint32_t to, std::uint32_t tag) {
       const auto& outs = out_list(from);
-      if (out_at[from] >= outs.size()) return false;
-      const EdgeRef& e = outs[out_at[from]];
-      const auto& ins = in_list(e.other);
-      return in_at[e.other] < ins.size() && ins[in_at[e.other]].other == from && ins[in_at[e.other]].tag == e.tag;
+      return out_at[from] < outs.size() && outs[out_at[from]].other == to && outs[out_at[from]].tag == tag;
+    };
+    // Whether the first edge left into `to` comes from `from` with `tag`.
+    const auto first_in = [&](std::uint32_t to, std::uint32_t from, std::uint32_t tag) {
+      const auto& ins = in_list(to);
+      return in_at[to] < ins.size() && ins[in_at[to]].other == from && ins[in_at[to]].tag == tag;
     };
     for (std::uint32_t id = 0; id < count_; ++id) {
       trim_now();
-      if (first_at_both(id)) ready.push_back(id);
+      const auto& outs = out_list(id);
+      if (!outs.empty() && first_in(outs[0].other, id, outs[0].tag)) ready.push_back(id);
     }
     while (ok && !ready.empty()) {
       trim_now();
@@ -4541,12 +4548,17 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
       add(EdgeOp{from, e.other, e.tag, false});
       ++out_at[from];
       ++in_at[e.other];
-      if (first_at_both(from)) ready.push_back(from);
-      // The edge now first into its end: its start may be ready (unless it is this one's, just seen).
+      // The next edge out of `from`, if it is first into its end too.
+      const auto& outs = out_list(from);
+      const bool next_out = out_at[from] < outs.size() && first_in(outs[out_at[from]].other, from, outs[out_at[from]].tag);
+      if (next_out) ready.push_back(from);
+      // The next edge into the end, if it is first out of its start too (and not the edge just
+      // put on `ready` as the next out of `from`).
       const auto& ins = in_list(e.other);
       if (in_at[e.other] < ins.size()) {
-        const std::uint32_t start = ins[in_at[e.other]].other;
-        if (start != from && first_at_both(start)) ready.push_back(start);
+        const EdgeRef& g = ins[in_at[e.other]];
+        const bool same = next_out && g.other == from && outs[out_at[from]].other == e.other && outs[out_at[from]].tag == g.tag;
+        if (!same && first_out(g.other, e.other, g.tag)) ready.push_back(g.other);
       }
     }
   } else {

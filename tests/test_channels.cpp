@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "conforma/engine.hpp"
@@ -1340,6 +1341,38 @@ TEST(edges, saved_whole_and_loaded_in_the_order_they_were_made) {
     CHECK(twice->edges_in(1) == in);
     CHECK(twice->edges_out(2) == loaded->edges_out(2));
     std::filesystem::remove(again);
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(edges, many_made_and_removed_at_random_load_in_the_order_they_were_made) {
+  // 2000 edges among 40 entries, with three tags, many between the same two entries and some
+  // made twice, then every seventh removed: each entry's edges out and in, loaded, are as they
+  // were, in the same order.
+  const Space space = space_of(Model::Spherical);
+  EcHnsw index(space, channel_params());
+  for (Label l = 1; l <= 40; ++l) index.insert_point(l, polar(0.05 * static_cast<double>(l), static_cast<double>(l)), l + 1);
+  std::uint64_t x = 88172645463325252ull;
+  std::vector<std::tuple<Label, Label, std::string>> made;
+  while (made.size() < 2000) {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    const Label from = x % 40 + 1;
+    const Label to = (x >> 20) % 40 + 1;
+    if (from == to) continue;
+    made.emplace_back(from, to, "t" + std::to_string((x >> 40) % 3));
+    index.insert_edge(from, to, std::get<2>(made.back()));
+  }
+  for (std::size_t i = 0; i < made.size(); i += 7) index.remove_edge(std::get<0>(made[i]), std::get<1>(made[i]), std::get<2>(made[i]));
+  const std::string path = temp_path("edge-random");
+  save_to(index, path, true);
+  const auto loaded = load_from(path, space, channel_params());
+  CHECK(sound(*loaded));
+  CHECK_EQ(loaded->edge_count(), index.edge_count());
+  for (Label l = 1; l <= 40; ++l) {
+    CHECK(loaded->edges_out(l) == index.edges_out(l));
+    CHECK(loaded->edges_in(l) == index.edges_in(l));
   }
   std::filesystem::remove(path);
 }

@@ -5165,6 +5165,31 @@ struct Checker::Impl {
       const std::shared_ptr<Type>& part = fn == "keys" ? m.elem : m.elem2;
       return list_of(part ? *part : make(K::Any));
     }
+    // Grammars learned from treebanks (std:grammar): learning and reading are functions of their arguments; loading
+    // gives a name its grammar for the rest of the program.
+    if (fn == "grammar_learn") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the treebank, in CoNLL-U");
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "grammar_load") {
+      need(kIo, &e, e.span, "`grammar_load`");
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), list_of(make(K::U8)), "the grammar");
+      }
+      return result_of(make(K::Unit), make(K::String));
+    }
+    if (fn == "grammar_read" || fn == "grammar_scores") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), make(K::String), fn == "grammar_read" ? "the text" : "the treebank, in CoNLL-U");
+      }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "grammar_relations" || fn == "grammar_tags") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
+      return result_of(list_of(make(K::String)), make(K::String));
+    }
     if (fn == "bytes") {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "`bytes`");
       return list_of(make(K::U8));

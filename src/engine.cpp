@@ -47,6 +47,7 @@
 #include "conforma/ecga.hpp"
 #include "conforma/ecga_ops.hpp"
 #include "conforma/geometry.hpp"
+#include "conforma/grammar.hpp"
 #include "conforma/interop.hpp"
 #include "conforma/kernel.hpp"
 #include "conforma/math.hpp"
@@ -3191,6 +3192,39 @@ class Vm {
     }
   }
 
+  // The built-ins of std:grammar (include/conforma/grammar.hpp).
+  static RuntimeValue grammar_builtin(const std::string& fn, const Args& a) {
+    const auto bytes_of = [](const std::string& s) { return RuntimeValue(BytesV{std::vector<std::uint8_t>(s.begin(), s.end())}); };
+    const auto loaded = [&a]() -> const grammar::Grammar* { return grammar::installed(to_text(a.at(0))); };
+    const auto none = [&a]() { return result_err("no grammar is loaded under the name `" + to_text(a.at(0)) + "`"); };
+    if (fn == "grammar_learn" || fn == "grammar_scores") {
+      std::string why;
+      const std::vector<grammar::Sentence> bank = grammar::read_conllu(to_text(a.at(fn == "grammar_learn" ? 0 : 1)), why);
+      if (!why.empty()) return result_err(why);
+      if (fn == "grammar_scores") {
+        const grammar::Grammar* g = loaded();
+        if (g == nullptr) return none();
+        return result_ok(bytes_of(grammar::pack_scores(g->evaluate(bank))));
+      }
+      try {
+        return result_ok(bytes_of(grammar::Grammar::train(bank).save()));
+      } catch (const std::exception& e) {
+        return result_err(e.what());
+      }
+    }
+    if (fn == "grammar_load") {
+      const std::vector<std::uint8_t> data = to_bytes(a.at(1));
+      const std::string why = grammar::install(to_text(a.at(0)), std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+      return why.empty() ? result_ok() : result_err(why);
+    }
+    const grammar::Grammar* g = loaded();
+    if (g == nullptr) return none();
+    if (fn == "grammar_read") return result_ok(bytes_of(grammar::pack_sentences(g->read(to_text(a.at(1))))));
+    ValueList names;
+    for (const std::string& n : fn == "grammar_tags" ? g->upos_tags() : g->relations()) names.push_back(RuntimeValue(n));
+    return result_ok(RuntimeValue(std::move(names)));
+  }
+
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
     // Atomic<Int> and Atomic<U64>: each operation one atomic instruction on the cell every copy
@@ -3382,6 +3416,10 @@ class Vm {
     if (fn == "$vec") return to_vec(a.at(0));
 
     // bytes, text, slices
+    if (fn == "grammar_learn" || fn == "grammar_load" || fn == "grammar_read" || fn == "grammar_scores" || fn == "grammar_relations" ||
+        fn == "grammar_tags") {
+      return grammar_builtin(fn, a);
+    }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
       return BytesV{std::vector<std::uint8_t>(text.begin(), text.end())};

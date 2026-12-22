@@ -2469,6 +2469,107 @@ a value expected, found `}` at line 1, column 19
 ]
 ```
 
+`std:grammar` reads text by a grammar learned from a treebank: sentences that people have
+read, each word with its lemma, its part of speech and the relation that joins it to the
+word it depends on, written in CoNLL-U (the format of the Universal Dependencies
+treebanks, universaldependencies.org). `grammar_learn(treebank)` learns from it where
+words and sentences begin, each word's part of speech (`upos`, and the treebank's own
+`xpos`), its lemma and features, and the relation from each word to its head. The
+relations are the treebank's - in a Universal Dependencies treebank `nsubj` (the
+subject), `obj`, `appos` (a noun that names the same thing as the one before it), `conj`
+(an item of a list), `case` ("in", "of") and the others `grammar_relations` lists - so
+the grammar, not the program, says what kinds of relation a text holds.
+
+A grammar is bytes, the same bytes from the same treebank on every machine: a program
+learns it once, stores it, and loads it where it runs. `grammar_load(name, grammar)`
+gives a name its grammar for the rest of the program; loading the same bytes under the
+name again does nothing, and other bytes under it are an error, so that what a name reads
+never changes. Reading is then a function of the name and the text: `sentences` may run
+in `par_collect`. A grammar keeps nothing of the text it reads.
+
+What it learns, in five parts, each an averaged perceptron over features of the words
+around (the word, its suffixes, its shape, the parts of speech and relations found so
+far): where words begin inside a run of characters without spaces ("don't" is "do" and
+"n't", "U.S." one word), where sentences end, each word's tag, its lemma (from the
+treebank's own pairs of word and lemma, and for a word it does not hold, the change of
+ending the treebank makes most often for that tag), and the relations, read left to
+right by the arc-hybrid transitions with a dynamic oracle (Goldberg and Nivre, 2012),
+which give one tree with one root. Learned from the 12,544 sentences of the English Web
+Treebank (UD_English-EWT, 2.x), it gave on its 2,001 development sentences (25,148
+words): the part of speech of 94.5% of the words, the lemma of 96.7%, the head of 84.3%
+and the head and relation of 80.7%, the words of the text 99.0% (F1) and its sentences
+88.8%. Learning took 459 s and the grammar is 34.4 MB; it read 5.0 MB of English web
+text (944,693 words) in 10.6 s on one thread, 88,800 words a second (in docker, on the
+machine these lines were written on).
+
+| Function | Gives |
+|---|---|
+| `grammar_learn(treebank)` | the grammar a treebank in CoNLL-U teaches, as bytes, or why not |
+| `grammar_load(name, grammar)` | gives `name` the grammar of the bytes for the rest of the program (the effect `io`) |
+| `sentences(name, text)` | the `Sentence`s of a text, read by the grammar of `name` |
+| `scores(name, treebank)` | the `Scores` of the grammar of `name` on the sentences of a treebank in CoNLL-U |
+| `grammar_relations(name)`, `grammar_tags(name)` | the relations the grammar of `name` gives, and its parts of speech |
+| `grammar_read(name, text)`, `grammar_scores(name, treebank)` | what `sentences` and `scores` unpack: their values packed |
+
+A `Word` is its `form` as written, its `lemma`, `upos`, `xpos` and `feats`
+("Number=Plur|Person=3"), its `head` - the number of the word it depends on in its
+sentence, 1 the first, 0 for the word the sentence hangs from - the relation `rel` it has
+to that word, and where it is in the text, `start` and `end` in bytes; the words of one
+token ("don't") share the token's. A `Sentence` is its `start`, its `end` and its
+`words`. `Scores` holds how many `words` it was scored on, the share of them given the
+right `upos`, `xpos`, `lemma`, head (`uas`) and head and relation (`las`), and how well
+the words (`tokens`) and the sentences it finds in the treebank's text match the
+treebank's (F1).
+
+A grammar learned from two sentences reads little: here it takes the full stop for a
+sentence of its own, which the grammar of the English Web Treebank does not.
+
+```conforma
+import "std:grammar";
+
+def treebank() -> String {
+  let a = "# text = Tennis is a sport.\n1\tTennis\ttennis\tNOUN\tNN\tNumber=Sing\t4\tnsubj\t_\t_\n2\tis\tbe\tAUX\tVBZ\t_\t4\tcop\t_\t_\n3\ta\ta\tDET\tDT\t_\t4\tdet\t_\t_\n4\tsport\tsport\tNOUN\tNN\tNumber=Sing\t0\troot\t_\tSpaceAfter=No\n5\t.\t.\tPUNCT\t.\t_\t4\tpunct\t_\t_\n\n";
+  let b = "# text = Dogs are animals.\n1\tDogs\tdog\tNOUN\tNNS\tNumber=Plur\t3\tnsubj\t_\t_\n2\tare\tbe\tAUX\tVBP\t_\t3\tcop\t_\t_\n3\tanimals\tanimal\tNOUN\tNNS\tNumber=Plur\t0\troot\t_\tSpaceAfter=No\n4\t.\t.\tPUNCT\t.\t_\t3\tpunct\t_\t_\n\n";
+  return a + b;
+}
+
+def run() -> Result<Unit, String> with io {
+  let grammar = try grammar_learn(treebank());
+  try grammar_load("tiny", grammar);
+  print(try grammar_relations("tiny"));
+  let found = try sentences("tiny", "Tennis is a sport.");
+  for s in found {
+    for w in s.words {
+      print(w.form, w.lemma, w.upos, w.head, w.rel);
+    }
+  }
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}
+```
+
+prints
+
+```
+[nsubj, cop, det, punct]
+Tennis tennis NOUN 4 nsubj
+is be AUX 4 cop
+a a DET 4 det
+sport sport NOUN 0 root
+. . PUNCT 0 root
+```
+
 The names of a module are the program's names once it is imported with a plain
 `import "std:list";`: such a program does not declare a `sort` of its own (E0305) unless
 that one is `private`. Imported by name - `import "std:list" as list;` - the module

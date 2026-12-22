@@ -4148,6 +4148,75 @@ def Json.as_text(v: Json) -> Option<String> {
 }
 )conforma";
 
+const char kGrammar[] = R"conforma(// std:grammar - text read by a grammar learned from a treebank.
+//
+// A treebank is sentences that people have read: each word with its lemma, its part of speech
+// and the relation that joins it to the word it depends on, in CoNLL-U (universaldependencies.org).
+// `grammar_learn(treebank)` learns from it how to read text: where words and sentences begin,
+// each word's part of speech, lemma and features, and the relation from each word to its head.
+// The grammar is bytes, the same bytes from the same treebank on every machine, so a program
+// learns it once, stores it, and loads it when it runs.
+//
+// `grammar_load(name, grammar)` gives a name its grammar for the rest of the program;
+// `sentences` reads text with it. Reading is a function of the name and the text, so it may run
+// in `par_collect`. Nothing in the text is kept by the grammar.
+
+// A word as the grammar read it. `form` is the word as written, `lemma` its base form, `upos`
+// its part of speech (the universal tags: NOUN, VERB, PROPN, ...), `xpos` the treebank's own
+// tag, `feats` its features ("Number=Plur|Person=3"), `head` the number of the word it depends
+// on in its sentence (1 the first; 0 for the root) and `rel` the relation it has to that word
+// (nsubj, obj, appos, conj, ...: the relations the treebank uses, which `grammar_relations`
+// lists). `start` and `end` are where it is in the text, in bytes; words written as one token
+// ("don't": "do", "n't") share the token's.
+struct Word {
+  form: String,
+  lemma: String,
+  upos: String,
+  xpos: String,
+  feats: String,
+  head: Int,
+  rel: String,
+  start: Int,
+  end: Int,
+}
+
+// A sentence: where it is in the text, in bytes, and its words.
+struct Sentence {
+  start: Int,
+  end: Int,
+  words: List<Word>,
+}
+
+// How well a grammar reads a treebank's sentences: the share of words given the right part of
+// speech, treebank tag and lemma; the share given the right head (`uas`) and the right head
+// and relation (`las`); and how well the words and sentences found in the treebank's text
+// match its own (the F1 score).
+struct Scores {
+  words: Int,
+  upos: Float,
+  xpos: Float,
+  lemma: Float,
+  uas: Float,
+  las: Float,
+  tokens: Float,
+  sentences: Float,
+}
+
+// The sentences of `text`, read by the grammar loaded under `name`.
+def sentences(name: String, text: String) -> Result<List<Sentence>, String> {
+  let packed = try grammar_read(name, text);
+  let sentences: List<Sentence> = try unpack(packed);
+  return Ok(sentences);
+}
+
+// How well the grammar loaded under `name` reads the sentences of `treebank` (CoNLL-U).
+def scores(name: String, treebank: String) -> Result<Scores, String> {
+  let packed = try grammar_scores(name, treebank);
+  let s: Scores = try unpack(packed);
+  return Ok(s);
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
@@ -4162,6 +4231,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:sign", kSign},
       {"std:deflate", kDeflate},
       {"std:json", kJson},
+      {"std:grammar", kGrammar},
   };
   return modules;
 }

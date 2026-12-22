@@ -1509,6 +1509,63 @@ match (v.item(0)) {
                {"[1,\"a\",null] Text(own) Some(a)", "integer 1"});
 }
 
+TEST(library, a_grammar_is_learned_loaded_and_read_with_and_says_what_is_wrong) {
+  // The bank: two sentences, in CoNLL-U. Everything a grammar built-in can say, in the interpreter (a compiled program
+  // prints the same: tests/native/grammar.conforma).
+  expect_lines(R"cf(import "std:grammar";
+let bank = "# text = Dogs bark.\n1\tDogs\tdog\tNOUN\tNNS\t_\t2\tnsubj\t_\t_\n2\tbark\tbark\tVERB\tVBP\t_\t0\troot\t_\tSpaceAfter=No\n3\t.\t.\tPUNCT\t.\t_\t2\tpunct\t_\t_\n\n# text = Cats sleep.\n1\tCats\tcat\tNOUN\tNNS\t_\t2\tnsubj\t_\t_\n2\tsleep\tsleep\tVERB\tVBP\t_\t0\troot\t_\tSpaceAfter=No\n3\t.\t.\tPUNCT\t.\t_\t2\tpunct\t_\t_\n\n";
+match (grammar_learn(bank)) {
+  Ok(g) => {
+    print(grammar_load("lib-test", g));
+    print(grammar_load("lib-test", g));
+    print(grammar_load("lib-test", bytes("12345678")));
+    print(grammar_load("lib-other", bytes("12345678")));
+    print(grammar_relations("lib-test"), grammar_tags("lib-test"));
+    print(grammar_relations("lib-none"), grammar_tags("lib-none"));
+    match (sentences("lib-test", "Dogs sleep")) {
+      Ok(found) => {
+        for s in found {
+          for w in s.words {
+            print(w.form, w.lemma, w.upos, w.xpos, w.head, w.rel, w.start, w.end);
+          }
+        }
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+    print(sentences("lib-none", "x"));
+    match (scores("lib-test", bank)) {
+      Ok(sc) => {
+        print(sc.words, sc.upos, sc.xpos, sc.lemma, sc.uas);
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+    print(scores("lib-none", bank));
+    print(scores("lib-test", "1\tx\n"));
+    print(grammar_read("lib-test", ""));
+    print(grammar_scores("lib-test", ""));
+  }
+  Err(e) => {
+    print(e);
+  }
+}
+print(grammar_learn("x"));
+print(grammar_learn("# only a comment\n"));
+)cf",
+               {"Ok", "Ok", "Err(the name `lib-test` holds another grammar already)", "Err(not a grammar: the bytes do not begin as a grammar's at byte 0)", "Ok([nsubj, punct]) Ok([NOUN, PUNCT, VERB])",
+                "Err(no grammar is loaded under the name `lib-none`) Err(no grammar is loaded under the name `lib-none`)",
+                "Dogs dog NOUN NNS 2 nsubj 0 4", "sleep sleep VERB VBP 0 root 5 10",
+                "Err(no grammar is loaded under the name `lib-none`)", "6 1 1 1 1",
+                "Err(no grammar is loaded under the name `lib-none`)", "Err(line 1: a word is 10 fields separated by tabs, not 2)", "Ok([0])",
+                "Ok([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])",
+                "Err(line 1: a word is 10 fields separated by tabs, not 1)", "Err(a grammar learns from sentences, and there are none)"});
+  CHECK_EQ(first_error("def f() -> Bool {\n  return is_ok(grammar_load(\"a\", bytes(\"b\")));\n}\n"), std::string("E0401"));
+  CHECK_EQ(first_error("let g = grammar_read(1, \"b\");\n"), std::string("E0302"));
+}
+
 TEST(library, the_reference_names_everything_a_module_offers) {
   // The library section of docs/language.md: every function, struct and constant a module
   // offers (what is not `private`) is written there: functions, structs, enums and constants.

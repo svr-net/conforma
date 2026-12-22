@@ -1,0 +1,6 @@
+[nsubj, cop, det, punct]
+Tennis tennis NOUN 4 nsubj
+is be AUX 4 cop
+a a DET 4 det
+sport sport NOUN 0 root
+. . PUNCT 0 root

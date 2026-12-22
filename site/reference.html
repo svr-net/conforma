@@ -277,8 +277,8 @@
 <h3 id="grammars">Grammars learned from treebanks</h3>
 <p>A grammar is learned from a treebank in CoNLL-U (the format of the Universal Dependencies treebanks) and is bytes, the same from the same treebank on every machine. A name holds its grammar for the rest of the program, so reading is a function of the name and the text. The module <a href="#lib-grammar"><code>std:grammar</code></a> unpacks what these give.</p>
 <dl class="terms">
-<dt id="fn-grammar_learn"><code>grammar_learn(treebank: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
-<dd>The grammar a treebank in CoNLL-U teaches: where words and sentences begin, each word's part of speech, lemma and features, and the relation from each word to its head. An error when the text is not CoNLL-U or holds no sentence.</dd>
+<dt id="fn-grammar_learn"><code>grammar_learn(treebank: String, text: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
+<dd>The grammar a treebank in CoNLL-U teaches: where words and sentences begin, each word's part of speech, lemma and features, and the relation from each word to its head. From the plain <code>text</code> it first learns groups of words used alike, so that a word the treebank does not show is read like the words of its group (<code>""</code> learns none); the splits' dot products run as fused kernels on the program's math backend. An error when the treebank is not CoNLL-U or holds no sentence.</dd>
 <dt id="fn-grammar_load"><code>grammar_load(name: String, grammar: Bytes) -&gt; Result&lt;Unit, String&gt;</code></dt>
 <dd>Gives <code>name</code> the grammar of the bytes for the rest of the program. The same bytes again do nothing; other bytes under a name that holds a grammar, or bytes that are no grammar, are an error. Needs the effect <code>io</code>.</dd>
 <dt id="fn-grammar_read"><code>grammar_read(name: String, text: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>

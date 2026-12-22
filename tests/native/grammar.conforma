@@ -10,6 +10,13 @@ def treebank() -> String {
   return a + b + c;
 }
 
+// Plain text the grammar learns its groups of words from: words used alike, by the words
+// around them.
+def plain() -> String {
+  let some = "Dogs are animals. Cats are animals. Tennis is a sport. Golf is a sport. Dogs bark. Cats sleep. Dogs sleep. Cats bark. ";
+  return some + some + some;
+}
+
 def words_of(s: Sentence) -> String {
   var out = "";
   for w in s.words {
@@ -30,9 +37,10 @@ def count_words(text: String) -> Int {
 }
 
 def run() -> Result<Unit, String> with io {
-  let grammar = try grammar_learn(treebank());
+  let grammar = try grammar_learn(treebank(), plain());
   print("learned", len(grammar) > 0);
-  print("again the same bytes", try grammar_learn(treebank()) == grammar);
+  print("again the same bytes", try grammar_learn(treebank(), plain()) == grammar);
+  print("other bytes without groups", try grammar_learn(treebank(), "") != grammar);
   try grammar_load("small", grammar);
   try grammar_load("small", grammar);
   print("loaded twice");
@@ -45,12 +53,12 @@ def run() -> Result<Unit, String> with io {
   for s in found {
     print(s.start, s.end, words_of(s));
     for w in s.words {
-      print(" ", w.form, w.lemma, w.xpos, w.feats, w.start, w.end);
+      print(" ", w.form, w.lemma, w.xpos, w.feats, w.start, w.end, w.group);
     }
   }
   print(sentences("none", text));
-  print(grammar_learn("1\tonly three\tfields\n"));
-  print(grammar_learn(""));
+  print(grammar_learn("1\tonly three\tfields\n", plain()));
+  print(grammar_learn("", ""));
   let s = try scores("small", treebank());
   print("scores", s.words, s.upos, s.lemma, s.uas, s.las, s.tokens, s.sentences);
   let texts = ["Tennis is a sport.", "Dogs are animals.", "Cats don't bark.", "", "Dogs bark. Cats are animals."];

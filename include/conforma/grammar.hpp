@@ -14,6 +14,12 @@
 //   relations  each word's head and the relation to it: a transition parser (arc-hybrid, one root), trained with a
 //              dynamic oracle on the treebank's trees made projective
 //
+// Given plain text as well, a grammar first learns groups of words from it: each word that is frequent there is placed
+// by the words seen around it, and the words are split in two, and each half in two again, to a depth; a word's group
+// is the path of its splits. The tagger and the parser read a word's group as well as the word, so that a word the
+// treebank never shows is read like the words it is used like. The dot products of the splits are fused kernels run on
+// the math backend given (math.hpp): the CPU's compiled loops when none is.
+//
 // A grammar is saved to bytes and loaded from them (`save`, `load`); a loaded grammar reads exactly as the saved one.
 // Reading is const: one grammar is read from on any number of threads at once.
 #pragma once
@@ -24,6 +30,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace conforma::math {
+struct Backend;
+}
 
 namespace conforma::grammar {
 
@@ -41,6 +51,9 @@ struct Word {
   std::size_t start = 0;
   std::size_t end = 0;
   bool space_after = true;  ///< a space (or the end of the text) follows the word's token
+  /// The word's group: bit l is the side it went to at split l, the first split in bit 0; -1 for a word the grammar
+  /// learned no group for (or a grammar learned without text). Words with the same first bits are used alike.
+  std::int64_t group = -1;
 };
 
 /// A token of several words, as CoNLL-U writes it ("9-10 don't"): words `first` .. `last`, counted from 1.
@@ -72,6 +85,12 @@ struct Options {
   /// trained on the other folds (2 or more; 1 learns from the treebank's tags).
   int folds = 5;
   std::uint64_t seed = 1;
+  /// Groups of words from plain text: the splits made (1 to 16), and the most words given a group (the most frequent,
+  /// each seen at least 5 times).
+  int group_depth = 12;
+  std::size_t group_words = 100000;
+  /// Where the splits' kernels run; null: the CPU's compiled loops.
+  const math::Backend* backend = nullptr;
 };
 
 /// How a grammar reads annotated sentences, against their annotation. Tags, lemmas and relations are counted on the
@@ -98,7 +117,9 @@ class Grammar {
 
   /// A grammar learned from annotated sentences. Sentences without words are left out; a sentence without text is
   /// learned from for everything but tokens. Throws std::invalid_argument when there is nothing to learn from.
-  static Grammar train(const std::vector<Sentence>& treebank, const Options& options = {});
+  static Grammar train(const std::vector<Sentence>& treebank, const Options& options = {}, std::string_view text = {});
+  /// The depth of the grammar's groups: 0 when it learned none.
+  int group_depth() const;
 
   /// The grammar as bytes, and a grammar from bytes (throws std::runtime_error saying what is wrong with them).
   std::string save() const;

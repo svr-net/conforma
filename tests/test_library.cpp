@@ -1514,7 +1514,8 @@ TEST(library, a_grammar_is_learned_loaded_and_read_with_and_says_what_is_wrong) 
   // prints the same: tests/native/grammar.conforma).
   expect_lines(R"cf(import "std:grammar";
 let bank = "# text = Dogs bark.\n1\tDogs\tdog\tNOUN\tNNS\t_\t2\tnsubj\t_\t_\n2\tbark\tbark\tVERB\tVBP\t_\t0\troot\t_\tSpaceAfter=No\n3\t.\t.\tPUNCT\t.\t_\t2\tpunct\t_\t_\n\n# text = Cats sleep.\n1\tCats\tcat\tNOUN\tNNS\t_\t2\tnsubj\t_\t_\n2\tsleep\tsleep\tVERB\tVBP\t_\t0\troot\t_\tSpaceAfter=No\n3\t.\t.\tPUNCT\t.\t_\t2\tpunct\t_\t_\n\n";
-match (grammar_learn(bank)) {
+let text = "Dogs bark. Cats sleep. Dogs sleep. Cats bark. Dogs bark. Cats sleep. Dogs sleep. Cats bark. Dogs bark. Cats sleep.";
+match (grammar_learn(bank, text)) {
   Ok(g) => {
     print(grammar_load("lib-test", g));
     print(grammar_load("lib-test", g));
@@ -1526,7 +1527,7 @@ match (grammar_learn(bank)) {
       Ok(found) => {
         for s in found {
           for w in s.words {
-            print(w.form, w.lemma, w.upos, w.xpos, w.head, w.rel, w.start, w.end);
+            print(w.form, w.lemma, w.upos, w.xpos, w.head, w.rel, w.start, w.end, w.group);
           }
         }
       }
@@ -1552,12 +1553,12 @@ match (grammar_learn(bank)) {
     print(e);
   }
 }
-print(grammar_learn("x"));
-print(grammar_learn("# only a comment\n"));
+print(grammar_learn("x", ""));
+print(grammar_learn("# only a comment\n", text));
 )cf",
                {"Ok", "Ok", "Err(the name `lib-test` holds another grammar already)", "Err(not a grammar: the bytes do not begin as a grammar's at byte 0)", "Ok([nsubj, punct]) Ok([NOUN, PUNCT, VERB])",
                 "Err(no grammar is loaded under the name `lib-none`) Err(no grammar is loaded under the name `lib-none`)",
-                "Dogs dog NOUN NNS 2 nsubj 0 4", "sleep sleep VERB VBP 0 root 5 10",
+                "Dogs dog NOUN NNS 2 nsubj 0 4 6", "sleep sleep VERB VBP 0 root 5 10 3",
                 "Err(no grammar is loaded under the name `lib-none`)", "6 1 1 1 1",
                 "Err(no grammar is loaded under the name `lib-none`)", "Err(line 1: a word is 10 fields separated by tabs, not 2)", "Ok([0])",
                 "Ok([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])",

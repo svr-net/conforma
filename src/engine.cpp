@@ -3192,8 +3192,9 @@ class Vm {
     }
   }
 
-  // The built-ins of std:grammar (include/conforma/grammar.hpp).
-  static RuntimeValue grammar_builtin(const std::string& fn, const Args& a) {
+  // The built-ins of std:grammar (include/conforma/grammar.hpp). A grammar's groups of words are split by fused
+  // kernels on the program's math backend.
+  static RuntimeValue grammar_builtin(const std::string& fn, const Args& a, const math::Backend* backend) {
     const auto bytes_of = [](const std::string& s) { return RuntimeValue(BytesV{std::vector<std::uint8_t>(s.begin(), s.end())}); };
     const auto loaded = [&a]() -> const grammar::Grammar* { return grammar::installed(to_text(a.at(0))); };
     const auto none = [&a]() { return result_err("no grammar is loaded under the name `" + to_text(a.at(0)) + "`"); };
@@ -3207,7 +3208,9 @@ class Vm {
         return result_ok(bytes_of(grammar::pack_scores(g->evaluate(bank))));
       }
       try {
-        return result_ok(bytes_of(grammar::Grammar::train(bank).save()));
+        grammar::Options options;
+        options.backend = backend;
+        return result_ok(bytes_of(grammar::Grammar::train(bank, options, to_text(a.at(1))).save()));
       } catch (const std::exception& e) {
         return result_err(e.what());
       }
@@ -3418,7 +3421,7 @@ class Vm {
     // bytes, text, slices
     if (fn == "grammar_learn" || fn == "grammar_load" || fn == "grammar_read" || fn == "grammar_scores" || fn == "grammar_relations" ||
         fn == "grammar_tags") {
-      return grammar_builtin(fn, a);
+      return grammar_builtin(fn, a, shared_.math);
     }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));

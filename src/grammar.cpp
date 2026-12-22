@@ -237,13 +237,6 @@ struct Reader {
     }
     bad("a number too long");
   }
-  std::uint64_t u64() {
-    need(8);
-    std::uint64_t v = 0;
-    for (int k = 0; k < 8; ++k) v |= static_cast<std::uint64_t>(static_cast<unsigned char>(in[at + static_cast<std::size_t>(k)])) << (8 * k);
-    at += 8;
-    return v;
-  }
   float f32() {
     need(4);
     std::uint32_t b = 0;
@@ -455,7 +448,8 @@ std::string write_conllu(const std::vector<Sentence>& sentences) {
 
 /// Weights of features for classes, compiled for reading: a table from feature to its (class, weight) pairs. A slot
 /// holds a feature and where its pairs are, so finding a feature reads one cache line; `score` asks for all the lines
-/// of its features before it reads any.
+/// of its features before it reads any. Every weight is a whole number of `scale`, at most 32767 of it either way, so
+/// that it is saved in two bytes and loaded as the same float.
 class Model {
  public:
   struct Slot {
@@ -464,6 +458,7 @@ class Model {
     std::uint32_t count = 0;
   };
   int classes = 0;
+  float scale = 1;
   std::vector<Slot> slots;
   std::vector<std::uint16_t> cls;
   std::vector<float> weight;
@@ -497,20 +492,26 @@ class Model {
     }
   }
 
+  /// The features in the order of their keys, each key as its difference from the one before.
   void save(Writer& w) const {
     w.var(static_cast<std::uint64_t>(classes));
+    w.f32(scale);
     std::vector<const Slot*> used;
     for (const Slot& sl : slots) {
       if (sl.key != 0) used.push_back(&sl);
     }
     std::sort(used.begin(), used.end(), [](const Slot* a, const Slot* b) { return a->key < b->key; });
     w.var(used.size());
+    std::uint64_t last = 0;
     for (const Slot* sl : used) {
-      w.u64(sl->key);
+      w.var(sl->key - last);
+      last = sl->key;
       w.var(sl->count);
       for (std::uint32_t j = sl->first; j < sl->first + sl->count; ++j) {
         w.var(cls[j]);
-        w.f32(weight[j]);
+        const auto k = static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(weight[j] / scale)));
+        w.u8(static_cast<std::uint8_t>(k & 0xFF));
+        w.u8(static_cast<std::uint8_t>(k >> 8));
       }
     }
   }
@@ -539,23 +540,30 @@ class Model {
     Model m;
     m.classes = static_cast<int>(r.count(65535));
     if (m.classes < 1) r.bad("a model of no classes");
+    m.scale = r.f32();
+    if (!(m.scale > 0) || !std::isfinite(m.scale)) r.bad("a model's scale");
     const std::size_t used = r.count(r.in.size());
     std::vector<std::pair<std::uint64_t, std::vector<std::pair<std::uint16_t, float>>>> rows(used);
     std::uint64_t last = 0;
     for (auto& [key, pairs] : rows) {
-      key = r.u64();
-      if (key <= last) r.bad("features out of order");
+      const std::uint64_t step = r.var();
+      key = last + step;
+      if (step == 0 || key < last) r.bad("features out of order");
       last = key;
       const std::size_t n = r.count(static_cast<std::size_t>(m.classes));
       pairs.resize(n);
       for (auto& [c, wt] : pairs) {
         c = static_cast<std::uint16_t>(r.count(static_cast<std::size_t>(m.classes) - 1));
-        wt = r.f32();
+        const std::uint16_t lo = r.u8(), hi = r.u8();
+        wt = m.weight_of(static_cast<std::int16_t>(static_cast<std::uint16_t>(lo | (hi << 8))));
       }
     }
     m.build(rows);
     return m;
   }
+
+  /// The weight of `k` steps of the scale: what training keeps and loading gives, the same float.
+  float weight_of(std::int16_t k) const { return static_cast<float>(k) * scale; }
 };
 
 namespace {
@@ -585,24 +593,30 @@ class Trainer {
     }
   }
 
+  /// The averaged weights, each a whole number of steps of the scale that the largest of them is 32767 steps of; a
+  /// weight under half a step is dropped.
   Model compile() const {
-    std::vector<std::pair<std::uint64_t, std::vector<std::pair<std::uint16_t, float>>>> rows;
     const double now = std::max<double>(1.0, now_);
+    const auto average = [&](const Entry& x) { return (x.total + static_cast<double>(now_ - x.stamp) * x.w) / now; };
+    double most = 0;
+    for (const Entry& x : entries_) most = std::max(most, std::fabs(average(x)));
+    Model m;
+    m.classes = classes_;
+    m.scale = most > 0 ? static_cast<float>(most / 32767.0) : 1.0f;
+    std::vector<std::pair<std::uint64_t, std::vector<std::pair<std::uint16_t, float>>>> rows;
     for (std::size_t s = 0; s < keys_.size(); ++s) {
       if (keys_[s] == 0) continue;
       std::vector<std::pair<std::uint16_t, float>> pairs;
       for (std::uint32_t e = heads_[s]; e != 0; e = entries_[e - 1].next) {
         const Entry& x = entries_[e - 1];
-        const double avg = (x.total + static_cast<double>(now_ - x.stamp) * x.w) / now;
-        if (std::fabs(avg) >= 1e-3) pairs.emplace_back(x.cls, static_cast<float>(avg));
+        const long k = std::clamp(std::lround(average(x) / m.scale), -32767L, 32767L);
+        if (k != 0) pairs.emplace_back(x.cls, m.weight_of(static_cast<std::int16_t>(k)));
       }
       if (pairs.empty()) continue;
       std::sort(pairs.begin(), pairs.end());
       rows.emplace_back(keys_[s], std::move(pairs));
     }
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    Model m;
-    m.classes = classes_;
     m.build(rows);
     return m;
   }
@@ -1855,7 +1869,7 @@ Grammar Grammar::train(const std::vector<Sentence>& treebank, const Options& opt
 
 namespace {
 constexpr char kMagic[8] = {'C', 'F', 'G', 'R', 'A', 'M', 'M', 'R'};
-constexpr std::uint64_t kFormat = 1;
+constexpr std::uint64_t kFormat = 2;
 
 template <class Map>
 void save_map(Writer& w, const Map& m) {

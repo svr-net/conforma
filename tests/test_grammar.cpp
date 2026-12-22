@@ -4,6 +4,7 @@
 // tests/native/grammar.conforma.
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -212,17 +213,18 @@ struct Bytes {
     b += s;
     return *this;
   }
-  Bytes& u64(std::uint64_t v) {
-    for (int k = 0; k < 8; ++k) b.push_back(static_cast<char>((v >> (8 * k)) & 0xFF));
+  Bytes& f32(float f = 0) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &f, 4);
+    for (int k = 0; k < 4; ++k) b.push_back(static_cast<char>((bits >> (8 * k)) & 0xFF));
     return *this;
   }
-  Bytes& f32() { return u64(0).trim(4); }
   Bytes& trim(std::size_t n) {
     b.resize(b.size() - n);
     return *this;
   }
-  /// A model: its classes, then no features.
-  Bytes& model(std::uint64_t classes) { return var(classes).var(0); }
+  /// A model: its classes, its scale, then no features.
+  Bytes& model(std::uint64_t classes) { return var(classes).f32(1).var(0); }
 };
 
 std::string load_error(const std::string& bytes) {
@@ -237,7 +239,7 @@ std::string load_error(const std::string& bytes) {
 /// The bytes of a grammar of no features up to and including its tags (one tag, "X\tY").
 Bytes up_to_tags() {
   Bytes x;
-  x.var(1).model(2).var(0).var(0).model(2).var(1).text("X\tY");
+  x.var(2).model(2).var(0).var(0).model(2).var(1).text("X\tY");
   return x;
 }
 
@@ -437,18 +439,21 @@ TEST(grammar, there_is_nothing_to_learn_from_no_sentences) {
 TEST(grammar, bytes_that_are_no_grammar_are_refused_with_the_reason) {
   CHECK(load_error("").find("the bytes end") != std::string::npos);
   CHECK(load_error("NOTAGRAMMAR").find("do not begin as a grammar's") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(2).b).find("another format") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).model(3).b).find("a token model") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).var(0).b).find("a model of no classes") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).var(2).var(2).u64(5).var(0).u64(5).var(0).b).find("features out of order") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).var(2).var(1).u64(5).var(1).var(2).b).find("a count too large") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).var(2).var(1).u64(5).var(1).var(1).f32().var(1).b).find("the bytes end") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(1).b).find("another format") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).model(3).b).find("a token model") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(0).b).find("a model of no classes") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(2).f32(0).b).find("a model's scale") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(2).var(5).var(0).var(0).var(0).b).find("features out of order") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(2).var(~std::uint64_t{0}).var(0).var(5).var(0).b).find("features out of order") !=
+        std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(1).var(5).var(1).var(2).b).find("a count too large") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).var(2).f32(1).var(1).var(5).var(1).var(1).var(7).b).find("the bytes end") != std::string::npos);
   std::string long_number = Bytes{}.b;
   long_number += std::string(10, '\xFF');
   CHECK(load_error(long_number).find("a number too long") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).model(2).var(0).var(0).model(3).b).find("a sentence model") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).model(2).var(0).var(0).model(2).var(0).b).find("no tags") != std::string::npos);
-  CHECK(load_error(Bytes{}.var(1).model(2).var(0).var(0).model(2).var(1).text("X").b).find("a tag") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(3).b).find("a sentence model") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(2).var(0).b).find("no tags") != std::string::npos);
+  CHECK(load_error(Bytes{}.var(2).model(2).var(0).var(0).model(2).var(1).text("X").b).find("a tag") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(2).b).find("a tag model") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(1).var(0).var(1).text("X\t-").text("nodelimiter").b).find("a lemma rule") != std::string::npos);
   CHECK(load_error(up_to_tags().var(0).model(1).var(0).var(0).var(2).b).find("a count too large") != std::string::npos);
@@ -468,7 +473,7 @@ TEST(grammar, bytes_that_are_no_grammar_are_refused_with_the_reason) {
   const std::string bytes = learned().save();
   for (std::size_t n = 0; n < bytes.size(); n += 1 + n / 3) CHECK(!load_error(bytes.substr(0, n)).empty());
   // the plain splits and the multiword tokens of a grammar are checked too
-  CHECK(!load_error(Bytes{}.var(1).model(2).var(1).text("ab").var(1).var(9).b).empty());
+  CHECK(!load_error(Bytes{}.var(2).model(2).var(1).text("ab").var(1).var(9).b).empty());
 }
 
 TEST(grammar, a_name_holds_one_grammar_for_the_rest_of_the_program) {

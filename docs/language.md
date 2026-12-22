@@ -2494,12 +2494,24 @@ far): where words begin inside a run of characters without spaces ("don't" is "d
 treebank's own pairs of word and lemma, and for a word it does not hold, the change of
 ending the treebank makes most often for that tag), and the relations, read left to
 right by the arc-hybrid transitions with a dynamic oracle (Goldberg and Nivre, 2012),
-which give one tree with one root. Learned from the 12,544 sentences of the English Web
-Treebank (UD_English-EWT, 2.x), it gave on its 2,001 development sentences (25,148
-words): the part of speech of 94.5% of the words, the lemma of 96.7%, the head of 84.3%
-and the head and relation of 80.7%, the words of the text 99.0% (F1) and its sentences
-88.8%. Learning took 459 s and the grammar is 34.4 MB; it read 5.0 MB of English web
-text (944,693 words) in 10.6 s on one thread, 88,800 words a second (in docker, on the
+which give one tree with one root. A grammar's weights are saved in two bytes each, as
+whole steps of a scale each part has.
+
+Learned from the 12,544 sentences of the English Web Treebank (UD_English-EWT, release
+2.15), the grammar was 24.3 MB. On the treebank's 2,077 test sentences (25,094 words),
+none of which it learned from, it gave:
+
+| | Right |
+|---|---:|
+| the part of speech of a word | 94.56% |
+| its lemma | 96.64% |
+| its head | 84.60% |
+| its head and relation | 81.35% |
+| the words of the text (F1) | 98.79% |
+| its sentences (F1) | 87.61% |
+
+Reading 5.0 MB of English web text (944,809 words in 48,209 sentences) on one thread
+took 13.7 to 16.9 s over three runs, 56,000 to 69,000 words a second (in docker, on the
 machine these lines were written on).
 
 | Function | Gives |

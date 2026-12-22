@@ -396,6 +396,8 @@ TEST(grammar, a_grammar_is_the_same_bytes_saved_loaded_and_saved_again) {
   Grammar target;
   target = std::move(moved);
   CHECK(target.save() == bytes);
+  const Grammar built(std::move(target));
+  CHECK(built.save() == bytes);
   // annotate fills a sentence whose words are given
   Sentence one;
   for (const char* f : {"the", "dog", "sees", "a", "cat", "."}) one.words.push_back(Word{f, "", "", "", "", 0, "", 0, 0, true});

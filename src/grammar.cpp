@@ -121,9 +121,7 @@ std::string lower(std::string_view s) {
     }
     if (c >= 0xC0 && c <= 0xDE && c != 0xD7) c += 0x20;
     else if (c >= 0x0100 && c <= 0x017F && c % 2 == 0 && c != 0x0130) c += 1;
-    if (c == 0xFFFD || c < 0x80) {
-      out.append(s.substr(i, len));
-    } else if (c < 0x800) {
+    if (c < 0x800) {  // two bytes before and after: what changes case here is below U+0180
       out.push_back(static_cast<char>(0xC0 | (c >> 6)));
       out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
     } else {
@@ -571,7 +569,7 @@ namespace {
 /// The weights while they are learned, with what averaging them needs.
 class Trainer {
  public:
-  explicit Trainer(int classes) : classes_(classes) { grow(1u << 16); }
+  explicit Trainer(int classes) : classes_(classes) { grow(1u << 10); }
 
   int classes() const { return classes_; }
 
@@ -911,21 +909,13 @@ struct ParseState {
     if (d < h) {
       ++nleft[hh];
       auto& a = left[hh];
-      if (a[0] < 0 || d < a[0]) {
-        a[1] = a[0];
-        a[0] = d;
-      } else if (a[1] < 0 || d < a[1]) {
-        a[1] = d;
-      }
+      a[1] = a[0];
+      a[0] = d;
     } else {
       ++nright[hh];
       auto& a = right[hh];
-      if (a[0] < 0 || d > a[0]) {
-        a[1] = a[0];
-        a[0] = d;
-      } else if (a[1] < 0 || d > a[1]) {
-        a[1] = d;
-      }
+      a[1] = a[0];
+      a[0] = d;
     }
   }
   void shift() {

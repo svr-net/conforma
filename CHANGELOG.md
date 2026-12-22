@@ -23,9 +23,9 @@ notes of a release are its section here (see `.github/release.sh`).
   with a dynamic oracle); `grammar_load` gives a name its grammar, `grammar_read`,
   `grammar_scores`, `grammar_relations` and `grammar_tags` use it, and the module `std:grammar`
   unpacks what they give into `Sentence`, `Word` and `Scores` (`sentences`, `scores`). Learned
-  from the English Web Treebank, it gave 94.5% of the words of the development set the right
-  part of speech and 80.7% the right head and relation, and read 88,800 words a second on one
-  thread.
+  from the English Web Treebank (release 2.15), it gave 94.56% of the words of the test set the
+  right part of speech and 81.35% the right head and relation, and read 56,000 to 69,000 words a
+  second on one thread. A grammar saves each weight in two bytes, as whole steps of a scale.
 
 ## 1.1.0
 

@@ -1,0 +1,42 @@
+space A { dim: 3, seed: 1 }
+space B { dim: 3, seed: 1 }
+
+// Random edges among 30 points, some removed, saved whole into bytes and loaded: each point's edges out and in come
+// back the same and in the order they were made.
+def main() -> Result<Unit, String> with actor_io {
+  var names: List<String> = [];
+  var pts: List<Vec> = [];
+  for i in 0 .. 30 {
+    names.append("p" + str(i));
+    pts.append([1.0, float(i), 0.5]);
+  }
+  insert_all(A, names, pts);
+  var x: U64 = 88172645463325252;
+  var froms: List<String> = [];
+  var tos: List<String> = [];
+  var tags: List<String> = [];
+  for k in 0 .. 400 {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    let a = int(x % 30);
+    let b = int((x >> 20) % 30);
+    if (a != b) {
+      froms.append(names[a]);
+      tos.append(names[b]);
+      tags.append("t" + str(int((x >> 40) % 3)));
+    }
+  }
+  print(insert_edges(A, froms, tos, tags));
+  print(remove_edges(A, slice(froms, 0, 40), slice(tos, 0, 40), slice(tags, 0, 40)));
+  let r = load_bytes(B, save_bytes(A));
+  print(r);
+  var same = true;
+  for n in names {
+    if (edges_of(A, n) != edges_of(B, n)) {
+      same = false;
+    }
+  }
+  print(same, edge_count(A), edge_count(B));
+  return Ok();
+}

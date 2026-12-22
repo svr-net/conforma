@@ -84,6 +84,12 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
   let with_edges = save_bytes(S);
   print(load_bytes(W, with_edges), edge_count(W), remove_edges(S, ["e"], ["n"], ["road"]), edge_count(S));
 
+  // Edges into an entry come back from a saved space in the order they were made, not in the order of their entries.
+  print(insert_edges(S, ["s", "w", "n"], ["e", "e", "e"], ["road", "road", "road"]), edges_in(S, "e", "road"));
+  renew(W);
+  print(load_bytes(W, save_bytes(S)));
+  print(edges_in(W, "e", "road"));
+
   // A radius of 0 fits a point: in the lens of near and side, on no entry.
   print(fit_caps(S, ["spot"], [[0.0, 1.0, 0.0]], [0.0], [["near", "side"]]), grade(S, "spot"), meets(S, "spot", "inside"));
   return Ok();

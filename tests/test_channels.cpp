@@ -1303,6 +1303,47 @@ TEST(edges, saved_whole_and_in_parts_and_loaded) {
   std::filesystem::remove(path);
 }
 
+TEST(edges, saved_whole_and_loaded_in_the_order_they_were_made) {
+  // Edges into 1 made from entries in another order than the entries were made, two of them
+  // between the same two entries with other tags, and one made twice: a load gives each entry's
+  // edges in and out back in the order they were made, not in the order of the entries.
+  const Space space = space_of(Model::Spherical);
+  EcHnsw index(space, channel_params());
+  for (Label l = 1; l <= 6; ++l) index.insert_point(l, polar(0.1 * static_cast<double>(l), static_cast<double>(l)), l + 1);
+  index.insert_edge(5, 1, "a");
+  index.insert_edge(1, 3, "x");
+  index.insert_edge(2, 1, "b");
+  index.insert_edge(4, 1, "a");
+  index.insert_edge(1, 2, "y");
+  index.insert_edge(6, 1, "c");
+  index.insert_edge(2, 1, "a");
+  index.insert_edge(5, 1, "a");
+  index.insert_edge(2, 6, "x");
+  using Edges = std::vector<std::pair<Label, std::uint32_t>>;
+  const Edges in = {{5, 0}, {2, 2}, {4, 0}, {6, 4}, {2, 0}, {5, 0}};
+  CHECK(index.edges_in(1) == in);
+  const std::string path = temp_path("edge-order");
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->edges_in(1) == in);
+    CHECK(loaded->edges_out(1) == (Edges{{3, 1}, {2, 3}}));
+    CHECK(loaded->edges_out(2) == (Edges{{1, 2}, {1, 0}, {6, 1}}));
+    CHECK(loaded->edges_out(5) == (Edges{{1, 0}, {1, 0}}));
+    CHECK(loaded->edges_in(6) == (Edges{{2, 1}}));
+    CHECK_EQ(loaded->edge_count(), std::size_t{9});
+    // Saved whole again from what was loaded, and loaded: the same order again.
+    const std::string again = temp_path("edge-order-again");
+    save_to(*loaded, again, true);
+    const auto twice = load_from(again, space, channel_params());
+    CHECK(twice->edges_in(1) == in);
+    CHECK(twice->edges_out(2) == loaded->edges_out(2));
+    std::filesystem::remove(again);
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(edges, a_saved_index_whose_edges_do_not_fit_does_not_load) {
   const HnswParams params = channel_params();
   using Records = std::vector<std::pair<std::uint8_t, spacefile::Out>>;

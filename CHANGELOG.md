@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Edges loaded in the order they were made
+
+- Fixed: a space saved whole gave each entry's edges out back in the order they were made, but
+  its edges in in the order of the entries they came from, where `edges_in` and `edges_of`
+  give them in the order they were made. A save now writes every edge in an order that keeps
+  both: an edge goes once it is the first left out of its start and the first left into its
+  end. Saves that only append (the edges made since the last save, in order) were right.
+
 ### A point fitted where spheres overlap
 
 - `fit_caps` takes a radius of 0, as `insert_caps` does, and puts a point where it lies in the

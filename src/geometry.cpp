@@ -4515,9 +4515,39 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
       p.u8(2);
       ok = ok && out.record(spacefile::kEdges, p);
     }
-    for (std::uint32_t id = 0; ok && id < count_; ++id) {
+    // Every edge, in an order that keeps each entry's edges out and its edges in as they were
+    // made, so that a load gives both back in that order: an edge is written once it is the
+    // first left of its start's edges out and the first left of its end's edges in. The order
+    // the edges were made is one such order, so one of them always is.
+    std::vector<std::uint32_t> out_at(count_, 0);
+    std::vector<std::uint32_t> in_at(count_, 0);
+    std::vector<std::uint32_t> ready;  // entries whose first edge left out is first at its end too
+    const auto first_at_both = [&](std::uint32_t from) {
+      const auto& outs = out_list(from);
+      if (out_at[from] >= outs.size()) return false;
+      const EdgeRef& e = outs[out_at[from]];
+      const auto& ins = in_list(e.other);
+      return in_at[e.other] < ins.size() && ins[in_at[e.other]].other == from && ins[in_at[e.other]].tag == e.tag;
+    };
+    for (std::uint32_t id = 0; id < count_; ++id) {
       trim_now();
-      for (const EdgeRef& e : out_list(id)) add(EdgeOp{id, e.other, e.tag, false});
+      if (first_at_both(id)) ready.push_back(id);
+    }
+    while (ok && !ready.empty()) {
+      trim_now();
+      const std::uint32_t from = ready.back();
+      ready.pop_back();
+      const EdgeRef e = out_list(from)[out_at[from]];
+      add(EdgeOp{from, e.other, e.tag, false});
+      ++out_at[from];
+      ++in_at[e.other];
+      if (first_at_both(from)) ready.push_back(from);
+      // The edge now first into its end: its start may be ready (unless it is this one's, just seen).
+      const auto& ins = in_list(e.other);
+      if (in_at[e.other] < ins.size()) {
+        const std::uint32_t start = ins[in_at[e.other]].other;
+        if (start != from && first_at_both(start)) ready.push_back(start);
+      }
     }
   } else {
     for (const EdgeOp& op : edge_journal_) add(op);

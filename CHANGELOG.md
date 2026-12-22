@@ -5,6 +5,15 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Faster DEFLATE decoding
+
+- `inflate`, `inflate_after`, `zlib_decompress`, `gunzip` and an `Inflate` look a code of up
+  to 9 bits up in a table of the block's codes, in one step, instead of reading every code a
+  bit at a time; a longer code is still read a bit at a time. The same bytes and the same
+  errors. Compiled, 149 MB of binary data came back from a stream of 75 MB in 1.2 to 1.6 s
+  instead of 4.2 to 5.3 s, and 1 MiB of text in 5 to 6 ms instead of 8 to 15 ms (in docker,
+  with another build running). New test: `library.inflate_reads_codes_longer_than_it_looks_up_at_once`.
+
 ### A point fitted where spheres overlap
 
 - `fit_caps` takes a radius of 0, as `insert_caps` does, and puts a point where it lies in the

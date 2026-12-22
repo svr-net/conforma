@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.4.0
+
+A point fitted where spheres overlap, edges that come back from a saved space in the order they
+were made, and DEFLATE read about three times as fast: `fit_caps` takes a radius of 0 and puts a
+point where it lies in as many spheres of its list as it can lie in together, chosen by where they
+are and not by their order; a space saved whole gives each entry's edges in back in the order they
+were made; `inflate` looks a code of up to 9 bits up in one step.
+
 ### Edges loaded in the order they were made
 
 - Fixed: a space saved whole gave each entry's edges out back in the order they were made, but

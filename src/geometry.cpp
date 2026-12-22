@@ -1388,6 +1388,7 @@ bool EcHnsw::remove(Label label) {
     keep_pair_ends(id);  // the pairs made from it stay where they were made
     unmeet(id);
   }
+  drop_edges(id);
   dead_[id] = 1;
   touch(id, kDirtyMeta);
   by_label_.erase(it);
@@ -1490,6 +1491,17 @@ std::size_t EcHnsw::compact() {
       // A live node meets live nodes only (unmeet unlinked the removed ones).
       for (MeetRef& m : meets_[i]) m.id = remap[m.id];
     }
+    if (i < edges_out_.size()) {
+      // A live node's edges join live nodes only (drop_edges removed the others').
+      for (EdgeRef& e : edges_out_[i]) e.other = remap[e.other];
+      for (EdgeRef& e : edges_in_[i]) e.other = remap[e.other];
+      if (k != i) {
+        edges_out_[k] = std::move(edges_out_[i]);
+        edges_in_[k] = std::move(edges_in_[i]);
+        edges_out_[i].clear();
+        edges_in_[i].clear();
+      }
+    }
     if (k != i) {
       std::copy(row(i), row(i) + dim_, row(k));
       omegas_[k] = omegas_[i];
@@ -1543,6 +1555,11 @@ std::size_t EcHnsw::compact() {
   rebuild_tag_members();
   if (params_.channels) rebuild_roots();
   tombstones_ = 0;
+  if (edges_out_.size() > kept) {
+    edges_out_.resize(kept);
+    edges_in_.resize(kept);
+  }
+  edge_journal_.clear();
   // The ids changed: the next save writes everything.
   renumbered_ = true;
   dirty_.clear();
@@ -1886,6 +1903,20 @@ bool EcHnsw::check_invariants(std::string* why) const {
     top = std::max(top, top_[ch]);
   }
   if (live_ > 0 && top != max_level_) return fail("entry point level != max level");
+  // Edges: between live entries, with tags that exist, each kept at both of its ends.
+  std::size_t edges_out = 0;
+  std::size_t edges_in = 0;
+  for (std::uint32_t id = 0; id < edges_out_.size(); ++id) {
+    for (const auto* list : {&edges_out_[id], &edges_in_[id]}) {
+      for (const EdgeRef& e : *list) {
+        if (dead(id) || e.other >= nodes_.size() || dead(e.other)) return fail("an edge with no live entry");
+        if (e.tag >= tag_names_.size()) return fail("an edge with a tag that does not exist");
+      }
+    }
+    edges_out += edges_out_[id].size();
+    edges_in += edges_in_[id].size();
+  }
+  if (edges_out != edge_count_ || edges_in != edge_count_) return fail("edge counter out of sync");
   if (!params_.channels) return true;
   // Channels: each node a grade, each pair and circle its shape, each link across the channels
   // between live nodes and kept both ways (the second as the first's converse).
@@ -1969,15 +2000,92 @@ int EcHnsw::insert(Label label, const Vec& v, double radius, const std::vector<s
   return level;
 }
 
-bool EcHnsw::add_tag(Label label, const std::string& tag) {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
+std::uint32_t EcHnsw::intern_tag(const std::string& tag) {
   std::uint32_t t = tag_id(tag);
   if (t == kNone) {
     t = static_cast<std::uint32_t>(tag_names_.size());
     tag_names_.push_back(tag);
     tag_ids_.emplace(tag, t);
   }
+  return t;
+}
+
+void EcHnsw::insert_edge(Label from, Label to, const std::string& tag) {
+  const auto a = by_label_.find(from);
+  const auto b = by_label_.find(to);
+  if (a == by_label_.end() || b == by_label_.end()) throw std::invalid_argument("label not present in the index");
+  if (a->second == b->second) throw std::invalid_argument("an edge joins two entries, not an entry to itself");
+  const EdgeOp op{a->second, b->second, intern_tag(tag), false};
+  apply_edge(op);
+  edge_journal_.push_back(op);
+}
+
+std::size_t EcHnsw::remove_edge(Label from, Label to, const std::string& tag) {
+  const auto a = by_label_.find(from);
+  const auto b = by_label_.find(to);
+  const std::uint32_t t = tag_id(tag);
+  if (a == by_label_.end() || b == by_label_.end() || t == kNone) return 0;
+  const EdgeOp op{a->second, b->second, t, true};
+  const std::size_t removed = apply_edge(op);
+  if (removed > 0) edge_journal_.push_back(op);
+  return removed;
+}
+
+std::size_t EcHnsw::apply_edge(const EdgeOp& op) {
+  const auto same = [&](std::uint32_t other) { return [&, other](const EdgeRef& e) { return e.other == other && e.tag == op.tag; }; };
+  if (!op.removed) {
+    const std::size_t need = std::max(op.from, op.to) + std::size_t{1};
+    if (edges_out_.size() < need) {
+      edges_out_.resize(need);
+      edges_in_.resize(need);
+    }
+    edges_out_[op.from].push_back(EdgeRef{op.to, op.tag});
+    edges_in_[op.to].push_back(EdgeRef{op.from, op.tag});
+    ++edge_count_;
+    return 1;
+  }
+  if (op.from >= edges_out_.size() || op.to >= edges_in_.size()) return 0;
+  auto& out = edges_out_[op.from];
+  auto& in = edges_in_[op.to];
+  const std::size_t before = out.size();
+  out.erase(std::remove_if(out.begin(), out.end(), same(op.to)), out.end());
+  in.erase(std::remove_if(in.begin(), in.end(), same(op.from)), in.end());
+  const std::size_t removed = before - out.size();
+  edge_count_ -= removed;
+  return removed;
+}
+
+void EcHnsw::drop_edges(std::uint32_t id) {
+  if (id >= edges_out_.size()) return;
+  // Each edge once: those out of it, then those into it (an edge to itself is never made).
+  std::vector<EdgeOp> gone;
+  for (const EdgeRef& e : edges_out_[id]) gone.push_back(EdgeOp{id, e.other, e.tag, true});
+  for (const EdgeRef& e : edges_in_[id]) gone.push_back(EdgeOp{e.other, id, e.tag, true});
+  for (const EdgeOp& op : gone) {
+    if (apply_edge(op) > 0) edge_journal_.push_back(op);
+  }
+}
+
+std::vector<std::pair<Label, std::uint32_t>> EcHnsw::edges_out(Label label) const {
+  std::vector<std::pair<Label, std::uint32_t>> out;
+  const auto it = by_label_.find(label);
+  if (it == by_label_.end() || it->second >= edges_out_.size()) return out;
+  for (const EdgeRef& e : edges_out_[it->second]) out.emplace_back(nodes_[e.other].label, e.tag);
+  return out;
+}
+
+std::vector<std::pair<Label, std::uint32_t>> EcHnsw::edges_in(Label label) const {
+  std::vector<std::pair<Label, std::uint32_t>> out;
+  const auto it = by_label_.find(label);
+  if (it == by_label_.end() || it->second >= edges_in_.size()) return out;
+  for (const EdgeRef& e : edges_in_[it->second]) out.emplace_back(nodes_[e.other].label, e.tag);
+  return out;
+}
+
+bool EcHnsw::add_tag(Label label, const std::string& tag) {
+  const auto it = by_label_.find(label);
+  if (it == by_label_.end()) return false;
+  const std::uint32_t t = intern_tag(tag);
   auto& tags = nodes_[it->second].tags;
   const auto at = std::lower_bound(tags.begin(), tags.end(), t);
   if (at != tags.end() && *at == t) return false;
@@ -3852,6 +3960,27 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
       if (ok && (what & kDirtyMeets) != 0) ok = grade_record(id);
     }
   }
+  // The edges: all of them, or those made and removed since the last save, in order, at
+  // most 65,536 to a record.
+  std::vector<EdgeOp> edges;
+  if (full) {
+    for (std::uint32_t id = 0; id < edges_out_.size(); ++id) {
+      for (const EdgeRef& e : edges_out_[id]) edges.push_back(EdgeOp{id, e.other, e.tag, false});
+    }
+  }
+  const std::vector<EdgeOp>& ops = full ? edges : edge_journal_;
+  for (std::size_t from = 0; ok && from < ops.size(); from += 65536) {
+    const std::size_t to = std::min(ops.size(), from + 65536);
+    p.clear();
+    p.u32(static_cast<std::uint32_t>(to - from));
+    for (std::size_t i = from; i < to; ++i) {
+      p.u32(ops[i].from);
+      p.u32(ops[i].to);
+      p.u32(ops[i].tag);
+      p.u8(ops[i].removed ? 1 : 0);
+    }
+    ok = out.record(spacefile::kEdges, p);
+  }
   if (ok) {
     p.clear();
     p.u32(static_cast<std::uint32_t>(nodes_.size()));
@@ -3873,6 +4002,7 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
   }
   dirty_.clear();
   dirty_list_.clear();
+  edge_journal_.clear();
   saved_nodes_ = nodes_.size();
   saved_tags_ = tag_names_.size();
   renumbered_ = !ok;  // after a failed write the file is not what the index knows: write it whole next time
@@ -3917,6 +4047,23 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
     return id;
   };
   switch (type) {
+    case spacefile::kEdges: {
+      const std::uint32_t n = in.u32();
+      if (n > in.left() / 13) bad_record("a list of edges runs past its record");
+      for (std::uint32_t i = 0; i < n; ++i) {
+        EdgeOp op;
+        op.from = in.u32();
+        op.to = in.u32();
+        op.tag = in.u32();
+        const std::uint8_t removed = in.u8();
+        if (op.from >= nodes_.size() || op.to >= nodes_.size() || op.from == op.to) bad_record("an edge between entries that do not exist");
+        if (op.tag >= tag_names_.size()) bad_record("an edge with a tag that does not exist");
+        if (removed > 1) bad_record("a flag out of range");
+        op.removed = removed == 1;
+        apply_edge(op);
+      }
+      break;
+    }
     case spacefile::kTags: {
       const std::uint32_t first = in.u32();
       const std::uint32_t count = in.u32();
@@ -4134,6 +4281,9 @@ std::uint64_t EcHnsw::memory_bytes() const {
     bytes += sizeof(void*) + sizeof(std::pair<const std::uint32_t, Shape>) + shape.geo.capacity() * sizeof(double);
   }
   bytes += (roots_.ids.capacity() + roots_.at.capacity() + free_.ids.capacity() + free_.at.capacity()) * sizeof(std::uint32_t);
+  bytes += (edges_out_.capacity() + edges_in_.capacity()) * sizeof(std::vector<EdgeRef>) + edge_journal_.capacity() * sizeof(EdgeOp);
+  for (const auto& list : edges_out_) bytes += list.capacity() * sizeof(EdgeRef);
+  for (const auto& list : edges_in_) bytes += list.capacity() * sizeof(EdgeRef);
   return bytes;
 }
 

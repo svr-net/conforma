@@ -2324,10 +2324,11 @@ const char kDeflate[] = R"conforma(// std:deflate - DEFLATE (RFC 1951), the comp
 //
 // `deflate` finds repeats of 3 to 258 bytes up to 32768 bytes back (hash chains and a lazy
 // step) and writes each block of up to 16384 of them with codes of its own, with the fixed
-// codes or stored, whichever is the shortest. `inflate` reads any DEFLATE stream. Both work a
-// piece at a time: `deflate_piece` compresses a piece with the bytes before it as its window,
-// and the pieces joined are one stream; an `Inflate` takes a stream in pieces and gives back
-// the bytes as they come, holding the last 32768 of them.
+// codes or stored, whichever is the shortest. `inflate` reads any DEFLATE stream, looking a
+// code of up to 9 bits up in one step and a longer one bit by bit. Both work a piece at a
+// time: `deflate_piece` compresses a piece with the bytes before it as its window, and the
+// pieces joined are one stream; an `Inflate` takes a stream in pieces and gives back the
+// bytes as they come, holding the last 32768 of them.
 private import "std:hash" as hash;
 private import "std:list" as list;
 
@@ -2948,10 +2949,15 @@ private def take_bits(inout r: BitReader, data: Bytes, n: Int) -> Int {
   return v;
 }
 
-// A canonical code as read: how many codes of each length, and the symbols in code order.
+// The bits a code is looked up by at once: a code no longer than this is found in one step.
+private const FAST: Int = 9;
+
+// A canonical code as read: how many codes of each length, the symbols in code order, and by
+// the next FAST bits as read, the symbol they start times 16 plus its length (0: a longer code).
 private struct Huff {
   count: List<Int>,
   symbol: List<Int>,
+  fast: List<Int>,
 }
 
 // The code with these lengths, or None when they give more codes than there are.
@@ -2979,11 +2985,47 @@ private def huff(lengths: List<Int>) -> Option<Huff> {
       offs[l] += 1;
     }
   }
-  return Some(Huff(count, symbol));
+  // Each code of at most FAST bits, at every index whose low bits are its bits in the order
+  // they are read (the code's highest bit first).
+  var fast = zeros(1 << FAST);
+  var code = 0;
+  var index = 0;
+  for l in 1 .. 16 {
+    for k in 0 .. count[l] {
+      if (l <= FAST) {
+        var turned = 0;
+        for b in 0 .. l {
+          turned = turned | (code >> b & 1) << l - 1 - b;
+        }
+        var at = turned;
+        while (at < 1 << FAST) {
+          fast[at] = symbol[index] * 16 + l;
+          at += 1 << l;
+        }
+      }
+      code += 1;
+      index += 1;
+    }
+    code = code << 1;
+  }
+  return Some(Huff(count, symbol, fast));
 }
 
 // The next symbol, or -1 when the bits are not a code of `h` or the data ran out.
 private def decode(inout r: BitReader, data: Bytes, h: Huff) -> Int {
+  // FAST bits held when the data has them, and a code that short found in one step.
+  while (r.count < FAST && r.at < len(data)) {
+    r.held = r.held | int(data[r.at]) << r.count;
+    r.at += 1;
+    r.count += 8;
+  }
+  let e = h.fast[r.held & (1 << FAST) - 1];
+  let length = e % 16;
+  if (length > 0 && length <= r.count) {
+    r.held = r.held >> length;
+    r.count -= length;
+    return e / 16;
+  }
   var code = 0;
   var first = 0;
   var index = 0;
@@ -3079,7 +3121,9 @@ private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: I
     done = READ_LAST;
   }
   if (kind == 0) {
-    // Stored: from the next byte, its length, the length's complement, the bytes.
+    // Stored: from the next byte, its length, the length's complement, the bytes. Whole bytes
+    // read ahead into `held` are given back.
+    r.at -= r.count / 8;
     r.held = 0;
     r.count = 0;
     if (r.at + 4 > len(data)) {
@@ -3103,8 +3147,8 @@ private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: I
     return Ok(done);
   }
   if (kind == 1) {
-    var lit = Huff([], []);
-    var dist = Huff([], []);
+    var lit = Huff([], [], []);
+    var dist = Huff([], [], []);
     match (huff(fixed_literal_lengths())) {
       Some(h) => {
         lit = h;
@@ -3150,7 +3194,7 @@ private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: I
   if (r.short) {
     return Ok(SHORT);
   }
-  var code = Huff([], []);
+  var code = Huff([], [], []);
   match (huff(lengths)) {
     Some(h) => {
       code = h;
@@ -3201,8 +3245,8 @@ private def read_block(inout r: BitReader, data: Bytes, inout out: Bytes, top: I
   if (all[256] == 0) {
     return Err("a deflate header without a code for the end of the block");
   }
-  var lit = Huff([], []);
-  var dist = Huff([], []);
+  var lit = Huff([], [], []);
+  var dist = Huff([], [], []);
   match (huff(slice(all, 0, nlen))) {
     Some(h) => {
       lit = h;

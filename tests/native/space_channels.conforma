@@ -72,5 +72,9 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
   // Fitted: one in the lens of the two (off the point e, which it would hold), and one inside that, of the same batch.
   print(fit_caps(S, ["lens", "inner"], [[1.0, 0.0, 1.0], [1.0, 0.0, 1.0]], [0.3, 0.1], [["near", "side"], ["lens"]]));
   print(meets(S, "lens", "inside"), meets(S, "inner", "inside"), meets(S, "lens", "holds"));
+
+  // Many pairs and circles in one message, with tags; the points of each in the order given.
+  print(insert_pairs(S, ["w-n", "s-e"], ["w", "s"], ["n", "e"], [["road"], []]), insert_circles(S, ["loop"], ["s"], ["n"], ["w"]));
+  print(ends(S, "w-n"), ends(S, "loop"), ends(S, "pole"), tags(S, "w-n"), meets(S, "n", "end"));
   return Ok();
 }

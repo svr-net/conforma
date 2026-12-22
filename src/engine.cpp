@@ -1162,11 +1162,41 @@ class LayerRouterActor final : public Actor {
     }
     // --- router channels by grade ---
     if (t == "InsertPair") {
-      return static_cast<std::int64_t>(index.insert_pair(label_of(m.args.at(0)), label_of(m.args.at(2)), label_of(m.args.at(3)), Rng::hash(to_text(m.args.at(1)))));
+      return static_cast<std::int64_t>(index.insert_pair(label_of(m.args.at(0)), label_of(m.args.at(2)), label_of(m.args.at(3)),
+                                                         Rng::hash(to_text(m.args.at(1))), texts_of(m.args.at(4))));
     }
     if (t == "InsertCircle") {
       return static_cast<std::int64_t>(index.insert_circle(label_of(m.args.at(0)), label_of(m.args.at(2)), label_of(m.args.at(3)),
-                                                           label_of(m.args.at(4)), Rng::hash(to_text(m.args.at(1)))));
+                                                           label_of(m.args.at(4)), Rng::hash(to_text(m.args.at(1))), texts_of(m.args.at(5))));
+    }
+    if (t == "InsertShapes") {
+      // Pairs (two lists of points) or circles (three), checked before any is put in.
+      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
+      const ValueList& lists = std::get<ValueList>(m.args.at(1).v);
+      const ValueList& tags = std::get<ValueList>(m.args.at(2).v);
+      const ValueList& names = std::get<ValueList>(m.args.at(3).v);
+      std::vector<std::vector<Label>> points(labels.size());
+      for (std::size_t i = 0; i < labels.size(); ++i) {
+        for (const RuntimeValue& list : lists) points[i].push_back(label_of(std::get<ValueList>(list.v).at(i)));
+        const std::string why = index.shape_error(points[i]);
+        if (!why.empty()) throw std::runtime_error("`" + to_text(names[i]) + "`: " + why);
+      }
+      for (std::size_t i = 0; i < labels.size(); ++i) {
+        const Label label = label_of(labels[i]);
+        const std::uint64_t key = Rng::hash(to_text(names[i]));
+        const std::vector<std::string> its = tags.empty() ? std::vector<std::string>{} : texts_of(tags[i]);
+        if (points[i].size() == 2) {
+          (void)index.insert_pair(label, points[i][0], points[i][1], key, its);
+        } else {
+          (void)index.insert_circle(label, points[i][0], points[i][1], points[i][2], key, its);
+        }
+      }
+      return static_cast<std::int64_t>(labels.size());
+    }
+    if (t == "Ends") {
+      ValueList out;
+      for (const Label label : index.ends(label_of(m.args.at(0)))) out.emplace_back(static_cast<std::int64_t>(label));
+      return out;
     }
     if (t == "Grade") return static_cast<std::int64_t>(index.grade_of(label_of(m.args.at(0))));
     if (t == "Meets" || t == "LevelDown") {
@@ -1278,6 +1308,12 @@ class LayerRouterActor final : public Actor {
   }
 
   static Label label_of(const RuntimeValue& value) { return static_cast<Label>(to_int(value)); }
+  /// A list of strings, as the index takes tags.
+  static std::vector<std::string> texts_of(const RuntimeValue& value) {
+    std::vector<std::string> out;
+    for (const RuntimeValue& text : std::get<ValueList>(value.v)) out.push_back(to_text(text));
+    return out;
+  }
   static std::size_t count_of(const RuntimeValue& value) { return static_cast<std::size_t>(std::max<std::int64_t>(to_int(value), 0)); }
   /// A grade as the language gives it: 1 a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane.
   static Grade grade_named(const RuntimeValue& value) {
@@ -2863,7 +2899,8 @@ class Vm {
         "untag",       "tags",         "cap_radius",      "set_radius",       "cap_relation",  "cap_gap",
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
-        "load",        "insert_pair",  "insert_circle",   "grade",            "meets",         "over",
+        "load",        "insert_pair",  "insert_circle",   "insert_pairs",     "insert_circles", "ends",
+        "grade",       "meets",        "over",
         "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
         "load_bytes",  "renew"};
     return (fn == "insert" && args == 4) || names.count(fn) != 0;
@@ -3090,8 +3127,10 @@ class Vm {
     if (fn == "graph_path") return names_of(request(sys_, router, "GraphPath", {label(1), label(2), count(3, "the number of hops")}));
     if (fn == "insert_pair" || fn == "insert_circle") {
       // The points first (an unknown name is an error before anything is reserved), then the name.
+      const std::size_t n = fn == "insert_pair" ? 4 : 5;
       std::vector<RuntimeValue> args{RuntimeValue(std::int64_t{0}), a.at(1)};
-      for (std::size_t i = 2; i < a.size(); ++i) args.push_back(label(i));
+      for (std::size_t i = 2; i < n; ++i) args.push_back(label(i));
+      args.push_back(a.size() > n ? a.at(n) : RuntimeValue(ValueList{}));
       const RuntimeValue id = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(Vec(manifold(space).dim, 0.0))});
       args[0] = id;
       try {
@@ -3101,6 +3140,37 @@ class Vm {
         throw;
       }
     }
+    if (fn == "insert_pairs" || fn == "insert_circles") {
+      // Many pairs or circles in one message, in the order given; every one or none.
+      const std::size_t n = fn == "insert_pairs" ? 4 : 5;
+      const ValueList& names = std::get<ValueList>(a.at(1).v);
+      ValueList lists;
+      for (std::size_t i = 2; i < n; ++i) {
+        if (std::get<ValueList>(a.at(i).v).size() != names.size()) {
+          throw RuntimeError("`" + fn + "` needs one point of each list for each name: " + std::to_string(names.size()) + " names, " +
+                                 std::to_string(std::get<ValueList>(a.at(i).v).size()) + " points in a list",
+                             span);
+        }
+        lists.push_back(a.at(i));
+      }
+      const ValueList empty;
+      const ValueList& tags = a.size() > n ? std::get<ValueList>(a.at(n).v) : empty;
+      if (a.size() > n && tags.size() != names.size()) {
+        throw RuntimeError("`" + fn + "` needs a list of tags for each name: " + std::to_string(names.size()) + " names, " +
+                               std::to_string(tags.size()) + " lists of tags",
+                           span);
+      }
+      // The points first (an unknown name is an error before anything is reserved), then the names.
+      const RuntimeValue points = request(sys_, coordinator, "LabelsOf", {RuntimeValue(std::move(lists))});
+      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      try {
+        return request(sys_, router, "InsertShapes", {ids, points, a.size() > n ? a.at(n) : RuntimeValue(ValueList{}), a.at(1)});
+      } catch (...) {
+        (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
+        throw;
+      }
+    }
+    if (fn == "ends") return names_of(request(sys_, router, "Ends", {label(1)}));
     if (fn == "grade") {  // 0 for a name the space does not hold
       const RuntimeValue id = request(sys_, coordinator, "Find", {a.at(1)});
       return to_int(id) < 0 ? RuntimeValue(std::int64_t{0}) : request(sys_, router, "Grade", {id});

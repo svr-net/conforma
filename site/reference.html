@@ -543,10 +543,16 @@
 <h3 id="space-channels">Spaces: channels by grade</h3>
 <p>In a space declared with <code>channels: grade</code>, each grade of entry has a graph of its own: points (1), pairs (2), circles and lines (3), spheres and planes (4). An entry is linked to what it meets: inside and holds, on and through, end and joins, and two spheres that cross, overlaps. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
-<dt id="fn-insert_pair"><code>insert_pair(S, name: String, a: String, b: String) -&gt; Int</code></dt>
-<dd>The pair of the points <code>a</code> and <code>b</code>, as an entry; its top layer. An error when <code>a</code> or <code>b</code> is no point, when they are one point, or when they are antipodal (no one arc joins them). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-insert_circle"><code>insert_circle(S, name: String, a: String, b: String, c: String) -&gt; Int</code></dt>
-<dd>The circle through the points <code>a</code>, <code>b</code> and <code>c</code>; its top layer. An error when two of them are one point. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_pair"><code>insert_pair(S, name: String, a: String, b: String) -&gt; Int</code>, <code>insert_pair(S, name: String, a: String, b: String, tags: List&lt;String&gt;) -&gt; Int</code></dt>
+<dd>The pair of the points <code>a</code> and <code>b</code>, as an entry, with its tags; its top layer. An error when <code>a</code> or <code>b</code> is no point, when they are one point, or when they are antipodal (no one arc joins them). Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_circle"><code>insert_circle(S, name: String, a: String, b: String, c: String) -&gt; Int</code>, <code>insert_circle(S, name: String, a: String, b: String, c: String, tags: List&lt;String&gt;) -&gt; Int</code></dt>
+<dd>The circle through the points <code>a</code>, <code>b</code> and <code>c</code>, with its tags; its top layer. An error when two of them are one point. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_pairs"><code>insert_pairs(S, names: List&lt;String&gt;, as: List&lt;String&gt;, bs: List&lt;String&gt;) -&gt; Int</code>, <code>insert_pairs(S, names, as, bs, tags: List&lt;List&lt;String&gt;&gt;) -&gt; Int</code></dt>
+<dd>Many pairs in one message: the pair <code>names[i]</code> of the points <code>as[i]</code> and <code>bs[i]</code>, with the tags <code>tags[i]</code>, in the order given. Every one or none: each is checked before any is put in, and the error names the pair that cannot be made. Gives the number inserted. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_circles"><code>insert_circles(S, names: List&lt;String&gt;, as: List&lt;String&gt;, bs: List&lt;String&gt;, cs: List&lt;String&gt;) -&gt; Int</code>, <code>insert_circles(S, names, as, bs, cs, tags: List&lt;List&lt;String&gt;&gt;) -&gt; Int</code></dt>
+<dd>Many circles in one message, the circle <code>names[i]</code> through <code>as[i]</code>, <code>bs[i]</code> and <code>cs[i]</code>, the way <code>insert_pairs</code> makes pairs. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-ends"><code>ends(S, name: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The points the pair or circle was made from, in the order given when it was made, those still in the space; none for a point or a sphere. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
 <dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>

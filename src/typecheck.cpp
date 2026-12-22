@@ -5928,10 +5928,26 @@ struct Checker::Impl {
     if (fn == "insert_pair" || fn == "insert_circle") {
       need(kActorIo, &e, e.span, "`" + fn + "`");
       const std::size_t n = fn == "insert_pair" ? 4 : 5;
-      if (!arity(e, n, n) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      if (!arity(e, n, n + 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
       expect_type(arg(1), make(K::String), "the entity name");
       for (std::size_t i = 2; i < n; ++i) expect_type(arg(i), make(K::String), "the name of a point");
+      if (e.args.size() == n + 1) expect_type(arg(n), list_of(make(K::String)), "the tags");
       return make(K::Int);
+    }
+    if (fn == "insert_pairs" || fn == "insert_circles") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      const std::size_t n = fn == "insert_pairs" ? 4 : 5;
+      if (!arity(e, n, n + 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the entity names");
+      for (std::size_t i = 2; i < n; ++i) expect_type(arg(i), list_of(make(K::String)), "the names of the points");
+      if (e.args.size() == n + 1) expect_type(arg(n), list_of(list_of(make(K::String))), "the tags of each");
+      return make(K::Int);
+    }
+    if (fn == "ends") {
+      need(kActorIo, &e, e.span, "`ends`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      return list_of(make(K::String));
     }
     if (fn == "grade" || fn == "over" || fn == "under" || fn == "level_up" || fn == "level_down") {
       need(fn == "level_up" || fn == "level_down" ? kApproxRoute : kActorIo, &e, e.span, "`" + fn + "`");

@@ -1353,7 +1353,11 @@ bool EcHnsw::update_vec(Label label, const Vec& v) {
   if (grade == Grade::Pair || grade == Grade::Circle) {
     throw std::invalid_argument("a pair or a circle is where its points were: remove it and insert it again");
   }
-  if (params_.channels) unmeet(id);
+  if (params_.channels) {
+    // The pairs made from a point stay where they were made, and it still ends them.
+    keep_pair_ends(id);
+    unmeet(id, true);
+  }
   const int level = nodes_[id].level;
   std::vector<std::vector<std::uint32_t>> old(static_cast<std::size_t>(level) + 1);
   for (int l = 0; l <= level; ++l) old[static_cast<std::size_t>(l)] = links_of(id, l);
@@ -1380,7 +1384,10 @@ bool EcHnsw::remove(Label label) {
   const auto it = by_label_.find(label);
   if (it == by_label_.end()) return false;
   const std::uint32_t id = it->second;
-  if (params_.channels) unmeet(id);
+  if (params_.channels) {
+    keep_pair_ends(id);  // the pairs made from it stay where they were made
+    unmeet(id);
+  }
   dead_[id] = 1;
   touch(id, kDirtyMeta);
   by_label_.erase(it);
@@ -1507,14 +1514,20 @@ std::size_t EcHnsw::compact() {
     std::unordered_map<std::uint32_t, Shape> shapes;
     for (auto& [id, shape] : shapes_) {
       if (remap[id] == kNone) continue;
-      std::vector<std::uint32_t> through;
-      for (const std::uint32_t p : shape.through) {
-        if (p != kNone && remap[p] != kNone) through.push_back(remap[p]);
+      std::uint32_t kept_points = 0;
+      for (std::uint32_t k = 0; k < shape.points; ++k) {
+        const std::uint32_t p = shape.through[k];
+        if (p != kNone && remap[p] != kNone) shape.through[kept_points++] = remap[p];
       }
-      shape.through = std::move(through);
+      for (std::uint32_t k = kept_points; k < 3; ++k) shape.through[k] = kNone;
+      shape.points = kept_points;
       shapes.emplace(remap[id], std::move(shape));
     }
     shapes_ = std::move(shapes);
+    circle_ids_.clear();
+    for (std::uint32_t i = 0; i < kept; ++i) {
+      if (grade_[i] == static_cast<std::uint8_t>(Grade::Circle)) circle_ids_.push_back(i);
+    }
   }
   for (std::size_t ch = 0; ch < kChannels; ++ch) {
     entry_[ch] = clive_[ch] > 0 && entry_[ch] != kNone ? remap[entry_[ch]] : kNone;
@@ -1885,6 +1898,14 @@ bool EcHnsw::check_invariants(std::string* why) const {
     const Grade g = grade_at(id);
     if (g == Grade::None || static_cast<int>(g) > 4) return fail("a grade out of range");
     if ((g == Grade::Pair || g == Grade::Circle) != (shapes_.count(id) != 0)) return fail("a pair or a circle without its shape");
+    if (g == Grade::Pair && shapes_.at(id).geo.empty()) {
+      // A pair that reads its points' rows: both are live points.
+      const Shape& sh = shapes_.at(id);
+      if (sh.points != 2) return fail("a pair reads the row of a point that went");
+      for (const std::uint32_t p : sh) {
+        if (dead(p) || grade_at(p) != Grade::Point) return fail("a pair reads the row of an entry that is no point");
+      }
+    }
     for (const MeetRef& m : meets_[id]) {
       if (m.id >= nodes_.size() || dead(m.id) || m.id == id) return fail("a meet with no live entry");
       const Meet back = converse(m.how);
@@ -2697,57 +2718,36 @@ int EcHnsw::insert_sphere(Label label, const Vec& centre, double radius, std::ui
   return level;
 }
 
-namespace {
-
-/// The live point of `label`, as the end of a pair or a point of a circle.
-std::uint32_t graded_point(const std::unordered_map<Label, std::uint32_t>& by_label, const std::vector<std::uint8_t>& grade, Label label) {
-  const auto it = by_label.find(label);
-  if (it == by_label.end()) throw std::invalid_argument("label not present in the index");
-  if (grade[it->second] != static_cast<std::uint8_t>(Grade::Point)) throw std::invalid_argument("a pair or a circle is made from points");
-  return it->second;
-}
-
-}  // namespace
-
-int EcHnsw::insert_pair(Label label, Label a, Label b, std::uint64_t key) {
-  need_channels("insert_pair");
-  const std::uint32_t ia = graded_point(by_label_, grade_, a);
-  const std::uint32_t ib = graded_point(by_label_, grade_, b);
-  const Manifold& m = space_.manifold;
-  const Vec va(row(ia), row(ia) + dim_);
-  const Vec vb = m.representative(va, Vec(row(ib), row(ib) + dim_));
-  if (m.same_point(va, vb)) throw std::invalid_argument("the two points of a pair are one point");
-  Vec middle(dim_);
-  double norm = 0.0;
-  for (std::size_t i = 0; i < dim_; ++i) {
-    middle[i] = va[i] + vb[i];
-    norm += middle[i] * middle[i];
+std::string EcHnsw::make_shape(const std::vector<Label>& points, Shape* shape, Vec* centre) const {
+  const bool pair = points.size() == 2;
+  std::uint32_t ids[3] = {kNone, kNone, kNone};
+  for (std::size_t k = 0; k < points.size(); ++k) {
+    const auto it = by_label_.find(points[k]);
+    if (it == by_label_.end()) return "label not present in the index";
+    if (grade_[it->second] != static_cast<std::uint8_t>(Grade::Point)) return "a pair or a circle is made from points";
+    ids[k] = it->second;
   }
-  if (norm < 1e-24) throw std::invalid_argument("the points of a pair are antipodal: no one arc joins them");
-  Shape shape;
-  shape.through = {ia, ib};
-  shape.radius = m.geodesic(va, vb) / 2.0;
-  shape.a = va;
-  shape.b = vb;
-  const std::uint32_t id = add_graded(label, normalize(middle), Grade::Pair, key);
-  shapes_.emplace(id, std::move(shape));
-  const int level = link_new(id);
-  meet_new(id);
-  return level;
-}
-
-int EcHnsw::insert_circle(Label label, Label a, Label b, Label c, std::uint64_t key) {
-  need_channels("insert_circle");
-  const std::uint32_t ia = graded_point(by_label_, grade_, a);
-  const std::uint32_t ib = graded_point(by_label_, grade_, b);
-  const std::uint32_t ic = graded_point(by_label_, grade_, c);
   const Manifold& m = space_.manifold;
-  const Vec va(row(ia), row(ia) + dim_);
-  const Vec vb = m.representative(va, Vec(row(ib), row(ib) + dim_));
-  const Vec vc = m.representative(va, Vec(row(ic), row(ic) + dim_));
-  if (m.same_point(va, vb) || m.same_point(va, vc) || m.same_point(vb, vc)) {
-    throw std::invalid_argument("two of the points of a circle are one point");
+  const Vec va(row(ids[0]), row(ids[0]) + dim_);
+  const Vec vb = m.representative(va, Vec(row(ids[1]), row(ids[1]) + dim_));
+  if (pair) {
+    if (m.same_point(va, vb)) return "the two points of a pair are one point";
+    Vec middle(dim_);
+    double norm = 0.0;
+    for (std::size_t i = 0; i < dim_; ++i) {
+      middle[i] = va[i] + vb[i];
+      norm += middle[i] * middle[i];
+    }
+    if (norm < 1e-24) return "the points of a pair are antipodal: no one arc joins them";
+    shape->through[0] = ids[0];
+    shape->through[1] = ids[1];
+    shape->points = 2;
+    shape->radius = m.geodesic(va, vb) / 2.0;
+    *centre = normalize(middle);
+    return {};
   }
+  const Vec vc = m.representative(va, Vec(row(ids[2]), row(ids[2]) + dim_));
+  if (m.same_point(va, vb) || m.same_point(va, vc) || m.same_point(vb, vc)) return "two of the points of a circle are one point";
   // An orthonormal basis u, v of the directions of the plane through the three points (three
   // points of a sphere are never on one line), then the plane's point nearest the origin.
   Vec u(dim_), v(dim_), foot(dim_);
@@ -2760,30 +2760,103 @@ int EcHnsw::insert_circle(Label label, Label a, Label b, Label c, std::uint64_t 
   const double vu = dot(v, u);
   for (std::size_t i = 0; i < dim_; ++i) v[i] -= vu * u[i];
   const double nv = std::sqrt(dot(v, v));
-  if (!(nv > 1e-12)) throw std::invalid_argument("the points of a circle are too close to one line");
+  if (!(nv > 1e-12)) return "the points of a circle are too close to one line";
   for (double& x : v) x /= nv;
   const double au = dot(va, u);
   const double av = dot(va, v);
   for (std::size_t i = 0; i < dim_; ++i) foot[i] = va[i] - au * u[i] - av * v[i];
   const double nf = std::sqrt(dot(foot, foot));
-  Shape shape;
-  shape.through = {ia, ib, ic};
-  Vec centre = va;  // a line (a great circle) is routed at its first point
+  std::copy(ids, ids + 3, shape->through);
+  shape->points = 3;
+  *centre = va;  // a line (a great circle) is routed at its first point
   if (nf < 1e-12) {
     std::fill(foot.begin(), foot.end(), 0.0);
-    shape.radius = (std::acos(0.0)) / std::sqrt(m.kappa);
+    shape->radius = (std::acos(0.0)) / std::sqrt(m.kappa);
   } else {
-    for (std::size_t i = 0; i < dim_; ++i) centre[i] = foot[i] / nf;
-    shape.radius = std::acos(std::min(1.0, nf)) / std::sqrt(m.kappa);
+    for (std::size_t i = 0; i < dim_; ++i) (*centre)[i] = foot[i] / nf;
+    shape->radius = std::acos(std::min(1.0, nf)) / std::sqrt(m.kappa);
   }
-  shape.a = std::move(u);
-  shape.b = std::move(v);
-  shape.foot = std::move(foot);
-  const std::uint32_t id = add_graded(label, normalize(centre), Grade::Circle, key);
+  shape->geo.reserve(3 * dim_);
+  shape->geo.insert(shape->geo.end(), u.begin(), u.end());
+  shape->geo.insert(shape->geo.end(), v.begin(), v.end());
+  shape->geo.insert(shape->geo.end(), foot.begin(), foot.end());
+  *centre = normalize(*centre);
+  return {};
+}
+
+std::string EcHnsw::shape_error(const std::vector<Label>& points) const {
+  if (!params_.channels) return "pairs and circles need a space with channels (channels: grade)";
+  if (points.size() != 2 && points.size() != 3) return "a pair is made from two points and a circle from three";
+  Shape shape;
+  Vec centre;
+  return make_shape(points, &shape, &centre);
+}
+
+int EcHnsw::insert_shape(Label label, Shape shape, const Vec& centre, Grade grade, std::uint64_t key, const std::vector<std::string>& tags) {
+  const std::uint32_t id = add_graded(label, centre, grade, key);
+  if (grade == Grade::Circle) circle_ids_.push_back(id);
   shapes_.emplace(id, std::move(shape));
   const int level = link_new(id);
+  for (const std::string& tag : tags) add_tag(label, tag);
   meet_new(id);
   return level;
+}
+
+int EcHnsw::insert_pair(Label label, Label a, Label b, std::uint64_t key, const std::vector<std::string>& tags) {
+  need_channels("insert_pair");
+  Shape shape;
+  Vec centre;
+  const std::string why = make_shape({a, b}, &shape, &centre);
+  if (!why.empty()) throw std::invalid_argument(why);
+  return insert_shape(label, std::move(shape), centre, Grade::Pair, key, tags);
+}
+
+int EcHnsw::insert_circle(Label label, Label a, Label b, Label c, std::uint64_t key, const std::vector<std::string>& tags) {
+  need_channels("insert_circle");
+  Shape shape;
+  Vec centre;
+  const std::string why = make_shape({a, b, c}, &shape, &centre);
+  if (!why.empty()) throw std::invalid_argument(why);
+  return insert_shape(label, std::move(shape), centre, Grade::Circle, key, tags);
+}
+
+std::vector<Label> EcHnsw::ends(Label label) const {
+  std::vector<Label> out;
+  const auto it = by_label_.find(label);
+  if (it == by_label_.end()) return out;
+  const auto shape = shapes_.find(it->second);
+  if (shape == shapes_.end()) return out;
+  for (const std::uint32_t p : shape->second) {
+    if (!dead(p)) out.push_back(nodes_[p].label);
+  }
+  return out;
+}
+
+void EcHnsw::pair_ends(std::uint32_t x, Vec& a, Vec& b) const {
+  const Shape& sh = shapes_.at(x);
+  if (!sh.geo.empty()) {
+    a.assign(sh.geo.begin(), sh.geo.begin() + static_cast<std::ptrdiff_t>(dim_));
+    b.assign(sh.geo.begin() + static_cast<std::ptrdiff_t>(dim_), sh.geo.end());
+    return;
+  }
+  a.assign(row(sh.through[0]), row(sh.through[0]) + dim_);
+  b.assign(row(sh.through[1]), row(sh.through[1]) + dim_);
+  if (space_.manifold.model == Model::Elliptic) b = space_.manifold.representative(a, b);
+}
+
+void EcHnsw::keep_pair_ends(std::uint32_t p) {
+  if (!params_.channels || grade_at(p) != Grade::Point) return;
+  Vec a, b;
+  for (const MeetRef& m : meets_[p]) {
+    if (m.how != Meet::End || grade_at(m.id) != Grade::Pair) continue;
+    Shape& sh = shapes_.at(m.id);
+    if (!sh.geo.empty()) continue;
+    pair_ends(m.id, a, b);
+    sh.geo.reserve(2 * dim_);
+    sh.geo.insert(sh.geo.end(), a.begin(), a.end());
+    sh.geo.insert(sh.geo.end(), b.begin(), b.end());
+    touch(m.id, kDirtyMeets);
+  }
 }
 
 namespace {
@@ -2853,18 +2926,21 @@ bool EcHnsw::holds_at(const double* centre, double r, std::uint32_t x, bool olde
     case Grade::Point:
       return holds_point(row(x), on);
     case Grade::Pair: {
-      const Shape& sh = shapes_.at(x);
-      return holds_point(sh.a.data(), nullptr) && holds_point(sh.b.data(), nullptr);
+      thread_local Vec a, b;
+      pair_ends(x, a, b);
+      return holds_point(a.data(), nullptr) && holds_point(b.data(), nullptr);
     }
     case Grade::Circle: {
       if (whole) return true;
       // <p, centre> over the circle's points p = foot + rho w (w a unit vector of the plane's
       // directions) runs over [<foot, c> - rho s, <foot, c> + rho s], s = |the projection of c|.
-      const Shape& sh = shapes_.at(x);
-      const double oc = kernels::dot(sh.foot.data(), centre, dim_);
-      const double uc = kernels::dot(sh.a.data(), centre, dim_);
-      const double vc = kernels::dot(sh.b.data(), centre, dim_);
-      const double rho = std::sqrt(std::max(0.0, 1.0 - dot(sh.foot, sh.foot)));
+      const double* u = shapes_.at(x).geo.data();
+      const double* v = u + dim_;
+      const double* foot = v + dim_;
+      const double oc = kernels::dot(foot, centre, dim_);
+      const double uc = kernels::dot(u, centre, dim_);
+      const double vc = kernels::dot(v, centre, dim_);
+      const double rho = std::sqrt(std::max(0.0, 1.0 - kernels::dot(foot, foot, dim_)));
       const double spread = rho * std::sqrt(uc * uc + vc * vc);
       const double least = std::cos(r * std::sqrt(m.kappa)) - eps * std::sqrt(m.kappa);
       if (oc - spread >= least) return true;
@@ -2898,15 +2974,17 @@ bool EcHnsw::balls_cross(std::uint32_t s, std::uint32_t t) const {
 
 bool EcHnsw::on_circle(std::uint32_t c, const double* p) const {
   // The distance from p (and, elliptic, -p) to the plane of the circle: p is on the sphere.
-  const Shape& sh = shapes_.at(c);
-  const double pu = kernels::dot(p, sh.a.data(), dim_);
-  const double pv = kernels::dot(p, sh.b.data(), dim_);
+  const double* u = shapes_.at(c).geo.data();
+  const double* v = u + dim_;
+  const double* foot = v + dim_;
+  const double pu = kernels::dot(p, u, dim_);
+  const double pv = kernels::dot(p, v, dim_);
   double plus = 0.0;
   double minus = 0.0;
   for (std::size_t i = 0; i < dim_; ++i) {
-    const double along = pu * sh.a[i] + pv * sh.b[i];
-    const double e = p[i] - sh.foot[i] - along;
-    const double f = -p[i] - sh.foot[i] + along;
+    const double along = pu * u[i] + pv * v[i];
+    const double e = p[i] - foot[i] - along;
+    const double f = -p[i] - foot[i] + along;
     plus += e * e;
     minus += f * f;
   }
@@ -3451,34 +3529,23 @@ void EcHnsw::meet_new(std::uint32_t x) {
   const Grade grade = grade_at(x);
   const std::vector<std::uint32_t> holders = holders_of(x);
   put_inside(x, holders);
-  std::vector<std::uint32_t> circles;
-  if (grade == Grade::Point || grade == Grade::Circle) {
-    for (const auto& [id, shape] : shapes_) {
-      if (!dead(id) && grade_at(id) == Grade::Circle) circles.push_back(id);
-    }
-    std::sort(circles.begin(), circles.end());
-  }
   switch (grade) {
     case Grade::Point: {
-      for (const std::uint32_t c : circles) {
-        if (on_circle(c, row(x))) link_meet(x, c, Meet::On);
-      }
-      // A point moved back to where a pair was made from it ends the pair again.
-      for (const auto& [id, shape] : shapes_) {
-        if (dead(id) || grade_at(id) != Grade::Pair) continue;
-        if (std::find(shape.through.begin(), shape.through.end(), x) == shape.through.end()) continue;
-        const Vec p(row(x), row(x) + dim_);
-        if (space_.manifold.same_point(p, shape.a) || space_.manifold.same_point(p, shape.b)) link_meet(x, id, Meet::End);
+      // The circles it lies on, in the order they were made.
+      for (const std::uint32_t c : circle_ids_) {
+        if (!dead(c) && on_circle(c, row(x))) link_meet(x, c, Meet::On);
       }
       break;
     }
     case Grade::Pair: {
       const Shape& sh = shapes_.at(x);
-      for (const std::uint32_t p : sh.through) link_meet(p, x, Meet::End);
+      for (const std::uint32_t p : sh) link_meet(p, x, Meet::End);
       // The circles both ends lie on: those the first end is on that hold the second.
+      Vec a, b;
+      pair_ends(x, a, b);
       for (const MeetRef& m : std::vector<MeetRef>(meets_[sh.through[0]])) {
         if (m.how != Meet::On || grade_at(m.id) != Grade::Circle) continue;
-        if (on_circle(m.id, sh.a.data()) && on_circle(m.id, sh.b.data())) link_meet(x, m.id, Meet::On);
+        if (on_circle(m.id, a.data()) && on_circle(m.id, b.data())) link_meet(x, m.id, Meet::On);
       }
       break;
     }
@@ -3489,11 +3556,12 @@ void EcHnsw::meet_new(std::uint32_t x) {
       }
       for (const std::uint32_t p : on) link_meet(p, x, Meet::On);
       // The pairs whose ends are both on it.
+      Vec a, b;
       for (const std::uint32_t p : on) {
         for (const MeetRef& m : std::vector<MeetRef>(meets_[p])) {
-          if (m.how != Meet::End) continue;
-          const Shape& sh = shapes_.at(m.id);
-          if (on_circle(x, sh.a.data()) && on_circle(x, sh.b.data())) link_meet(m.id, x, Meet::On);
+          if (m.how != Meet::End || grade_at(m.id) != Grade::Pair) continue;
+          pair_ends(m.id, a, b);
+          if (on_circle(x, a.data()) && on_circle(x, b.data())) link_meet(m.id, x, Meet::On);
         }
       }
       break;
@@ -3508,7 +3576,7 @@ void EcHnsw::meet_new(std::uint32_t x) {
   }
 }
 
-void EcHnsw::unmeet(std::uint32_t x) {
+void EcHnsw::unmeet(std::uint32_t x, bool keep_ends) {
   if (grade_at(x) == Grade::Sphere) {
     // What x held directly goes to the spheres that held x, unless it lies in a sphere inside them.
     const std::vector<std::uint32_t> above = holders_linked(x);
@@ -3530,7 +3598,9 @@ void EcHnsw::unmeet(std::uint32_t x) {
       }
     }
   }
-  for (const MeetRef& m : std::vector<MeetRef>(meets_[x])) unlink_meet(x, m.id);
+  for (const MeetRef& m : std::vector<MeetRef>(meets_[x])) {
+    if (!keep_ends || m.how != Meet::End) unlink_meet(x, m.id);
+  }
   roots_.erase(x);
   free_.erase(x);
 }
@@ -3694,11 +3764,14 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
     g.u8(shape == shapes_.end() ? 0 : 1);
     if (shape != shapes_.end()) {
       const Shape& sh = shape->second;
-      g.u32(static_cast<std::uint32_t>(sh.through.size()));
-      for (const std::uint32_t t : sh.through) g.u32(t);
-      for (const Vec* v : {&sh.a, &sh.b, &sh.foot}) {
-        g.u32(static_cast<std::uint32_t>(v->size()));
-        for (const double x : *v) g.f64(x);
+      g.u32(sh.points);
+      for (const std::uint32_t t : sh) g.u32(t);
+      // Three vectors: a pair's two ends (none while it reads its points' rows) and nothing;
+      // a circle's u, v and foot.
+      const std::size_t parts = sh.geo.size() / dim_;
+      for (std::size_t k = 0; k < 3; ++k) {
+        g.u32(k < parts ? static_cast<std::uint32_t>(dim_) : 0);
+        for (std::size_t i = 0; k < parts && i < dim_; ++i) g.f64(sh.geo[k * dim_ + i]);
       }
       g.f64(sh.radius);
     }
@@ -3941,16 +4014,22 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
         for (std::uint32_t i = 0; i < n; ++i) {
           const std::uint32_t t = in.u32();
           if (t >= nodes_.size()) bad_record("a shape made from an entry that does not exist");
-          sh.through.push_back(t);
+          sh.through[sh.points++] = t;
         }
-        for (Vec* v : {&sh.a, &sh.b, &sh.foot}) {
+        std::size_t parts = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
           const std::uint32_t d = in.u32();
           if (d != dim_ && d != 0) bad_record("a vector of the wrong dimension");
-          v->resize(d);
-          for (double& x : *v) {
-            x = in.f64();
+          if (d != 0 && parts != k) bad_record("a shape's vectors out of order");
+          if (d != 0) ++parts;
+          for (std::uint32_t i = 0; i < d; ++i) {
+            const double x = in.f64();
             if (!std::isfinite(x)) bad_record("a coordinate that is not finite");
+            sh.geo.push_back(x);
           }
+        }
+        if (g == static_cast<std::uint8_t>(Grade::Pair) ? parts != 0 && parts != 2 : parts != 3) {
+          bad_record("a shape without its geometry");
         }
         sh.radius = in.f64();
         if (!(sh.radius >= 0.0) || !std::isfinite(sh.radius)) bad_record("a radius out of range");
@@ -4011,8 +4090,10 @@ void EcHnsw::finish_load() {
   if (params_.channels) rebuild_roots();
   for (std::uint32_t id = 0; id < nodes_.size(); ++id) omegas_[id] = omega_at(id);
   cap_ids_.clear();
+  circle_ids_.clear();
   for (std::uint32_t i = 0; i < nodes_.size(); ++i) {
     if (nodes_[i].radius > 0.0) cap_ids_.push_back(i);
+    if (params_.channels && grade_[i] == static_cast<std::uint8_t>(Grade::Circle)) circle_ids_.push_back(i);
   }
   rebuild_tag_members();
   dirty_.clear();
@@ -4043,15 +4124,14 @@ std::uint64_t EcHnsw::memory_bytes() const {
   bytes += by_label_.bucket_count() * sizeof(void*) + by_label_.size() * (sizeof(void*) + sizeof(std::pair<const Label, std::uint32_t>));
   bytes += tag_ids_.bucket_count() * sizeof(void*);
   for (const std::string& name : tag_names_) bytes += 2 * (sizeof(std::string) + name.capacity()) + sizeof(void*) + sizeof(std::uint32_t);
-  bytes += cap_ids_.capacity() * sizeof(std::uint32_t) + dirty_.capacity() + dirty_list_.capacity() * sizeof(std::uint32_t);
+  bytes += (cap_ids_.capacity() + circle_ids_.capacity()) * sizeof(std::uint32_t) + dirty_.capacity() + dirty_list_.capacity() * sizeof(std::uint32_t);
   bytes += tag_members_.capacity() * sizeof(std::vector<std::uint32_t>);
   for (const auto& members : tag_members_) bytes += members.capacity() * sizeof(std::uint32_t);
   bytes += grade_.capacity() + meets_.capacity() * sizeof(std::vector<MeetRef>);
   for (const auto& meets : meets_) bytes += meets.capacity() * sizeof(MeetRef);
   bytes += shapes_.bucket_count() * sizeof(void*);
   for (const auto& [id, shape] : shapes_) {
-    bytes += sizeof(void*) + sizeof(std::pair<const std::uint32_t, Shape>) + shape.through.capacity() * sizeof(std::uint32_t) +
-             (shape.a.capacity() + shape.b.capacity() + shape.foot.capacity()) * sizeof(double);
+    bytes += sizeof(void*) + sizeof(std::pair<const std::uint32_t, Shape>) + shape.geo.capacity() * sizeof(double);
   }
   bytes += (roots_.ids.capacity() + roots_.at.capacity() + free_.ids.capacity() + free_.at.capacity()) * sizeof(std::uint32_t);
   return bytes;

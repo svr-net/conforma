@@ -145,6 +145,40 @@ TEST(cov_b_engine, caps_inserted_and_removed_in_batches) {
              "3\n[dog, animal] 0.2 3\n2 1 0\n0 1\n");
 }
 
+TEST(cov_b_engine, pairs_and_circles_inserted_in_batches) {
+  // Many pairs and circles in one message, with tags or without; each pair's and circle's
+  // points in the order given. A batch is checked before any of it is put in.
+  const std::string points =
+      "space S { dim: 3, model: spherical, channels: grade, seed: 1 }\n"
+      "insert(S, \"e\", [1.0, 0.0, 1.0]);\ninsert(S, \"n\", [0.0, 1.0, 1.0]);\n"
+      "insert(S, \"w\", [-1.0, 0.0, 1.0]);\ninsert(S, \"s\", [0.0, -1.0, 1.0]);\n";
+  expect_out(points +
+                 "print(insert_pairs(S, [\"e-n\", \"w-n\"], [\"e\", \"w\"], [\"n\", \"n\"], [[\"road\"], []]), "
+                 "insert_circles(S, [\"ring\"], [\"s\"], [\"n\"], [\"w\"]), size(S));\n"
+                 "print(ends(S, \"w-n\"), ends(S, \"ring\"), ends(S, \"e\"), tags(S, \"e-n\"), tags(S, \"w-n\"), meets(S, \"n\", \"end\"));\n"
+                 "print(insert_pair(S, \"w-s\", \"w\", \"s\", [\"path\"]) >= 0, tags(S, \"w-s\"), "
+                 "insert_circle(S, \"ring2\", \"e\", \"w\", \"s\", [\"loop\"]) >= 0, tags(S, \"ring2\"));\n"
+                 "let none: List<String> = [];\nprint(insert_pairs(S, none, none, none), insert_circles(S, none, none, none, none), size(S));\n"
+                 "print(remove(S, \"w\"), ends(S, \"w-n\"), ends(S, \"ring\"), meets(S, \"w-n\", \"joins\"));\n",
+             "2 1 7\n[w, n] [s, n, w] [] [road] [] [e-n, w-n]\ntrue [path] true [loop]\n0 0 9\ntrue [n] [s, n] [n]\n");
+  expect_error(points + "print(insert_pairs(S, [\"x\"], [\"e\"], [\"nobody\"]));\n", "E0900", 6,
+               "the space `S` holds no entity named \"nobody\"");
+  expect_error(points + "print(insert_pairs(S, [\"x\", \"y\"], [\"e\", \"n\"], [\"n\", \"n\"]));\n", "E0900", 6,
+               "`y`: the two points of a pair are one point");
+  expect_error(points + "print(insert_circles(S, [\"c\"], [\"e\"], [\"n\"], [\"e\"]));\n", "E0900", 6,
+               "`c`: two of the points of a circle are one point");
+  expect_error(points + "print(insert_pairs(S, [\"x\", \"y\"], [\"e\"], [\"n\", \"w\"]));\n", "E0900", 6,
+               "`insert_pairs` needs one point of each list for each name: 2 names, 1 points in a list");
+  expect_error(points + "print(insert_pairs(S, [\"x\"], [\"e\"], [\"n\"], [[\"a\"], [\"b\"]]));\n", "E0900", 6,
+               "`insert_pairs` needs a list of tags for each name: 1 names, 2 lists of tags");
+  expect_error(points + "print(insert_pairs(S, [\"x\", \"x\"], [\"e\", \"w\"], [\"n\", \"n\"]));\n", "E0900", 6,
+               "the space `S` already holds an entity named \"x\"");
+  expect_error(points + "print(ends(S, \"nobody\"));\n", "E0900", 6, "the space `S` holds no entity named \"nobody\"");
+  expect_error("space P { dim: 3, seed: 1 }\ninsert(P, \"e\", [1.0, 0.0, 1.0]);\ninsert(P, \"n\", [0.0, 1.0, 1.0]);\n"
+               "print(insert_pairs(P, [\"x\"], [\"e\"], [\"n\"]));\n",
+               "E0900", 4, "`x`: pairs and circles need a space with channels (channels: grade)");
+}
+
 TEST(cov_b_engine, spheres_fitted_in_batches) {
   // On a circle: a, and q1 and q2, which cross it and between them cover it. x fits nowhere in a alone and is let go; y
   // is to lie in x, of the batch, which found no place, and in a: it finds none either; z lies in all three.

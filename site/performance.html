@@ -126,12 +126,11 @@ def main(args: List&lt;String&gt;) -&gt; Result&lt;Unit, String&gt; with io {
 </div></section>
 <section class="band"><div class="in">
 <h2 id="log">The actor store's write-ahead log</h2>
-<p>From the CHANGELOG of 0.8.0: compiled in the docker dev image on 4 shared cores, three runs each; one actor answering 10^6 asks one after another, and 64 actors told 10^6 messages from the top level on 4 threads.</p>
+<p>Measured on the store as release 0.8.0 made it, which it still is: compiled in the docker dev image on 4 shared cores, three runs each; one actor answering 10^6 asks one after another, and 64 actors told 10^6 messages from the top level on 4 threads.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Store</th><th>One actor, 10^6 asks</th><th>64 actors, 10^6 messages</th></tr></thead>
 <tbody>
 <tr><td>no store</td><td>327-344 ms</td><td>818-1876 ms</td></tr>
-<tr><td>the store of 0.7.0</td><td>311-382 ms</td><td>1148-2020 ms</td></tr>
 <tr><td><code>durability: "none"</code></td><td>311-504 ms</td><td>627-1064 ms</td></tr>
 <tr><td><code>durability: "flush"</code> (the default)</td><td>1135-1271 ms (0.79-0.88 million messages a second)</td><td>2199-3212 ms</td></tr>
 <tr><td><code>durability: "sync"</code></td><td>20000 asks in 2738-2951 ms (6800-7300 a second, an fdatasync each)</td><td>10^5 messages in 7632-10536 ms (9500-13100 a second, records sharing fdatasyncs)</td></tr>
@@ -140,7 +139,7 @@ def main(args: List&lt;String&gt;) -&gt; Result&lt;Unit, String&gt; with io {
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="parmap">ParMap</h2>
-<p>From the CHANGELOG of 0.8.0, the chunked store that release ended with: compiled, inside the docker image on the shared 4-core machine (load average 8 to 12 from other builds), three runs each, the range of the three, nanoseconds per operation.</p>
+<p>Measured on the chunked store as release 0.8.0 made it, which it still is: compiled, inside the docker image on the shared 4-core machine (load average 8 to 12 from other builds), three runs each, the range of the three, nanoseconds per operation.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>10^6 Int keys</th><th>One thread</th><th><code>par_for</code> on four threads (wall time over all)</th></tr></thead>
 <tbody>
@@ -154,7 +153,7 @@ def main(args: List&lt;String&gt;) -&gt; Result&lt;Unit, String&gt; with io {
 </div></section>
 <section class="band"><div class="in">
 <h2 id="tests">How it is tested</h2>
-<p>From the README (as of the versions it names): 351 of 351 tests pass in each of four builds - g++, clang++, ASan+UBSan and TSan - at 0.3.1, and 357 of 357 with g++ after the math backends <code>gpu</code> and <code>qpu</code> (the other three builds not yet run on them); 86 of 86 command-line checks; 136 programs compiled and compared with the interpreter (standard output, standard error and exit status), and 133 of them compiled to WebAssembly and run under Node.js. This site's own examples are run by <code>tests/site.sh</code> in the Dockerfile's <code>test</code> target.</p>
+<p>Release 1.4.0, in docker on a machine of 4 processors: 729 of 729 unit tests pass, 141 command-line checks, and 180 programs compiled and compared with the interpreter (standard output, standard error and exit status). This site's 96 example programs, 193 blocks on 17 pages, 641 internal links and the 518 functions of the reference are checked by <code>tests/site.sh</code> in the Dockerfile's <code>test</code> target. Over those runs, the coverage of <code>src/</code> and <code>include/</code> (gcovr): 99.7% of the lines that hold code, 91.7% of the functions, 88.1% of the branches. Every pull request also runs the clang++, ASan+UBSan, TSan, WebAssembly, browser and GPU builds.</p>
 <p class="note">Not measured, as the README says: the throughput of the actor runtime before and after it lost its locks; recall after large changes to the field, message overhead per search, fairness of the pool under load.</p>
 </div></section>
 <section class="band b2 pager-band"><div class="in">

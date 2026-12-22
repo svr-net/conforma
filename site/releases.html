@@ -18,103 +18,13 @@
 <main id="main">
 <section class="band"><div class="in">
 <h1>Releases</h1>
-<p class="lede">Every release, newest first, with what its CHANGELOG entry says it brought. Each one is a GitHub release with the tag <code>v</code> and its number; from 0.2.1 on, a release carries a build for Linux x86_64 beside the source.</p>
-<p>The full notes of every version are in the repository's <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">CHANGELOG</a>, and the files are on the <a href="https://github.com/svr-net/conforma/releases">releases page</a>. How to install one is on <a href="start.html#install">getting started</a>.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#v1-4-0">1.4.0 - the current release</a><a href="#v1-3-0">1.3.0</a><a href="#v1-2-0">1.2.0</a><a href="#v1-1-0">1.1.0</a><a href="#v1-0-0">1.0.0</a><a href="#v0-14-0">0.14.0</a><a href="#v0-13-0">0.13.0</a><a href="#v0-12-1">0.12.1</a><a href="#v0-12-0">0.12.0</a><a href="#v0-11-0">0.11.0</a><a href="#v0-10-0">0.10.0</a><a href="#v0-9-0">0.9.0</a><a href="#v0-8-0">0.8.0</a><a href="#v0-7-0">0.7.0</a><a href="#v0-6-0">0.6.0</a><a href="#v0-5-0">0.5.0</a><a href="#v0-4-0">0.4.0</a><a href="#v0-3-1">0.3.1</a><a href="#v0-3-0">0.3.0</a><a href="#v0-2-1">0.2.1</a><a href="#v0-2-0">0.2.0</a><a href="#v0-1-0">0.1.0</a></nav>
+<p class="lede">The release this site describes. It is a GitHub release with the tag <code>v</code> and its number, and carries a build for Linux x86_64 beside the source.</p>
+<p>Every release and its notes are in the repository's <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">CHANGELOG</a> and on the <a href="https://github.com/svr-net/conforma/releases">releases page</a>. How to install one is on <a href="start.html#install">getting started</a>.</p>
 </div></section>
 <section class="band b2"><div class="in">
-<h2 id="v1-4-0">1.4.0 - the current release</h2>
+<h2 id="v1-4-0">1.4.0</h2>
 <p>A point fitted where spheres overlap: <code>fit_caps</code> takes a radius of 0, as <code>insert_caps</code> does, and puts a point where it lies in the spheres of its list: where it is proposed when it lies in each of them there, else at the point deepest inside as many of them as it can lie in together, chosen by where they are and not by their order; never in another sphere and never on an entry. A space saved whole gives each entry's edges in back in the order they were made, as it already did its edges out. DEFLATE is read about three times as fast: <code>inflate</code> looks a code of up to 9 bits up in one step.</p>
 <p class="actions"><a class="button" href="https://github.com/svr-net/conforma/releases/tag/v1.4.0">Release 1.4.0 on GitHub</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v1-3-0">1.3.0</h2>
-<p>Spaces that hold more than points and spheres, and spaces larger than memory: <code>insert_pairs</code> and <code>insert_circles</code> put many pairs and circles in a space in one message, with tags, and <code>ends</code> gives the points each was made from; edges are tagged links from one entry to another, found from either end (<code>insert_edges</code>, <code>edges_out</code>, <code>edges_in</code>, <code>edges_of</code>), at 48 bytes each; and a space declared with <code>memory: N</code> keeps about N MiB of its entries in memory and the rest in a file of its own, read back by whichever thread needs them first, with no lock (<code>space_spans</code>). With 1,000,000 points and 5,000,000 edges, a limit of 128 MiB brought the peak resident memory from 659 MB to 281 MB. <a href="https://github.com/svr-net/conforma/releases/tag/v1.3.0">Release 1.3.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v1-2-0">1.2.0</h2>
-<p>Grammars learned from treebanks: <code>grammar_learn</code> learns from a treebank in CoNLL-U where words and sentences begin, each word's part of speech, lemma and features, and the relation from each word to its head, and from plain text groups of words used alike; <code>grammar_load</code> gives a name its grammar, and <code>std:grammar</code> reads text with it into sentences of words (<code>sentences</code>), on every thread of <code>par_collect</code>. Learned from the English Web Treebank, it tags 95.0% of the test set's words right and finds 82.1% of their heads and relations. The WebGPU libraries' kernels run on the CPU in their tests too. <a href="https://github.com/svr-net/conforma/releases/tag/v1.2.0">Release 1.2.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v1-1-0">1.1.0</h2>
-<p>The browser's WebGPU is a level of the chain <code>gpu</code>, between the engine's Vulkan GPU and the GPU simulated on the CPU, and <code>qpu</code> can simulate its circuits on it. A WebAssembly library whose backend is <code>gpu</code> or <code>qpu</code>, in a browser with WebGPU and JavaScript Promise Integration, runs its kernels on the browser's GPU with the CPU's digits: WGSL has no 64-bit float, so each <code>+</code>, <code>-</code>, <code>*</code> and <code>/</code> of doubles is worked out exactly on pairs of 32-bit integers. Its functions then give Promises, and <code>conformaLoad({ webgpu: false })</code> keeps to the simulated GPU. <a href="https://github.com/svr-net/conforma/releases/tag/v1.1.0">Release 1.1.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v1-0-0">1.0.0</h2>
-<p>The host that starts a program chooses the backend its kernels run on: <code>conforma_math_choose(name)</code> in C or C++, <code>CONFORMA_MATH</code> for <code>conforma run</code> and built programs, and <code>conformaLoad({ math: name })</code> for a WebAssembly library; the chains <code>gpu</code> and <code>qpu</code> fall back level by level, and <code>math_backend()</code> says which level ran. Compiled programs make fewer copies and allocations: a built-in's arguments are read where the call stands, <code>unpack</code> gives a list or a map all its room at once, and the SHA-1, SHA-256 and SHA-512 of <code>std:hash</code> allocate nothing per block. <a href="https://github.com/svr-net/conforma/releases/tag/v1.0.0">Release 1.0.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-14-0">0.14.0</h2>
-<p>A space saved into bytes and loaded from them, with no file: <code>save_bytes(S)</code> gives the whole space as bytes, and <code>load_bytes(S, bytes)</code> puts them back into an empty space, all of it or nothing; <code>renew(S)</code> puts a space back as declared. <code>flush(stdout())</code> hands what was printed to the operating system, and so does reading standard input, so a program can answer questions on a pipe. The actors of a program opened for calls (<code>conforma build --lib</code>, and every WebAssembly build) keep their own list of fields: they read a freed copy of the program, which made the first ask after a large allocation fail. <a href="https://github.com/svr-net/conforma/releases/tag/v0.14.0">Release 0.14.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-13-0">0.13.0</h2>
-<p>The spheres a fitted sphere lies in are a set. <code>fit_caps</code> no longer needs a sphere to lie in the first sphere of its list: it lies in one of them at least, and which ones is decided by where they are, not by their order. It goes where it is proposed when that fits; else in the lens of all of them, or of all but one, and so on, leaving out first the sphere that meets the fewest of the rest; in none of them together, it goes in one alone, the widest first. On the meaning engine's program of 10 GiB of text, with the engine proposing a sphere with several holders among them all, 4,131 spheres lie in two or more of their list, against 1,728. <a href="https://github.com/svr-net/conforma/releases/tag/v0.13.0">Release 0.13.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-12-1">0.12.1</h2>
-<p>Every sphere fitted finds its place. <code>fit_caps</code> puts a sphere where it crosses no sphere past its centre: of a sphere it crosses, neither holds the centre of the other. A larger sphere fitted later could lie over almost all of a sphere it crossed, which then had no room left for what it was to hold; on the meaning engine's program of 10 GiB of text, 828 of 195,018 spheres found no place, and now every one is placed. <a href="https://github.com/svr-net/conforma/releases/tag/v0.12.1">Release 0.12.1</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-12-0">0.12.0</h2>
-<p>Spheres that cross, and spheres fitted where they lie. In a space with channels, two spheres that share more than a point with neither holding the other are linked (<code>meets(S, name, "overlaps")</code>), as a conformal map cannot keep every pair of spheres nested or apart. <code>fit_caps</code> puts each sphere of a batch where it fits: in the lens of the spheres it is to lie in when they cross, in no other sphere, and holding no entry, so that what lies in two spheres is one sphere, with no copy in each. <a href="https://github.com/svr-net/conforma/releases/tag/v0.12.0">Release 0.12.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-11-0">0.11.0</h2>
-<p>No message left behind in an actor's mailbox: an actor that gave up its turn as a message came in could leave it unrun, and the program waiting for good. And a new sphere in a space with channels finds what it holds from the sphere that holds it, not from the top of the space: the same links, found sooner among nested spheres. <a href="https://github.com/svr-net/conforma/releases/tag/v0.11.0">Release 0.11.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-10-0">0.10.0</h2>
-<p>Caps in batches: <code>insert_caps</code> puts many caps in a space in one message and <code>remove_all</code> takes many entries out, where <code>insert_cap</code> and <code>remove</code> are two messages each; in a space with channels each cap of a batch meets those before it, as one at a time. <a href="https://github.com/svr-net/conforma/releases/tag/v0.10.0">Release 0.10.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-9-0">0.9.0</h2>
-<p>Router channels by grade in the EC-HNSW index: points, pairs, circles and lines, spheres and planes each searched in a graph of its own, linked where they meet, with walks up and down what holds what. The website explains every function of the language, in the format of the meaning page, and the tests run 99.8% of the lines of the source. <a href="https://github.com/svr-net/conforma/releases/tag/v0.9.0">Release 0.9.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-8-0">0.8.0</h2>
-<p>Ordered maps, sets and indexes shared by threads and actors without a lock (<code>ParMap</code>, <code>ParSet</code>, <code>ParIndex</code>), kept in chunks of 64 keys; and a write-ahead log of actor state, so a process killed at any point loses nothing it acknowledged. <a href="https://github.com/svr-net/conforma/releases/tag/v0.8.0">Release 0.8.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-7-0">0.7.0</h2>
-<p>Parallel folds and loops over ranges without a list, atomics shared by threads and actors, and an EC-HNSW index three to eight times faster with the same graph and the same digits. <a href="https://github.com/svr-net/conforma/releases/tag/v0.7.0">Release 0.7.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-6-0">0.6.0</h2>
-<p>The elliptic conformal geometric algebra in full and spaces as the basis of a meaning engine: sparse and accurate kernels in up to ten dimensions with batches, every grade, involution, product, inverse and conformal map with the objects and relations a meaning engine reads, and the EC-HNSW index with tags and filtered search, concepts as caps, the graph, batches on threads, and spaces saved to and loaded from a file. <a href="https://github.com/svr-net/conforma/releases/tag/v0.6.0">Release 0.6.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-5-0">0.5.0</h2>
-<p>Elliptic conformal geometry on the fused kernels: the operations on one value in <code>math.h</code> on every level, the geometry of the spaces and the index in batches of kernels, and the <code>ga_</code> built-ins of elliptic conformal geometric algebra. <a href="https://github.com/svr-net/conforma/releases/tag/v0.5.0">Release 0.5.0</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-4-0">0.4.0</h2>
-<p>The math backends <code>gpu</code> and <code>qpu</code>, with their fallback levels: a program asks for a GPU or a QPU and runs on the first level that is there, down to the CPU. <a href="https://github.com/svr-net/conforma/releases/tag/v0.4.0">Release 0.4.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-3-1">0.3.1</h2>
-<p>Faster checks; no change to the language, the library or the runtime. <a href="https://github.com/svr-net/conforma/releases/tag/v0.3.1">Release 0.3.1</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-3-0">0.3.0</h2>
-<p>In the language: traits checked where a generic body is written; conditions, nested patterns and <code>|</code> in <code>match</code> cases; private fields; packages; the types <code>F32</code>, <code>I128</code> and <code>U128</code>; constant lists, map literals and constant maps; arrays of a fixed length; calling C++ (<code>extern</code>); and functions that C and JavaScript call (<code>export def</code>, <code>conforma build --lib</code>). For actors: state kept in a store between runs. In the library: <code>par_collect</code> on a pool of threads without locks, maps and sets keyed by structs, number functions, <code>std:hash</code>, <code>std:sign</code> (Ed25519) and more. <a href="https://github.com/svr-net/conforma/releases/tag/v0.3.0">Release 0.3.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-2-1">0.2.1</h2>
-<p>The language and the library of 0.2.0, released again to carry the build for Linux x86_64, which release 0.2.0 was published without. <a href="https://github.com/svr-net/conforma/releases/tag/v0.2.1">Release 0.2.1</a></p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="v0-2-0">0.2.0</h2>
-<p>Functions kept as values, traits, generic structs and enums, <code>match</code> on values, private declarations and imports by name; four library modules and two clocks; and programs compiled to WebAssembly. <a href="https://github.com/svr-net/conforma/releases/tag/v0.2.0">Release 0.2.0</a></p>
-</div></section>
-<section class="band"><div class="in">
-<h2 id="v0-1-0">0.1.0</h2>
-<p>The first release: the language, its checker, an interpreter, an ahead-of-time compiler, the actor runtime, and a small library. <a href="https://github.com/svr-net/conforma/releases/tag/v0.1.0">Release 0.1.0</a></p>
-</div></section>
-<section class="band b2 pager-band"><div class="in">
-<nav class="pager" aria-label="Previous and next page">
-<a class="prev" href="limits.html"><span class="pager-label">Previous</span><span class="pager-title">Limits</span></a>
-</nav>
 </div></section>
 </main>
 <footer class="band foot"><div class="in">

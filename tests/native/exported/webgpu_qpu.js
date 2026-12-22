@@ -4,12 +4,16 @@
 // of the circuit's angles, the C library's); in a browser with WebGPU, where the page
 // tests/browser.sh makes calls `calls`, each function gives a Promise and the page shows the
 // lines of webgpu_qpu.browser.expected. `await` takes a result and a Promise alike.
-async function calls(lib, put) {
-  put('level: ' + (await lib.level()) + '\n');
-  for (const n of [1, 9, 4097, 9001]) put((await lib.kernels(n)) + '\n');
+// `load` loads the library again with other options: here the host's choice of the CPU's
+// compiled loops, whose digits the other levels are held to.
+async function calls(lib, put, load) {
+  for (const on of [lib, await load({ math: 'cpu' })]) {
+    put('level: ' + (await on.level()) + '\n');
+    for (const n of [1, 9, 4097, 9001]) put((await on.kernels(n)) + '\n');
+  }
 }
 
 if (typeof window === 'undefined') {
   const conformaLoad = require(process.argv[2]);
-  conformaLoad().then((lib) => calls(lib, (text) => process.stdout.write(text)));
+  conformaLoad().then((lib) => calls(lib, (text) => process.stdout.write(text), conformaLoad));
 }

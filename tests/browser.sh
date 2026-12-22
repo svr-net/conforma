@@ -54,7 +54,9 @@ var holding = true;
 function hold() { if (holding) fetch('/cgi-bin/hold', { cache: 'no-store' }).then(hold, hold); }
 hold();
 conformaLoad({ print: say, printErr: say })
-  .then(function (lib) { return calls(lib, put); })
+  .then(function (lib) {
+    return calls(lib, put, function (more) { return conformaLoad(Object.assign({ print: say, printErr: say }, more)); });
+  })
   .catch(function (error) { say('the page failed: ' + error); })
   .then(function () { holding = false; document.title = 'done'; });
 </script>

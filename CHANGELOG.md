@@ -5,6 +5,16 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### The WebGPU libraries' tests run their kernels on the CPU too
+
+- `tests/native/exported/webgpu` and `webgpu_qpu` run their kernels a second time where the
+  host chooses `cpu`: the C program ends the library's program (`conforma_close()`) and
+  chooses before the next call, the JavaScript one loads the library again with
+  `{ math: 'cpu' }` (in the browser, through a loader `tests/browser.sh` hands it). The lines
+  of the GPU level are the CPU's digit for digit, natively, in Node.js and on WebGPU. The CPU
+  path of these kernels had not run in any test, and the functions it compiles to had brought
+  the coverage of functions under its floor on `main` (91.2%, floor 91.6%) since pull request 84.
+
 ## 1.1.0
 
 The browser's WebGPU as a level of the `gpu` chain, and of `qpu` on top of it: a WebAssembly

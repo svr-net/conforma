@@ -5,6 +5,21 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Edges: tagged links between entries, found from either end
+
+- `insert_edges(S, froms, tos, tags)` makes edges from one entry to another, each with a tag,
+  in one message; `remove_edges` removes them; `edges_out(S, name, tag)` and
+  `edges_in(S, name, tag)` find the other ends from either end, `edges_of(S, name)` lists an
+  entry's edges as `[from, tag, to]`, `edge_count(S)` counts them. An edge has no name and no
+  place in the search graph, joins entries of any grade, in a space with channels or without,
+  and goes when either end is removed.
+- A space saves its edges in a new record (EDGES): a full save writes them all, an append the
+  edges made and removed since the last one, in order. A file that names an entry or a tag that
+  does not exist, or runs past its record, does not load and says why.
+- Measured in a space of 16 numbers with 100,000 points: 1,000,000 edges in 3,130 ms
+  (3.1 µs each) and 48 bytes each in memory (`space_bytes`); a pair took 155 µs and 681 bytes.
+  10,000 `edges_out` calls took 87 ms.
+
 ### Many pairs and circles in one message, with tags, and the points each was made from
 
 - `insert_pairs(S, names, as, bs[, tags])` and `insert_circles(S, names, as, bs, cs[, tags])`

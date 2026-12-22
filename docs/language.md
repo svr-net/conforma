@@ -4014,6 +4014,11 @@ true [near]
 | `insert_pairs(S, names, as, bs)`, `insert_pairs(S, names, as, bs, tags)` | many pairs in one message, the pair `names[i]` of the points `as[i]` and `bs[i]` (with the tags `tags[i]`), in the order given; every one or none: each is checked before any is put in. The number inserted |
 | `insert_circles(S, names, as, bs, cs)`, `insert_circles(S, names, as, bs, cs, tags)` | many circles in one message, the same way |
 | `ends(S, name)` | the points the pair or circle was made from, in the order given when it was made, those still there; none for a point or a sphere |
+| `insert_edges(S, froms, tos, tags)` | the edges `froms[i]` → `tos[i]` with the tags `tags[i]`, in the order given; every one or none: an error for a name the space does not hold or an edge from an entry to itself. The number made |
+| `remove_edges(S, froms, tos, tags)` | removes every edge `froms[i]` → `tos[i]` with the tag `tags[i]`: the number removed |
+| `edges_out(S, name, tag)`, `edges_in(S, name, tag)` | the other ends of the entry's edges with the tag, out of it or into it, in the order made |
+| `edges_of(S, name)` | every edge of the entry as `[from, tag, to]`: those out of it, then those into it, each in the order made |
+| `edge_count(S)` | the number of edges |
 | `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
 | `meets(S, name, how)` | the names the entry meets as `how` (`"inside"`, `"holds"`, `"on"`, `"through"`, `"end"`, `"joins"` or `"overlaps"`), directly, in the order they came in |
 | `over(S, name)` | every sphere that holds the entry, the smallest radius first (`.dist` is the radius) |
@@ -4058,6 +4063,40 @@ prints
 [b, c] [a, b, c] [ferry]
 [a-b, b-c] [a, b, c, a-b, b-c, ring] [a, b, c, a-b, b-c]
 [b-c, c-d] [north] []
+```
+
+### Edges
+
+An edge goes from one entry to another and carries a tag: `insert_edges(S, froms, tos,
+tags)` makes `froms[i]` → `tos[i]` with the tag `tags[i]`, in the order given, every one
+or none. An edge has no name, no place in the search graph and no shape, so it costs a
+few bytes at each of its two ends, and it joins entries of any grade, in a space with
+channels or without. `edges_out` and `edges_in` find the other ends from either end by
+tag, `edges_of` lists every edge of an entry as `[from, tag, to]`, those out of it first,
+each in the order made. An edge made twice is there twice; `remove_edges` removes every
+edge of each `(from, to, tag)` and gives how many went. An entry that is removed takes its
+edges with it. A saved space keeps its edges, and an append writes only the edges made and
+removed since the last save:
+
+```conforma
+space Towns { dim: 3, seed: 1 }
+
+insert_all(Towns, ["Ayr", "Barr", "Crail", "Dunoon"], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]]);
+print(insert_edges(Towns, ["Ayr", "Barr", "Ayr", "Dunoon"], ["Barr", "Crail", "Crail", "Ayr"], ["road", "road", "ferry", "road"]));
+print(edges_out(Towns, "Ayr", "road"), edges_in(Towns, "Crail", "road"), edges_in(Towns, "Crail", "ferry"));
+print(edges_of(Towns, "Ayr"));
+print(remove_edges(Towns, ["Ayr"], ["Crail"], ["ferry"]), edge_count(Towns));
+print(remove(Towns, "Barr"), edge_count(Towns), edges_of(Towns, "Ayr"));
+```
+
+prints
+
+```
+4
+[Barr] [Barr] [Ayr]
+[[Ayr, road, Barr], [Ayr, ferry, Crail], [Dunoon, road, Ayr]]
+1 3
+true 1 [[Dunoon, road, Ayr]]
 ```
 
 ### The graph

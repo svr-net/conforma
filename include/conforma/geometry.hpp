@@ -609,6 +609,22 @@ class EcHnsw {
   /// Finer: the entry's links one level below its top level, live entries only (none on level 0).
   std::vector<Label> level_down(Label label) const;
 
+  // --- edges: tagged links from one entry to another, found from either end ----------
+  /// An edge from `from` to `to` with the tag `tag`: entries of the index, of any grade; an
+  /// edge has no name and no place in the search graph. An edge made twice is there twice.
+  /// Throws for a label the index does not hold, or an edge from an entry to itself.
+  void insert_edge(Label from, Label to, const std::string& tag);
+  /// Removes every edge from `from` to `to` with the tag: how many there were.
+  std::size_t remove_edge(Label from, Label to, const std::string& tag);
+  /// The edges out of `label` (to: the other end) or into it: the other end's label and the
+  /// tag's id (tag_name), in the order they were made. None for a label the index does not hold.
+  std::vector<std::pair<Label, std::uint32_t>> edges_out(Label label) const;
+  std::vector<std::pair<Label, std::uint32_t>> edges_in(Label label) const;
+  /// The number of edges.
+  std::size_t edge_count() const noexcept { return edge_count_; }
+  /// The name of a tag by its id.
+  const std::string& tag_name(std::uint32_t tag) const { return tag_names_.at(tag); }
+
   // --- the graph, for reasoning -----------------------------------------------------
   /// Breadth-first over the live entries of layer 0 from `start`, at most `hops` links
   /// away and at most `limit` entries: Hit.dist is the routing distance from `start`; the
@@ -790,6 +806,28 @@ class EcHnsw {
   // Tags: the names in the order of first use; each node holds the ids of its own, sorted.
   std::vector<std::string> tag_names_;
   std::unordered_map<std::string, std::uint32_t> tag_ids_;
+  /// The id of a tag, given one when it is new.
+  std::uint32_t intern_tag(const std::string& tag);
+  /// An edge as one end keeps it: the other end and the tag.
+  struct EdgeRef {
+    std::uint32_t other = 0;
+    std::uint32_t tag = 0;
+  };
+  std::vector<std::vector<EdgeRef>> edges_out_;  ///< by node id: the edges out, in the order made
+  std::vector<std::vector<EdgeRef>> edges_in_;   ///< by node id: the edges in, in the order made
+  std::size_t edge_count_ = 0;
+  /// An edge made or removed since the last save, in order: what the next save appends.
+  struct EdgeOp {
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+    std::uint32_t tag = 0;
+    bool removed = false;
+  };
+  std::vector<EdgeOp> edge_journal_;
+  /// Adds or removes one edge between node ids (removing: every such edge; how many).
+  std::size_t apply_edge(const EdgeOp& op);
+  /// The edges of a node that goes, removed (and written down for the next save).
+  void drop_edges(std::uint32_t id);
   std::vector<std::vector<std::uint32_t>> tag_members_;  ///< by tag id: the nodes with the tag
   void rebuild_tag_members();
   // Nodes that have had a radius > 0 (the scans of the caps look only at these).

@@ -5943,6 +5943,32 @@ struct Checker::Impl {
       if (e.args.size() == n + 1) expect_type(arg(n), list_of(list_of(make(K::String))), "the tags of each");
       return make(K::Int);
     }
+    if (fn == "insert_edges" || fn == "remove_edges") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), list_of(make(K::String)), "the names the edges come from");
+      expect_type(arg(2), list_of(make(K::String)), "the names the edges go to");
+      expect_type(arg(3), list_of(make(K::String)), "the tags");
+      return make(K::Int);
+    }
+    if (fn == "edges_of") {
+      need(kActorIo, &e, e.span, "`edges_of`");
+      if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      return list_of(list_of(make(K::String)));
+    }
+    if (fn == "edges_out" || fn == "edges_in") {
+      need(kActorIo, &e, e.span, "`" + fn + "`");
+      if (!arity(e, 3, 3) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the entity name");
+      expect_type(arg(2), make(K::String), "the tag");
+      return list_of(make(K::String));
+    }
+    if (fn == "edge_count") {
+      need(kActorIo, &e, e.span, "`edge_count`");
+      if (!arity(e, 1, 1) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      return make(K::Int);
+    }
     if (fn == "ends") {
       need(kActorIo, &e, e.span, "`ends`");
       if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);

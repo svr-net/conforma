@@ -805,14 +805,18 @@ class SpaceCoordinatorActor final : public Actor {
       }
       return static_cast<std::int64_t>(label);
     }
-    if (t == "LabelsOf") {  // the labels of the names in each list, by list; a name it does not hold is an error
+    if (t == "LabelsOf" || t == "FindAll") {
+      // The labels of the names in each list, by list; a name it does not hold is an error
+      // (LabelsOf) or -1 (FindAll).
       ValueList out;
       for (const RuntimeValue& list : std::get<ValueList>(m.args.at(0).v)) {
         ValueList labels;
         for (const RuntimeValue& name : std::get<ValueList>(list.v)) {
           const auto it = by_name_.find(to_text(name));
-          if (it == by_name_.end()) throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + to_text(name) + "\"");
-          labels.emplace_back(static_cast<std::int64_t>(it->second));
+          if (it == by_name_.end() && t == "LabelsOf") {
+            throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + to_text(name) + "\"");
+          }
+          labels.emplace_back(it == by_name_.end() ? std::int64_t{-1} : static_cast<std::int64_t>(it->second));
         }
         out.emplace_back(std::move(labels));
       }
@@ -1193,6 +1197,46 @@ class LayerRouterActor final : public Actor {
       }
       return static_cast<std::int64_t>(labels.size());
     }
+    if (t == "InsertEdges" || t == "RemoveEdges") {
+      // Edges between entries, in the order given; removing: every edge of each (from, to, tag).
+      const ValueList& froms = std::get<ValueList>(m.args.at(0).v);
+      const ValueList& tos = std::get<ValueList>(m.args.at(1).v);
+      const ValueList& tags = std::get<ValueList>(m.args.at(2).v);
+      std::int64_t n = 0;
+      if (t == "InsertEdges") {
+        for (std::size_t i = 0; i < froms.size(); ++i) {
+          if (label_of(froms[i]) == label_of(tos[i])) throw std::runtime_error("an edge joins two entries, not an entry to itself");
+        }
+        for (std::size_t i = 0; i < froms.size(); ++i) index.insert_edge(label_of(froms[i]), label_of(tos[i]), to_text(tags[i]));
+        return static_cast<std::int64_t>(froms.size());
+      }
+      for (std::size_t i = 0; i < froms.size(); ++i) {
+        n += static_cast<std::int64_t>(index.remove_edge(label_of(froms[i]), label_of(tos[i]), to_text(tags[i])));
+      }
+      return n;
+    }
+    if (t == "EdgesOf") {
+      // [from, tag, to] of each edge out of the entry, then of each into it: labels and tag names.
+      const Label label = label_of(m.args.at(0));
+      ValueList out;
+      for (const auto& [other, tag] : index.edges_out(label)) {
+        out.emplace_back(ValueList{static_cast<std::int64_t>(label), index.tag_name(tag), static_cast<std::int64_t>(other)});
+      }
+      for (const auto& [other, tag] : index.edges_in(label)) {
+        out.emplace_back(ValueList{static_cast<std::int64_t>(other), index.tag_name(tag), static_cast<std::int64_t>(label)});
+      }
+      return out;
+    }
+    if (t == "EdgesOut" || t == "EdgesIn") {
+      // The other ends of the edges out of (into) the entry with the tag, in the order made.
+      const std::string& tag = to_text(m.args.at(1));
+      ValueList out;
+      for (const auto& [other, id] : t == "EdgesOut" ? index.edges_out(label_of(m.args.at(0))) : index.edges_in(label_of(m.args.at(0)))) {
+        if (index.tag_name(id) == tag) out.emplace_back(static_cast<std::int64_t>(other));
+      }
+      return out;
+    }
+    if (t == "EdgeCount") return static_cast<std::int64_t>(index.edge_count());
     if (t == "Ends") {
       ValueList out;
       for (const Label label : index.ends(label_of(m.args.at(0)))) out.emplace_back(static_cast<std::int64_t>(label));
@@ -1502,7 +1546,7 @@ class LayerRouterActor final : public Actor {
       } else if (type == spacefile::kField) {
         field = decode_field(r, spec_.manifold.dim);
       } else if (type == spacefile::kNode || type == spacefile::kLinks || type == spacefile::kMeta || type == spacefile::kTags ||
-                 type == spacefile::kState || type == spacefile::kGrade || type == spacefile::kChannels) {
+                 type == spacefile::kState || type == spacefile::kGrade || type == spacefile::kChannels || type == spacefile::kEdges) {
         if (!loaded) throw std::runtime_error(path + " does not fit: the index comes before its settings");
         loaded->load_record(type, r);
       }
@@ -2900,6 +2944,7 @@ class Vm {
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
         "load",        "insert_pair",  "insert_circle",   "insert_pairs",     "insert_circles", "ends",
+        "insert_edges", "remove_edges", "edges_of",       "edges_out",        "edges_in",      "edge_count",
         "grade",       "meets",        "over",
         "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
         "load_bytes",  "renew"};
@@ -3171,6 +3216,53 @@ class Vm {
       }
     }
     if (fn == "ends") return names_of(request(sys_, router, "Ends", {label(1)}));
+    if (fn == "insert_edges" || fn == "remove_edges") {
+      const ValueList& froms = std::get<ValueList>(a.at(1).v);
+      const ValueList& tos = std::get<ValueList>(a.at(2).v);
+      const ValueList& tags = std::get<ValueList>(a.at(3).v);
+      if (tos.size() != froms.size() || tags.size() != froms.size()) {
+        throw RuntimeError("`" + fn + "` needs one entry it goes to and one tag for each entry it comes from: " + std::to_string(froms.size()) +
+                               " from, " + std::to_string(tos.size()) + " to, " + std::to_string(tags.size()) + " tags",
+                           span);
+      }
+      // Every name is the space's (an error before anything changes); removing, a name it does
+      // not hold has no edges.
+      if (fn == "remove_edges") {
+        const RuntimeValue found = request(sys_, coordinator, "FindAll", {RuntimeValue(ValueList{a.at(1), a.at(2)})});
+        const ValueList& f = std::get<ValueList>(std::get<ValueList>(found.v).at(0).v);
+        const ValueList& t = std::get<ValueList>(std::get<ValueList>(found.v).at(1).v);
+        ValueList fs, ts, gs;
+        for (std::size_t i = 0; i < froms.size(); ++i) {
+          if (to_int(f[i]) < 0 || to_int(t[i]) < 0) continue;
+          fs.push_back(f[i]);
+          ts.push_back(t[i]);
+          gs.push_back(tags[i]);
+        }
+        return request(sys_, router, "RemoveEdges", {RuntimeValue(std::move(fs)), RuntimeValue(std::move(ts)), RuntimeValue(std::move(gs))});
+      }
+      const RuntimeValue ends = request(sys_, coordinator, "LabelsOf", {RuntimeValue(ValueList{a.at(1), a.at(2)})});
+      const ValueList& lists = std::get<ValueList>(ends.v);
+      return request(sys_, router, "InsertEdges", {lists.at(0), lists.at(1), a.at(3)});
+    }
+    if (fn == "edges_of") {
+      const RuntimeValue edges = request(sys_, router, "EdgesOf", {label(1)});
+      ValueList labels;
+      for (const RuntimeValue& e : std::get<ValueList>(edges.v)) {
+        labels.push_back(std::get<ValueList>(e.v).at(0));
+        labels.push_back(std::get<ValueList>(e.v).at(2));
+      }
+      const RuntimeValue names = names_of(RuntimeValue(std::move(labels)));
+      const ValueList& n = std::get<ValueList>(names.v);
+      ValueList out;
+      std::size_t k = 0;
+      for (const RuntimeValue& e : std::get<ValueList>(edges.v)) {
+        out.emplace_back(ValueList{n.at(k), std::get<ValueList>(e.v).at(1), n.at(k + 1)});
+        k += 2;
+      }
+      return out;
+    }
+    if (fn == "edges_out" || fn == "edges_in") return names_of(request(sys_, router, fn == "edges_out" ? "EdgesOut" : "EdgesIn", {label(1), a.at(2)}));
+    if (fn == "edge_count") return request(sys_, router, "EdgeCount", {});
     if (fn == "grade") {  // 0 for a name the space does not hold
       const RuntimeValue id = request(sys_, coordinator, "Find", {a.at(1)});
       return to_int(id) < 0 ? RuntimeValue(std::int64_t{0}) : request(sys_, router, "Grade", {id});

@@ -1176,6 +1176,154 @@ TEST(channels, a_pair_saved_while_it_reads_its_points_and_after_one_moved) {
   std::filesystem::remove(path);
 }
 
+TEST(edges, made_walked_and_removed_in_a_space_with_or_without_channels) {
+  for (const bool channels : {false, true}) {
+    EcHnsw index(space_of(Model::Spherical), channels ? channel_params() : HnswParams{});
+    index.insert(1, polar(0.1, 0.0));
+    index.insert(2, polar(0.2, 1.0));
+    index.insert(3, polar(0.3, 2.0));
+    const std::uint64_t before = index.memory_bytes();
+    index.insert_edge(1, 2, "road");
+    index.insert_edge(1, 3, "ferry");
+    index.insert_edge(1, 2, "road");  // made twice, there twice
+    index.insert_edge(3, 2, "road");
+    CHECK(index.memory_bytes() > before);
+    using Edges = std::vector<std::pair<Label, std::uint32_t>>;
+    const std::uint32_t road = 0;
+    const std::uint32_t ferry = 1;
+    CHECK(index.tag_name(road) == "road");
+    CHECK(index.edges_out(1) == (Edges{{2, road}, {3, ferry}, {2, road}}));
+    CHECK(index.edges_in(2) == (Edges{{1, road}, {1, road}, {3, road}}));
+    CHECK(index.edges_out(2).empty());
+    CHECK(index.edges_out(999).empty());
+    CHECK(index.edges_in(999).empty());
+    CHECK_EQ(index.edge_count(), std::size_t{4});
+    CHECK(sound(index));
+    CHECK_THROWS(index.insert_edge(1, 999, "road"));
+    CHECK_THROWS(index.insert_edge(999, 1, "road"));
+    CHECK_THROWS(index.insert_edge(1, 1, "road"));
+    CHECK_EQ(index.remove_edge(1, 2, "road"), std::size_t{2});
+    CHECK_EQ(index.remove_edge(1, 2, "road"), std::size_t{0});
+    CHECK_EQ(index.remove_edge(1, 3, "bridge"), std::size_t{0});  // no such tag
+    CHECK_EQ(index.remove_edge(1, 999, "road"), std::size_t{0});
+    CHECK(index.edges_out(1) == (Edges{{3, ferry}}));
+    // An entry that goes takes its edges with it, out and in.
+    CHECK(index.remove(3));
+    CHECK_EQ(index.edge_count(), std::size_t{0});
+    CHECK(index.edges_out(1).empty());
+    CHECK(index.edges_in(2).empty());
+    CHECK(sound(index));
+    // An entry with no edges goes too, and a new entry past the end of the lists has none.
+    CHECK(index.remove(2));
+    index.insert(4, polar(0.4, 3.0));
+    CHECK(index.edges_out(4).empty());
+    CHECK(sound(index));
+  }
+}
+
+TEST(edges, saved_whole_and_in_parts_and_loaded) {
+  const Space space = space_of(Model::Spherical);
+  EcHnsw index(space, channel_params());
+  index.insert_sphere(100, kNorth, 1.0, 1);
+  for (Label l = 1; l <= 4; ++l) index.insert_point(l, polar(0.1 * static_cast<double>(l), static_cast<double>(l)), l + 1);
+  index.insert_edge(1, 2, "road");
+  index.insert_edge(2, 100, "in");  // an edge to a sphere: entries of any grade
+  const std::string path = temp_path("edges");
+  save_to(index, path, true);
+  using Edges = std::vector<std::pair<Label, std::uint32_t>>;
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->edges_out(1) == (Edges{{2, 0}}));
+    CHECK(loaded->edges_in(100) == (Edges{{2, 1}}));
+    CHECK_EQ(loaded->edge_count(), std::size_t{2});
+  }
+  // Appended: an edge made, one removed, and an entry removed with its edges.
+  index.insert_edge(3, 4, "road");
+  index.insert_edge(4, 1, "ferry");
+  CHECK_EQ(index.remove_edge(1, 2, "road"), std::size_t{1});
+  CHECK(index.remove(2));
+  save_to(index, path, false);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->edges_out(3) == (Edges{{4, 0}}));
+    CHECK(loaded->edges_in(1) == (Edges{{4, 2}}));
+    CHECK(loaded->edges_in(100).empty());
+    CHECK_EQ(loaded->edge_count(), std::size_t{2});
+  }
+  // Compacted: renumbered, and saved whole.
+  CHECK_EQ(index.compact(), std::size_t{1});
+  CHECK(sound(index));
+  CHECK(index.edges_out(3) == (Edges{{4, 0}}));
+  CHECK(index.edges_out(4) == (Edges{{1, 2}}));
+  save_to(index, path, true);
+  {
+    const auto loaded = load_from(path, space, channel_params());
+    CHECK(sound(*loaded));
+    CHECK(loaded->edges_out(4) == (Edges{{1, 2}}));
+    CHECK_EQ(loaded->edge_count(), std::size_t{2});
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(edges, a_saved_index_whose_edges_do_not_fit_does_not_load) {
+  const HnswParams params = channel_params();
+  using Records = std::vector<std::pair<std::uint8_t, spacefile::Out>>;
+  const auto fits = [&](const Records& records, const std::string& what) {
+    const std::string why = load_error(records, params);
+    CHECK_MSG(why.find(what) != std::string::npos, what << " / " << why);
+  };
+  const auto tags = [] {
+    spacefile::Out o;
+    o.u32(0);
+    o.u32(1);
+    o.str("road");
+    return o;
+  };
+  const auto edge = [](std::uint32_t from, std::uint32_t to, std::uint32_t tag, std::uint8_t removed) {
+    spacefile::Out o;
+    o.u32(1);
+    o.u32(from);
+    o.u32(to);
+    o.u32(tag);
+    o.u8(removed);
+    return o;
+  };
+  const auto chan = channels_record({{kNone, -1}, {0, 0}, {kNone, -1}, {kNone, -1}, {kNone, -1}});
+  // Two nodes, one tag.
+  const auto state = [](bool second_removed) {
+    spacefile::Out o;
+    o.u32(2);
+    o.u32(std::numeric_limits<std::uint32_t>::max());
+    o.i32(0);
+    o.u64(second_removed ? 1 : 2);
+    o.u64(second_removed ? 1 : 0);
+    for (std::uint64_t word : {1ull, 2ull, 3ull, 4ull}) o.u64(word);
+    o.u32(1);
+    return o;
+  };
+  const auto two = [&](spacefile::Out edges, bool second_removed) {
+    return Records{{spacefile::kTags, tags()},
+                   {spacefile::kNode, node_record(0, 1, kNorth)},
+                   {spacefile::kGrade, grade_record(0, 1)},
+                   {spacefile::kNode, node_record(1, 2, kSouth, 0.0, {}, second_removed)},
+                   {spacefile::kGrade, grade_record(1, 1)},
+                   {spacefile::kEdges, std::move(edges)},
+                   {spacefile::kState, state(second_removed)},
+                   {spacefile::kChannels, chan}};
+  };
+  fits(two(edge(0, 5, 0, 0), false), "an edge between entries that do not exist");
+  fits(two(edge(0, 0, 0, 0), false), "an edge between entries that do not exist");
+  fits(two(edge(0, 1, 7, 0), false), "an edge with a tag that does not exist");
+  fits(two(edge(0, 1, 0, 2), false), "a flag out of range");
+  spacefile::Out many;
+  many.u32(1000);
+  fits(two(std::move(many), false), "a list of edges runs past its record");
+  fits(two(edge(0, 1, 0, 0), true), "an edge with no live entry");
+  CHECK(load_error(two(edge(0, 1, 0, 0), false), params).empty());
+}
+
 TEST(channels, a_saved_index_with_channels_that_does_not_fit_does_not_load) {
   const HnswParams params = channel_params();
   using Records = std::vector<std::pair<std::uint8_t, spacefile::Out>>;

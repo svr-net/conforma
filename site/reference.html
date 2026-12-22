@@ -553,6 +553,18 @@
 <dd>Many circles in one message, the circle <code>names[i]</code> through <code>as[i]</code>, <code>bs[i]</code> and <code>cs[i]</code>, the way <code>insert_pairs</code> makes pairs. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-ends"><code>ends(S, name: String) -&gt; List&lt;String&gt;</code></dt>
 <dd>The points the pair or circle was made from, in the order given when it was made, those still in the space; none for a point or a sphere. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_edges"><code>insert_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int</code></dt>
+<dd>Makes the edges <code>froms[i]</code> → <code>tos[i]</code>, each with the tag <code>tags[i]</code>, in the order given, in one message: every one or none. An edge has no name and no place in the search graph; it joins entries of any grade, in a space with channels or without, and goes when either end is removed. An edge made twice is there twice. An error for lists of different lengths, a name the space does not hold, or an edge from an entry to itself. Gives the number made. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-remove_edges"><code>remove_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int</code></dt>
+<dd>Removes every edge <code>froms[i]</code> → <code>tos[i]</code> with the tag <code>tags[i]</code>; a name the space does not hold has none. Gives the number removed. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-edges_out"><code>edges_out(S, name: String, tag: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The entries the entry's edges with the tag go to, in the order the edges were made. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-edges_in"><code>edges_in(S, name: String, tag: String) -&gt; List&lt;String&gt;</code></dt>
+<dd>The entries whose edges with the tag come to the entry, in the order the edges were made. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-edges_of"><code>edges_of(S, name: String) -&gt; List&lt;List&lt;String&gt;&gt;</code></dt>
+<dd>Every edge of the entry as <code>[from, tag, to]</code>: those out of it, then those into it, each in the order made. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-edge_count"><code>edge_count(S) -&gt; Int</code></dt>
+<dd>The number of edges in the space. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
 <dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>

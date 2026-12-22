@@ -179,6 +179,30 @@ TEST(cov_b_engine, pairs_and_circles_inserted_in_batches) {
                "E0900", 4, "`x`: pairs and circles need a space with channels (channels: grade)");
 }
 
+TEST(cov_b_engine, edges_made_walked_saved_and_removed) {
+  // Tagged edges between entries of any grade, in a space with channels or without; found from
+  // either end, kept when the space is saved into bytes and loaded.
+  const std::string towns =
+      "space S { dim: 3, seed: 1 }\nspace T { dim: 3, seed: 1 }\n"
+      "insert_all(S, [\"a\", \"b\", \"c\"], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);\n";
+  expect_out(towns +
+                 "print(insert_edges(S, [\"a\", \"a\", \"b\"], [\"b\", \"c\", \"c\"], [\"road\", \"ferry\", \"road\"]), edge_count(S));\n"
+                 "print(edges_of(S, \"a\"), edges_of(S, \"c\"));\n"
+                 "print(edges_out(S, \"a\", \"road\"), edges_in(S, \"c\", \"road\"), edges_in(S, \"c\", \"bridge\"));\n"
+                 "let bytes = save_bytes(S);\nprint(load_bytes(T, bytes), edge_count(T), edges_of(T, \"b\"));\n"
+                 "print(remove_edges(S, [\"a\", \"a\", \"nobody\"], [\"b\", \"b\", \"c\"], [\"road\", \"road\", \"road\"]), edge_count(S));\n"
+                 "print(remove(S, \"c\"), edge_count(S), edges_of(S, \"a\"));\n",
+             "3 3\n[[a, road, b], [a, ferry, c]] [[a, ferry, c], [b, road, c]]\n[b] [b] []\nOk(3) 3 [[b, road, c], [a, road, b]]\n1 2\n"
+             "true 0 []\n");
+  expect_error(towns + "print(insert_edges(S, [\"a\"], [\"b\", \"c\"], [\"road\"]));\n", "E0900", 4,
+               "`insert_edges` needs one entry it goes to and one tag for each entry it comes from: 1 from, 2 to, 1 tags");
+  expect_error(towns + "print(insert_edges(S, [\"a\"], [\"nobody\"], [\"road\"]));\n", "E0900", 4,
+               "the space `S` holds no entity named \"nobody\"");
+  expect_error(towns + "print(insert_edges(S, [\"a\", \"b\"], [\"c\", \"b\"], [\"road\", \"road\"]), edge_count(S));\n", "E0900", 4,
+               "an edge joins two entries, not an entry to itself");
+  expect_error(towns + "print(edges_of(S, \"nobody\"));\n", "E0900", 4, "the space `S` holds no entity named \"nobody\"");
+}
+
 TEST(cov_b_engine, spheres_fitted_in_batches) {
   // On a circle: a, and q1 and q2, which cross it and between them cover it. x fits nowhere in a alone and is let go; y
   // is to lie in x, of the batch, which found no place, and in a: it finds none either; z lies in all three.

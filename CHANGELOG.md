@@ -5,6 +5,12 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.4.0
+
+A point fitted where spheres overlap: `fit_caps` takes a radius of 0, as `insert_caps` does,
+and puts a point where it lies in as many spheres of its list as it can lie in together,
+chosen by where they are and not by their order.
+
 ### A point fitted where spheres overlap
 
 - `fit_caps` takes a radius of 0, as `insert_caps` does, and puts a point where it lies in the

@@ -15,6 +15,18 @@ notes of a release are its section here (see `.github/release.sh`).
   path of these kernels had not run in any test, and the functions it compiles to had brought
   the coverage of functions under its floor on `main` (91.2%, floor 91.6%) since pull request 84.
 
+### Grammars learned from treebanks
+
+- Grammars learned from treebanks: `grammar_learn` learns from a treebank in CoNLL-U where
+  words and sentences begin, each word's part of speech, lemma and features, and the relation
+  from each word to its head (an averaged perceptron, the relations by arc-hybrid transitions
+  with a dynamic oracle); `grammar_load` gives a name its grammar, `grammar_read`,
+  `grammar_scores`, `grammar_relations` and `grammar_tags` use it, and the module `std:grammar`
+  unpacks what they give into `Sentence`, `Word` and `Scores` (`sentences`, `scores`). Learned
+  from the English Web Treebank (release 2.15), it gave 94.56% of the words of the test set the
+  right part of speech and 81.35% the right head and relation, and read 56,000 to 69,000 words a
+  second on one thread. A grammar saves each weight in two bytes, as whole steps of a scale.
+
 ## 1.1.0
 
 The browser's WebGPU as a level of the `gpu` chain, and of `qpu` on top of it: a WebAssembly

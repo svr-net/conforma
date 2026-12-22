@@ -1,0 +1,32 @@
+import "std:grammar";
+
+def treebank() -> String {
+  let a = "# text = Tennis is a sport.\n1\tTennis\ttennis\tNOUN\tNN\tNumber=Sing\t4\tnsubj\t_\t_\n2\tis\tbe\tAUX\tVBZ\t_\t4\tcop\t_\t_\n3\ta\ta\tDET\tDT\t_\t4\tdet\t_\t_\n4\tsport\tsport\tNOUN\tNN\tNumber=Sing\t0\troot\t_\tSpaceAfter=No\n5\t.\t.\tPUNCT\t.\t_\t4\tpunct\t_\t_\n\n";
+  let b = "# text = Dogs are animals.\n1\tDogs\tdog\tNOUN\tNNS\tNumber=Plur\t3\tnsubj\t_\t_\n2\tare\tbe\tAUX\tVBP\t_\t3\tcop\t_\t_\n3\tanimals\tanimal\tNOUN\tNNS\tNumber=Plur\t0\troot\t_\tSpaceAfter=No\n4\t.\t.\tPUNCT\t.\t_\t3\tpunct\t_\t_\n\n";
+  return a + b;
+}
+
+def run() -> Result<Unit, String> with io {
+  let grammar = try grammar_learn(treebank());
+  try grammar_load("tiny", grammar);
+  print(try grammar_relations("tiny"));
+  let found = try sentences("tiny", "Tennis is a sport.");
+  for s in found {
+    for w in s.words {
+      print(w.form, w.lemma, w.upos, w.head, w.rel);
+    }
+  }
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}

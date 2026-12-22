@@ -1,0 +1,71 @@
+// A grammar learned from a small treebank, loaded under a name, and text read with it, in
+// parallel too: the compiled program prints what the interpreter prints.
+import "std:grammar";
+import "std:list";
+
+def treebank() -> String {
+  let a = "# newdoc\n# text = Tennis is a sport.\n1\tTennis\ttennis\tNOUN\tNN\tNumber=Sing\t4\tnsubj\t_\t_\n2\tis\tbe\tAUX\tVBZ\t_\t4\tcop\t_\t_\n3\ta\ta\tDET\tDT\t_\t4\tdet\t_\t_\n4\tsport\tsport\tNOUN\tNN\tNumber=Sing\t0\troot\t_\tSpaceAfter=No\n5\t.\t.\tPUNCT\t.\t_\t4\tpunct\t_\t_\n\n";
+  let b = "# text = Dogs are animals.\n1\tDogs\tdog\tNOUN\tNNS\tNumber=Plur\t3\tnsubj\t_\t_\n2\tare\tbe\tAUX\tVBP\t_\t3\tcop\t_\t_\n3\tanimals\tanimal\tNOUN\tNNS\tNumber=Plur\t0\troot\t_\tSpaceAfter=No\n4\t.\t.\tPUNCT\t.\t_\t3\tpunct\t_\t_\n\n";
+  let c = "# text = Cats don't bark.\n1\tCats\tcat\tNOUN\tNNS\tNumber=Plur\t4\tnsubj\t_\t_\n2-3\tdon't\t_\t_\t_\t_\t_\t_\t_\t_\n2\tdo\tdo\tAUX\tVBP\t_\t4\taux\t_\t_\n3\tn't\tnot\tPART\tRB\t_\t4\tadvmod\t_\t_\n4\tbark\tbark\tVERB\tVB\t_\t0\troot\t_\tSpaceAfter=No\n5\t.\t.\tPUNCT\t.\t_\t4\tpunct\t_\t_\n\n";
+  return a + b + c;
+}
+
+def words_of(s: Sentence) -> String {
+  var out = "";
+  for w in s.words {
+    out = out + w.form + "/" + w.upos + "/" + str(w.head) + "/" + w.rel + " ";
+  }
+  return out;
+}
+
+def count_words(text: String) -> Int {
+  match (sentences("small", text)) {
+    Ok(found) => {
+      return fold(found, 0, fn(n, s) => n + len(s.words));
+    }
+    Err(_) => {
+      return -1;
+    }
+  }
+}
+
+def run() -> Result<Unit, String> with io {
+  let grammar = try grammar_learn(treebank());
+  print("learned", len(grammar) > 0);
+  print("again the same bytes", try grammar_learn(treebank()) == grammar);
+  try grammar_load("small", grammar);
+  try grammar_load("small", grammar);
+  print("loaded twice");
+  print(grammar_load("small", bytes("other")));
+  print(grammar_load("broken", bytes("other")));
+  print(try grammar_relations("small"));
+  print(try grammar_tags("small"));
+  let text = "Dogs are animals. Cats don't bark.";
+  let found = try sentences("small", text);
+  for s in found {
+    print(s.start, s.end, words_of(s));
+    for w in s.words {
+      print(" ", w.form, w.lemma, w.xpos, w.feats, w.start, w.end);
+    }
+  }
+  print(sentences("none", text));
+  print(grammar_learn("1\tonly three\tfields\n"));
+  print(grammar_learn(""));
+  let s = try scores("small", treebank());
+  print("scores", s.words, s.upos, s.lemma, s.uas, s.las, s.tokens, s.sentences);
+  let texts = ["Tennis is a sport.", "Dogs are animals.", "Cats don't bark.", "", "Dogs bark. Cats are animals."];
+  print(par_collect(texts, count_words));
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}

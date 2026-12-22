@@ -4281,8 +4281,9 @@ const char kLinks[] = R"conforma(// std:links - text read by a grammar written a
 // the same files on every machine, so a program compiles it once, stores it, and loads it when
 // it runs. `links_load(name, grammar)` gives a name its grammar for the rest of the program;
 // `read_links` reads text with it. Reading is a function of the name and the text, so it may run
-// in `par_collect`. `links_names(name)` lists the grammar's links. Nothing in the text is kept
-// by the grammar.
+// in `par_collect`. `links_names(name)` lists the grammar's links, and `links_entries(name,
+// word)` the entries its dictionary lists for a word as written. Nothing in the text is kept by
+// the grammar.
 //
 // A word of a sentence as read: `form` as written, `start` and `end` where it is in the text in
 // bytes (the walls the dictionary puts at a sentence's ends take none), `entries` the

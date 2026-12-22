@@ -301,6 +301,8 @@
 <dd>The sentences of <code>text</code> read by the grammar of <code>name</code>, packed as a <code>List&lt;Linkage&gt;</code> of <code>std:links</code>; an error when no link grammar is loaded under the name.</dd>
 <dt id="fn-links_names"><code>links_names(name: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
 <dd>The upper-case parts of the links of the grammar of <code>name</code> (<code>S</code>, <code>O</code>, <code>MV</code>, ...).</dd>
+<dt id="fn-links_entries"><code>links_entries(name: String, word: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
+<dd>The entries the dictionary of the grammar of <code>name</code> lists for a word as written (<code>"dogs"</code> gives <code>[dogs.n]</code>), in the dictionary's order; none for a word it does not list, whose classes are not looked at.</dd>
 </dl>
 <h3 id="atomics">Atomics</h3>
 <p>An <code>Atomic&lt;Int&gt;</code> or <code>Atomic&lt;U64&gt;</code> is one integer shared by every copy (a <code>let</code>, an argument, a message) and changed by atomic instructions, without a lock. Each operation can also be written as a method: <code>a.load()</code>, <code>a.fetch_add(1)</code>. At work: <a href="concurrency.html">Concurrency</a>.</p>

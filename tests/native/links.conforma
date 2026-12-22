@@ -45,6 +45,7 @@ def run() -> Result<Unit, String> with io {
   print(links_load("small", bytes("other")));
   print(links_load("broken", bytes("other")));
   print(try links_names("small"));
+  print(try links_entries("small", "dog"), try links_entries("small", "the"), try links_entries("small", "fish"));
   let text = "the big dog sees a cat in the park.\nthe dog runs\na fish runs";
   let found = try read_links("small", text);
   for s in found {

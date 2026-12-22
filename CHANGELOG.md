@@ -10,7 +10,8 @@ notes of a release are its section here (see `.github/release.sh`).
   compiles a dictionary in the format of the Link Grammar project's (the dictionary, affix, regex,
   dialect and knowledge files) to bytes, `links_load` gives a name its grammar, and `read_links`
   reads text into sentences, each with its words and the links of the cheapest linkages that pass
-  the dictionary's checks, with the fewest words left unlinked. With the project's English
+  the dictionary's checks, with the fewest words left unlinked; `links_entries` looks a word up in
+  the dictionary. With the project's English
   dictionary (release 5.12.5), it left the same words unlinked as the project's own parser on 96 of
   97 sentences of web text.
 

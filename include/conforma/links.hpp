@@ -116,6 +116,9 @@ class Grammar {
   std::size_t word_count() const;
   std::size_t entry_count() const;
   std::vector<std::string> link_names() const;
+  /// The entries the dictionary lists for a word as written ("dogs" -> "dogs.n"), in the order of the dictionary: none for
+  /// a word it does not list (its classes, which `read` gives such a word, are not looked at).
+  std::vector<std::string> entries_of(const std::string& word) const;
 
  private:
 

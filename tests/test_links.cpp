@@ -186,6 +186,12 @@ TEST(links, a_dictionary_compiles_to_bytes_that_load_to_the_same_grammar) {
   Grammar other = std::move(moved);
   moved = std::move(other);
   CHECK_EQ(moved.word_count(), g.word_count());
+  // A word looked up as the dictionary lists it: by its file too, not by its class.
+  CHECK(g.entries_of("cat") == std::vector<std::string>{"cat.n"});
+  CHECK(g.entries_of("dog") == std::vector<std::string>{"dog"});
+  CHECK(g.entries_of("fish") == std::vector<std::string>{"fish"});
+  CHECK(g.entries_of("12").empty());
+  CHECK(g.entries_of("nothing").empty());
 }
 
 TEST(links, a_sentence_is_read_into_its_words_and_the_links_of_its_cheapest_linkage) {

@@ -2637,8 +2637,10 @@ linkage: which links start a domain, and the links a domain must hold, may not h
 close in a cycle or may not reach past). What is wrong is said with the file and the line.
 
 A grammar is bytes, the same from the same files on every machine; `links_load(name,
-grammar)` gives a name its grammar for the rest of the program, as `grammar_load` does, and
-`links_names(name)` lists its links' upper-case parts. `read_links(name, text)` splits the
+grammar)` gives a name its grammar for the rest of the program, as `grammar_load` does;
+`links_names(name)` lists its links' upper-case parts, and `links_entries(name, word)` the
+entries its dictionary lists for a word as written ("dogs" gives `[dogs.n]`, a word it does not
+list none: the classes that reading gives such a word are not looked at). `read_links(name, text)` splits the
 text into sentences (at the end of a line, and after a full stop, a question or exclamation
 mark or an ellipsis, before a word that may begin a sentence), each sentence into words by
 the affix file, and gives each word its entries: the dictionary's, or its class's when the
@@ -2667,6 +2669,7 @@ thread: 110 ms a sentence at the median, 896 ms at the 90th percentile and 3.7 s
 | `links_load(name, grammar)` | gives `name` the grammar of the bytes for the rest of the program (the effect `io`) |
 | `read_links(name, text)` | the `Linkage`s of the sentences of a text, read by the grammar of `name` |
 | `links_names(name)` | the upper-case parts of the links of the grammar of `name` |
+| `links_entries(name, word)` | the entries the dictionary of the grammar of `name` lists for a word as written |
 | `links_read(name, text)` | what `read_links` unpacks: its value packed |
 
 A `Linkage` is one sentence: its `start` and `end` in the text, in bytes, its `words`, its

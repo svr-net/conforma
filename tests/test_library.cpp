@@ -1601,6 +1601,7 @@ match (links_compile(f, "xx")) {
     print(links_load("lib-links", bytes("12345678")));
     print(links_load("lib-links-other", bytes("12345678")));
     print(links_names("lib-links"), links_names("lib-links-none"));
+    print(links_entries("lib-links", "dog"), links_entries("lib-links", "cat"), links_entries("lib-links-none", "dog"));
     match (read_links("lib-links", "the dog runs")) {
       Ok(found) => {
         for s in found {
@@ -1629,7 +1630,8 @@ print(links_compile(f, "xx"));
 )cf",
                {"Ok", "Ok", "Err(the name `lib-links` holds another link grammar already)",
                 "Err(not a link grammar: it does not begin as one at byte 0)",
-                "Ok([W, D, S]) Err(no link grammar is loaded under the name `lib-links-none`)", "0 12 0 0 1 true true",
+                "Ok([W, D, S]) Err(no link grammar is loaded under the name `lib-links-none`)",
+                "Ok([dog]) Ok([]) Err(no link grammar is loaded under the name `lib-links-none`)", "0 12 0 0 1 true true",
                 "LEFT-WALL 0 0 [LEFT-WALL] [1] 1 false", "the 0 3 [the] [1] 1 false", "dog 4 7 [dog] [1] 1 false",
                 "runs 8 12 [runs] [1] 1 false", "0 2 Wd 0 1", "1 2 D 0 1", "2 3 Ss 0 1",
                 "Err(no link grammar is loaded under the name `lib-links-none`)", "Ok([0])",
@@ -1638,6 +1640,7 @@ print(links_compile(f, "xx"));
   CHECK_EQ(first_error("let g = links_read(1, \"b\");\n"), std::string("E0302"));
   CHECK_EQ(first_error("let g = links_compile(1, \"b\");\n"), std::string("E0302"));
   CHECK_EQ(first_error("let g = links_names(1);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let g = links_entries(\"a\", 1);\n"), std::string("E0302"));
 }
 
 TEST(library, the_reference_names_everything_a_module_offers) {

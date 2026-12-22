@@ -1593,6 +1593,16 @@ std::size_t Grammar::word_count() const { return p_->words.size(); }
 std::size_t Grammar::entry_count() const { return p_->entries.size(); }
 std::vector<std::string> Grammar::link_names() const { return p_->uppers; }
 
+std::vector<std::string> Grammar::entries_of(const std::string& word) const {
+  std::vector<std::string> out;
+  if (const auto* e = p_->find(word)) {
+    for (const std::uint32_t x : *e) {
+      if (std::find(out.begin(), out.end(), p_->entries[x].name) == out.end()) out.push_back(p_->entries[x].name);
+    }
+  }
+  return out;
+}
+
 // --- reading --------------------------------------------------------------------------------------------------------
 
 namespace {

@@ -3437,7 +3437,7 @@ class Vm {
     if (g == nullptr) return result_err("no link grammar is loaded under the name `" + to_text(a.at(0)) + "`");
     if (fn == "links_read") return result_ok(bytes_of(links::pack_sentences(g->read(to_text(a.at(1))))));
     ValueList names;
-    for (const std::string& n : g->link_names()) names.push_back(RuntimeValue(n));
+    for (const std::string& n : fn == "links_entries" ? g->entries_of(to_text(a.at(1))) : g->link_names()) names.push_back(RuntimeValue(n));
     return result_ok(RuntimeValue(std::move(names)));
   }
 
@@ -3636,7 +3636,9 @@ class Vm {
         fn == "grammar_tags") {
       return grammar_builtin(fn, a, shared_.math);
     }
-    if (fn == "links_compile" || fn == "links_load" || fn == "links_read" || fn == "links_names") return links_builtin(fn, a);
+    if (fn == "links_compile" || fn == "links_load" || fn == "links_read" || fn == "links_names" || fn == "links_entries") {
+    return links_builtin(fn, a);
+  }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
       return BytesV{std::vector<std::uint8_t>(text.begin(), text.end())};

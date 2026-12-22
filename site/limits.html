@@ -25,7 +25,7 @@
 <h2 id="compiler">The compiler and the targets</h2>
 <ul>
 <li>The compiler goes through C++: <code>conforma build</code> needs a C++20 compiler on the machine that builds (Emscripten's for <code>--target wasm</code>). It does not emit machine code or WebAssembly itself.</li>
-<li>A WebAssembly program runs on one thread and under Node.js: a pool of threads (<code>threads: N</code>) is refused. A WebAssembly library (<code>--lib</code>) loads in Node.js and in a page (<code>docker build --target browser</code> calls one in Chromium); its files are in memory (no OPFS yet), its calls block the page, and in a worker it has not been run.</li>
+<li>A WebAssembly program runs on one thread and under Node.js: a pool of threads (<code>threads: N</code>) is refused. A WebAssembly library (<code>--lib</code>) loads in Node.js and in a page (<code>docker build --target browser</code> calls one in Chromium); its files are in memory (no OPFS yet), its calls block the page (but where its kernels run on the browser's WebGPU: then each call gives a Promise, through JSPI), and in a worker it has not been run.</li>
 <li><code>-DCONFORMA_SIMD=ON</code> (the library built with <code>-mavx2</code>) and the CMake option <code>-DCONFORMA_WASM=ON</code> of the library exist as build options and have not been verified. (<code>--target wasm</code> does not use that option: its runtime is built by the two commands of the <code>wasm</code> docker target.)</li>
 <li>A release carries a build for Linux x86_64 only; there is no build for other processors or other operating systems. Not verified: other distributions, clang++ as the compiler of <code>conforma build</code>, a C library other than glibc.</li>
 </ul>

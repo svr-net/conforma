@@ -403,7 +403,8 @@ Not measured: the throughput of the actor runtime before and after it lost its l
   WebAssembly itself. A WebAssembly program runs on one thread and under Node.js: a pool
   of threads (`threads: N`) is refused. A WebAssembly library (`--lib`) loads in Node.js
   and in a page (`docker build --target browser` calls one in Chromium); its files are in
-  memory (no OPFS yet), its calls block the page, and in a worker it has not been run.
+  memory (no OPFS yet), its calls block the page (but where its kernels run on the browser's
+  WebGPU: then each call gives a Promise, through JSPI), and in a worker it has not been run.
 - A program calls C++ (`extern`), and C and JavaScript call the functions it exports
   (`export def`), one call at a time; only numbers, Bool, String, Bytes, Vec, and lists
   (and, to C++, arrays) of them cross. The interpreter has no

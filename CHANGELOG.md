@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.2.0
+
+Grammars learned from treebanks: a program learns from a treebank in CoNLL-U how to read text
+into sentences of words, each with its part of speech, lemma, features, head and relation
+(`grammar_learn`, `grammar_load`, `grammar_read`, `std:grammar`), and from plain text groups of
+words used alike, which the tagger and the parser read with each word. The WebGPU libraries'
+kernels run on the CPU in their tests too.
+
 ### The WebGPU libraries' tests run their kernels on the CPU too
 
 - `tests/native/exported/webgpu` and `webgpu_qpu` run their kernels a second time where the

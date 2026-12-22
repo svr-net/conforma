@@ -2302,8 +2302,12 @@ it. `deflate` finds repeats of 3 to 258 bytes up to 32768 bytes back and writes 
 of up to 16384 of them with Huffman codes of its own, with the fixed codes or stored,
 whichever is the shortest. On 1 MiB of generated text of common English words it gave
 302,608 bytes, where zlib gives 302,107 at its default level and 297,127 at its best;
-compiled, it took about 195 ms to compress and 10 ms to read back (in docker, on the
-machine these lines were written on). `inflate` reads any DEFLATE stream. Whatever reads a
+compiled, it took about 195 ms to compress (in docker, on the machine these lines were
+written on). `inflate` reads any DEFLATE stream; it looks a code of up to 9 bits up in a
+table of the block's codes, in one step, and reads a longer one a bit at a time. Compiled,
+1 MiB of 64 common words drawn at random came back in 5 to 6 ms, and 149 MB of binary data
+from a stream of 75 MB in 1.2 to 1.6 s, where reading every code a bit at a time took 8 to
+15 ms and 4.2 to 5.3 s (in docker, with another build running). Whatever reads a
 stream takes a `limit`: a stream that would give more bytes than that is an error, so a
 small input cannot fill the memory.
 

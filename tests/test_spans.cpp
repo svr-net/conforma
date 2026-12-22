@@ -180,6 +180,40 @@ TEST(spans, edges_in_a_batch_are_the_edges_made_one_at_a_time) {
   CHECK_EQ(batch.edge_count(), before);
 }
 
+TEST(spans, edges_saved_with_spans_out_of_memory_load_in_the_order_they_were_made) {
+  // Edges into 1 made from the last entry down, then out of it to every tenth: saved whole
+  // with a limit of a byte, so that spans go out and come back while the edges are written.
+  constexpr std::size_t n = 2000;
+  EcHnsw tight(space16(), params_with(1));
+  fill(tight, n);
+  std::vector<Label> froms;
+  std::vector<Label> tos;
+  std::vector<std::string> tags;
+  for (Label from = n; from >= 2; --from) {
+    froms.push_back(from);
+    tos.push_back(1);
+    tags.push_back("t" + std::to_string(from % 3));
+  }
+  for (Label to = n; to >= 2; to -= 10) {
+    froms.push_back(1);
+    tos.push_back(to);
+    tags.push_back("out");
+  }
+  tight.insert_edges(froms, tos, tags, 2);
+  const std::string path = temp_path("edge-order");
+  save_to(tight, path, true);
+  const auto loaded = load_from(path, params_with(1));
+  CHECK(sound(*loaded));
+  const auto in = loaded->edges_in(1);
+  CHECK_EQ(in.size(), std::size_t{n - 1});
+  CHECK(in.front().first == n);
+  CHECK(in.back().first == 2);
+  CHECK(in == tight.edges_in(1));
+  CHECK(loaded->edges_out(1) == tight.edges_out(1));
+  CHECK(loaded->edges_out(1).front().first == n);
+  std::filesystem::remove(path);
+}
+
 TEST(spans, saved_and_loaded_with_spans_out_of_memory) {
   constexpr std::size_t n = 2000;
   EcHnsw tight(space16(), params_with(1));

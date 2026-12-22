@@ -1331,6 +1331,27 @@ TEST(library, deflate_and_inflate_go_a_piece_at_a_time) {
       {"813 true true", "3 false 1500", "true true", "true", "abc true [1, 2, 3]"});
 }
 
+TEST(library, inflate_reads_codes_longer_than_it_looks_up_at_once) {
+  // Bytes whose counts grow as the Fibonacci numbers, shuffled so that few repeat: the block's
+  // own codes for the rare ones are longer than the 9 bits inflate looks up in one step, so
+  // those are read bit by bit. Read back whole, and 3 bytes at a time by an Inflate.
+  expect_lines(
+      "import \"std:deflate\";\n"
+      "var x: U64 = 88172645463325252;\nvar data: Bytes = [];\nvar a = 1;\nvar b = 1;\n"
+      "for s in 0 .. 20 {\n  for k in 0 .. a {\n    data.append(u8(s * 11 + 7));\n  }\n  let c = a + b;\n  a = b;\n  b = c;\n}\n"
+      "for i in 0 .. len(data) {\n  x ^= x << 13;\n  x ^= x >> 7;\n  x ^= x << 17;\n"
+      "  let j = i + int(x % u64(len(data) - i));\n  let t = data[i];\n  data[i] = data[j];\n  data[j] = t;\n}\n"
+      "let c = deflate(data);\n"
+      "match (inflate(c, len(data))) {\n  Ok(back) => {\n    print(len(data), back == data);\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n"
+      "var s = Inflate.start(len(data));\nvar back: Bytes = [];\nvar at = 0;\n"
+      "while (at < len(c)) {\n  let to = min(len(c), at + 3);\n"
+      "  match (s.add(slice(c, at, to))) {\n    Ok(got) => {\n      for y in got {\n        back.append(y);\n      }\n    }\n"
+      "    Err(e) => {\n      print(e);\n    }\n  }\n  at = to;\n}\n"
+      "match (s.finish()) {\n  Ok(got) => {\n    for y in got {\n      back.append(y);\n    }\n  }\n  Err(e) => {\n    print(e);\n  }\n}\n"
+      "print(back == data, s.ended());\n",
+      {"17710 true", "true true"});
+}
+
 TEST(library, inflate_turns_down_what_is_not_a_stream) {
   // Each with the reason it gives: more bytes than the limit, a stream cut short, a block of
   // type 3, a zlib stream with a wrong Adler-32 or a wrong header or bytes after it, a gzip

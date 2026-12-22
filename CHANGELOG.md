@@ -14,6 +14,15 @@ notes of a release are its section here (see `.github/release.sh`).
   an error. The test `channels.fitting_a_sphere_checks_what_it_is_given` checks a radius below
   0 instead.
 
+## 1.3.0
+
+Spaces that hold more than points and spheres, and spaces larger than memory: many pairs and
+circles in one message, with tags and the points each was made from (`insert_pairs`,
+`insert_circles`, `ends`); edges, tagged links from one entry to another found from either end
+(`insert_edges`, `edges_out`, `edges_in`, `edges_of`); and `memory: N`, a space that keeps
+about N MiB of its entries in memory and the rest in a file of its own, read back when needed
+(`space_spans`).
+
 ### A space larger than memory
 
 - A space keeps its entries in spans of 256 (each entry's point, links, meets and edges). With

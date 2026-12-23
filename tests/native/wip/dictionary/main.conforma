@@ -142,6 +142,9 @@ def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) ->
         print("words differ: " + str(wf) + " | " + str(wm));
         continue;
       }
+      if (mode == "prep") {
+        continue;
+      }
       let wc = ways_per_word(pc);
       let wmw = ways_per_word(pm);
       if (wc != wmw || pc.fits != pm.fits) {
@@ -202,6 +205,8 @@ def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) ->
         str(y.readings_differ));
   print("prepare: C++ " + str(y.cpp_prep / 1000000) + " ms, Conforma from the space " + str(y.conf_prep / 1000000) + " ms (" + str(pp.hits) +
         " formulas found written out, " + str(pp.misses) + " written out)");
+  print("prepare steps (ms): words " + str(pp.ns[0] / 1000000) + ", connectors " + str(pp.ns[1] / 1000000) + ", formulas " + str(pp.ns[2] / 1000000) +
+        ", power " + str(pp.ns[3] / 1000000) + ", rules " + str(pp.ns[4] / 1000000) + ", lists " + str(pp.ns[5] / 1000000));
   print("read: of C++'s " + str(y.cpp_read / 1000000) + " ms, of Conforma's " + str(y.conf_read / 1000000) + " ms");
   return Ok();
 }

@@ -1,0 +1,45 @@
+import "prep.conforma";
+
+def read_all(path: String) -> Result<Bytes, String> with io {
+  let f = try open(path);
+  var out: Bytes = [];
+  while (true) {
+    let chunk = try read(f, 1 << 20);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      out.append(b);
+    }
+  }
+  try close(f);
+  return Ok(out);
+}
+
+def run(gpath: String, tpath: String) -> Result<Unit, String> with io {
+  let g = try read_all(gpath);
+  try links_load("en", g);
+  let data = text(try read_all(tpath));
+  for line in lines(data) {
+    if (len(line) == 0) {
+      continue;
+    }
+    let b = bytes(line);
+    let ss: List<List<LinkToken>> = try unpack(try links_sentences("en", line));
+    for toks in ss {
+      if (len(toks) > 0) {
+        print(text(slice(b, toks[0].start, toks[len(toks) - 1].end)));
+      }
+    }
+  }
+  return Ok();
+}
+
+def main(args: List<String>) with io {
+  match (run(args[0], args[1])) {
+    Ok() => {}
+    Err(e) => {
+      print("error: " + e);
+    }
+  }
+}

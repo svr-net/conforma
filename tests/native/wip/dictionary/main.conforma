@@ -124,11 +124,20 @@ def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) ->
         ends.append(x.end);
       }
       var t1 = clock_ns();
+      if (mode == "solo") {
+        let pm0 = prepare_tokens(t, pp, "en", toks);
+        y.conf_prep += clock_ns() - t1;
+        t1 = clock_ns();
+        let fm0 = read_sentence(pm0, "en", work);
+        y.conf_read += clock_ns() - t1;
+        continue;
+      }
       let pc: Prepared = try unpack(try links_prepare("en", forms, starts, ends));
       y.cpp_prep += clock_ns() - t1;
       t1 = clock_ns();
-      let pm = prepare_tokens(t, inout pp, "en", toks);
-      y.conf_prep += clock_ns() - t1;
+      let pm = prepare_tokens(t, pp, "en", toks);
+      let prep_ns = clock_ns() - t1;
+      y.conf_prep += prep_ns;
       var wf: List<String> = [];
       for w in pc.words {
         wf.append(w.form + "/" + str(w.guessed));
@@ -166,7 +175,7 @@ def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) ->
       let fm = read_sentence(pm, "en", work);
       y.conf_read += clock_ns() - t1;
       if (mode == "time") {
-        print("T " + str(len(pm.words)) + " words, " + str(len(pm.disjuncts)) + " ways: setup " + str(fm.ns[6] / 1000000) + " ms, whole " + str(fm.ns[0] / 1000000) +
+        print("T " + str(len(pm.words)) + " words, " + str(len(pm.disjuncts)) + " ways: prep " + str(prep_ns / 1000000) + " ms, setup " + str(fm.ns[6] / 1000000) + " ms, whole " + str(fm.ns[0] / 1000000) +
               " ms, left-out " + str(fm.ns[1] / 1000000) + " ms, forest " + str(fm.ns[2] / 1000000) + " ms, walk " + str(fm.ns[3] / 1000000) + " ms, regions " +
               str(fm.ns[4]) + ", readings " + str(fm.ns[5]) + ", read " + str(fm.read) + ", out " + str(len(fm.left_out)) + ", checked " + str(fm.checked));
       }
@@ -208,10 +217,8 @@ def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) ->
   }
   print(str(y.sentences) + " sentences: words differ in " + str(y.words_differ) + ", ways differ in " + str(y.ways_differ) + ", readings differ in " +
         str(y.readings_differ));
-  print("prepare: C++ " + str(y.cpp_prep / 1000000) + " ms, Conforma from the space " + str(y.conf_prep / 1000000) + " ms (" + str(pp.hits) +
-        " formulas found written out, " + str(pp.misses) + " written out)");
-  print("prepare steps (ms): words " + str(pp.ns[0] / 1000000) + ", connectors " + str(pp.ns[1] / 1000000) + ", formulas " + str(pp.ns[2] / 1000000) +
-        ", power " + str(pp.ns[3] / 1000000) + ", rules " + str(pp.ns[4] / 1000000) + ", lists " + str(pp.ns[5] / 1000000) + "; rounds of pruning " + str(pp.ns[6]));
+  print("prepare: C++ " + str(y.cpp_prep / 1000000) + " ms, Conforma from the space " + str(y.conf_prep / 1000000) + " ms (" + str(pp.store.size()) +
+        " patterns written out)");
   print("read: of C++'s " + str(y.cpp_read / 1000000) + " ms, of Conforma's " + str(y.conf_read / 1000000) + " ms");
   return Ok();
 }

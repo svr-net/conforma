@@ -270,7 +270,12 @@ def sentence_of(p: Prepared) -> S {
     lmulti.append(l.multi);
     lreach.append(l.reach);
     lnear.append(l.nearest);
-    lup.append(cup[l.con]);
+    if (l.con < len(cup)) {
+      lup.append(cup[l.con]);
+    } else {
+      // the empty list, of a sentence none of whose ways is left
+      lup.append(0);
+    }
   }
   var dw: List<Int> = [];
   var de: List<Int> = [];
@@ -319,6 +324,9 @@ def sentence_of(p: Prepared) -> S {
   let st = grouped(n, 1, sw, sz, si, inout st0);
   return S(n, lcon, lnext, lmulti, lreach, lnear, lup, nc, join, dw, de, dl, dr, dc, nu, bl0, bl, br0, br, st0, st);
 }
+
+// The most words a sentence read has: a region keeps a word's place in 8 bits, and a set of words left out is 256 bits.
+const MOST_WORDS: Int = 254;
 
 // A region as one number: words below 256, lists below 2^20.
 def key(l: Int, r: Int, le: Int, re: Int) -> Int {
@@ -1230,18 +1238,21 @@ struct Top {
   d: Int,
 }
 
-def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
+def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
   var ns: List<Int> = [0, 0, 0, 0, 0, 0, 0];
-  var c0 = clock_ns();
+  if (!p.fits || len(p.words) > MOST_WORDS) {
+    // Its words' formulas have more ways than are written out, or it has more words than a region or a set of words
+    // left out holds: it is not read.
+    let none_yet: List<List<Int>> = [];
+    return Found(false, [], [], [], none_yet, false, false, ns);
+  }
   let s = sentence_of(p);
-  ns[6] = clock_ns() - c0;
   var q = search(work);
   var tops: List<Top> = [];
   for stage in 0 .. 2 {
     if (len(tops) > 0 || q.over) {
       break;
     }
-    c0 = clock_ns();
     q.gaps = stage == 1;
     var all: List<Top> = [];
     var bb: List<Array<U64, 4>> = [];
@@ -1281,7 +1292,6 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
         }
       }
     }
-    ns[stage] = clock_ns() - c0;
   }
   ns[4] = q.least.size;
   ns[5] = q.used;
@@ -1296,7 +1306,6 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
     }
     return Found(true, out, [], [], none, false, true, ns);
   }
-  c0 = clock_ns();
   // Every least-cost linkage, from the shared structure.
   var f = Forest([:], [:], [:], 0);
   var sure: List<Int> = [];
@@ -1311,8 +1320,6 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
       sure = meet(sure, got);
     }
   }
-  ns[2] = clock_ns() - c0;
-  c0 = clock_ns();
   // The knowledge file's checks, linkage by linkage, within the bound on work.
   var k = Walk(0, work, false, false, [], [], [:], [:]);
   var uses: List<Int> = [];
@@ -1326,7 +1333,6 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
     walk(p, s, inout q, inout k, grammar, inout todo, inout links, inout uses);
     uses[t.f] = -1;
   }
-  ns[3] = clock_ns() - c0;
   let checked = !k.over;
   let passes = checked && k.any;
   var gone: Map<Int, Bool> = [:];

@@ -12,16 +12,14 @@ struct Pruned {
   conns: List<Int>,
 }
 
-// What is kept from one sentence to the next: each formula's ways for each pattern met.
+// What is kept from one sentence to the next: each formula's ways for each pattern met, shared by every thread that
+// reads (a copy is the same map).
 struct Prep {
-  store: Map<List<Int>, Pruned>,
-  hits: Int,
-  misses: Int,
-  ns: List<Int>,
+  store: ParMap<List<Int>, Pruned>,
 }
 
 def prep() -> Prep {
-  return Prep([:], 0, 0, [0, 0, 0, 0, 0, 0, 0]);
+  return Prep(par_map());
 }
 
 const MOST_DRAFTS: Int = 1048576;
@@ -723,7 +721,7 @@ def keep_way(inout wk: Work, e: Int, w: Int, cost: Float, p: Pruned, i: Int, ext
   wk.alive.append(true);
 }
 
-def expand_word(t: Tables, inout wk: Work, inout pp: Prep, eroots: List<Int>, w: Int, has_left_wall: Bool) {
+def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, w: Int, has_left_wall: Bool) {
   var alive: Map<Int, Bool> = [:];
   var memo: Map<Int, Int> = [:];
   var pl = pool();
@@ -745,13 +743,11 @@ def expand_word(t: Tables, inout wk: Work, inout pp: Prep, eroots: List<Int>, w:
     }
     pattern.append(word);
     var hit = Pruned([], [], [], []);
-    match (get(pp.store, pattern)) {
+    match (pp.store.get(pattern)) {
       Some(p) => {
         hit = p;
-        pp.hits += 1;
       }
       None => {
-        pp.misses += 1;
         var too = false;
         let r = expand(t, wk, root, w, inout memo, inout alive, inout pl, inout too);
         if (too) {
@@ -763,7 +759,7 @@ def expand_word(t: Tables, inout wk: Work, inout pp: Prep, eroots: List<Int>, w:
           xs.append(i);
         }
         let made = pruned_of(pl, xs);
-        pp.store[pattern] = made;
+        let was = pp.store.put(pattern, made);
         hit = made;
       }
     }
@@ -1113,30 +1109,23 @@ def power(t: Tables, inout wk: Work) -> Int {
 
 // --- the ways as lists of connectors -------------------------------------------------------------------------------
 
-def prepare_tokens(t: Tables, inout pp: Prep, grammar: String, toks: List<LinkToken>) -> Prepared with io {
-  var c0 = clock_ns();
+def prepare_tokens(t: Tables, pp: Prep, grammar: String, toks: List<LinkToken>) -> Prepared {
   var words: List<PWord> = [];
   var went: List<List<Int>> = [];
   var enames: List<String> = [];
   var eroots: List<Int> = [];
   words_of(t, grammar, toks, inout words, inout went, inout enames, inout eroots);
   let has_left_wall = len(words) > 0 && words[0].form == "LEFT-WALL" && words[0].end == words[0].start;
-  pp.ns[0] += clock_ns() - c0;
-  c0 = clock_ns();
   var wk = Work(len(words), went, [], [], [], [], [], [], [], [], [], [], [], [], false);
   gather_cons(t, inout wk, eroots, has_left_wall);
-  pp.ns[1] += clock_ns() - c0;
-  c0 = clock_ns();
   for w in 0 .. wk.n {
     wk.ws0.append(len(wk.alive));
-    expand_word(t, inout wk, inout pp, eroots, w, has_left_wall);
+    expand_word(t, inout wk, pp, eroots, w, has_left_wall);
     if (wk.too) {
       break;
     }
   }
   wk.ws0.append(len(wk.alive));
-  pp.ns[2] += clock_ns() - c0;
-  c0 = clock_ns();
   var none: List<PConnector> = [];
   var empty_lists: List<PList> = [PList(0, 0, false, 0, 0)];
   var no_dis: List<PDisjunct> = [];
@@ -1145,18 +1134,10 @@ def prepare_tokens(t: Tables, inout pp: Prep, grammar: String, toks: List<LinkTo
     return Prepared(toks[0].start, toks[len(toks) - 1].end, words, none, empty_lists, no_dis, no_entries, false);
   }
   let r1 = power(t, inout wk);
-  pp.ns[6] += r1;
-  pp.ns[3] += clock_ns() - c0;
-  c0 = clock_ns();
   let ruled = rule_pass(t, inout wk);
-  pp.ns[4] += clock_ns() - c0;
-  c0 = clock_ns();
   if (ruled) {
     let r2 = power(t, inout wk);
-    pp.ns[6] += r2;
   }
-  pp.ns[3] += clock_ns() - c0;
-  c0 = clock_ns();
   // Lists of connectors, farthest first, each (connector, nearest, rest) once; connectors and entries numbered in the
   // order they are first met.
   var lists: List<PList> = [PList(0, 0, false, 0, 0)];
@@ -1229,6 +1210,5 @@ def prepare_tokens(t: Tables, inout pp: Prep, grammar: String, toks: List<LinkTo
       dis.append(PDisjunct(w, entry_of[e], hl[i], hr[i], wk.wcost[i]));
     }
   }
-  pp.ns[5] += clock_ns() - c0;
   return Prepared(toks[0].start, toks[len(toks) - 1].end, words, cons, lists, dis, entries, true);
 }

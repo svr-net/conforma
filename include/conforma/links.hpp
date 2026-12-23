@@ -81,6 +81,46 @@ struct Sentence {
   bool whole = true;
 };
 
+/// A word of a sentence read with sets (`Grammar::read_sets`): as written, where it is, the dictionary entries some
+/// kept linkage reads it as, and whether the dictionary lists no entry for it.
+struct ReadWord {
+  std::string form;
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::vector<std::string> entries;
+  bool guessed = false;
+};
+
+/// A link some kept linkage has: the words it joins (left < right), its name, which end is the head when the
+/// connectors mark it (1 the left word, -1 the right one, 0 unmarked), and whether every kept linkage has it.
+struct ReadLink {
+  int left = 0;
+  int right = 0;
+  std::string label;
+  int head = 0;
+  bool sure = false;
+};
+
+/// A sentence read with sets. The kept linkages are every linkage the dictionary allows at the least cost: those that
+/// link every word when there are any; else, for each set of words left out that holds no other such set, those that
+/// leave out just it, at the least cost of doing so. No linkage is put before another and none is counted.
+struct Reading {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::vector<ReadWord> words;
+  std::vector<ReadLink> links;
+  std::vector<int> left_out;  ///< the words some kept linkage leaves out
+  /// Whether the kept linkages pass the knowledge file's checks of a whole linkage: they are those that do, of the
+  /// linkages above; false when none does, and then they are all of them.
+  bool passes = true;
+  /// Whether every kept linkage was checked against the knowledge file; false when there were more than the bound on
+  /// work (`Options::max_work`) lets be walked one by one: then the kept linkages are every least-cost linkage.
+  bool checked = true;
+  /// False when the sentence was read in parts: longer than `Options::max_words`, or taking more than
+  /// `Options::max_work`, it was cut after the punctuation nearest its middle.
+  bool whole = true;
+};
+
 struct Options {
   /// The most words (tokens, walls included) a sentence is read with at once; longer ones are read in parts.
   std::size_t max_words = 96;
@@ -91,6 +131,8 @@ struct Options {
   /// The most words of a sentence left unlinked. A sentence that needs more is cut in two after the punctuation nearest
   /// its middle, and each half is read the same way; a part with no punctuation to cut after is left unread.
   std::size_t max_nulls = 3;
+  /// The threads `Grammar::read_sets` reads sentences on; 0 for every core.
+  std::size_t threads = 0;
 };
 
 /// A token of a text: as written, and its bytes in the text (end excluded).
@@ -168,6 +210,8 @@ class Grammar {
   /// The sentences of a text as tokens, split as `read` splits them.
   std::vector<std::vector<LinkToken>> sentences(std::string_view text) const;
   /// A sentence's (or any run of tokens') words with the ways the dictionary lets each link, pruned.
+  /// The sentences of `text`, each read with sets (`Reading`).
+  std::vector<Reading> read_sets(std::string_view text, const Options& options = {}) const;
   /// Whether a linkage of a sentence of `words` words passes the whole-sentence checks of the grammar's knowledge file:
   /// `ends[k]` are the words link `k` joins (left first) and `labels[k]` its name.
   bool acceptable(int words, const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels) const;
@@ -199,5 +243,7 @@ std::string pack_sentences(const std::vector<Sentence>& sentences);
 std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences);
 /// A prepared sentence in the packed form of `Prepared` of std:links.
 std::string pack_prepared(const Prepared& p);
+/// The readings, packed for `unpack` into `List<Reading>` of std:links.
+std::string pack_readings(const std::vector<Reading>& readings);
 
 }  // namespace conforma::links

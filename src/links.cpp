@@ -17,7 +17,12 @@
 #include "conforma/links.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <deque>
+#include <iterator>
+#include <set>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -2018,6 +2023,437 @@ class Parse {
     return true;
   }
 
+  // ----- Reading with sets -----
+  // A reading of a region: the words it leaves out (bits over the sentence's words) and the least cost of linking the
+  // rest. Reading every word: one cost per region (`least`). Leaving words out: a region keeps every reading whose words
+  // left out hold no other's (`reads`).
+  struct Bits {
+    std::array<std::uint64_t, 4> w{};
+    void set(int i) { w[static_cast<std::size_t>(i) >> 6] |= std::uint64_t{1} << (i & 63); }
+    bool has(int i) const { return ((w[static_cast<std::size_t>(i) >> 6] >> (i & 63)) & 1U) != 0; }
+    Bits operator|(const Bits& o) const {
+      Bits b;
+      for (std::size_t k = 0; k < 4; ++k) b.w[k] = w[k] | o.w[k];
+      return b;
+    }
+    bool within(const Bits& o) const {
+      for (std::size_t k = 0; k < 4; ++k) {
+        if ((w[k] & ~o.w[k]) != 0) return false;
+      }
+      return true;
+    }
+    bool empty() const { return (w[0] | w[1] | w[2] | w[3]) == 0; }
+    bool operator==(const Bits& o) const { return w == o.w; }
+    // The words of this from `a` to `b`, both excluded.
+    Bits between(int a, int b) const {
+      Bits x;
+      for (int i = a + 1; i < b; ++i) {
+        if (has(i)) x.set(i);
+      }
+      return x;
+    }
+    std::size_t hash() const {
+      std::uint64_t h = 0x9E3779B97F4A7C15ULL;
+      for (const std::uint64_t x : w) h = (h ^ x) * 0x100000001B3ULL;
+      return static_cast<std::size_t>(h);
+    }
+  };
+  struct SetReading {
+    Bits out;
+    float cost = 0;
+  };
+  using Readings = std::vector<SetReading>;
+  static constexpr float kInf = std::numeric_limits<float>::infinity();
+
+  // Adds a reading to an antichain of left-out sets: dropped when a kept set lies within its set (the same set keeps
+  // the least cost); else it takes its place and the kept sets that hold it go.
+  static void add_reading(Readings& xs, const SetReading& r) {
+    for (SetReading& x : xs) {
+      if (x.out == r.out) {
+        if (r.cost < x.cost) x.cost = r.cost;
+        return;
+      }
+      if (x.out.within(r.out)) return;
+    }
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < xs.size(); ++i) {
+      if (!r.out.within(xs[i].out)) xs[k++] = xs[i];
+    }
+    xs.resize(k);
+    xs.push_back(r);
+  }
+
+  // The least cost of linking a region with every word between its ends linked; kInf when it cannot be.
+  float least(const Region& s) {
+    if (s.R == s.L + 1) return (s.le == 0 && s.re == 0) ? 0.0F : kInf;
+    if (s.le == 0 && s.re == 0) return kInf;
+    const std::uint64_t k = key(s);
+    const auto it = lmemo_.find(k);
+    if (it != lmemo_.end()) return it->second;
+    float best = kInf;
+    terms(s, [&](int, const Disjunct& d, bool, const Region* lefts, int nl, const Region* rights, const bool*, int nr) {
+      float lc = kInf;
+      for (int i = 0; i < nl; ++i) lc = std::min(lc, least(lefts[i]));
+      if (lc == kInf) return;
+      float rc = kInf;
+      for (int j = 0; j < nr; ++j) rc = std::min(rc, least(rights[j]));
+      if (rc == kInf) return;
+      best = std::min(best, d.cost + lc + rc);
+    });
+    if (lmemo_.size() >= work_) throw TooMuch{};
+    lmemo_.emplace(k, best);
+    return best;
+  }
+
+  // The readings of a region that may leave words out.
+  const Readings& reads(const Region& s) {
+    if (s.R == s.L + 1) return (s.le == 0 && s.re == 0) ? one_ : none_;
+    const std::uint64_t k = key(s);
+    const auto it = rmemo_.find(k);
+    if (it != rmemo_.end()) return rpool_[it->second];
+    Readings found;
+    if (s.le == 0 && s.re == 0) {
+      Bits b;
+      for (int i = s.L + 1; i < s.R; ++i) b.set(i);
+      found.push_back(SetReading{b, 0});
+    } else {
+      terms(s, [&](int, const Disjunct& d, bool, const Region* lefts, int nl, const Region* rights, const bool*, int nr) {
+        Readings A;
+        for (int i = 0; i < nl; ++i) {
+          for (const SetReading& x : reads(lefts[i])) add_reading(A, x);
+        }
+        if (A.empty()) return;
+        Readings B;
+        for (int j = 0; j < nr; ++j) {
+          for (const SetReading& x : reads(rights[j])) add_reading(B, x);
+        }
+        if (B.empty()) return;
+        // The words left out on the two sides lie apart, so no pair's set holds another pair's of this way.
+        for (const SetReading& a : A) {
+          for (const SetReading& b : B) add_reading(found, SetReading{a.out | b.out, d.cost + a.cost + b.cost});
+        }
+      });
+    }
+    used_ += found.size() + 1;
+    if (used_ >= work_) throw TooMuch{};
+    rmemo_.emplace(k, static_cast<std::uint32_t>(rpool_.size()));
+    rpool_.push_back(std::move(found));
+    return rpool_.back();
+  }
+
+  // The least cost of linking a region leaving out just the words `out`; kInf when it cannot be.
+  float cost_of(const Region& s, const Bits& out) {
+    if (!gaps_) return out.empty() ? least(s) : kInf;
+    for (const SetReading& r : reads(s)) {
+      if (r.out == out) return r.cost;
+    }
+    return kInf;
+  }
+
+  struct Tie {
+    int a, b;
+    std::uint32_t ca, cb;
+    bool operator<(const Tie& o) const { return std::tie(a, b, ca, cb) < std::tie(o.a, o.b, o.ca, o.cb); }
+    bool operator==(const Tie& o) const { return a == o.a && b == o.b && ca == o.ca && cb == o.cb; }
+  };
+  using Ties = std::vector<Tie>;  // sorted
+
+  static void meet(Ties& into, bool& first, const Ties& with) {
+    if (first) {
+      into = with;
+      first = false;
+      return;
+    }
+    Ties both;
+    std::set_intersection(into.begin(), into.end(), with.begin(), with.end(), std::back_inserter(both));
+    into = std::move(both);
+  }
+  static Ties joined(Ties a, const Ties& b) {
+    Ties all;
+    std::set_union(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(all));
+    return all;
+  }
+
+  // One way a region of the least cost is linked: the word it links to, the disjunct, and the regions on each side of
+  // the word that link at their least cost, with whether each right one links the word to R.
+  struct Step {
+    int W;
+    const Disjunct* d;
+    bool toL;
+    Bits lo, ro;
+    std::vector<Region> lefts, rights;
+    std::vector<bool> both;
+  };
+  std::vector<Step> steps_of(const Region& s, const Bits& out) {
+    std::vector<Step> steps;
+    const float whole = cost_of(s, out);
+    if (whole == kInf) return steps;
+    terms(s, [&](int W, const Disjunct& d, bool toL, const Region* lefts, int nl, const Region* rights, const bool* both, int nr) {
+      if (out.has(W)) return;
+      Step st{W, &d, toL, out.between(s.L, W), out.between(W, s.R), {}, {}, {}};
+      float lc = kInf, rc = kInf;
+      std::vector<float> lcs, rcs;
+      for (int i = 0; i < nl; ++i) {
+        lcs.push_back(cost_of(lefts[i], st.lo));
+        lc = std::min(lc, lcs.back());
+      }
+      if (lc == kInf) return;
+      for (int j = 0; j < nr; ++j) {
+        rcs.push_back(cost_of(rights[j], st.ro));
+        rc = std::min(rc, rcs.back());
+      }
+      if (rc == kInf || d.cost + lc + rc > whole + kSame) return;
+      for (int i = 0; i < nl; ++i) {
+        if (lcs[static_cast<std::size_t>(i)] <= lc + kSame) st.lefts.push_back(lefts[i]);
+      }
+      for (int j = 0; j < nr; ++j) {
+        if (rcs[static_cast<std::size_t>(j)] <= rc + kSame) {
+          st.rights.push_back(rights[j]);
+          st.both.push_back(both[j]);
+        }
+      }
+      steps.push_back(std::move(st));
+    });
+    return steps;
+  }
+
+  struct NodeKey {
+    std::uint64_t k;
+    Bits out;
+    bool operator==(const NodeKey& o) const { return k == o.k && out == o.out; }
+  };
+  struct NodeHash {
+    std::size_t operator()(const NodeKey& n) const { return static_cast<std::size_t>(n.k * 0x9E3779B97F4A7C15ULL) ^ n.out.hash(); }
+  };
+
+  // The links every least-cost linkage of a region has; adds the links some of them has to `some_`, and the entries
+  // they read each word as to `uses_`. No linkage is walked one by one.
+  const Ties& sure_of(const Region& s, const Bits& out) {
+    static const Ties kNone;
+    if (s.le == 0 && s.re == 0) return kNone;
+    const NodeKey nk{key(s), out};
+    const auto it = sure_.find(nk);
+    if (it != sure_.end()) return it->second;
+    Ties sure;
+    bool first = true;
+    for (const Step& st : steps_of(s, out)) {
+      uses_[static_cast<std::size_t>(st.W)].insert(st.d->entry);
+      Ties mine;
+      if (st.toL) {
+        const Tie t{s.L, st.W, lists_[s.le].con, lists_[st.d->left].con};
+        mine.push_back(t);
+        some_.insert(t);
+      }
+      Ties left;
+      bool lfirst = true;
+      for (const Region& r : st.lefts) meet(left, lfirst, sure_of(r, st.lo));
+      Ties right;
+      bool rfirst = true;
+      for (std::size_t j = 0; j < st.rights.size(); ++j) {
+        Ties one = sure_of(st.rights[j], st.ro);
+        if (st.both[j]) {
+          const Tie t{st.W, s.R, lists_[st.d->right].con, lists_[s.re].con};
+          one = joined(std::move(one), Ties{t});
+          some_.insert(t);
+        }
+        meet(right, rfirst, one);
+      }
+      meet(sure, first, joined(joined(std::move(mine), left), right));
+    }
+    if (++nodes_ >= work_) throw TooMuch{};
+    return sure_.emplace(nk, std::move(sure)).first->second;
+  }
+
+  struct Pending {
+    Region s;
+    Bits out;
+  };
+  struct Kept {
+    bool any = false;
+    Ties sure, some;
+    std::vector<std::set<std::uint32_t>> entries;
+  };
+  struct TooMany {};
+
+  static void keep_into(Kept& k, Ties links, const std::vector<std::uint32_t>& uses, int words) {
+    std::sort(links.begin(), links.end());
+    if (!k.any) {
+      k.any = true;
+      k.sure = links;
+      k.entries.assign(static_cast<std::size_t>(words), {});
+    } else {
+      Ties both;
+      std::set_intersection(k.sure.begin(), k.sure.end(), links.begin(), links.end(), std::back_inserter(both));
+      k.sure = std::move(both);
+    }
+    k.some = joined(std::move(k.some), links);
+    for (int w = 0; w < words; ++w) {
+      if (uses[static_cast<std::size_t>(w)] != kNoEntry) k.entries[static_cast<std::size_t>(w)].insert(uses[static_cast<std::size_t>(w)]);
+    }
+  }
+
+  // Every least-cost linkage of the pending regions, one by one, for the knowledge file's checks; `found` gets each.
+  // Throws TooMany past the bound on work.
+  template <class F>
+  void walk(std::vector<Pending>& todo, Ties& links, std::vector<std::uint32_t>& uses, F&& found) {
+    if (++walked_ >= work_) throw TooMany{};
+    if (todo.empty()) {
+      found(links, uses);
+      return;
+    }
+    const Pending p = todo.back();
+    todo.pop_back();
+    if (p.s.le == 0 && p.s.re == 0) {
+      walk(todo, links, uses, found);
+      todo.push_back(p);
+      return;
+    }
+    for (const Step& st : steps_of(p.s, p.out)) {
+      const std::uint32_t before = uses[static_cast<std::size_t>(st.W)];
+      uses[static_cast<std::size_t>(st.W)] = st.d->entry;
+      for (const Region& l : st.lefts) {
+        for (std::size_t j = 0; j < st.rights.size(); ++j) {
+          const std::size_t mark = links.size();
+          if (st.toL) links.push_back(Tie{p.s.L, st.W, lists_[p.s.le].con, lists_[st.d->left].con});
+          if (st.both[j]) links.push_back(Tie{st.W, p.s.R, lists_[st.d->right].con, lists_[p.s.re].con});
+          todo.push_back(Pending{l, st.lo});
+          todo.push_back(Pending{st.rights[j], st.ro});
+          walk(todo, links, uses, found);
+          todo.pop_back();
+          todo.pop_back();
+          links.resize(mark);
+        }
+      }
+      uses[static_cast<std::size_t>(st.W)] = before;
+    }
+    todo.push_back(p);
+  }
+
+  // The tops of the sentence: each set of words left out (none when every word links) with its least cost, and the
+  // first word linked with the disjunct it starts with.
+  struct Top {
+    Bits out;
+    float cost;
+    int F;
+    std::uint32_t d;
+  };
+
+  /// Reads the sentence with sets into `out`; false when it has no linkage, even leaving words out. Throws TooMuch when
+  /// it takes more work than the bound.
+  bool read_sets(Reading& out) {
+    if (work_ == 0) work_ = max_work_;
+    std::vector<Top> tops;
+    for (int stage = 0; stage < 2 && tops.empty(); ++stage) {
+      gaps_ = stage == 1;
+      Readings best;
+      std::vector<Top> all;
+      for (int F = 0; F <= (gaps_ ? words_ - 1 : 0); ++F) {
+        Bits before;
+        for (int i = 0; i < F; ++i) before.set(i);
+        for (const std::uint32_t di : starts_[static_cast<std::size_t>(F)]) {
+          const Disjunct& dj = dis_[static_cast<std::size_t>(F)][di];
+          const Region r{F, words_, dj.right, 0, 0};
+          if (!gaps_) {
+            const float c = least(r);
+            if (c != kInf) {
+              all.push_back(Top{before, c + dj.cost, F, di});
+              add_reading(best, SetReading{before, c + dj.cost});
+            }
+            continue;
+          }
+          for (const SetReading& x : reads(r)) {
+            all.push_back(Top{x.out | before, x.cost + dj.cost, F, di});
+            add_reading(best, SetReading{x.out | before, x.cost + dj.cost});
+          }
+        }
+      }
+      for (const Top& t : all) {
+        for (const SetReading& b : best) {
+          if (b.out == t.out && t.cost <= b.cost + kSame) tops.push_back(t);
+        }
+      }
+    }
+    if (tops.empty()) return false;
+    // Every least-cost linkage, from the shared structure: the links each has, the links some has.
+    uses_.assign(static_cast<std::size_t>(words_), {});
+    Ties sure;
+    bool first = true;
+    for (const Top& t : tops) {
+      const Disjunct& dj = dis_[static_cast<std::size_t>(t.F)][t.d];
+      uses_[static_cast<std::size_t>(t.F)].insert(dj.entry);
+      meet(sure, first, sure_of(Region{t.F, words_, dj.right, 0, 0}, t.out.between(t.F, words_)));
+    }
+    // The knowledge file's checks, on each least-cost linkage when the bound on work lets them be walked one by one.
+    Kept passing;
+    bool checked = true;
+    try {
+      Ties links;
+      std::vector<std::uint32_t> uses(static_cast<std::size_t>(words_), kNoEntry);
+      std::vector<Pending> todo;
+      for (const Top& t : tops) {
+        const Disjunct& dj = dis_[static_cast<std::size_t>(t.F)][t.d];
+        uses[static_cast<std::size_t>(t.F)] = dj.entry;
+        todo.assign(1, Pending{Region{t.F, words_, dj.right, 0, 0}, t.out.between(t.F, words_)});
+        walk(todo, links, uses, [&](const Ties& ls, const std::vector<std::uint32_t>& us) {
+          std::vector<std::pair<int, int>> ends;
+          std::vector<const LabelFacts*> labels;
+          for (const Tie& x : ls) {
+            ends.push_back({x.a, x.b});
+            const std::string label = link_label(g_.cons[x.ca], g_.cons[x.cb], g_.uppers);
+            auto it = facts_.find(label);
+            if (it == facts_.end()) it = facts_.emplace(label, g_.facts_of(label)).first;
+            labels.push_back(&it->second);
+          }
+          if (g_.acceptable(ends, labels, words_)) keep_into(passing, ls, us, words_);
+        });
+        uses[static_cast<std::size_t>(t.F)] = kNoEntry;
+      }
+    } catch (const TooMany&) {
+      checked = false;
+    }
+    out.passes = checked && passing.any;
+    out.checked = checked;
+    std::set<int> gone;
+    for (const Top& t : tops) {
+      for (int i = 0; i < words_; ++i) {
+        if (t.out.has(i)) gone.insert(i);
+      }
+    }
+    out.left_out.assign(gone.begin(), gone.end());
+    Ties some;
+    std::vector<std::set<std::uint32_t>> entries;
+    if (out.passes) {
+      sure = passing.sure;
+      some = passing.some;
+      entries = passing.entries;
+    } else {
+      some.assign(some_.begin(), some_.end());
+      entries = uses_;
+    }
+    for (int w = 0; w < words_; ++w) {
+      for (const std::uint32_t e : entries[static_cast<std::size_t>(w)]) out.words[static_cast<std::size_t>(w)].entries.push_back(g_.entries[e].name);
+    }
+    for (const Tie& t : some) {
+      const Con& x = g_.cons[t.ca];
+      const Con& y = g_.cons[t.cb];
+      const int head = (x.hd == 'h' || y.hd == 'd') ? 1 : (x.hd == 'd' || y.hd == 'h') ? -1 : 0;
+      out.links.push_back(ReadLink{t.a, t.b, link_label(x, y, g_.uppers), head, std::binary_search(sure.begin(), sure.end(), t)});
+    }
+    return true;
+  }
+
+  std::size_t work_ = 0;
+  bool gaps_ = false;
+  std::size_t used_ = 0, nodes_ = 0, walked_ = 0;
+  std::unordered_map<std::uint64_t, float> lmemo_;
+  std::unordered_map<std::uint64_t, std::uint32_t> rmemo_;
+  std::deque<Readings> rpool_;
+  Readings one_{SetReading{}};
+  Readings none_;
+  std::unordered_map<NodeKey, Ties, NodeHash> sure_;
+  std::set<Tie> some_;
+  std::vector<std::set<std::uint32_t>> uses_;
+
  private:
   // Whether word `w` may link to the next word by the empty connector: the next word can link left by it, and `w` is
   // not the left wall, which has its own.
@@ -2974,6 +3410,100 @@ Prepared Grammar::prepare(const std::vector<LinkToken>& tokens) const {
   return out;
 }
 
+std::vector<Reading> Grammar::read_sets(std::string_view text, const Options& options) const {
+  const GrammarParts& g = *p_;
+  const auto cuts_after = [](const std::string& t) { return t == "," || t == ";" || t == ":" || t == "--" || t == "\xE2\x80\x94"; };
+  // Reads a part's tokens with sets; one that takes more than `max_work` is cut in two after the punctuation nearest its
+  // middle, and each half read the same way (one with nothing to cut after is added with every word left out).
+  const std::function<void(const std::vector<Tok>&, bool, std::vector<Reading>&)> part = [&](const std::vector<Tok>& toks, bool whole,
+                                                                                            std::vector<Reading>& into) {
+    Reading r;
+    r.start = toks.front().start;
+    r.end = toks.back().end;
+    r.whole = whole;
+    std::vector<Word> words;
+    std::vector<std::vector<std::uint32_t>> entries;
+    words_of(g, toks, words, entries);
+    for (const Word& w : words) r.words.push_back(ReadWord{w.form, w.start, w.end, {}, w.guessed});
+    try {
+      Parse p(g, std::move(entries), options.max_work);
+      p.prepare();
+      if (!p.read_sets(r)) {
+        for (int i = 0; i < static_cast<int>(r.words.size()); ++i) r.left_out.push_back(i);
+      }
+      into.push_back(std::move(r));
+      return;
+    } catch (const TooMuch&) {
+    }
+    std::size_t cut = 0;
+    for (std::size_t k = 1; k < toks.size(); ++k) {
+      const auto off = [&](std::size_t x) { return x > toks.size() / 2 ? x - toks.size() / 2 : toks.size() / 2 - x; };
+      if (cuts_after(toks[k - 1].text) && (cut == 0 || off(k) < off(cut))) cut = k;
+    }
+    if (cut == 0) {
+      r.whole = false;
+      r.links.clear();
+      r.left_out.clear();
+      for (ReadWord& w : r.words) w.entries.clear();
+      for (int i = 0; i < static_cast<int>(r.words.size()); ++i) r.left_out.push_back(i);
+      into.push_back(std::move(r));
+      return;
+    }
+    part(std::vector<Tok>(toks.begin(), toks.begin() + static_cast<long>(cut)), false, into);
+    part(std::vector<Tok>(toks.begin() + static_cast<long>(cut), toks.end()), false, into);
+  };
+  // The parts: each sentence, or, longer than `max_words`, its pieces cut after punctuation.
+  struct Piece {
+    std::vector<Tok> toks;
+    bool whole;
+  };
+  std::vector<Piece> pieces;
+  const std::size_t most = std::min<std::size_t>(std::max<std::size_t>(options.max_words, 4), 254) - 2;
+  for (std::vector<Tok>& toks : sentences_of(g, text)) {
+    if (toks.empty()) continue;
+    std::size_t from = 0;
+    while (from < toks.size()) {
+      std::size_t to = std::min(toks.size(), from + most);
+      if (to < toks.size()) {
+        for (std::size_t k = to; k > from + most / 2; --k) {
+          if (cuts_after(toks[k - 1].text)) {
+            to = k;
+            break;
+          }
+        }
+      }
+      pieces.push_back(Piece{std::vector<Tok>(toks.begin() + static_cast<long>(from), toks.begin() + static_cast<long>(to)), from == 0 && to == toks.size()});
+      from = to;
+    }
+  }
+  // Read on every core: each thread takes the next piece by an atomic counter; each piece's readings go in its own slot.
+  std::vector<std::vector<Reading>> slots(pieces.size());
+  std::atomic<std::size_t> next{0};
+  const auto work = [&] {
+    for (std::size_t i = next.fetch_add(1, std::memory_order_relaxed); i < pieces.size(); i = next.fetch_add(1, std::memory_order_relaxed)) {
+      part(pieces[i].toks, pieces[i].whole, slots[i]);
+    }
+  };
+  std::size_t threads = options.threads != 0 ? options.threads : std::max(1U, std::thread::hardware_concurrency());
+  threads = std::min(threads, pieces.size());
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  threads = std::min<std::size_t>(threads, 1);
+#endif
+  if (threads <= 1) {
+    work();
+  } else {
+    std::vector<std::thread> pool;
+    for (std::size_t t = 1; t < threads; ++t) pool.emplace_back(work);
+    work();
+    for (std::thread& t : pool) t.join();
+  }
+  std::vector<Reading> out;
+  for (std::vector<Reading>& s : slots) {
+    for (Reading& r : s) out.push_back(std::move(r));
+  }
+  return out;
+}
+
 std::vector<Sentence> Grammar::read(std::string_view text, const Options& options) const {
   const GrammarParts& g = *p_;
   std::vector<Sentence> out;
@@ -3133,6 +3663,38 @@ std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences) {
       w.integer(static_cast<std::int64_t>(t.start));
       w.integer(static_cast<std::int64_t>(t.end));
     }
+  }
+  return w.out;
+}
+
+std::string pack_readings(const std::vector<Reading>& readings) {
+  Writer w;
+  w.var(readings.size());
+  for (const Reading& r : readings) {
+    w.integer(static_cast<std::int64_t>(r.start));
+    w.integer(static_cast<std::int64_t>(r.end));
+    w.var(r.words.size());
+    for (const ReadWord& x : r.words) {
+      w.text(x.form);
+      w.integer(static_cast<std::int64_t>(x.start));
+      w.integer(static_cast<std::int64_t>(x.end));
+      w.var(x.entries.size());
+      for (const std::string& e : x.entries) w.text(e);
+      w.u8(x.guessed ? 1 : 0);
+    }
+    w.var(r.links.size());
+    for (const ReadLink& l : r.links) {
+      w.integer(l.left);
+      w.integer(l.right);
+      w.text(l.label);
+      w.integer(l.head);
+      w.u8(l.sure ? 1 : 0);
+    }
+    w.var(r.left_out.size());
+    for (const int i : r.left_out) w.integer(i);
+    w.u8(r.passes ? 1 : 0);
+    w.u8(r.checked ? 1 : 0);
+    w.u8(r.whole ? 1 : 0);
   }
   return w.out;
 }

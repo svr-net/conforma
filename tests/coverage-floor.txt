@@ -1,9 +1,11 @@
 # The least coverage of src/ and include/ the CI job `coverage` accepts: the percent of the
 # lines and of the functions that run, as the docker target `coverage` measures them
 # (tests/coverage_floor.sh compares). Each is what was last measured, rounded down to a tenth;
-# raise it as tests are added, up to 100.0. Last measured by the CI job `coverage` on main
-# d030172 (the router channels merged): lines 28791 of 28929 (99.52%), functions 5619 of 6133
-# (91.62%), branches 45863 of 52530 (87.31%); the docker target `coverage` on the branch of
-# pull request 63, with its tests: lines 28874 of 28912 (99.87%), functions 5625 of 6128 (91.79%).
+# raise it as tests are added, up to 100.0. A function is counted once, where the sources define
+# it, and has run when any copy the compiler made of it ran (tests/coverage_report.py). Last
+# measured by the docker target `coverage` on main 9fadf83 (release 1.5.0): lines 34315 of
+# 34468 (99.56%), functions 3190 of 3200 (99.69%), branches 53679 of 61069 (87.90%); the copies
+# of the functions, each type a template is made for on its own, 6229 of 6793 (91.70%), as the
+# CI job `coverage` measured them on the same commit.
 lines 99.5
-functions 91.6
+functions 99.6

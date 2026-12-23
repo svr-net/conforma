@@ -1,0 +1,782 @@
+// The linkages of a sentence by a link grammar, found as sets: which parts of the sentence can be linked, every way of
+// linking each, the links every linkage has and the links some linkage has. Nothing is counted and no linkage is put
+// before another.
+import "std:links";
+import "std:set";
+
+struct LinkToken {
+  form: String,
+  start: Int,
+  end: Int,
+}
+
+struct PWord {
+  form: String,
+  start: Int,
+  end: Int,
+  guessed: Bool,
+}
+
+struct PConnector {
+  upper: String,
+  lower: String,
+  head: String,
+}
+
+struct PList {
+  con: Int,
+  next: Int,
+  multi: Bool,
+  reach: Int,
+  nearest: Int,
+}
+
+struct PDisjunct {
+  word: Int,
+  entry: Int,
+  left: Int,
+  right: Int,
+  cost: Float,
+}
+
+struct Prepared {
+  start: Int,
+  end: Int,
+  words: List<PWord>,
+  connectors: List<PConnector>,
+  lists: List<PList>,
+  disjuncts: List<PDisjunct>,
+  entries: List<String>,
+  fits: Bool,
+}
+
+// A sentence's readings by a link grammar, found with sets.
+//
+// A part of a sentence is a region: the words from `l` to `r`, both linked from outside it, with `le` the connectors
+// of `l` still to link inside it and `re` those of `r` (connector lists; 0 none). A reading of a region is a set of
+// words left out in it, with the least cost the dictionary gives to linking the rest. A region keeps every reading
+// whose words left out hold no other reading's words left out: no reading is put before another by how many words it
+// leaves out, only by what it leaves out. Words are left out only when the sentence has no reading that links them all.
+
+// A region as one number: words below 2048 and lists below 2^20 (`fits` is false for a sentence beyond either).
+def key(l: Int, r: Int, le: Int, re: Int) -> Int {
+  return ((l * 2048 + r) * 1048576 + le) * 1048576 + re;
+}
+
+struct Reading {
+  out: List<Int>,
+  cost: Float,
+}
+
+// A link: the words it joins and the connectors that join there.
+struct Joint {
+  a: Int,
+  b: Int,
+  ca: Int,
+  cb: Int,
+}
+
+// One way of linking a region: word `word` by disjunct `dis`; the regions it leaves on each side (any one of `lefts`
+// with any one of `rights`); whether it links to `l`, and, for each right region, whether it links to `r`.
+struct Way {
+  word: Int,
+  dis: Int,
+  to_l: Bool,
+  lefts: List<Int>,
+  rights: List<Int>,
+  to_r: List<Bool>,
+}
+
+struct Reader {
+  p: Prepared,
+  n: Int,
+  joins: Map<Int, Bool>,
+  uppers: Int,
+  upper: List<Int>,
+  by_left: Map<Int, List<Int>>,
+  by_right: Map<Int, List<Int>>,
+}
+
+// What reading a sentence finds, region by region: its readings and the ways of linking it.
+struct Seen {
+  readings: Map<Int, List<Reading>>,
+  ways: Map<Int, List<Way>>,
+  leave_out: Bool,
+}
+
+const SAME: Float = 0.001;
+
+def agree(a: PConnector, b: PConnector) -> Bool {
+  if (a.head != "" && b.head != "" && a.head == b.head) {
+    return false;
+  }
+  if (a.upper != b.upper) {
+    return false;
+  }
+  let x = bytes(a.lower);
+  let y = bytes(b.lower);
+  var i = 0;
+  while (i < len(x) && i < len(y)) {
+    if (x[i] != 42 && y[i] != 42 && x[i] != y[i]) {
+      return false;
+    }
+    i += 1;
+  }
+  return true;
+}
+
+def reader_of(p: Prepared) -> Reader {
+  var names: Map<String, Int> = [:];
+  var upper: List<Int> = [];
+  for c in p.connectors {
+    if (!has(names, c.upper)) {
+      names[c.upper] = len(names);
+    }
+    upper.append(names[c.upper]);
+  }
+  let u = len(names) + 1;
+  var by_left: Map<Int, List<Int>> = [:];
+  var by_right: Map<Int, List<Int>> = [:];
+  var i = 0;
+  for d in p.disjuncts {
+    if (d.left != 0) {
+      let k = d.word * u + upper[p.lists[d.left].con];
+      if (!has(by_left, k)) {
+        by_left[k] = [];
+      }
+      by_left[k].append(i);
+    }
+    if (d.right != 0) {
+      let k = d.word * u + upper[p.lists[d.right].con];
+      if (!has(by_right, k)) {
+        by_right[k] = [];
+      }
+      by_right[k].append(i);
+    }
+    i += 1;
+  }
+  return Reader(p, len(p.words), [:], u, upper, by_left, by_right);
+}
+
+def joined(inout r: Reader, a: Int, b: Int) -> Bool {
+  let k = a * 1048576 + b;
+  match (get(r.joins, k)) {
+    Some(v) => {
+      return v;
+    }
+    None => {}
+  }
+  let v = agree(r.p.connectors[a], r.p.connectors[b]);
+  r.joins[k] = v;
+  return v;
+}
+
+def region(inout r: Reader, l: Int, rr: Int, le: Int, re: Int) -> Int {
+  return key(l, rr, le, re);
+}
+
+def key_l(k: Int) -> Int {
+  return k / 1099511627776 / 2048;
+}
+
+def key_r(k: Int) -> Int {
+  return k / 1099511627776 % 2048;
+}
+
+def key_le(k: Int) -> Int {
+  return k / 1048576 % 1048576;
+}
+
+def key_re(k: Int) -> Int {
+  return k % 1048576;
+}
+
+// The regions a connector list and its rest give between two words: the list as it is and, for a connector that may
+// join more than one link, the list without it too.
+def variants(inout r: Reader, a: Int, b: Int, x: Int, y: Int) -> List<Int> {
+  let px = r.p.lists[x];
+  let py = r.p.lists[y];
+  let k0 = region(inout r, a, b, px.next, py.next);
+  var out: List<Int> = [k0];
+  if (py.multi) {
+    let k1 = region(inout r, a, b, px.next, y);
+    out.append(k1);
+  }
+  if (px.multi) {
+    let k2 = region(inout r, a, b, x, py.next);
+    out.append(k2);
+    if (py.multi) {
+      let k3 = region(inout r, a, b, x, y);
+      out.append(k3);
+    }
+  }
+  return out;
+}
+
+def range_list(a: Int, b: Int) -> List<Int> {
+  var out: List<Int> = [];
+  var i = a;
+  while (i < b) {
+    out.append(i);
+    i += 1;
+  }
+  return out;
+}
+
+// Whether every word of `a` is in `b` (both in increasing order).
+def within(a: List<Int>, b: List<Int>) -> Bool {
+  var j = 0;
+  for x in a {
+    while (j < len(b) && b[j] < x) {
+      j += 1;
+    }
+    if (j == len(b) || b[j] != x) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The words of two sets in increasing order; the two lie in different parts of the sentence, `a` before `b`.
+def joined_out(a: List<Int>, b: List<Int>) -> List<Int> {
+  var out = a;
+  for x in b {
+    out.append(x);
+  }
+  return out;
+}
+
+// Readings with each set of words left out once, at its least cost, and only those whose set holds no other's.
+def least_sets(xs: List<Reading>) -> List<Reading> {
+  if (len(xs) <= 1) {
+    return xs;
+  }
+  var plain = true;
+  var least = xs[0].cost;
+  for x in xs {
+    if (len(x.out) > 0) {
+      plain = false;
+      break;
+    }
+    if (x.cost < least) {
+      least = x.cost;
+    }
+  }
+  if (plain) {
+    return [Reading([], least)];
+  }
+  for x in xs {
+    if (len(x.out) == 0) {
+      var c = x.cost;
+      for y in xs {
+        if (len(y.out) == 0 && y.cost < c) {
+          c = y.cost;
+        }
+      }
+      return [Reading([], c)];
+    }
+  }
+  var by: Map<List<Int>, Float> = [:];
+  var order: List<List<Int>> = [];
+  for x in xs {
+    match (get(by, x.out)) {
+      Some(c) => {
+        if (x.cost < c) {
+          by[x.out] = x.cost;
+        }
+      }
+      None => {
+        by[x.out] = x.cost;
+        order.append(x.out);
+      }
+    }
+  }
+  var out: List<Reading> = [];
+  for a in order {
+    var held = false;
+    for b in order {
+      if (len(b) < len(a) && within(b, a)) {
+        held = true;
+        break;
+      }
+    }
+    if (!held) {
+      out.append(Reading(a, by[a]));
+    }
+  }
+  return out;
+}
+
+// The readings of a region.
+def readings_of(inout r: Reader, inout seen: Seen, k: Int) -> List<Reading> {
+  let l = key_l(k);
+  let rr = key_r(k);
+  let le = key_le(k);
+  let re = key_re(k);
+  if (rr == l + 1) {
+    if (le == 0 && re == 0) {
+      return [Reading([], 0.0)];
+    }
+    return [];
+  }
+  if (le == 0 && re == 0) {
+    if (seen.leave_out) {
+      return [Reading(range_list(l + 1, rr), 0.0)];
+    }
+    return [];
+  }
+  match (get(seen.readings, k)) {
+    Some(v) => {
+      return v;
+    }
+    None => {}
+  }
+  seen.readings[k] = [];
+  var found: List<Reading> = [];
+  var ways: List<Way> = [];
+  if (le != 0) {
+    let a = r.p.lists[le];
+    let far = min(rr - 1, l + a.reach);
+    var w = max(l + 1, a.nearest);
+    while (w <= far) {
+      let ds = match (get(r.by_left, w * r.uppers + r.upper[a.con])) {
+        Some(x) => x,
+        None => [],
+      };
+      for di in ds {
+        let d = r.p.disjuncts[di];
+        let b = r.p.lists[d.left];
+        if (b.nearest < l || w - l > b.reach) {
+          continue;
+        }
+        let ok = joined(inout r, a.con, b.con);
+        if (!ok) {
+          continue;
+        }
+        let lefts = variants(inout r, l, w, le, d.left);
+        let plain = region(inout r, w, rr, d.right, re);
+        var rights: List<Int> = [plain];
+        var to_r: List<Bool> = [false];
+        if (re != 0 && d.right != 0) {
+          let c = r.p.lists[d.right];
+          let e = r.p.lists[re];
+          let both = joined(inout r, c.con, e.con);
+          if (both && c.nearest <= rr && e.nearest >= w && rr - w <= c.reach && rr - w <= e.reach) {
+            let vr = variants(inout r, w, rr, d.right, re);
+            for x in vr {
+              rights.append(x);
+              to_r.append(true);
+            }
+          }
+        }
+        let got = combine(inout r, inout seen, d.cost, lefts, rights);
+        if (len(got) > 0) {
+          for g in got {
+            found.append(g);
+          }
+          ways.append(Way(w, di, true, lefts, rights, to_r));
+        }
+      }
+      w += 1;
+    }
+  } else {
+    let e = r.p.lists[re];
+    var w = max(l + 1, rr - e.reach);
+    while (w <= min(rr - 1, e.nearest)) {
+      let ds = match (get(r.by_right, w * r.uppers + r.upper[e.con])) {
+        Some(x) => x,
+        None => [],
+      };
+      for di in ds {
+        let d = r.p.disjuncts[di];
+        let c = r.p.lists[d.right];
+        if (c.nearest > rr || rr - w > c.reach) {
+          continue;
+        }
+        let ok = joined(inout r, c.con, e.con);
+        if (!ok) {
+          continue;
+        }
+        let lone = region(inout r, l, w, 0, d.left);
+        let lefts: List<Int> = [lone];
+        let rights = variants(inout r, w, rr, d.right, re);
+        let got = combine(inout r, inout seen, d.cost, lefts, rights);
+        if (len(got) > 0) {
+          for g in got {
+            found.append(g);
+          }
+          var to_r: List<Bool> = [];
+          for x in rights {
+            to_r.append(true);
+          }
+          ways.append(Way(w, di, false, lefts, rights, to_r));
+        }
+      }
+      w += 1;
+    }
+  }
+  let kept = least_sets(found);
+  seen.readings[k] = kept;
+  seen.ways[k] = ways;
+  return kept;
+}
+
+// The readings a way gives: one of the left regions' readings with one of the right regions', at the cost of both and
+// of the way's disjunct.
+def combine(inout r: Reader, inout seen: Seen, cost: Float, lefts: List<Int>, rights: List<Int>) -> List<Reading> {
+  var ls: List<Reading> = [];
+  for x in lefts {
+    let got = readings_of(inout r, inout seen, x);
+    for g in got {
+      ls.append(g);
+    }
+  }
+  if (len(ls) == 0) {
+    return [];
+  }
+  var rs: List<Reading> = [];
+  for x in rights {
+    let got = readings_of(inout r, inout seen, x);
+    for g in got {
+      rs.append(g);
+    }
+  }
+  var out: List<Reading> = [];
+  for a in least_sets(ls) {
+    for b in least_sets(rs) {
+      out.append(Reading(joined_out(a.out, b.out), cost + a.cost + b.cost));
+    }
+  }
+  return out;
+}
+
+// A linkage: its links (as numbers of `Gather.joints`) and the disjuncts it reads its words by.
+struct Lk {
+  links: List<Int>,
+  uses: List<Int>,
+}
+
+struct Gather {
+  joints: List<Joint>,
+  joint_of: Map<Joint, Int>,
+  done: Map<Int, Map<List<Int>, List<Lk>>>,
+}
+
+def joint(inout g: Gather, j: Joint) -> Int {
+  match (get(g.joint_of, j)) {
+    Some(i) => {
+      return i;
+    }
+    None => {}
+  }
+  let i = len(g.joints);
+  g.joints.append(j);
+  g.joint_of[j] = i;
+  return i;
+}
+
+def cost_of(xs: List<Reading>, out: List<Int>) -> Option<Float> {
+  for x in xs {
+    if (x.out == out) {
+      return Some(x.cost);
+    }
+  }
+  return None;
+}
+
+// Every linkage of a region that leaves out the words `out` at the least cost of doing so.
+def linkages_of(inout r: Reader, inout seen: Seen, inout g: Gather, k: Int, out: List<Int>) -> List<Lk> {
+  let l = key_l(k);
+  let rr = key_r(k);
+  let le = key_le(k);
+  let re = key_re(k);
+  if (rr == l + 1 || (le == 0 && re == 0)) {
+    return [Lk([], [])];
+  }
+  match (get(g.done, k)) {
+    Some(m) => {
+      match (get(m, out)) {
+        Some(v) => {
+          return v;
+        }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  let mine = readings_of(inout r, inout seen, k);
+  let least = match (cost_of(mine, out)) {
+    Some(c) => c,
+    None => -1.0,
+  };
+  var found: List<Lk> = [];
+  let ways = match (get(seen.ways, k)) {
+    Some(x) => x,
+    None => [],
+  };
+  for way in ways {
+    let d = r.p.disjuncts[way.dis];
+    var left_out: List<Int> = [];
+    var right_out: List<Int> = [];
+    for x in out {
+      if (x < way.word) {
+        left_out.append(x);
+      } else {
+        right_out.append(x);
+      }
+    }
+    var lefts: List<Lk> = [];
+    var lcost = -1.0;
+    for x in way.lefts {
+      let rs = readings_of(inout r, inout seen, x);
+      match (cost_of(rs, left_out)) {
+        Some(c) => {
+          if (lcost < 0.0 || c < lcost - SAME) {
+            lcost = c;
+            lefts = [];
+          }
+          if (c <= lcost + SAME) {
+            let got = linkages_of(inout r, inout seen, inout g, x, left_out);
+            for y in got {
+              lefts.append(y);
+            }
+          }
+        }
+        None => {}
+      }
+    }
+    if (lcost < 0.0) {
+      continue;
+    }
+    var rights: List<Lk> = [];
+    var rcost = -1.0;
+    var i = 0;
+    for x in way.rights {
+      let rs = readings_of(inout r, inout seen, x);
+      match (cost_of(rs, right_out)) {
+        Some(c) => {
+          if (rcost < 0.0 || c < rcost - SAME) {
+            rcost = c;
+            rights = [];
+          }
+          if (c <= rcost + SAME) {
+            let got = linkages_of(inout r, inout seen, inout g, x, right_out);
+            var extra: List<Int> = [];
+            if (way.to_r[i]) {
+              let jr = joint(inout g, Joint(way.word, rr, r.p.lists[d.right].con, r.p.lists[re].con));
+              extra.append(jr);
+            }
+            for y in got {
+              var ls = y.links;
+              for e in extra {
+                ls.append(e);
+              }
+              rights.append(Lk(ls, y.uses));
+            }
+          }
+        }
+        None => {}
+      }
+      i += 1;
+    }
+    if (rcost < 0.0 || d.cost + lcost + rcost > least + SAME) {
+      continue;
+    }
+    var base: List<Int> = [];
+    if (way.to_l) {
+      let jl = joint(inout g, Joint(l, way.word, r.p.lists[le].con, r.p.lists[d.left].con));
+      base.append(jl);
+    }
+    for a in lefts {
+      for b in rights {
+        var ls = base;
+        for x in a.links {
+          ls.append(x);
+        }
+        for x in b.links {
+          ls.append(x);
+        }
+        var us: List<Int> = [way.dis];
+        for x in a.uses {
+          us.append(x);
+        }
+        for x in b.uses {
+          us.append(x);
+        }
+        found.append(Lk(ls, us));
+      }
+    }
+  }
+  if (!has(g.done, k)) {
+    g.done[k] = [:];
+  }
+  g.done[k][out] = found;
+  return found;
+}
+
+def label(p: Prepared, j: Joint) -> String {
+  let a = p.connectors[j.ca];
+  let b = p.connectors[j.cb];
+  let x = bytes(a.lower);
+  let y = bytes(b.lower);
+  var out = a.upper;
+  var i = 0;
+  while (i < len(x) || i < len(y)) {
+    var cx: U8 = 42;
+    var cy: U8 = 42;
+    if (i < len(x)) {
+      cx = x[i];
+    }
+    if (i < len(y)) {
+      cy = y[i];
+    }
+    if (cx == 42) {
+      out += text([cy]);
+    } else {
+      out += text([cx]);
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// What a sentence's readings hold: the words some reading leaves out, the links every kept linkage has and the links
+// some kept linkage has, the entries some kept linkage reads each word by, how many linkages were kept, and whether they
+// pass the knowledge file's checks (when none does, every linkage of the least cost is kept).
+struct Found {
+  left_out: Set<Int>,
+  sure: Set<Joint>,
+  some: Set<Joint>,
+  entries: List<Set<Int>>,
+  linkages: Int,
+  passes: Bool,
+}
+
+// A sentence's readings: those that link every word, or when there are none, those that leave out words.
+def read_sentence(p: Prepared, grammar: String) -> Result<Option<Found>, String> {
+  if (!p.fits || len(p.words) < 2 || len(p.words) >= 2048 || len(p.lists) >= 1048576) {
+    return Ok(None);
+  }
+  var r = reader_of(p);
+  for stage in [false, true] {
+    var seen = Seen([:], [:], stage);
+    // The tops: a word F with a disjunct that links nothing to its left starts the sentence; the words before it are
+    // left out.
+    var tops: List<Int> = [];
+    var top_dis: List<Int> = [];
+    var all: List<Reading> = [];
+    var di = 0;
+    for d in p.disjuncts {
+      if (d.left == 0 && d.right != 0 && (d.word == 0 || stage)) {
+        let n = r.n;
+        let k = region(inout r, d.word, n, d.right, 0);
+        let got = readings_of(inout r, inout seen, k);
+        for x in got {
+          all.append(Reading(joined_out(range_list(0, d.word), x.out), x.cost + d.cost));
+        }
+        if (len(got) > 0) {
+          tops.append(k);
+          top_dis.append(di);
+        }
+      }
+      di += 1;
+    }
+    let kept = least_sets(all);
+    var nr = 0;
+    var most = 0;
+    var ways = 0;
+    for v in values(seen.readings) {
+      nr += len(v);
+      most = max(most, len(v));
+    }
+    for v in values(seen.ways) {
+      ways += len(v);
+    }
+    print("  stage", stage, "regions", len(seen.readings), "readings", nr, "most", most, "ways", ways, "top readings", len(kept));
+    if (len(kept) == 0) {
+      continue;
+    }
+    var g = Gather([], [:], [:]);
+    var linkages: List<Lk> = [];
+    var i = 0;
+    for k in tops {
+      let d = p.disjuncts[top_dis[i]];
+      for x in kept {
+        if (len(x.out) < d.word || slice(x.out, 0, d.word) != range_list(0, d.word)) {
+          continue;
+        }
+        let rest = slice(x.out, d.word, len(x.out));
+        let rs = readings_of(inout r, inout seen, k);
+        match (cost_of(rs, rest)) {
+          Some(c) => {
+            if (c + d.cost <= x.cost + SAME) {
+              let got = linkages_of(inout r, inout seen, inout g, k, rest);
+              for y in got {
+                var us = y.uses;
+                us.append(top_dis[i]);
+                linkages.append(Lk(y.links, us));
+              }
+            }
+          }
+          None => {}
+        }
+      }
+      i += 1;
+    }
+    var passing: List<Lk> = [];
+    for lk in linkages {
+      var as: List<Int> = [];
+      var bs: List<Int> = [];
+      var names: List<String> = [];
+      for j in lk.links {
+        let x = g.joints[j];
+        as.append(x.a);
+        bs.append(x.b);
+        names.append(label(p, x));
+      }
+      let ok = try links_acceptable(grammar, len(p.words), as, bs, names);
+      if (ok) {
+        passing.append(lk);
+      }
+    }
+    let passes = len(passing) > 0;
+    let use = if_passing(passes, passing, linkages);
+    var left_out: Set<Int> = empty_set();
+    for x in kept {
+      left_out.add_all(x.out);
+    }
+    var some: Set<Joint> = empty_set();
+    var sure: Set<Joint> = empty_set();
+    var first = true;
+    var entries: List<Set<Int>> = [];
+    for w in p.words {
+      entries.append(empty_set());
+    }
+    for lk in use {
+      var mine: Set<Joint> = empty_set();
+      for j in lk.links {
+        mine.add(g.joints[j]);
+        some.add(g.joints[j]);
+      }
+      if (first) {
+        sure = mine;
+        first = false;
+      } else {
+        sure = sure.intersection(mine);
+      }
+      for u in lk.uses {
+        let d = p.disjuncts[u];
+        entries[d.word].add(d.entry);
+      }
+    }
+    return Ok(Some(Found(left_out, sure, some, entries, len(use), passes)));
+  }
+  return Ok(None);
+}
+
+def if_passing(passes: Bool, a: List<Lk>, b: List<Lk>) -> List<Lk> {
+  if (passes) {
+    return a;
+  }
+  return b;
+}

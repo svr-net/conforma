@@ -204,6 +204,34 @@ struct Splitter {
 
 }  // namespace
 
+/// An entry's disjuncts as one sentence's neighbours leave them: written out once for a pattern - which connectors of
+/// the formula have something to link to - and kept for every later word of that entry that meets the same pattern.
+/// Each disjunct's cost and connectors (nearest first, left side then right side, each con << 1 | multi).
+struct Pruned {
+  std::vector<std::uint64_t> pattern;  // bit k: the formula's k-th connector key has something to link to
+  std::vector<float> cost;
+  std::vector<std::uint32_t> at;     // per disjunct: where its connectors start in `conns`; one more at the end
+  std::vector<std::uint16_t> lefts;  // per disjunct: how many of them are on its left
+  std::vector<std::uint32_t> conns;
+  const Pruned* next = nullptr;      // the entry's other patterns
+  std::size_t weight() const { return pattern.size() * 2 + cost.size() * 3 + conns.size() + 8; }
+};
+
+/// What an entry's formula is to the store above: its connector keys (con << 1 | 1 for the right side), in order, and
+/// the patterns met so far.
+struct EntryStore {
+  std::vector<std::uint32_t> keys;
+  std::atomic<const Pruned*> patterns{nullptr};
+  ~EntryStore() {
+    const Pruned* p = patterns.load(std::memory_order_acquire);
+    while (p != nullptr) {
+      const Pruned* n = p->next;
+      delete p;
+      p = n;
+    }
+  }
+};
+
 struct GrammarParts {
   std::vector<std::string> uppers;
   std::vector<Con> cons;
@@ -244,6 +272,22 @@ struct GrammarParts {
   std::vector<std::vector<std::uint64_t>> rule_triggers;  // per rule: the connectors its trigger names, as bits
   // Per rule: the pairs of connectors (the left word's, the right word's) that join into a link the rule needs.
   std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> rule_pairs;
+
+  // Per entry, what the sentences read so far have written out of its formula, shared by every reading on every thread:
+  // each part installed by compare-exchange, never changed, freed with the grammar.
+  mutable std::vector<std::atomic<EntryStore*>> stores;
+  mutable std::atomic<std::size_t> kept_weight{0};
+  std::size_t keep_at_most = std::size_t{1} << 25;  // 32-bit words of every kept pattern together
+  GrammarParts() = default;
+  GrammarParts(const GrammarParts&) = delete;
+  GrammarParts& operator=(const GrammarParts&) = delete;
+  ~GrammarParts() {
+    for (std::atomic<EntryStore*>& e : stores) delete e.load(std::memory_order_acquire);
+  }
+  /// The store of entry `e`, made now when no reading has yet.
+  EntryStore& store_of(std::uint32_t e) const;
+  /// Keeps a pattern of entry `e` unless every kept pattern together would pass `keep_at_most`; true when kept.
+  bool keep_pattern(EntryStore& s, std::unique_ptr<Pruned> p) const;
 
   bool join(std::uint32_t a, std::uint32_t b) const { return (matches[a * stride + b / 64] >> (b % 64)) & 1U; }
   int reach(std::uint32_t c) const {
@@ -1063,7 +1107,50 @@ class Compiler {
 
 }  // namespace
 
+EntryStore& GrammarParts::store_of(std::uint32_t e) const {
+  std::atomic<EntryStore*>& slot = stores[e];
+  EntryStore* have = slot.load(std::memory_order_acquire);
+  if (have != nullptr) return *have;
+  auto made = std::make_unique<EntryStore>();
+  std::vector<std::uint32_t> stack{entries[e].root};
+  std::unordered_set<std::uint32_t> seen;
+  while (!stack.empty()) {
+    const std::uint32_t id = stack.back();
+    stack.pop_back();
+    if (!seen.insert(id).second) continue;
+    const Node& nd = nodes[id];
+    if (nd.type == kCon) {
+      made->keys.push_back((nd.con << 1) | (nd.dir == '+' ? 1U : 0U));
+    } else {
+      for (std::uint32_t k = 0; k < nd.count; ++k) stack.push_back(kids[nd.first + k]);
+    }
+  }
+  std::sort(made->keys.begin(), made->keys.end());
+  made->keys.erase(std::unique(made->keys.begin(), made->keys.end()), made->keys.end());
+  EntryStore* expected = nullptr;
+  if (slot.compare_exchange_strong(expected, made.get(), std::memory_order_acq_rel)) return *made.release();
+  return *expected;
+}
+
+bool GrammarParts::keep_pattern(EntryStore& s, std::unique_ptr<Pruned> p) const {
+  const std::size_t w = p->weight();
+  std::size_t before = kept_weight.load(std::memory_order_relaxed);
+  do {
+    if (before + w > keep_at_most) return false;
+  } while (!kept_weight.compare_exchange_weak(before, before + w, std::memory_order_relaxed));
+  const Pruned* head = s.patterns.load(std::memory_order_acquire);
+  Pruned* mine = p.release();
+  do {
+    mine->next = head;
+  } while (!s.patterns.compare_exchange_weak(head, mine, std::memory_order_acq_rel));
+  return true;
+}
+
 void GrammarParts::prepare() {
+  stores = std::vector<std::atomic<EntryStore*>>(entries.size());
+#ifdef __EMSCRIPTEN__
+  keep_at_most = std::size_t{1} << 23;
+#endif
   const std::size_t n = cons.size();
   stride = (n + 63) / 64;
   matches.assign(n * stride, 0);
@@ -1788,6 +1875,31 @@ class Parse {
     lists_.push_back(ListNode{});
   }
 
+  /// The pruned disjuncts, their lists and connectors, for a program to read them (after `prepare`).
+  void export_to(Prepared& out) const {
+    std::vector<int> local(g_.cons.size(), -1);
+    out.lists.assign(lists_.size(), Prepared::List{});
+    for (std::size_t i = 1; i < lists_.size(); ++i) {
+      const ListNode& n = lists_[i];
+      if (local[n.con] < 0) {
+        local[n.con] = static_cast<int>(out.connectors.size());
+        const Con& c = g_.cons[n.con];
+        out.connectors.push_back(Prepared::Connector{g_.uppers[c.upper], c.lower, static_cast<char>(c.hd)});
+      }
+      out.lists[i] = Prepared::List{local[n.con], static_cast<int>(n.next), n.multi, n.reach, n.nearest};
+    }
+    std::vector<int> entry_of(g_.entries.size(), -1);
+    for (int w = 0; w < words_; ++w) {
+      for (const Disjunct& d : dis_[static_cast<std::size_t>(w)]) {
+        if (entry_of[d.entry] < 0) {
+          entry_of[d.entry] = static_cast<int>(out.entries.size());
+          out.entries.push_back(g_.entries[d.entry].name);
+        }
+        out.disjuncts.push_back(Prepared::Disjunct{w, entry_of[d.entry], static_cast<int>(d.left), static_cast<int>(d.right), d.cost});
+      }
+    }
+  }
+
   /// Writes out the words' disjuncts and prunes them. False when some word has none (it can only be left unlinked).
   void prepare() {
     gather();
@@ -2030,6 +2142,46 @@ class Parse {
     // its connectors to the right, at no cost; not the left wall, which has its own.
     const bool empty = takes_empty(w);
     for (const std::uint32_t e : entries_[static_cast<std::size_t>(w)]) {
+      EntryStore& st = g_.store_of(e);
+      std::vector<std::uint64_t> pattern((st.keys.size() + 63) / 64, 0);
+      for (std::size_t k = 0; k < st.keys.size(); ++k) {
+        const std::uint32_t key = st.keys[k];
+        auto it = alive.find(key);
+        if (it == alive.end()) it = alive.emplace(key, viable(w, key >> 1, (key & 1U) != 0 ? '+' : '-', plus_, minus_)).first;
+        if (it->second) pattern[k / 64] |= std::uint64_t{1} << (k % 64);
+      }
+      const Pruned* hit = st.patterns.load(std::memory_order_acquire);
+      while (hit != nullptr && hit->pattern != pattern) hit = hit->next;
+      std::unique_ptr<Pruned> made;
+      if (hit == nullptr) {
+        made = std::make_unique<Pruned>();
+        made->pattern = pattern;
+        for (const Draft& d : expand(g_.entries[e].root, w, memo, alive)) {
+          made->cost.push_back(d.cost);
+          made->at.push_back(static_cast<std::uint32_t>(made->conns.size()));
+          made->lefts.push_back(static_cast<std::uint16_t>(d.left.size()));
+          made->conns.insert(made->conns.end(), d.left.begin(), d.left.end());
+          made->conns.insert(made->conns.end(), d.right.begin(), d.right.end());
+        }
+        made->at.push_back(static_cast<std::uint32_t>(made->conns.size()));
+        hit = made.get();
+      }
+      for (std::size_t i = 0; i < hit->cost.size(); ++i) {
+        Draft d;
+        d.cost = hit->cost[i];
+        const std::uint32_t a = hit->at[i], m = a + hit->lefts[i], b = hit->at[i + 1];
+        d.left.assign(hit->conns.begin() + a, hit->conns.begin() + m);
+        d.right.assign(hit->conns.begin() + m, hit->conns.begin() + b);
+        if (empty) {
+          Draft z = d;
+          z.right.insert(z.right.begin(), g_.empty_con << 1);
+          all.push_back(Keyed{e, std::move(z)});
+        }
+        if (d.left.empty() && d.right.empty()) continue;
+        all.push_back(Keyed{e, std::move(d)});
+      }
+      if (made != nullptr) (void)g_.keep_pattern(st, std::move(made));
+      continue;
       for (const Draft& d : expand(g_.entries[e].root, w, memo, alive)) {
         if (empty) {
           Draft z = d;
@@ -2565,10 +2717,12 @@ class Parse {
 
 }  // namespace
 
-std::vector<Sentence> Grammar::read(std::string_view text, const Options& options) const {
-  const GrammarParts& g = *p_;
-  std::vector<Sentence> out;
+namespace {
 
+/// The sentences of a text as the grammar's tokens: a line ends a sentence, and so does a token that ends one (with the
+/// closing marks after it) when what follows may begin one.
+std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_view text) {
+  std::vector<std::vector<Tok>> found;
   // Is a token a word the grammar reads as it is (no punctuation to split off)?
   const auto known = [&](const std::string& t) {
     if (g.find(t) != nullptr) return true;
@@ -2670,6 +2824,160 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
     }
   };
 
+  std::size_t at = 0;
+  while (at < text.size()) {
+    std::size_t end = text.find('\n', at);
+    if (end == std::string_view::npos) end = text.size();
+    // The tokens of the line.
+    std::vector<Tok> toks;
+    std::size_t i = at;
+    while (i < end) {
+      while (i < end && (is_space(text[i]) || (static_cast<unsigned char>(text[i]) == 0xC2 && i + 1 < end && static_cast<unsigned char>(text[i + 1]) == 0xA0))) {
+        i += static_cast<unsigned char>(text[i]) == 0xC2 ? 2 : 1;
+      }
+      const std::size_t from = i;
+      while (i < end && !is_space(text[i]) && !(static_cast<unsigned char>(text[i]) == 0xC2 && i + 1 < end && static_cast<unsigned char>(text[i + 1]) == 0xA0)) ++i;
+      if (i > from) split(text.substr(from, i - from), from, toks);
+    }
+    // Its sentences.
+    std::vector<Tok> current;
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+      current.push_back(toks[k]);
+      if (!ends_sentence(toks[k].text)) continue;
+      std::size_t j = k + 1;
+      while (j < toks.size() && closes(toks[j].text)) current.push_back(toks[j++]);
+      const bool initial = k > 0 && toks[k - 1].text.size() == 1 && is_upper(toks[k - 1].text[0]) && toks[k].text == ".";
+      if ((j == toks.size() || may_begin(toks[j].text)) && !initial) {
+        found.push_back(std::move(current));
+        current.clear();
+      }
+      k = j - 1;
+    }
+    if (!current.empty()) found.push_back(std::move(current));
+    at = end + 1;
+  }
+  return found;
+}
+
+/// A sentence's words and the dictionary's entries for each, walls included. A capitalized word is read as its
+/// lower-case word too where it may be capitalized by convention: first in the sentence, or after a colon, a full stop,
+/// a question or exclamation mark, an ellipsis, a bullet or a quotation mark. Not in the dictionary, it is read by its
+/// class (a regex) where it may not be capitalized by convention, or where its lower-case word is one that may name
+/// something (a common entity) or its class marks a name.
+void words_of(const GrammarParts& g, const std::vector<Tok>& toks, std::vector<Word>& words, std::vector<std::vector<std::uint32_t>>& entries) {
+  const std::size_t start = toks.front().start;
+  const std::size_t end = toks.back().end;
+  if (!g.left_wall.empty()) {
+    words.push_back(Word{"LEFT-WALL", start, start, {}, {}, 0, false});
+    entries.push_back(g.left_wall);
+  }
+  const std::string* before = nullptr;
+  for (const Tok& t : toks) {
+    Word w{t.text, t.start, t.end, {}, {}, 0, false};
+    std::vector<std::uint32_t> es;
+    const auto* known = g.find(t.text);
+    if (known != nullptr) es = *known;
+    const bool capital = !t.text.empty() && is_upper(t.text[0]);
+    const auto in = [&](const std::vector<std::string>& set) { return std::find(set.begin(), set.end(), *before) != set.end(); };
+    const bool conventional = before == nullptr || *before == ":" || *before == "." || *before == "..." || *before == "\u2026" ||
+                              *before == "?" || *before == "!" || *before == "\uff1f" || *before == "\uff01" || in(g.bullets) || in(g.quotes);
+    bool lower = false;
+    if (capital && conventional) {
+      const std::string lc = lower_ascii(t.text);
+      if (const auto* e = g.find(lc)) {
+        lower = true;
+        bool common = false;
+        for (const std::uint32_t x : *e) common = common || g.common_entity[x];
+        es.insert(es.end(), e->begin(), e->end());
+        if (known == nullptr) {
+          if (const auto* c = g.word_class(t.text)) {
+            bool named = false;
+            for (const std::uint32_t x : *c) named = named || g.entity[x];
+            if (common || named) es.insert(es.end(), c->begin(), c->end());
+          }
+        }
+      }
+    }
+    if (known == nullptr && !lower) {
+      if (const auto* e = g.word_class(t.text)) {
+        es = *e;
+        w.guessed = true;
+      }
+    }
+    if (es.empty()) {
+      es = g.unknown;
+      w.guessed = true;
+    }
+    before = &t.text;
+    std::sort(es.begin(), es.end());
+    es.erase(std::unique(es.begin(), es.end()), es.end());
+    words.push_back(std::move(w));
+    entries.push_back(std::move(es));
+  }
+  if (!g.right_wall.empty()) {
+    words.push_back(Word{"RIGHT-WALL", end, end, {}, {}, 0, false});
+    entries.push_back(g.right_wall);
+  }
+}
+
+}  // namespace
+
+std::vector<std::vector<LinkToken>> Grammar::sentences(std::string_view text) const {
+  std::vector<std::vector<LinkToken>> out;
+  for (const std::vector<Tok>& toks : sentences_of(*p_, text)) {
+    std::vector<LinkToken> s;
+    s.reserve(toks.size());
+    for (const Tok& t : toks) s.push_back(LinkToken{t.text, t.start, t.end});
+    out.push_back(std::move(s));
+  }
+  return out;
+}
+
+bool Grammar::acceptable(int words, const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels) const {
+  if (ends.size() != labels.size() || words < 0) return false;
+  for (const std::pair<int, int>& e : ends) {
+    if (e.first < 0 || e.second >= words || e.first >= e.second) return false;
+  }
+  std::unordered_map<std::string, LabelFacts> facts;
+  std::vector<const LabelFacts*> of;
+  of.reserve(labels.size());
+  for (const std::string& l : labels) {
+    auto it = facts.find(l);
+    if (it == facts.end()) it = facts.emplace(l, p_->facts_of(l)).first;
+    of.push_back(&it->second);
+  }
+  return p_->acceptable(ends, of, words);
+}
+
+Prepared Grammar::prepare(const std::vector<LinkToken>& tokens) const {
+  Prepared out;
+  if (tokens.empty()) return out;
+  std::vector<Tok> toks;
+  toks.reserve(tokens.size());
+  for (const LinkToken& t : tokens) toks.push_back(Tok{t.form, t.start, t.end});
+  out.start = toks.front().start;
+  out.end = toks.back().end;
+  std::vector<std::vector<std::uint32_t>> entries;
+  words_of(*p_, toks, out.words, entries);
+  try {
+    Parse p(*p_, std::move(entries), Options{}.max_work);
+    p.prepare();
+    p.export_to(out);
+  } catch (const TooMuch&) {
+    out.fits = false;
+    out.connectors.clear();
+    out.lists.assign(1, Prepared::List{});
+    out.disjuncts.clear();
+    out.entries.clear();
+  }
+  if (out.lists.empty()) out.lists.assign(1, Prepared::List{});
+  return out;
+}
+
+std::vector<Sentence> Grammar::read(std::string_view text, const Options& options) const {
+  const GrammarParts& g = *p_;
+  std::vector<Sentence> out;
+
   // Reads a sentence's tokens. When no linkage leaves at most `max_nulls` words unlinked, the sentence is added unread
   // (every word null) if `must`, and otherwise not added: false is returned.
   const auto read_sentence = [&](const std::vector<Tok>& toks, bool whole, bool must) {
@@ -2678,61 +2986,7 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
     s.end = toks.back().end;
     s.whole = whole;
     std::vector<std::vector<std::uint32_t>> entries;
-    if (!g.left_wall.empty()) {
-      s.words.push_back(Word{"LEFT-WALL", s.start, s.start, {}, {}, 0, false});
-      entries.push_back(g.left_wall);
-    }
-    // A capitalized word is read as its lower-case word too where it may be capitalized by convention: first in the
-    // sentence, or after a colon, a full stop, a question or exclamation mark, an ellipsis, a bullet or a quotation
-    // mark. Not in the dictionary, it is read by its class (a regex) where it may not be capitalized by convention, or
-    // where its lower-case word is one that may name something (a common entity) or its class marks a name.
-    const std::string* before = nullptr;
-    for (const Tok& t : toks) {
-      Word w{t.text, t.start, t.end, {}, {}, 0, false};
-      std::vector<std::uint32_t> es;
-      const auto* known = g.find(t.text);
-      if (known != nullptr) es = *known;
-      const bool capital = !t.text.empty() && is_upper(t.text[0]);
-      const auto in = [&](const std::vector<std::string>& set) { return std::find(set.begin(), set.end(), *before) != set.end(); };
-      const bool conventional = before == nullptr || *before == ":" || *before == "." || *before == "..." || *before == "\u2026" ||
-                                *before == "?" || *before == "!" || *before == "\uff1f" || *before == "\uff01" || in(g.bullets) || in(g.quotes);
-      bool lower = false;
-      if (capital && conventional) {
-        const std::string lc = lower_ascii(t.text);
-        if (const auto* e = g.find(lc)) {
-          lower = true;
-          bool common = false;
-          for (const std::uint32_t x : *e) common = common || g.common_entity[x];
-          es.insert(es.end(), e->begin(), e->end());
-          if (known == nullptr) {
-            if (const auto* c = g.word_class(t.text)) {
-              bool named = false;
-              for (const std::uint32_t x : *c) named = named || g.entity[x];
-              if (common || named) es.insert(es.end(), c->begin(), c->end());
-            }
-          }
-        }
-      }
-      if (known == nullptr && !lower) {
-        if (const auto* e = g.word_class(t.text)) {
-          es = *e;
-          w.guessed = true;
-        }
-      }
-      if (es.empty()) {
-        es = g.unknown;
-        w.guessed = true;
-      }
-      before = &t.text;
-      std::sort(es.begin(), es.end());
-      es.erase(std::unique(es.begin(), es.end()), es.end());
-      s.words.push_back(std::move(w));
-      entries.push_back(std::move(es));
-    }
-    if (!g.right_wall.empty()) {
-      s.words.push_back(Word{"RIGHT-WALL", s.end, s.end, {}, {}, 0, false});
-      entries.push_back(g.right_wall);
-    }
+    words_of(g, toks, s.words, entries);
     try {
       Parse p(g, std::move(entries), options.max_work);
       p.prepare();
@@ -2808,38 +3062,7 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
     }
   };
 
-  std::size_t at = 0;
-  while (at < text.size()) {
-    std::size_t end = text.find('\n', at);
-    if (end == std::string_view::npos) end = text.size();
-    // The tokens of the line.
-    std::vector<Tok> toks;
-    std::size_t i = at;
-    while (i < end) {
-      while (i < end && (is_space(text[i]) || (static_cast<unsigned char>(text[i]) == 0xC2 && i + 1 < end && static_cast<unsigned char>(text[i + 1]) == 0xA0))) {
-        i += static_cast<unsigned char>(text[i]) == 0xC2 ? 2 : 1;
-      }
-      const std::size_t from = i;
-      while (i < end && !is_space(text[i]) && !(static_cast<unsigned char>(text[i]) == 0xC2 && i + 1 < end && static_cast<unsigned char>(text[i + 1]) == 0xA0)) ++i;
-      if (i > from) split(text.substr(from, i - from), from, toks);
-    }
-    // Its sentences.
-    std::vector<Tok> current;
-    for (std::size_t k = 0; k < toks.size(); ++k) {
-      current.push_back(toks[k]);
-      if (!ends_sentence(toks[k].text)) continue;
-      std::size_t j = k + 1;
-      while (j < toks.size() && closes(toks[j].text)) current.push_back(toks[j++]);
-      const bool initial = k > 0 && toks[k - 1].text.size() == 1 && is_upper(toks[k - 1].text[0]) && toks[k].text == ".";
-      if ((j == toks.size() || may_begin(toks[j].text)) && !initial) {
-        sentence(current);
-        current.clear();
-      }
-      k = j - 1;
-    }
-    sentence(current);
-    at = end + 1;
-  }
+  for (std::vector<Tok>& toks : sentences_of(g, text)) sentence(toks);
   return out;
 }
 
@@ -2898,6 +3121,59 @@ std::string install(const std::string& name, std::string_view bytes) {
 const Grammar* installed(std::string_view name) {
   const Installed* x = find_installed(name);
   return x == nullptr ? nullptr : &x->grammar;
+}
+
+std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences) {
+  Writer w;
+  w.var(sentences.size());
+  for (const std::vector<LinkToken>& s : sentences) {
+    w.var(s.size());
+    for (const LinkToken& t : s) {
+      w.text(t.form);
+      w.integer(static_cast<std::int64_t>(t.start));
+      w.integer(static_cast<std::int64_t>(t.end));
+    }
+  }
+  return w.out;
+}
+
+std::string pack_prepared(const Prepared& p) {
+  Writer w;
+  w.integer(static_cast<std::int64_t>(p.start));
+  w.integer(static_cast<std::int64_t>(p.end));
+  w.var(p.words.size());
+  for (const Word& x : p.words) {
+    w.text(x.form);
+    w.integer(static_cast<std::int64_t>(x.start));
+    w.integer(static_cast<std::int64_t>(x.end));
+    w.u8(x.guessed ? 1 : 0);
+  }
+  w.var(p.connectors.size());
+  for (const Prepared::Connector& c : p.connectors) {
+    w.text(c.upper);
+    w.text(c.lower);
+    w.text(c.head == 0 ? std::string() : std::string(1, c.head));
+  }
+  w.var(p.lists.size());
+  for (const Prepared::List& l : p.lists) {
+    w.integer(l.con);
+    w.integer(l.next);
+    w.u8(l.multi ? 1 : 0);
+    w.integer(l.reach);
+    w.integer(l.nearest);
+  }
+  w.var(p.disjuncts.size());
+  for (const Prepared::Disjunct& d : p.disjuncts) {
+    w.integer(d.word);
+    w.integer(d.entry);
+    w.integer(d.left);
+    w.integer(d.right);
+    w.f64(d.cost);
+  }
+  w.var(p.entries.size());
+  for (const std::string& e : p.entries) w.text(e);
+  w.u8(p.fits ? 1 : 0);
+  return w.out;
 }
 
 std::string pack_sentences(const std::vector<Sentence>& sentences) {

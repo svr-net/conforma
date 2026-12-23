@@ -93,6 +93,56 @@ struct Options {
   std::size_t max_nulls = 3;
 };
 
+/// A token of a text: as written, and its bytes in the text (end excluded).
+struct LinkToken {
+  std::string form;
+  std::size_t start = 0;
+  std::size_t end = 0;
+};
+
+/// A sentence's words with every way the dictionary lets each of them link, once the connectors no linkage of the
+/// sentence could use are pruned: what a program needs to find the sentence's linkages itself.
+struct Prepared {
+  /// A connector: its name's upper-case part and subscript, and which end of its link it is ('h' the head, 'd' the
+  /// dependent, 0 neither). Two connectors join when their upper-case parts are the same, their subscripts agree letter
+  /// by letter where both have one (a '*' agrees with any), and they are not both heads or both dependents.
+  struct Connector {
+    std::string upper;
+    std::string lower;
+    char head = 0;
+  };
+  /// A list of a disjunct's connectors on one side, farthest first, as a linked list: list 0 is the empty one, list i
+  /// holds connector `con` and then list `next`. `multi` when the connector may join more than one link (`@`); `reach`
+  /// the farthest it may link, in words; `nearest` the nearest word it may link: on the right the least, on the left the
+  /// greatest.
+  struct List {
+    int con = 0;
+    int next = 0;
+    bool multi = false;
+    int reach = 0;
+    int nearest = 0;
+  };
+  /// A disjunct: a way of satisfying the formula of an entry (`entries[entry]`, "dog.n") of word `word`, with its lists
+  /// to the left and to the right, and its cost: the sum of the dictionary's brackets around what it takes (0 for a
+  /// usual way of using the word).
+  struct Disjunct {
+    int word = 0;
+    int entry = 0;
+    int left = 0;
+    int right = 0;
+    double cost = 0;
+  };
+  std::size_t start = 0;  ///< the sentence's bytes in the text
+  std::size_t end = 0;
+  std::vector<Word> words;  ///< walls included; their entries, shares and linked are left empty
+  std::vector<Connector> connectors;
+  std::vector<List> lists;  ///< lists[0] is the empty list
+  std::vector<Disjunct> disjuncts;
+  std::vector<std::string> entries;
+  /// False when writing a word's formula out passed the most disjuncts a word may have: then there are no disjuncts.
+  bool fits = true;
+};
+
 /// What a compiled grammar holds (links.cpp).
 struct GrammarParts;
 
@@ -114,6 +164,14 @@ class Grammar {
 
   /// The sentences of a text, each with its words and the links of its kept linkages.
   std::vector<Sentence> read(std::string_view text, const Options& options = {}) const;
+
+  /// The sentences of a text as tokens, split as `read` splits them.
+  std::vector<std::vector<LinkToken>> sentences(std::string_view text) const;
+  /// A sentence's (or any run of tokens') words with the ways the dictionary lets each link, pruned.
+  /// Whether a linkage of a sentence of `words` words passes the whole-sentence checks of the grammar's knowledge file:
+  /// `ends[k]` are the words link `k` joins (left first) and `labels[k]` its name.
+  bool acceptable(int words, const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels) const;
+  Prepared prepare(const std::vector<LinkToken>& tokens) const;
 
   /// What the grammar holds: the number of words it lists, of entries, and its connector names.
   std::size_t word_count() const;
@@ -137,5 +195,9 @@ const Grammar* installed(std::string_view name);
 
 /// Sentences in the packed form of `List<Linkage>` of std:links, which `unpack` reads.
 std::string pack_sentences(const std::vector<Sentence>& sentences);
+/// Sentences as tokens in the packed form of `List<List<LinkToken>>` of std:links.
+std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences);
+/// A prepared sentence in the packed form of `Prepared` of std:links.
+std::string pack_prepared(const Prepared& p);
 
 }  // namespace conforma::links

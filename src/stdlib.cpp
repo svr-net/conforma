@@ -6080,7 +6080,8 @@ private def cost_of(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int, out
   }
   return INF;
 }
-
+)conforma";
+const char kLinks1[] = R"conforma(
 // One way a region of the least cost is linked: the word it links to and its disjunct, whether it links to `l`, the
 // words left out on each side, and the regions on each side at their least cost (with, for each right one, whether the
 // word links to `r` there).
@@ -6326,8 +6327,7 @@ private def sure_of(s: S, inout q: Search, inout f: Forest, l: Int, r: Int, le: 
     var rfirst = true;
     for j in 0 .. len(st.rights) {
       let x = st.rights[j];
-)conforma";
-const char kLinks1[] = R"conforma(      var one = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.ro);
+      var one = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.ro);
       if (st.both[j]) {
         let t = tie(st.w, r, s.lcon[s.dr[st.d]], s.lcon[re]);
         one = join_sorted(one, [t]);
@@ -6686,6 +6686,11 @@ private struct Pruned {
   at: List<Int>,
   lefts: List<Int>,
   conns: List<Int>,
+  lid: List<Int>,
+  rid: List<Int>,
+  ls0: List<Int>,
+  lsn: List<Int>,
+  lside: List<Int>,
 }
 
 // What is kept from one sentence to the next: each formula's ways for each pattern met, shared by every thread that
@@ -6718,6 +6723,15 @@ private struct Work {
   wn: List<Int>,
   alive: List<Bool>,
   too: Bool,
+  wli: List<Int>,
+  wri: List<Int>,
+  ls0: List<Int>,
+  lsn: List<Int>,
+  lw: List<Int>,
+  lside: List<Int>,
+  lalive: List<Bool>,
+  lused: List<Bool>,
+  lmap: Map<List<Int>, Int>,
 }
 
 // Formulas written out: each way (draft) a cost and a run of connectors in `conns` (its left ones first), which ways
@@ -7349,7 +7363,7 @@ private def sorted_ways(pl: Pool, xs: List<Int>) -> List<Int> {
 // The ways of a run of the pool in order, each (left, right) once at its least cost, as a `Pruned`.
 private def pruned_of(pl: Pool, xs: List<Int>) -> Pruned {
   let order = sorted_ways(pl, xs);
-  var made = Pruned([], [], [], []);
+  var made = Pruned([], [], [], [], [], [], [], [], []);
   var last = 0 - 1;
   for x in order {
     if (last >= 0 && ways_cmp(pl, x, last) == 0) {
@@ -7364,34 +7378,114 @@ private def pruned_of(pl: Pool, xs: List<Int>) -> Pruned {
     }
   }
   made.at.append(len(made.conns));
+  // Each side's distinct lists, once: the ways name theirs.
+  var seen: Map<List<Int>, Int> = [:];
+  for i in 0 .. len(made.cost) {
+    let a = made.at[i];
+    let m = a + made.lefts[i];
+    let b = made.at[i + 1];
+    var kl: List<Int> = [0];
+    for k in a .. m {
+      kl.append(made.conns[k]);
+    }
+    var kr: List<Int> = [1];
+    for k in m .. b {
+      kr.append(made.conns[k]);
+    }
+    let l = list_in(inout made, inout seen, kl, a, m - a);
+    let r = list_in(inout made, inout seen, kr, m, b - m);
+    made.lid.append(l);
+    made.rid.append(r);
+  }
   return made;
 }
 
-private def keep_way(inout wk: Work, e: Int, w: Int, cost: Float, p: Pruned, i: Int, extra: Int) {
-  let a = p.at[i];
-  let m = a + p.lefts[i];
-  let b = p.at[i + 1];
+private def list_in(inout made: Pruned, inout seen: Map<List<Int>, Int>, key: List<Int>, at: Int, n: Int) -> Int {
+  match (get(seen, key)) {
+    Some(j) => {
+      return j;
+    }
+    None => {
+      let j = len(made.ls0);
+      seen[key] = j;
+      made.ls0.append(at);
+      made.lsn.append(n);
+      made.lside.append(key[0]);
+      return j;
+    }
+  }
+}
+
+// A word's list of connectors on one side, kept once: every way of the word with the same list shares it, and pruning
+// checks it once for them all.
+private def intern_list(inout wk: Work, w: Int, side: Int, cons: List<Int>, near: Int) -> Int {
+  var key: List<Int> = [w, side];
+  for c in cons {
+    key.append(c);
+  }
+  match (get(wk.lmap, key)) {
+    Some(id) => {
+      return id;
+    }
+    None => {
+      let id = len(wk.ls0);
+      wk.lmap[key] = id;
+      wk.ls0.append(len(wk.wc));
+      wk.lsn.append(len(cons));
+      wk.lw.append(w);
+      wk.lside.append(side);
+      wk.lalive.append(true);
+      wk.lused.append(true);
+      for c in cons {
+        wk.wc.append(c);
+        wk.wn.append(near);
+      }
+      return id;
+    }
+  }
+}
+
+// The word's lists for each distinct list of `p`.
+private def word_lists(inout wk: Work, w: Int, p: Pruned) -> List<Int> {
+  var out: List<Int> = [];
+  for j in 0 .. len(p.ls0) {
+    var cons: List<Int> = [];
+    for k in p.ls0[j] .. p.ls0[j] + p.lsn[j] {
+      cons.append(p.conns[k]);
+    }
+    var near = w + 1;
+    if (p.lside[j] == 0) {
+      near = w - 1;
+    }
+    let id = intern_list(inout wk, w, p.lside[j], cons, near);
+    out.append(id);
+  }
+  return out;
+}
+
+private def keep_way(inout wk: Work, e: Int, cost: Float, li: Int, ri: Int) {
   wk.wentry.append(e);
   wk.wcost.append(cost);
-  wk.wl0.append(len(wk.wc));
-  wk.wln.append(m - a);
-  for k in a .. m {
-    wk.wc.append(p.conns[k]);
-    wk.wn.append(w - 1);
-  }
-  wk.wr0.append(len(wk.wc));
-  var rn = b - m;
-  if (extra >= 0) {
-    wk.wc.append(extra);
-    wk.wn.append(w + 1);
-    rn += 1;
-  }
-  wk.wrn.append(rn);
-  for k in m .. b {
-    wk.wc.append(p.conns[k]);
-    wk.wn.append(w + 1);
-  }
+  wk.wl0.append(wk.ls0[li]);
+  wk.wln.append(wk.lsn[li]);
+  wk.wr0.append(wk.ls0[ri]);
+  wk.wrn.append(wk.lsn[ri]);
+  wk.wli.append(li);
+  wk.wri.append(ri);
   wk.alive.append(true);
+}
+
+// Which lists some live way has.
+private def used_lists(inout wk: Work) {
+  for li in 0 .. len(wk.lused) {
+    wk.lused[li] = false;
+  }
+  for i in 0 .. len(wk.alive) {
+    if (wk.alive[i]) {
+      wk.lused[wk.wli[i]] = true;
+      wk.lused[wk.wri[i]] = true;
+    }
+  }
 }
 
 private def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, w: Int, has_left_wall: Bool) {
@@ -7415,7 +7509,7 @@ private def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, 
       }
     }
     pattern.append(word);
-    var hit = Pruned([], [], [], []);
+    var hit = Pruned([], [], [], [], [], [], [], [], []);
     match (pp.store.get(pattern)) {
       Some(p) => {
         hit = p;
@@ -7437,11 +7531,12 @@ private def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, 
       }
     }
     if (!empty) {
+      let wl = word_lists(inout wk, w, hit);
       for i in 0 .. len(hit.cost) {
         if (hit.at[i] == hit.at[i + 1]) {
           continue;
         }
-        keep_way(inout wk, e, w, hit.cost[i], hit, i, 0 - 1);
+        keep_way(inout wk, e, hit.cost[i], wl[hit.lid[i]], wl[hit.rid[i]]);
       }
     } else {
       // The next word may link left to this one by the empty connector: each way also with it, first on the right.
@@ -7475,8 +7570,9 @@ private def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, 
         }
       }
       let all = pruned_of(ep, xs);
+      let wl = word_lists(inout wk, w, all);
       for i in 0 .. len(all.cost) {
-        keep_way(inout wk, e, w, all.cost[i], all, i, 0 - 1);
+        keep_way(inout wk, e, all.cost[i], wl[all.lid[i]], wl[all.rid[i]]);
       }
     }
   }
@@ -7494,25 +7590,24 @@ private struct Marks {
 private def marks_of(t: Tables, wk: Work, right_side: Bool) -> Marks {
   let nu = len(t.uppers);
   var all: List<Int> = [];
-  for v in 0 .. wk.n {
-    for i in wk.ws0[v] .. wk.ws0[v + 1] {
-      if (!wk.alive[i]) {
-        continue;
+  var side = 0;
+  if (right_side) {
+    side = 1;
+  }
+  for li in 0 .. len(wk.ls0) {
+    if (!wk.lalive[li] || !wk.lused[li] || wk.lside[li] != side) {
+      continue;
+    }
+    let v = wk.lw[li];
+    let a = wk.ls0[li];
+    let n = wk.lsn[li];
+    for k in 0 .. n {
+      let con = wk.wc[a + k] / 2;
+      var shallow = 0;
+      if (k + 1 == n) {
+        shallow = 1;
       }
-      var a = wk.wl0[i];
-      var n = wk.wln[i];
-      if (right_side) {
-        a = wk.wr0[i];
-        n = wk.wrn[i];
-      }
-      for k in 0 .. n {
-        let con = wk.wc[a + k] / 2;
-        var shallow = 0;
-        if (k + 1 == n) {
-          shallow = 1;
-        }
-        all.append((((v * nu + t.cupper[con]) * t.nc + con) * 2 + shallow) * 256 + wk.wn[a + k]);
-      }
+      all.append((((v * nu + t.cupper[con]) * t.nc + con) * 2 + shallow) * 256 + wk.wn[a + k]);
     }
   }
   all = sort_ints(all);
@@ -7555,77 +7650,86 @@ private def power_pass(t: Tables, inout wk: Work, left_side: Bool) -> Bool {
   let other = marks_of(t, wk, left_side);
   let nu = len(t.uppers);
   var changed = false;
-  for w in 0 .. wk.n {
-    for i in wk.ws0[w] .. wk.ws0[w + 1] {
-      if (!wk.alive[i]) {
-        continue;
-      }
-      var a = wk.wr0[i];
-      var n = wk.wrn[i];
+  var died = false;
+  var side = 1;
+  if (left_side) {
+    side = 0;
+  }
+  for li in 0 .. len(wk.ls0) {
+    if (!wk.lalive[li] || !wk.lused[li] || wk.lside[li] != side) {
+      continue;
+    }
+    let w = wk.lw[li];
+    let a = wk.ls0[li];
+    let n = wk.lsn[li];
+    var prev = w;
+    var ok = true;
+    var k = 0;
+    while (k < n && ok) {
+      let con = wk.wc[a + k] / 2;
+      let shallow = k + 1 == n;
+      let reach = t.creach[con];
+      let up = t.cupper[con];
+      let near = wk.wn[a + k];
+      var found = 0 - 1;
       if (left_side) {
-        a = wk.wl0[i];
-        n = wk.wln[i];
-      }
-      var prev = w;
-      var ok = true;
-      var k = 0;
-      while (k < n && ok) {
-        let con = wk.wc[a + k] / 2;
-        let shallow = k + 1 == n;
-        let reach = t.creach[con];
-        let up = t.cupper[con];
-        let near = wk.wn[a + k];
-        var found = 0 - 1;
-        if (left_side) {
-          var v = imin(near, prev - 1);
-          while (v >= imax(0, w - reach) && found < 0) {
-            let lo = (v * nu + up) * t.nc * 2;
-            var x = first_mark(other, lo);
-            while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
-              let mc = other.key[x] / 2 % t.nc;
-              let ms = other.key[x] % 2 == 1;
-              if ((shallow || ms) && other.near[x] <= w && w - v <= t.creach[mc] && joins(t, mc, con)) {
-                found = v;
-                break;
-              }
-              x += 1;
+        var v = imin(near, prev - 1);
+        while (v >= imax(0, w - reach) && found < 0) {
+          let lo = (v * nu + up) * t.nc * 2;
+          var x = first_mark(other, lo);
+          while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
+            let mc = other.key[x] / 2 % t.nc;
+            let ms = other.key[x] % 2 == 1;
+            if ((shallow || ms) && other.near[x] <= w && w - v <= t.creach[mc] && joins(t, mc, con)) {
+              found = v;
+              break;
             }
-            v -= 1;
+            x += 1;
           }
-          if (found >= 0 && found < near) {
-            wk.wn[a + k] = found;
-            changed = true;
-          }
-        } else {
-          var v = imax(near, prev + 1);
-          while (v <= imin(wk.n - 1, w + reach) && found < 0) {
-            let lo = (v * nu + up) * t.nc * 2;
-            var x = first_mark(other, lo);
-            while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
-              let mc = other.key[x] / 2 % t.nc;
-              let ms = other.key[x] % 2 == 1;
-              if ((shallow || ms) && other.near[x] >= w && v - w <= t.creach[mc] && joins(t, con, mc)) {
-                found = v;
-                break;
-              }
-              x += 1;
-            }
-            v += 1;
-          }
-          if (found >= 0 && found > near) {
-            wk.wn[a + k] = found;
-            changed = true;
-          }
+          v -= 1;
         }
-        ok = found >= 0;
-        prev = found;
-        k += 1;
+        if (found >= 0 && found < near) {
+          wk.wn[a + k] = found;
+          changed = true;
+        }
+      } else {
+        var v = imax(near, prev + 1);
+        while (v <= imin(wk.n - 1, w + reach) && found < 0) {
+          let lo = (v * nu + up) * t.nc * 2;
+          var x = first_mark(other, lo);
+          while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
+            let mc = other.key[x] / 2 % t.nc;
+            let ms = other.key[x] % 2 == 1;
+            if ((shallow || ms) && other.near[x] >= w && v - w <= t.creach[mc] && joins(t, con, mc)) {
+              found = v;
+              break;
+            }
+            x += 1;
+          }
+          v += 1;
+        }
+        if (found >= 0 && found > near) {
+          wk.wn[a + k] = found;
+          changed = true;
+        }
       }
-      if (!ok) {
+      ok = found >= 0;
+      prev = found;
+      k += 1;
+    }
+    if (!ok) {
+      wk.lalive[li] = false;
+      died = true;
+      changed = true;
+    }
+  }
+  if (died) {
+    for i in 0 .. len(wk.alive) {
+      if (wk.alive[i] && (!wk.lalive[wk.wli[i]] || !wk.lalive[wk.wri[i]])) {
         wk.alive[i] = false;
-        changed = true;
       }
     }
+    used_lists(inout wk);
   }
   return changed;
 }
@@ -7654,15 +7758,16 @@ private def rule_pass(t: Tables, inout wk: Work) -> Bool {
     minus.append(u64(0));
     barred.append(u64(0));
   }
-  for i in 0 .. len(wk.alive) {
-    if (!wk.alive[i]) {
+  for li in 0 .. len(wk.ls0) {
+    if (!wk.lalive[li] || !wk.lused[li]) {
       continue;
     }
-    for k in wk.wl0[i] .. wk.wl0[i] + wk.wln[i] {
-      bit_set(inout minus, 0, wk.wc[k] / 2);
-    }
-    for k in wk.wr0[i] .. wk.wr0[i] + wk.wrn[i] {
-      bit_set(inout plus, 0, wk.wc[k] / 2);
+    for k in wk.ls0[li] .. wk.ls0[li] + wk.lsn[li] {
+      if (wk.lside[li] == 0) {
+        bit_set(inout minus, 0, wk.wc[k] / 2);
+      } else {
+        bit_set(inout plus, 0, wk.wc[k] / 2);
+      }
     }
   }
   var any = false;
@@ -7730,23 +7835,21 @@ private def rule_pass(t: Tables, inout wk: Work) -> Bool {
   if (!any) {
     return false;
   }
+  var bad: List<Bool> = [];
+  for li in 0 .. len(wk.ls0) {
+    var b = false;
+    if (wk.lalive[li] && wk.lused[li]) {
+      for k in wk.ls0[li] .. wk.ls0[li] + wk.lsn[li] {
+        if (bit_has(barred, wk.wc[k] / 2)) {
+          b = true;
+        }
+      }
+    }
+    bad.append(b);
+  }
   var dropped = false;
   for i in 0 .. len(wk.alive) {
-    if (!wk.alive[i]) {
-      continue;
-    }
-    var bad = false;
-    for k in wk.wl0[i] .. wk.wl0[i] + wk.wln[i] {
-      if (bit_has(barred, wk.wc[k] / 2)) {
-        bad = true;
-      }
-    }
-    for k in wk.wr0[i] .. wk.wr0[i] + wk.wrn[i] {
-      if (bit_has(barred, wk.wc[k] / 2)) {
-        bad = true;
-      }
-    }
-    if (bad) {
+    if (wk.alive[i] && (bad[wk.wli[i]] || bad[wk.wri[i]])) {
       wk.alive[i] = false;
       dropped = true;
     }
@@ -7776,7 +7879,7 @@ private def prepare_tokens(t: Tables, pp: Prep, grammar: String, toks: List<Link
   var eroots: List<Int> = [];
   words_of(t, grammar, toks, inout words, inout went, inout enames, inout eroots);
   let has_left_wall = len(words) > 0 && words[0].form == "LEFT-WALL" && words[0].end == words[0].start;
-  var wk = Work(len(words), went, [], [], [], [], [], [], [], [], [], [], [], [], false);
+  var wk = Work(len(words), went, [], [], [], [], [], [], [], [], [], [], [], [], false, [], [], [], [], [], [], [], [], [:]);
   gather_cons(t, inout wk, eroots, has_left_wall);
   for w in 0 .. wk.n {
     wk.ws0.append(len(wk.alive));
@@ -7796,6 +7899,7 @@ private def prepare_tokens(t: Tables, pp: Prep, grammar: String, toks: List<Link
   let r1 = power(t, inout wk);
   let ruled = rule_pass(t, inout wk);
   if (ruled) {
+    used_lists(inout wk);
     let r2 = power(t, inout wk);
   }
   // Lists of connectors, farthest first, each (connector, nearest, rest) once; connectors and entries numbered in the

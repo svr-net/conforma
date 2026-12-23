@@ -4,6 +4,8 @@ entries put in the space: 257
 Err(the space LinkDictionary holds a dictionary already: `renew(LinkDictionary)` empties it)
 Err(the space LinkDictionary holds the dictionary of `small`, not of `other`)
 work: 262144
+Err(no link grammar is loaded under the name `other`)
+-1
 0-19 read true passes true checked true whole true cost 0 | 0-2:Wd 0-6:Xp 1-2:D 2-3:Ss 3-5:O 4-5:D 6-7:RW
    LEFT-WALL@0-0[LEFT-WALL] the@0-3[the] dog@4-7[dog] sees@8-12[sees] a@13-14[a] cat@15-18[cat.n] .@18-19[.] RIGHT-WALL@19-19[RIGHT-WALL]
 0-29 read true passes true checked true whole true cost 0 | 0-3:Wd 0-8:Xp 1-3:D 2-3:A 3-4:Ss 4-5:MV 5-7:J 6-7:D 8-9:RW

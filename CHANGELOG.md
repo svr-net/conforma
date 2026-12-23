@@ -28,6 +28,12 @@ Link grammars (`std:links`) are read from a space, by a parser written in Confor
 - When no kept linkage passes the knowledge file's checks, they are all kept and the `Linkage`
   says so; Link Grammar's own parser reads again with one more word left out, and this one does
   not yet (213 of 906 sentences and parts of 100 KB of web text).
+- The ways of a word that share a list of connectors on one side are checked once for that list
+  when what cannot link is pruned, and a formula kept for the sentences to come keeps its lists
+  with it. The 2.5 million ways of the words of 102 sentences of web text, before pruning, hold
+  248,000 different left lists and 188,000 different right ones. Preparing every sentence of
+  100 KB of web text took 12.5 s on one thread instead of 32.4 s once the formulas were kept, and
+  23.6 s instead of 39.8 s the first time, with the same linkages.
 - A function of `std:list` reached by a name of its own (`list.par_collect`) runs on the
   program's threads, as it does under a plain `import`; it ran on one.
 - 102 sentences of web text read in 6.7 to 8.3 s on four threads, 100 KB of it in 58 to 62 s.

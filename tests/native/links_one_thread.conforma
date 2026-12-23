@@ -76,6 +76,11 @@ def run() -> Result<Unit, String> with actor_io, io {
   print(links_reader("other"));
   let r = try links_reader("small");
   print("work:", r.work);
+  // A reader of a grammar the space does not hold reads nothing.
+  var stray = r;
+  stray.name = "other";
+  print(read_links(stray, "the dog runs."));
+  print(link_count(stray, "the dog runs."));
   // Every word linked, at the least cost.
   try show(r, "the dog sees a cat.");
   try show(r, "the big dog runs in the park.");

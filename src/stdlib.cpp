@@ -4266,7 +4266,9 @@ def scores(name: String, treebank: String) -> Result<Scores, String> {
 }
 )conforma";
 
-const char kLinks[] = R"conforma(// std:links - text read by a grammar written as rules: a link grammar.
+// std:links is longer than the 65,536 bytes a C++ compiler must take in one string literal, so it is
+// written in pieces, cut at line ends, and joined once.
+const char kLinks0[] = R"conforma(// std:links - text read by a grammar written as rules: a link grammar.
 //
 // A link grammar is a dictionary: each word with a formula of the links it can make to the
 // words on its left and on its right. A sentence is read when every word is linked and no two
@@ -6324,7 +6326,8 @@ private def sure_of(s: S, inout q: Search, inout f: Forest, l: Int, r: Int, le: 
     var rfirst = true;
     for j in 0 .. len(st.rights) {
       let x = st.rights[j];
-      var one = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.ro);
+)conforma";
+const char kLinks1[] = R"conforma(      var one = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.ro);
       if (st.both[j]) {
         let t = tie(st.w, r, s.lcon[s.dr[st.d]], s.lcon[re]);
         one = join_sorted(one, [t]);
@@ -7880,6 +7883,10 @@ private def cost_tag(ts: List<String>) -> Float {
   return 0.0;
 }
 )conforma";
+const std::string& links_source() {
+  static const std::string text = std::string(kLinks0) + kLinks1;
+  return text;
+}
 
 }  // namespace
 
@@ -7896,7 +7903,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:deflate", kDeflate},
       {"std:json", kJson},
       {"std:grammar", kGrammar},
-      {"std:links", kLinks},
+      {"std:links", links_source()},
   };
   return modules;
 }

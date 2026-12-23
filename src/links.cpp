@@ -187,6 +187,15 @@ struct Rule {
   std::vector<std::string> required;
 };
 
+/// What a link name is to the checks of a whole linkage: for each rule, whether the name is the rule's link and whether it
+/// is one of the links the rule names; whether it is of each set of links of the knowledge file; and the type of the
+/// domain it starts. Worked out once for each name a sentence's linkages have.
+struct LabelFacts {
+  std::vector<bool> trigger, required, bar_trigger, bar_required, cycle;
+  bool ignored = false, starter = false, contained = false, urfl = false, urfl_only = false, left = false, restricted = false;
+  char type = 0;
+};
+
 /// Punctuation split from the middle of a word: a string, or (group >= 0) a regex whose capture group is the punctuation.
 struct Splitter {
   std::string text;
@@ -247,8 +256,10 @@ struct GrammarParts {
   }
   /// The class a word not in the dictionary is of, as the entries of the class; null when it is of none.
   const std::vector<std::uint32_t>* word_class(const std::string& w) const;
-  /// Whether a linkage passes the checks of the knowledge file.
-  bool acceptable(const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels, int words) const;
+  /// What a link name is to the checks of the knowledge file.
+  LabelFacts facts_of(const std::string& label) const;
+  /// Whether a linkage passes the checks of the knowledge file: its links' ends, and what each link's name is to them.
+  bool acceptable(const std::vector<std::pair<int, int>>& ends, const std::vector<const LabelFacts*>& labels, int words) const;
   void prepare();
 };
 
@@ -1199,13 +1210,40 @@ bool any_of_patterns(const std::vector<std::string>& patterns, const std::string
 // linkage, and in its domain (CONTAINS_ONE_RULES); a link bars the rule's links from its domain (CONTAINS_NONE_RULES);
 // a link that must form a cycle has its ends linked without it (FORM_A_CYCLE_RULES); and no link of a domain of a
 // bounded type reaches left of the domain's root (BOUNDED_RULES).
-bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels, int words) const {
-  const std::size_t n = ends.size();
+LabelFacts GrammarParts::facts_of(const std::string& label) const {
+  LabelFacts f;
   for (const Rule& r : rules) {
+    f.trigger.push_back(of_pattern(r.trigger, label));
+    f.required.push_back(any_of_patterns(r.required, label));
+  }
+  for (const Rule& r : bars) {
+    f.bar_trigger.push_back(of_pattern(r.trigger, label));
+    f.bar_required.push_back(any_of_patterns(r.required, label));
+  }
+  for (const std::vector<std::string>& c : cycles) f.cycle.push_back(any_of_patterns(c, label));
+  f.ignored = any_of_patterns(ignored, label);
+  f.starter = any_of_patterns(starters, label);
+  f.contained = any_of_patterns(contained, label);
+  f.urfl = any_of_patterns(urfl_starters, label);
+  f.urfl_only = any_of_patterns(urfl_only_starters, label);
+  f.left = any_of_patterns(left_starters, label);
+  f.restricted = any_of_patterns(restricted, label);
+  for (const auto& [pattern, type] : domain_types) {
+    if (of_pattern(pattern, label)) {
+      f.type = type;
+      break;
+    }
+  }
+  return f;
+}
+
+bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, const std::vector<const LabelFacts*>& labels, int words) const {
+  const std::size_t n = ends.size();
+  for (std::size_t r = 0; r < rules.size(); ++r) {
     bool has = false, met = false;
-    for (std::size_t i = 0; i < n && !has; ++i) has = of_pattern(r.trigger, labels[i]);
+    for (std::size_t i = 0; i < n && !has; ++i) has = labels[i]->trigger[r];
     if (!has) continue;
-    for (std::size_t i = 0; i < n && !met; ++i) met = any_of_patterns(r.required, labels[i]);
+    for (std::size_t i = 0; i < n && !met; ++i) met = labels[i]->required[r];
     if (!met) return false;
   }
   struct Adj {
@@ -1215,7 +1253,7 @@ bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, cons
   std::vector<std::vector<Adj>> adj(static_cast<std::size_t>(words));
   std::vector<bool> skip(n, false);
   for (std::size_t i = 0; i < n; ++i) {
-    if (any_of_patterns(ignored, labels[i])) {
+    if (labels[i]->ignored) {
       skip[i] = true;
       continue;
     }
@@ -1229,9 +1267,7 @@ bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, cons
   };
   std::vector<Domain> domains;
   std::vector<bool> seen(static_cast<std::size_t>(words), false);
-  const auto barred_back = [&](const Adj& a, int root, int w) {
-    return a.word < root && a.word < w && any_of_patterns(restricted, labels[a.link]);
-  };
+  const auto barred_back = [&](const Adj& a, int root, int w) { return a.word < root && a.word < w && labels[a.link]->restricted; };
   // kind 0: from the right word, never through the root; 1: with the root, not leaving it leftwards; 2: from the root,
   // short of the right word; the links to the left of each word reached are gathered (from the root too for kind 0).
   const std::function<void(int, int, int, std::size_t, int)> walk = [&](int w, int root, int right, std::size_t start, int kind) {
@@ -1251,21 +1287,21 @@ bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, cons
     if (skip[i]) continue;
     const int l = ends[i].first, r = ends[i].second;
     const auto begin = [&]() {
-      domains.push_back(Domain{i, 0, {}});
+      domains.push_back(Domain{i, labels[i]->type, {}});
       std::fill(seen.begin(), seen.end(), false);
     };
-    if (any_of_patterns(starters, labels[i])) {
+    if (labels[i]->starter) {
       begin();
-      if (any_of_patterns(contained, labels[i])) domains.back().links.push_back(i);
+      if (labels[i]->contained) domains.back().links.push_back(i);
       walk(r, l, 0, i, 0);
-    } else if (any_of_patterns(urfl_starters, labels[i])) {
+    } else if (labels[i]->urfl) {
       begin();
       domains.back().links.push_back(i);
       walk(r, l, 0, i, 1);
-    } else if (any_of_patterns(urfl_only_starters, labels[i])) {
+    } else if (labels[i]->urfl_only) {
       begin();
       walk(l, l, r, i, 2);
-    } else if (any_of_patterns(left_starters, labels[i])) {
+    } else if (labels[i]->left) {
       begin();
       seen[static_cast<std::size_t>(l)] = true;
       for (const Adj& a : adj[static_cast<std::size_t>(l)]) {
@@ -1273,14 +1309,6 @@ bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, cons
       }
       for (const Adj& a : adj[static_cast<std::size_t>(l)]) {
         if (!seen[static_cast<std::size_t>(a.word)] && a.word != r) walk(a.word, r, 0, i, 0);
-      }
-    }
-  }
-  for (Domain& d : domains) {
-    for (const auto& [pattern, type] : domain_types) {
-      if (of_pattern(pattern, labels[d.start])) {
-        d.type = type;
-        break;
       }
     }
   }
@@ -1295,31 +1323,25 @@ bool GrammarParts::acceptable(const std::vector<std::pair<int, int>>& ends, cons
       }
     }
   }
-  const auto group_has = [&](const std::vector<std::size_t>& g, const std::string& pattern) {
+  const auto group_has = [&](const std::vector<std::size_t>& g, const std::vector<bool> LabelFacts::*which, std::size_t r) {
     for (const std::size_t i : g) {
-      if (of_pattern(pattern, labels[i])) return true;
+      if ((labels[i]->*which)[r]) return true;
     }
     return false;
   };
-  const auto group_has_any = [&](const std::vector<std::size_t>& g, const std::vector<std::string>& patterns) {
-    for (const std::size_t i : g) {
-      if (any_of_patterns(patterns, labels[i])) return true;
-    }
-    return false;
-  };
-  for (const Rule& r : rules) {
+  for (std::size_t r = 0; r < rules.size(); ++r) {
     for (const auto& g : group) {
-      if (group_has(g, r.trigger) && !group_has_any(g, r.required)) return false;
+      if (group_has(g, &LabelFacts::trigger, r) && !group_has(g, &LabelFacts::required, r)) return false;
     }
   }
-  for (const Rule& r : bars) {
+  for (std::size_t r = 0; r < bars.size(); ++r) {
     for (const auto& g : group) {
-      if (group_has(g, r.trigger) && group_has_any(g, r.required)) return false;
+      if (group_has(g, &LabelFacts::bar_trigger, r) && group_has(g, &LabelFacts::bar_required, r)) return false;
     }
   }
-  for (const std::vector<std::string>& cycle : cycles) {
+  for (std::size_t c = 0; c < cycles.size(); ++c) {
     for (std::size_t i = 0; i < n; ++i) {
-      if (!any_of_patterns(cycle, labels[i])) continue;
+      if (!labels[i]->cycle[c]) continue;
       const int a = ends[i].first, b = ends[i].second;
       std::fill(seen.begin(), seen.end(), false);
       std::vector<int> stack{a};
@@ -1657,6 +1679,52 @@ constexpr float kSame = 1e-3F;
 const Value kZero{};
 const Value kOne{0.0F, 1.0};
 
+/// The counts of a sentence's regions by their keys (never 0): a table of open addressing whose size doubles as it fills
+/// past half, so that a lookup is a few probes of one array.
+class Memo {
+ public:
+  Memo() : keys_(kFirst, 0), values_(kFirst) {}
+  std::size_t size() const { return used_; }
+  const Value* find(std::uint64_t k) const {
+    for (std::size_t i = mix(k) & (keys_.size() - 1);; i = (i + 1) & (keys_.size() - 1)) {
+      if (keys_[i] == k) return &values_[i];
+      if (keys_[i] == 0) return nullptr;
+    }
+  }
+  void put(std::uint64_t k, const Value& v) {
+    if ((used_ + 1) * 2 > keys_.size()) grow();
+    place(k, v);
+    ++used_;
+  }
+
+ private:
+  static constexpr std::size_t kFirst = std::size_t{1} << 12;
+  static std::size_t mix(std::uint64_t k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33;
+    return static_cast<std::size_t>(k);
+  }
+  void place(std::uint64_t k, const Value& v) {
+    std::size_t i = mix(k) & (keys_.size() - 1);
+    while (keys_[i] != 0) i = (i + 1) & (keys_.size() - 1);
+    keys_[i] = k;
+    values_[i] = v;
+  }
+  void grow() {
+    std::vector<std::uint64_t> keys(keys_.size() * 2, 0);
+    std::vector<Value> values(keys_.size() * 2);
+    keys.swap(keys_);
+    values.swap(values_);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+      if (keys[i] != 0) place(keys[i], values[i]);
+    }
+  }
+  std::vector<std::uint64_t> keys_;
+  std::vector<Value> values_;
+  std::size_t used_ = 0;
+};
+
 Value times(const Value& a, const Value& b) {
   if (a.count == 0 || b.count == 0) return kZero;
   return Value{a.cost + b.cost, a.count * b.count};
@@ -1730,10 +1798,11 @@ class Parse {
     index();
   }
 
-  /// The kept linkages: their value (least cost, how many), with the fewest null words that give any; -1 nulls when
-  /// none was found.
-  Value solve(int& nulls, int from = 0) {
-    for (int n = from; n <= words_; ++n) {
+
+  /// The kept linkages: their value (least cost, how many), with the fewest null words, from `from` to `most`, that give
+  /// any; -1 nulls when none does.
+  Value solve(int& nulls, int from, int most) {
+    for (int n = from; n <= std::min(words_, most); ++n) {
       const Value v = top(n);
       if (v.count > 0) {
         nulls = n;
@@ -1775,10 +1844,13 @@ class Parse {
       l.entry.assign(static_cast<std::size_t>(words_), kNoEntry);
       collect(root_, k, l);
       std::vector<std::pair<int, int>> ends;
-      std::vector<std::string> labels;
+      std::vector<const LabelFacts*> labels;
       for (const auto& [a, b, ca, cb] : l.links) {
         ends.push_back({a, b});
-        labels.push_back(link_label(g_.cons[ca], g_.cons[cb], g_.uppers));
+        const std::string label = link_label(g_.cons[ca], g_.cons[cb], g_.uppers);
+        auto it = facts_.find(label);
+        if (it == facts_.end()) it = facts_.emplace(label, g_.facts_of(label)).first;
+        labels.push_back(&it->second);
       }
       if (cheapest.empty() || cost <= root_.found[0].cost + kSame) cheapest.push_back(l);
       const bool ok = g_.acceptable(ends, labels, words_);
@@ -2291,8 +2363,7 @@ class Parse {
     if (s.le == 0 && s.re == 0) return s.n == s.R - s.L - 1 ? kOne : kZero;
     if (s.n > s.R - s.L - 1) return kZero;
     const std::uint64_t k = key(s);
-    const auto it = memo_.find(k);
-    if (it != memo_.end()) return it->second;
+    if (const Value* v = memo_.find(k)) return *v;
     Value total;
     terms(s, [&](int, const Disjunct& d, bool, const Region* lefts, int nl, const Region* rights, const bool*, int nr) {
       Value A;
@@ -2303,7 +2374,7 @@ class Parse {
       total = plus(total, times(Value{d.cost, 1.0}, times(A, B)));
     });
     if (memo_.size() >= max_work_) throw TooMuch{};
-    memo_.emplace(k, total);
+    memo_.put(k, total);
     return total;
   }
 
@@ -2323,6 +2394,8 @@ class Parse {
   const GrammarParts& g_;
   std::size_t max_work_;
   std::vector<std::vector<std::uint32_t>> entries_;
+  // What each link name the sentence's linkages have is to the checks of a whole linkage, worked out once.
+  std::unordered_map<std::string, LabelFacts> facts_;
   int words_ = 0;
   std::size_t stride_ = 0;
   std::vector<std::uint64_t> plus_, minus_;
@@ -2332,7 +2405,7 @@ class Parse {
   std::unordered_multimap<std::uint64_t, std::uint32_t> interned_;
   std::vector<std::vector<std::vector<std::uint32_t>>> by_left_, by_right_;
   std::vector<std::vector<std::uint32_t>> starts_;
-  std::unordered_map<std::uint64_t, Value> memo_;
+  Memo memo_;
   // The linkages one by one, cheapest first (lazy k-best enumeration, over the count table): each region not a
   // leaf is a node; each way to link it (a word W, its disjunct, and one region on each side) an edge; a derivation of
   // a node is an edge and which derivation of each region it leads to, found cheapest first as they are asked for.
@@ -2597,7 +2670,9 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
     }
   };
 
-  const auto read_sentence = [&](const std::vector<Tok>& toks, bool whole) {
+  // Reads a sentence's tokens. When no linkage leaves at most `max_nulls` words unlinked, the sentence is added unread
+  // (every word null) if `must`, and otherwise not added: false is returned.
+  const auto read_sentence = [&](const std::vector<Tok>& toks, bool whole, bool must) {
     Sentence s;
     s.start = toks.front().start;
     s.end = toks.back().end;
@@ -2663,19 +2738,22 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
       p.prepare();
       // The fewest null words with which some linkage passes the checks of a whole linkage (each count tried with
       // its cheapest linkages, `tries` of them at most); when none passes, the fewest with which there is a linkage.
+      const int most = static_cast<int>(std::min<std::size_t>(options.max_nulls, 255));
       int nulls = -1;
-      p.solve(nulls);
+      p.solve(nulls, 0, most);
       if (nulls >= 0) {
         const int least = nulls;
         bool kept = false;
-        for (int n = least; n >= 0; p.solve(n, n + 1)) {
+        for (int n = least; n >= 0; p.solve(n, n + 1, most)) {
           if ((kept = p.keep(n, options.tries, s, false))) break;
         }
         if (!kept) p.keep(least, options.tries, s, true);
       } else {
+        if (!must) return false;
         s.nulls = static_cast<int>(s.words.size());
       }
     } catch (const TooMuch&) {
+      if (!must) return false;
       s.whole = false;
       s.nulls = static_cast<int>(s.words.size());
       s.links.clear();
@@ -2686,15 +2764,32 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
       }
     }
     out.push_back(std::move(s));
+    return true;
   };
 
   // A sentence's tokens, read at once or, when there are more than the most a sentence may have, in parts cut after
-  // punctuation.
+  // punctuation. A sentence or part that needs more than `max_nulls` unlinked words is cut in two after the punctuation
+  // nearest its middle, and each half is read the same way; one with no punctuation to cut after is left unread.
   const std::size_t most = std::max<std::size_t>(options.max_words, 4) - 2;
+  const auto cuts_after = [](const std::string& t) { return t == "," || t == ";" || t == ":" || t == "--" || t == "\xE2\x80\x94"; };
+  const std::function<void(const std::vector<Tok>&, bool)> part = [&](const std::vector<Tok>& toks, bool whole) {
+    if (read_sentence(toks, whole, false)) return;
+    std::size_t cut = 0;
+    for (std::size_t k = 1; k < toks.size(); ++k) {
+      const auto off = [&](std::size_t x) { return x > toks.size() / 2 ? x - toks.size() / 2 : toks.size() / 2 - x; };
+      if (cuts_after(toks[k - 1].text) && (cut == 0 || off(k) < off(cut))) cut = k;
+    }
+    if (cut == 0) {
+      read_sentence(toks, whole, true);
+      return;
+    }
+    part(std::vector<Tok>(toks.begin(), toks.begin() + static_cast<long>(cut)), false);
+    part(std::vector<Tok>(toks.begin() + static_cast<long>(cut), toks.end()), false);
+  };
   const auto sentence = [&](std::vector<Tok>& toks) {
     if (toks.empty()) return;
     if (toks.size() <= most) {
-      read_sentence(toks, true);
+      part(toks, true);
       return;
     }
     std::size_t from = 0;
@@ -2702,14 +2797,13 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
       std::size_t to = std::min(toks.size(), from + most);
       if (to < toks.size()) {
         for (std::size_t k = to; k > from + most / 2; --k) {
-          const std::string& t = toks[k - 1].text;
-          if (t == "," || t == ";" || t == ":" || t == "--" || t == "\xE2\x80\x94") {
+          if (cuts_after(toks[k - 1].text)) {
             to = k;
             break;
           }
         }
       }
-      read_sentence(std::vector<Tok>(toks.begin() + static_cast<long>(from), toks.begin() + static_cast<long>(to)), false);
+      part(std::vector<Tok>(toks.begin() + static_cast<long>(from), toks.begin() + static_cast<long>(to)), false);
       from = to;
     }
   };

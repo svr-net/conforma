@@ -13,7 +13,9 @@ notes of a release are its section here (see `.github/release.sh`).
   the dictionary's checks, with the fewest words left unlinked; `links_entries` looks a word up in
   the dictionary. With the project's English
   dictionary (release 5.12.5), it left the same words unlinked as the project's own parser on 96 of
-  97 sentences of web text.
+  97 sentences of web text. A sentence is read with at most 3 words left unlinked
+  (`Options::max_nulls`); one that needs more is cut in two after punctuation and its halves are
+  read the same way, so that text that is not sentences costs a bounded search.
 
 ## 1.4.0
 

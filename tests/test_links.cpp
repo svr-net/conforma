@@ -299,9 +299,52 @@ TEST(links, the_checks_of_a_whole_linkage_choose_among_linkages) {
   // are left unlinked, and what is kept passes.
   Options one_try;
   one_try.tries = 1;
+  one_try.max_nulls = 100;
   const Sentence tried = one("the very tall dog runs.", one_try);
   CHECK(tried.nulls >= 1);
   CHECK(tried.passes);
+  // When none passes within the null words allowed, the cheapest linkage with the fewest is kept, marked as not passing.
+  one_try.max_nulls = 3;
+  const Sentence kept = one("the very tall dog runs.", one_try);
+  CHECK_EQ(kept.nulls, 0);
+  CHECK(!kept.passes);
+  CHECK_EQ(links_of(kept), std::string("0-4:Wd 0-6:Xp 1-4:D 2-3:EA 3-4:A 4-5:Ss 6-7:RW"));
+}
+
+TEST(links, a_sentence_that_needs_more_unlinked_words_than_allowed_is_cut_after_punctuation) {
+  // Read whole, "the very tall dog runs: the cat runs." needs more than three unlinked words (the second "runs" has no
+  // subject the left wall can begin): it is cut after ":", and each half is read; the first leaves "very" and ":"
+  // unlinked (two, as many as allowed).
+  std::vector<Sentence> parts = small().read("the very tall dog runs: the cat runs.");
+  CHECK_EQ(parts.size(), std::size_t{2});
+  if (parts.size() == 2) {
+    CHECK(!parts[0].whole);
+    CHECK_EQ(parts[0].nulls, 2);
+    CHECK_EQ(links_of(parts[0]), std::string("0-4:Wd 0-7:RW 1-4:D 3-4:A 4-5:Ss"));
+    CHECK(!parts[1].whole);
+    CHECK_EQ(parts[1].nulls, 0);
+    CHECK_EQ(links_of(parts[1]), std::string("0-2:Wd 0-4:Xp 1-2:D 2-3:Ss 4-5:RW"));
+  }
+  // With none allowed, the first half still needs some and has no punctuation to cut after but its last word: it is left
+  // unread, every word null; the second is read.
+  Options none;
+  none.max_nulls = 0;
+  parts = small().read("the very tall dog runs: the cat runs.", none);
+  CHECK_EQ(parts.size(), std::size_t{2});
+  if (parts.size() == 2) {
+    CHECK(!parts[0].whole);
+    CHECK_EQ(parts[0].nulls, static_cast<int>(parts[0].words.size()));
+    CHECK(parts[0].links.empty());
+    CHECK_EQ(parts[1].nulls, 0);
+  }
+  // A sentence that reads within the limit is read whole.
+  const Sentence fine = one("the dog runs.", none);
+  CHECK(fine.whole);
+  CHECK_EQ(fine.nulls, 0);
+  // With one allowed, "the very tall dog runs." reads whole with "very" unlinked.
+  Options one_null;
+  one_null.max_nulls = 1;
+  CHECK_EQ(one("the very tall dog runs.", one_null).nulls, 1);
 }
 
 TEST(links, a_named_cost_comes_from_the_dialect) {

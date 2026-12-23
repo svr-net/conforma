@@ -88,6 +88,9 @@ struct Options {
   std::size_t max_work = std::size_t{1} << 22;
   /// The most linkages of a sentence tried, cheapest first, for those that pass the grammar's checks of a whole linkage.
   std::size_t tries = 100000;
+  /// The most words of a sentence left unlinked. A sentence that needs more is cut in two after the punctuation nearest
+  /// its middle, and each half is read the same way; a part with no punctuation to cut after is left unread.
+  std::size_t max_nulls = 3;
 };
 
 /// What a compiled grammar holds (links.cpp).

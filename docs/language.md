@@ -2650,18 +2650,27 @@ read as its lower-case word too. Then the linkages with the fewest words left un
 (null words) are tried, cheapest first, for those that pass the knowledge file's checks;
 when none of 100,000 passes, those with one null word more. All the linkages that pass at
 the least cost one has are kept: every link any of them has is given, with the share of
-them that have it. No linkage is chosen over another that the dictionary costs the same,
-and the same text gives the same linkages. Reading is a function of the name and the text:
-`read_links` may run in `par_collect`.
+them that have it. When none passes with at most 3 null words, the cheapest linkages with
+the fewest are kept, and the `Linkage` says that they do not pass. A sentence that needs
+more than 3 null words to be linked at all is cut in two after the punctuation (a comma,
+semicolon, colon or dash) nearest its middle, and each half is read the same way; a part
+with no punctuation to cut after is left unread, every word null. A sentence of more than
+94 words is read in parts cut after punctuation too. No linkage is chosen over another
+that the dictionary costs the same, and the same text gives the same linkages. Reading is
+a function of the name and the text: `read_links` may run in `par_collect`.
 
 The English dictionary of the Link Grammar project (release 5.12.5: 80,699 words in
 102,874 entries) compiled to 3.15 MB in 153 ms and loaded in 138 ms. On 100 sentences of
 English web text (FineWeb-Edu, 2,120 words), it left the same number of words unlinked as
 the project's own parser on 96 of the 97 that both read whole. The one it did not: the
 project's parser picks among the linkages of a long sentence at random, and gave 3 null
-words in one run and 2 in another, where this gave 5. Reading them took 31.7 s on one
-thread: 110 ms a sentence at the median, 896 ms at the 90th percentile and 3.7 s at most
-(in docker, on the machine these lines were written on).
+words in one run and 2 in another, where this gave 2 (no linkage of it passes the checks
+with 3 or fewer). Reading them took 20.3 s on one thread: 80 ms a sentence at the median,
+522 ms at the 90th percentile and 2.5 s at most (in docker, on the machine these lines were
+written on). Web text that is not all sentences (menus, lists, headings run together) costs
+more: 30 KB of FineWeb-Edu took 234 s, and the project's own parser took 383 s on its first
+23 lines, where this took 104 s. Reading by a link grammar is a search among a sentence's
+linkages, and its cost grows with the cube of a sentence's length.
 
 | Function | Gives |
 |---|---|

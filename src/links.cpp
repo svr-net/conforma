@@ -2569,15 +2569,24 @@ class Parse {
   void expand_word(int w) {
     std::unordered_map<std::uint64_t, bool> alive;
     std::unordered_map<std::uint32_t, std::vector<Draft>> memo;
-    struct Keyed {
-      std::uint32_t entry;
-      Draft d;
-    };
-    std::vector<Keyed> all;
     // A word followed by one that can link left by the empty connector may link to it by that connector, nearest of
     // its connectors to the right, at no cost; not the left wall, which has its own.
     const bool empty = takes_empty(w);
-    for (const std::uint32_t e : entries_[static_cast<std::size_t>(w)]) {
+    std::vector<std::uint32_t> es = entries_[static_cast<std::size_t>(w)];
+    std::sort(es.begin(), es.end());
+    es.erase(std::unique(es.begin(), es.end()), es.end());
+    std::vector<Live>& kept = live_[static_cast<std::size_t>(w)];
+    const auto keep = [&](std::uint32_t e, float cost, const std::uint32_t* l, std::size_t nl, const std::uint32_t* r, std::size_t nr) {
+      Live x;
+      x.cost = cost;
+      x.entry = e;
+      x.left.reserve(nl);
+      x.right.reserve(nr);
+      for (std::size_t i = 0; i < nl; ++i) x.left.push_back(Inst{l[i], w - 1});
+      for (std::size_t i = 0; i < nr; ++i) x.right.push_back(Inst{r[i], w + 1});
+      kept.push_back(std::move(x));
+    };
+    for (const std::uint32_t e : es) {
       EntryStore& st = g_.store_of(e);
       std::vector<std::uint64_t> pattern((st.keys.size() + 63) / 64, 0);
       for (std::size_t k = 0; k < st.keys.size(); ++k) {
@@ -2590,60 +2599,58 @@ class Parse {
       while (hit != nullptr && hit->pattern != pattern) hit = hit->next;
       std::unique_ptr<Pruned> made;
       if (hit == nullptr) {
+        // The entry's disjuncts for this pattern, sorted by their connectors and each kept once at its least cost.
+        std::vector<Draft> ds = expand(g_.entries[e].root, w, memo, alive);
+        std::sort(ds.begin(), ds.end(), [](const Draft& x, const Draft& y) {
+          if (x.left != y.left) return x.left < y.left;
+          if (x.right != y.right) return x.right < y.right;
+          return x.cost < y.cost;
+        });
         made = std::make_unique<Pruned>();
         made->pattern = pattern;
-        for (const Draft& d : expand(g_.entries[e].root, w, memo, alive)) {
-          made->cost.push_back(d.cost);
+        for (std::size_t i = 0; i < ds.size(); ++i) {
+          if (i > 0 && ds[i].left == ds[i - 1].left && ds[i].right == ds[i - 1].right) continue;
+          made->cost.push_back(ds[i].cost);
           made->at.push_back(static_cast<std::uint32_t>(made->conns.size()));
-          made->lefts.push_back(static_cast<std::uint16_t>(d.left.size()));
-          made->conns.insert(made->conns.end(), d.left.begin(), d.left.end());
-          made->conns.insert(made->conns.end(), d.right.begin(), d.right.end());
+          made->lefts.push_back(static_cast<std::uint16_t>(ds[i].left.size()));
+          made->conns.insert(made->conns.end(), ds[i].left.begin(), ds[i].left.end());
+          made->conns.insert(made->conns.end(), ds[i].right.begin(), ds[i].right.end());
         }
         made->at.push_back(static_cast<std::uint32_t>(made->conns.size()));
         hit = made.get();
       }
-      for (std::size_t i = 0; i < hit->cost.size(); ++i) {
-        Draft d;
-        d.cost = hit->cost[i];
-        const std::uint32_t a = hit->at[i], m = a + hit->lefts[i], b = hit->at[i + 1];
-        d.left.assign(hit->conns.begin() + a, hit->conns.begin() + m);
-        d.right.assign(hit->conns.begin() + m, hit->conns.begin() + b);
-        if (empty) {
+      const std::uint32_t* c = hit->conns.data();
+      if (!empty) {
+        // Already sorted and each once: a disjunct with no connector stands apart and is not kept.
+        for (std::size_t i = 0; i < hit->cost.size(); ++i) {
+          const std::uint32_t a = hit->at[i], m = a + hit->lefts[i], b = hit->at[i + 1];
+          if (a == b) continue;
+          keep(e, hit->cost[i], c + a, m - a, c + m, b - m);
+        }
+      } else {
+        std::vector<Draft> all;
+        for (std::size_t i = 0; i < hit->cost.size(); ++i) {
+          const std::uint32_t a = hit->at[i], m = a + hit->lefts[i], b = hit->at[i + 1];
+          Draft d;
+          d.cost = hit->cost[i];
+          d.left.assign(c + a, c + m);
+          d.right.assign(c + m, c + b);
           Draft z = d;
           z.right.insert(z.right.begin(), g_.empty_con << 1);
-          all.push_back(Keyed{e, std::move(z)});
+          all.push_back(std::move(z));
+          if (a != b) all.push_back(std::move(d));
         }
-        if (d.left.empty() && d.right.empty()) continue;
-        all.push_back(Keyed{e, std::move(d)});
+        std::sort(all.begin(), all.end(), [](const Draft& x, const Draft& y) {
+          if (x.left != y.left) return x.left < y.left;
+          if (x.right != y.right) return x.right < y.right;
+          return x.cost < y.cost;
+        });
+        for (std::size_t i = 0; i < all.size(); ++i) {
+          if (i > 0 && all[i].left == all[i - 1].left && all[i].right == all[i - 1].right) continue;
+          keep(e, all[i].cost, all[i].left.data(), all[i].left.size(), all[i].right.data(), all[i].right.size());
+        }
       }
       if (made != nullptr) (void)g_.keep_pattern(st, std::move(made));
-      continue;
-      for (const Draft& d : expand(g_.entries[e].root, w, memo, alive)) {
-        if (empty) {
-          Draft z = d;
-          z.right.insert(z.right.begin(), g_.empty_con << 1);
-          all.push_back(Keyed{e, std::move(z)});
-        }
-        // A disjunct must link: a word whose disjunct has no connector stands apart.
-        if (d.left.empty() && d.right.empty()) continue;
-        all.push_back(Keyed{e, d});
-      }
-    }
-    std::sort(all.begin(), all.end(), [](const Keyed& a, const Keyed& b) {
-      if (a.entry != b.entry) return a.entry < b.entry;
-      if (a.d.left != b.d.left) return a.d.left < b.d.left;
-      if (a.d.right != b.d.right) return a.d.right < b.d.right;
-      return a.d.cost < b.d.cost;
-    });
-    std::vector<Live>& kept = live_[static_cast<std::size_t>(w)];
-    for (std::size_t i = 0; i < all.size(); ++i) {
-      if (i > 0 && all[i].entry == all[i - 1].entry && all[i].d.left == all[i - 1].d.left && all[i].d.right == all[i - 1].d.right) continue;
-      Live l;
-      l.cost = all[i].d.cost;
-      l.entry = all[i].entry;
-      for (const std::uint32_t c : all[i].d.left) l.left.push_back(Inst{c, w - 1});
-      for (const std::uint32_t c : all[i].d.right) l.right.push_back(Inst{c, w + 1});
-      kept.push_back(std::move(l));
     }
   }
 
@@ -3695,6 +3702,117 @@ std::string pack_readings(const std::vector<Reading>& readings) {
     w.u8(r.passes ? 1 : 0);
     w.u8(r.checked ? 1 : 0);
     w.u8(r.whole ? 1 : 0);
+  }
+  return w.out;
+}
+
+std::string Grammar::class_of(const std::string& word) const {
+  const GrammarParts& g = *p_;
+  for (std::size_t i = 0; i < g.classes.size(); ++i) {
+    bool hit = false, barred = false;
+    for (std::size_t k = 0; k < g.classes[i].patterns.size(); ++k) {
+      if (!std::regex_search(word, g.class_patterns[i][k])) continue;
+      if (g.classes[i].patterns[k].negated) {
+        barred = true;
+      } else {
+        hit = true;
+      }
+    }
+    if (hit && !barred && g.find(g.classes[i].name) != nullptr) return g.classes[i].name;
+  }
+  return {};
+}
+
+std::string Grammar::dictionary() const {
+  const GrammarParts& g = *p_;
+  Writer w;
+  w.var(g.uppers.size());
+  for (const std::string& u : g.uppers) w.text(u);
+  w.var(g.cons.size());
+  for (const Con& c : g.cons) {
+    w.text(c.name);
+    w.integer(static_cast<std::int64_t>(c.upper));
+    w.text(c.lower);
+    w.text(c.hd == 0 ? std::string() : std::string(1, static_cast<char>(c.hd)));
+    w.integer(c.limit == kUnlimited ? -1 : static_cast<std::int64_t>(c.limit == 0 ? g.short_length : c.limit));
+  }
+  w.var(g.nodes.size());
+  for (const Node& n : g.nodes) {
+    w.integer(n.type);
+    w.integer(n.type == kCon ? (n.dir == '+' ? 1 : -1) : 0);
+    w.u8(n.multi ? 1 : 0);
+    w.f64(n.cost);
+    w.integer(n.type == kCon ? static_cast<std::int64_t>(n.con) : -1);
+    w.var(n.type == kCon ? 0 : n.count);
+    if (n.type != kCon) {
+      for (std::uint32_t i = 0; i < n.count; ++i) w.integer(static_cast<std::int64_t>(g.kids[n.first + i]));
+    }
+  }
+  w.var(g.entries.size());
+  for (const Entry& e : g.entries) {
+    w.text(e.name);
+    w.integer(static_cast<std::int64_t>(e.root));
+  }
+  std::vector<const std::pair<const std::string, std::vector<std::uint32_t>>*> words;
+  words.reserve(g.words.size());
+  for (const auto& kv : g.words) words.push_back(&kv);
+  std::sort(words.begin(), words.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+  w.var(words.size());
+  for (const auto* kv : words) {
+    w.text(kv->first);
+    w.var(kv->second.size());
+    for (const std::uint32_t e : kv->second) w.integer(static_cast<std::int64_t>(e));
+  }
+  w.var(g.classes.size());
+  for (const WordClass& k : g.classes) w.text(k.name);
+  const auto ids = [&w](const std::vector<std::uint32_t>& xs) {
+    w.var(xs.size());
+    for (const std::uint32_t x : xs) w.integer(static_cast<std::int64_t>(x));
+  };
+  ids(g.left_wall);
+  ids(g.right_wall);
+  ids(g.unknown);
+  std::vector<std::int64_t> joins;
+  for (std::size_t a = 0; a < g.cons.size(); ++a) {
+    for (std::size_t b = 0; b < g.cons.size(); ++b) {
+      if ((g.matches[a * g.stride + b / 64] >> (b % 64)) & 1U) {
+        joins.push_back(static_cast<std::int64_t>(a));
+        joins.push_back(static_cast<std::int64_t>(b));
+      }
+    }
+  }
+  w.var(joins.size());
+  for (const std::int64_t x : joins) w.integer(x);
+  w.f64(g.max_cost);
+  w.integer(g.short_length);
+  w.integer(g.empty_con >= g.cons.size() ? -1 : static_cast<std::int64_t>(g.empty_con));
+  const auto flags = [&w](const std::vector<bool>& xs, std::size_t n) {
+    w.var(n);
+    for (std::size_t i = 0; i < n; ++i) w.u8(i < xs.size() && xs[i] ? 1 : 0);
+  };
+  flags(g.empty_left, g.entries.size());
+  flags(g.common_entity, g.entries.size());
+  flags(g.entity, g.entries.size());
+  w.var(g.quotes.size());
+  for (const std::string& q : g.quotes) w.text(q);
+  w.var(g.bullets.size());
+  for (const std::string& b : g.bullets) w.text(b);
+  // The rules that a link needs another: the trigger as written, the connectors it names, and the pairs of connectors
+  // (the left word's, the right word's) that make a link it needs.
+  w.var(g.rules.size());
+  for (std::size_t r = 0; r < g.rules.size(); ++r) {
+    w.text(g.rules[r].trigger);
+    std::vector<std::int64_t> trig;
+    for (std::size_t c = 0; c < g.cons.size(); ++c) {
+      if ((g.rule_triggers[r][c / 64] >> (c % 64)) & 1U) trig.push_back(static_cast<std::int64_t>(c));
+    }
+    w.var(trig.size());
+    for (const std::int64_t c : trig) w.integer(c);
+    w.var(g.rule_pairs[r].size() * 2);
+    for (const auto& [a, b] : g.rule_pairs[r]) {
+      w.integer(static_cast<std::int64_t>(a));
+      w.integer(static_cast<std::int64_t>(b));
+    }
   }
   return w.out;
 }

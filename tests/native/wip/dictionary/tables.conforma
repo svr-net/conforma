@@ -1,0 +1,371 @@
+// The dictionary read back from its space, into flat tables for reading sentences: every connector, every node of the
+// formulas, every word's kind and every kind's entries, the settings and the rules. Nothing here comes from anywhere
+// but the space `Dictionary`.
+import "dict.conforma";
+
+struct Tables {
+  uppers: List<String>,
+  cname: List<String>,
+  cupper: List<Int>,
+  clower: List<String>,
+  chead: List<String>,
+  creach: List<Int>,
+  nc: Int,
+  stride: Int,
+  mbits: List<U64>,
+  // the label of the link two connectors make, by `a * nc + b`, for the pairs that join
+  labels: Map<Int, String>,
+  nkind: List<Int>,
+  ndir: List<Int>,
+  nmulti: List<Bool>,
+  ncost: List<Float>,
+  ncon: List<Int>,
+  nk0: List<Int>,
+  nkids: List<Int>,
+  word_kind: Map<String, Int>,
+  ksuf: List<List<String>>,
+  kroot: List<List<Int>>,
+  // per node, for the roots of entries: whether the formula has the marker of a common noun or adjective that may name
+  // something when capitalized (XXXGIVEN), of a name (XXXENTITY), and whether it can link left by the empty connector
+  rcommon: List<Bool>,
+  rentity: List<Bool>,
+  rempty: List<Bool>,
+  // per node, for the roots of entries: the connector keys (con * 2 + 1 for the right side) of its formula, sorted
+  rkeys: Map<Int, List<Int>>,
+  max_cost: Float,
+  short_length: Int,
+  empty_con: Int,
+  quotes: List<String>,
+  bullets: List<String>,
+  rtrigger: List<String>,
+  rcons: List<List<Int>>,
+  rpairs: List<List<Int>>,
+  left_wall: Int,
+  right_wall: Int,
+  unknown: Int,
+}
+
+def after(t: String, head: String) -> String {
+  return slice(t, len(head), len(t));
+}
+
+def tag_value(ts: List<String>, head: String) -> String {
+  for t in ts {
+    if (starts_with(t, head)) {
+      return after(t, head);
+    }
+  }
+  return "";
+}
+
+def is_lower_byte(b: U8) -> Bool {
+  return b >= 97 && b <= 122;
+}
+
+def is_upper_byte(b: U8) -> Bool {
+  return b >= 65 && b <= 90;
+}
+
+def joins(t: Tables, a: Int, b: Int) -> Bool {
+  return ((t.mbits[a * t.stride + b / 64] >> u64(b % 64)) & u64(1)) != u64(0);
+}
+
+// Whether a formula holds a connector of the name `name` (any side), or the connector `con` on the left.
+def holds_name(t: Tables, root: Int, name: String) -> Bool {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      if (t.cname[t.ncon[id]] == name) {
+        return true;
+      }
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  return false;
+}
+
+def holds_left(t: Tables, root: Int, con: Int) -> Bool {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      if (t.ncon[id] == con && t.ndir[id] < 0) {
+        return true;
+      }
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  return false;
+}
+
+def keys_of(t: Tables, root: Int) -> List<Int> {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  var keys: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      var k = t.ncon[id] * 2;
+      if (t.ndir[id] > 0) {
+        k += 1;
+      }
+      keys[k] = true;
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  var out = keys(keys);
+  out.sort();
+  return out;
+}
+
+def node_of(name: String) -> Int {
+  return unwrap_or(parse_int(after(name, "f:")), -1);
+}
+
+def tables_from_space() -> Tables with actor_io {
+  let st = tags(Dictionary, "=SETTINGS");
+  var quotes: List<String> = [];
+  var bullets: List<String> = [];
+  for x in st {
+    if (starts_with(x, "quote:")) {
+      quotes.append(after(x, "quote:"));
+    }
+    if (starts_with(x, "bullet:")) {
+      bullets.append(after(x, "bullet:"));
+    }
+  }
+  // The kinds of link and their connectors: each connector is the right end inside the sphere of its kind of link.
+  var uppers: List<String> = [];
+  var cname: List<String> = [];
+  var cupper: List<Int> = [];
+  var clower: List<String> = [];
+  var chead: List<String> = [];
+  var creach: List<Int> = [];
+  var cid: Map<String, Int> = [:];
+  var pairs: List<String> = [];
+  for u in edges_out(Dictionary, "=SETTINGS", "link kind") {
+    let ui = len(uppers);
+    uppers.append(after(u, "u:"));
+    for h in under(Dictionary, u) {
+      if (starts_with(h.name, "r:")) {
+        let name = after(h.name, "r:");
+        cid[name] = len(cname);
+        cname.append(name);
+        cupper.append(ui);
+        // The connector's name is its head mark (h or d, when it has one), its upper part, then its subscript.
+        let b = bytes(name);
+        let ub = bytes(uppers[ui]);
+        var head = "";
+        var at = 0;
+        if (len(b) > len(ub) && is_lower_byte(b[0]) && slice(b, 1, 1 + len(ub)) == ub) {
+          head = text([b[0]]);
+          at = 1;
+        }
+        clower.append(text(slice(b, at + len(ub), len(b))));
+        chead.append(head);
+        creach.append(unwrap_or(parse_int(tag_value(tags(Dictionary, h.name), "reach:")), 16));
+      } else if (starts_with(h.name, "j:")) {
+        pairs.append(h.name);
+      }
+    }
+  }
+  let nc = len(cname);
+  let stride = (nc + 63) / 64;
+  var mbits: List<U64> = [];
+  for i in 0 .. nc * stride {
+    mbits.append(u64(0));
+  }
+  var labels: Map<Int, String> = [:];
+  for p in pairs {
+    let two = ends(Dictionary, p);
+    let a = cid[after(two[0], "r:")];
+    let b = cid[after(two[1], "l:")];
+    mbits[a * stride + b / 64] = mbits[a * stride + b / 64] | (u64(1) << u64(b % 64));
+    labels[a * nc + b] = tags(Dictionary, p)[0];
+  }
+  // The kinds of word: the words inside each sphere, and the formulas of its entries by its edges.
+  var word_kind: Map<String, Int> = [:];
+  var ksuf: List<List<String>> = [];
+  var kroot: List<List<Int>> = [];
+  var roots: List<Int> = [];
+  for k in edges_out(Dictionary, "=SETTINGS", "kind") {
+    let ki = len(ksuf);
+    for h in under(Dictionary, k) {
+      if (starts_with(h.name, "w:")) {
+        word_kind[after(h.name, "w:")] = ki;
+      }
+    }
+    var sufs: List<String> = [];
+    var rs: List<Int> = [];
+    for e in edges_of(Dictionary, k) {
+      if (e[0] == k) {
+        sufs.append(e[1]);
+        rs.append(node_of(e[2]));
+        roots.append(node_of(e[2]));
+      }
+    }
+    ksuf.append(sufs);
+    kroot.append(rs);
+  }
+  // The rules.
+  var rtrigger: List<String> = [];
+  var rcons: List<List<Int>> = [];
+  var rpairs: List<List<Int>> = [];
+  for q in edges_out(Dictionary, "=SETTINGS", "rule") {
+    rtrigger.append(tag_value(tags(Dictionary, q), "trigger:"));
+    var cs: List<Int> = [];
+    for x in edges_out(Dictionary, q, "trigger") {
+      cs.append(cid[after(x, "r:")]);
+    }
+    rcons.append(cs);
+    var ps: List<Int> = [];
+    for p in edges_out(Dictionary, q, "needs") {
+      let two = ends(Dictionary, p);
+      ps.append(cid[after(two[0], "r:")]);
+      ps.append(cid[after(two[1], "l:")]);
+    }
+    rpairs.append(ps);
+  }
+  // The formulas: every node reached from a root, by its tags and edges.
+  var kind_of: Map<Int, Int> = [:];
+  var dir_of: Map<Int, Int> = [:];
+  var multi_of: Map<Int, Bool> = [:];
+  var cost_of: Map<Int, Float> = [:];
+  var con_of: Map<Int, Int> = [:];
+  var kids_of: Map<Int, List<Int>> = [:];
+  var most = 0;
+  var stack = roots;
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(kind_of, id)) {
+      continue;
+    }
+    if (id > most) {
+      most = id;
+    }
+    let name = node_name(id);
+    let ts = tags(Dictionary, name);
+    cost_of[id] = cost_tag(ts);
+    if (contains(ts, "con")) {
+      kind_of[id] = 0;
+      var to = edges_out(Dictionary, name, "1");
+      multi_of[id] = false;
+      if (len(to) == 0) {
+        to = edges_out(Dictionary, name, "@");
+        multi_of[id] = true;
+      }
+      if (starts_with(to[0], "r:")) {
+        dir_of[id] = 1;
+        con_of[id] = cid[after(to[0], "r:")];
+      } else {
+        dir_of[id] = 0 - 1;
+        con_of[id] = cid[after(to[0], "l:")];
+      }
+    } else {
+      if (contains(ts, "and")) {
+        kind_of[id] = 1;
+      } else {
+        kind_of[id] = 2;
+      }
+      var ks: List<Int> = [];
+      for x in edges_out(Dictionary, name, "kid") {
+        let kid = node_of(x);
+        ks.append(kid);
+        stack.append(kid);
+      }
+      kids_of[id] = ks;
+    }
+  }
+  var nkind: List<Int> = [];
+  var ndir: List<Int> = [];
+  var nmulti: List<Bool> = [];
+  var ncost: List<Float> = [];
+  var ncon: List<Int> = [];
+  var nk0: List<Int> = [];
+  var nkids: List<Int> = [];
+  for id in 0 .. most + 1 {
+    nk0.append(len(nkids));
+    if (has(kind_of, id)) {
+      nkind.append(kind_of[id]);
+      ncost.append(cost_of[id]);
+      if (kind_of[id] == 0) {
+        ndir.append(dir_of[id]);
+        nmulti.append(multi_of[id]);
+        ncon.append(con_of[id]);
+      } else {
+        ndir.append(0);
+        nmulti.append(false);
+        ncon.append(0 - 1);
+        for x in kids_of[id] {
+          nkids.append(x);
+        }
+      }
+    } else {
+      nkind.append(1);
+      ncost.append(0.0);
+      ndir.append(0);
+      nmulti.append(false);
+      ncon.append(0 - 1);
+    }
+  }
+  nk0.append(len(nkids));
+  var empty_con = 0 - 1;
+  let en = tag_value(st, "empty:");
+  if (en != "") {
+    empty_con = cid[en];
+  }
+  var t = Tables(uppers, cname, cupper, clower, chead, creach, nc, stride, mbits, labels, nkind, ndir, nmulti, ncost, ncon, nk0, nkids,
+                 word_kind, ksuf, kroot, [], [], [], [:], unwrap_or(parse_float(tag_value(st, "max_cost:")), 10.0),
+                 unwrap_or(parse_int(tag_value(st, "short:")), 16), empty_con, quotes, bullets, rtrigger, rcons, rpairs, 0, 0, 0);
+  var rcommon: List<Bool> = [];
+  var rentity: List<Bool> = [];
+  var rempty: List<Bool> = [];
+  for id in 0 .. most + 1 {
+    rcommon.append(false);
+    rentity.append(false);
+    rempty.append(false);
+  }
+  var rkeys: Map<Int, List<Int>> = [:];
+  for r in roots {
+    if (!has(rkeys, r)) {
+      rcommon[r] = holds_name(t, r, "XXXGIVEN");
+      rentity[r] = holds_name(t, r, "XXXENTITY");
+      if (empty_con >= 0) {
+        rempty[r] = holds_left(t, r, empty_con);
+      }
+      rkeys[r] = keys_of(t, r);
+    }
+  }
+  t.rcommon = rcommon;
+  t.rentity = rentity;
+  t.rempty = rempty;
+  t.rkeys = rkeys;
+  t.left_wall = unwrap_or(get(word_kind, "=LEFT-WALL"), 0 - 1);
+  t.right_wall = unwrap_or(get(word_kind, "=RIGHT-WALL"), 0 - 1);
+  t.unknown = unwrap_or(get(word_kind, "=UNKNOWN"), 0 - 1);
+  return t;
+}

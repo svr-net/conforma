@@ -5245,6 +5245,17 @@ struct Checker::Impl {
       }
       return result_of(list_of(make(K::U8)), make(K::String));
     }
+    if (fn == "links_class") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), make(K::String), "the word");
+      }
+      return result_of(make(K::String), make(K::String));
+    }
+    if (fn == "links_dictionary") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
     if (fn == "links_names") {
       if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
       return result_of(list_of(make(K::String)), make(K::String));

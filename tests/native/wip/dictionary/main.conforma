@@ -1,0 +1,223 @@
+system { threads: 4 }
+
+import "prep.conforma";
+
+def read_all(path: String) -> Result<Bytes, String> with io {
+  let f = try open(path);
+  var out: Bytes = [];
+  while (true) {
+    let chunk = try read(f, 1 << 20);
+    if (len(chunk) == 0) {
+      break;
+    }
+    for b in chunk {
+      out.append(b);
+    }
+  }
+  try close(f);
+  return Ok(out);
+}
+
+def ms(t0: Int) -> Int with io {
+  return (clock_ns() - t0) / 1000000;
+}
+
+// The links of a reading as text, sorted: "3-7 Ss", one for each.
+def link_texts(p: Prepared, ties: List<Int>) -> List<String> {
+  var out: List<String> = [];
+  for x in ties {
+    out.append(str(tie_a(x)) + "-" + str(tie_b(x)) + " " + label(p, tie_ca(x), tie_cb(x)));
+  }
+  out.sort();
+  return out;
+}
+
+def entry_texts(p: Prepared, uses: List<List<Int>>) -> List<String> {
+  var out: List<String> = [];
+  for w in 0 .. len(uses) {
+    for e in uses[w] {
+      out.append(str(w) + " " + p.entries[e]);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+def ways_per_word(p: Prepared) -> List<Int> {
+  var out: List<Int> = [];
+  for w in p.words {
+    out.append(0);
+  }
+  for d in p.disjuncts {
+    out[d.word] += 1;
+  }
+  return out;
+}
+
+struct Tally {
+  sentences: Int,
+  words_differ: Int,
+  ways_differ: Int,
+  readings_differ: Int,
+  cpp_prep: Int,
+  conf_prep: Int,
+  cpp_read: Int,
+  conf_read: Int,
+}
+
+def run(gpath: String, spath: String, tpath: String, mode: String, work: Int) -> Result<Unit, String> with io, actor_io {
+  let g = try read_all(gpath);
+  try links_load("en", g);
+  var t0 = clock_ns();
+  if (mode == "build") {
+    let d: Dict = try unpack(try links_dictionary("en"));
+    let b = build(d);
+    print("space built in " + str(ms(t0)) + " ms: " + str(size(Dictionary)) + " entries, " + str(edge_count(Dictionary)) + " edges");
+    let c = check(d);
+    print("read back: words " + str(c.words_wrong) + " wrong of " + str(c.words) + ", nodes " + str(c.nodes_wrong) + " wrong of " + str(c.nodes) +
+          ", joins " + str(c.joins_wrong) + " wrong of " + str(c.joins));
+    let saved = save_bytes(Dictionary);
+    let f = try create(spath);
+    try write(f, saved);
+    try close(f);
+    print("saved " + str(len(saved)) + " bytes");
+  } else {
+    let saved = try read_all(spath);
+    let n = try load_bytes(Dictionary, saved);
+    print("space loaded in " + str(ms(t0)) + " ms: " + str(n) + " entries");
+  }
+  t0 = clock_ns();
+  let t = tables_from_space();
+  print("tables read from the space in " + str(ms(t0)) + " ms: " + str(t.nc) + " connectors, " + str(len(t.nkind)) + " nodes, " +
+        str(len(t.word_kind)) + " words, " + str(len(t.ksuf)) + " kinds, " + str(len(t.rtrigger)) + " rules");
+  // The flags of each entry as the space gives them, against the dictionary's own.
+  if (mode == "build") {
+    let d: Dict = try unpack(try links_dictionary("en"));
+    var wrong = 0;
+    for e in 0 .. len(d.entries) {
+      let r = d.entries[e].root;
+      if (t.rcommon[r] != d.common_entity[e] || t.rentity[r] != d.entity[e] || t.rempty[r] != d.empty_left[e]) {
+        wrong += 1;
+      }
+    }
+    print("entry flags from the formulas: " + str(wrong) + " wrong of " + str(len(d.entries)));
+  }
+  var pp = prep();
+  var y = Tally(0, 0, 0, 0, 0, 0, 0, 0);
+  let data = text(try read_all(tpath));
+  for line in lines(data) {
+    if (len(line) == 0) {
+      continue;
+    }
+    let sentences: List<List<LinkToken>> = try unpack(try links_sentences("en", line));
+    for toks in sentences {
+      if (len(toks) == 0) {
+        continue;
+      }
+      y.sentences += 1;
+      var forms: List<String> = [];
+      var starts: List<Int> = [];
+      var ends: List<Int> = [];
+      for x in toks {
+        forms.append(x.form);
+        starts.append(x.start);
+        ends.append(x.end);
+      }
+      var t1 = clock_ns();
+      let pc: Prepared = try unpack(try links_prepare("en", forms, starts, ends));
+      y.cpp_prep += clock_ns() - t1;
+      t1 = clock_ns();
+      let pm = prepare_tokens(t, inout pp, "en", toks);
+      y.conf_prep += clock_ns() - t1;
+      var wf: List<String> = [];
+      for w in pc.words {
+        wf.append(w.form + "/" + str(w.guessed));
+      }
+      var wm: List<String> = [];
+      for w in pm.words {
+        wm.append(w.form + "/" + str(w.guessed));
+      }
+      if (wf != wm) {
+        y.words_differ += 1;
+        print("words differ: " + str(wf) + " | " + str(wm));
+        continue;
+      }
+      let wc = ways_per_word(pc);
+      let wmw = ways_per_word(pm);
+      if (wc != wmw || pc.fits != pm.fits) {
+        y.ways_differ += 1;
+        if (y.ways_differ <= 5) {
+          print("ways differ in " + str(forms) + ": " + str(wc) + " | " + str(wmw));
+        }
+      }
+      if (mode == "loadv") {
+        print("? " + str(forms));
+      }
+      t1 = clock_ns();
+      let fc = read_sentence(pc, "en", work);
+      if (mode == "loadv") {
+        print("  C++ read");
+      }
+      y.cpp_read += clock_ns() - t1;
+      t1 = clock_ns();
+      let fm = read_sentence(pm, "en", work);
+      y.conf_read += clock_ns() - t1;
+      let same = fc.read == fm.read && fc.left_out == fm.left_out && link_texts(pc, fc.sure) == link_texts(pm, fm.sure) &&
+                 link_texts(pc, fc.some) == link_texts(pm, fm.some) && fc.passes == fm.passes && fc.checked == fm.checked &&
+                 entry_texts(pc, fc.uses) == entry_texts(pm, fm.uses);
+      if (!same) {
+        y.readings_differ += 1;
+        if (fc.passes != fm.passes || fc.checked != fm.checked) {
+          print("  passes " + str(fc.passes) + "/" + str(fm.passes) + " checked " + str(fc.checked) + "/" + str(fm.checked));
+        }
+        if (link_texts(pc, fc.sure) != link_texts(pm, fm.sure)) {
+          print("  sure C++ " + str(link_texts(pc, fc.sure)));
+          print("  sure Cf  " + str(link_texts(pm, fm.sure)));
+        }
+        if (link_texts(pc, fc.some) != link_texts(pm, fm.some)) {
+          print("  some differ");
+        }
+        let ec = entry_texts(pc, fc.uses);
+        let em = entry_texts(pm, fm.uses);
+        if (ec != em) {
+          for x in ec {
+            if (!contains(em, x)) {
+              print("  only C++: " + x);
+            }
+          }
+          for x in em {
+            if (!contains(ec, x)) {
+              print("  only Cf: " + x);
+            }
+          }
+        }
+        if (y.readings_differ <= 5) {
+          print("reading differs in " + str(forms) + ": sure " + str(len(fc.sure)) + "/" + str(len(fm.sure)) + " some " + str(len(fc.some)) + "/" +
+                str(len(fm.some)) + " out " + str(fc.left_out) + "/" + str(fm.left_out));
+        }
+      }
+    }
+  }
+  print(str(y.sentences) + " sentences: words differ in " + str(y.words_differ) + ", ways differ in " + str(y.ways_differ) + ", readings differ in " +
+        str(y.readings_differ));
+  print("prepare: C++ " + str(y.cpp_prep / 1000000) + " ms, Conforma from the space " + str(y.conf_prep / 1000000) + " ms (" + str(pp.hits) +
+        " formulas found written out, " + str(pp.misses) + " written out)");
+  print("read: of C++'s " + str(y.cpp_read / 1000000) + " ms, of Conforma's " + str(y.conf_read / 1000000) + " ms");
+  return Ok();
+}
+
+def main(args: List<String>) -> Int with io, actor_io {
+  var work = 262144;
+  if (len(args) > 4) {
+    work = unwrap_or(parse_int(args[4]), work);
+  }
+  match (run(args[0], args[1], args[2], args[3], work)) {
+    Ok() => {
+      return 0;
+    }
+    Err(e) => {
+      print("error: " + e);
+      return 1;
+    }
+  }
+}

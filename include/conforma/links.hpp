@@ -225,6 +225,14 @@ class Grammar {
   /// a word it does not list (its classes, which `read` gives such a word, are not looked at).
   std::vector<std::string> entries_of(const std::string& word) const;
 
+  /// The whole dictionary, packed for `unpack` into `Dictionary` of std:links: its upper parts, its connectors, its
+  /// formulas as nodes, its entries, its words (by spelling) with their entries, its word classes with theirs, the
+  /// entries of the walls and of an unknown word, and the pairs of connectors that join.
+  std::string dictionary() const;
+  /// The name of the first word class of the dictionary whose patterns a word not in the dictionary matches
+  /// ("<CAPITALIZED-WORDS>"), its entries being those the dictionary lists under that name; "" when it matches none.
+  std::string class_of(const std::string& word) const;
+
  private:
 
   std::unique_ptr<GrammarParts> p_;

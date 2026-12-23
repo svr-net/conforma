@@ -3450,6 +3450,8 @@ class Vm {
       return result_ok(RuntimeValue(g->acceptable(static_cast<int>(to_int(a.at(1))), ends, labels)));
     }
     if (fn == "links_sentences") return result_ok(bytes_of(links::pack_tokens(g->sentences(to_text(a.at(1))))));
+    if (fn == "links_dictionary") return result_ok(bytes_of(g->dictionary()));
+    if (fn == "links_class") return result_ok(RuntimeValue(g->class_of(to_text(a.at(1)))));
     if (fn == "links_prepare") {
       const ValueList& forms = a.at(1).as<ValueList>();
       const ValueList& starts = a.at(2).as<ValueList>();
@@ -3663,7 +3665,7 @@ class Vm {
       return grammar_builtin(fn, a, shared_.math);
     }
     if (fn == "links_compile" || fn == "links_load" || fn == "links_read" || fn == "links_names" || fn == "links_entries" ||
-        fn == "links_sentences" || fn == "links_prepare" || fn == "links_acceptable") {
+        fn == "links_sentences" || fn == "links_prepare" || fn == "links_acceptable" || fn == "links_dictionary" || fn == "links_class") {
     return links_builtin(fn, a);
   }
     if (fn == "bytes") {

@@ -48,6 +48,7 @@
 #include "conforma/ecga_ops.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/grammar.hpp"
+#include "conforma/links.hpp"
 #include "conforma/interop.hpp"
 #include "conforma/kernel.hpp"
 #include "conforma/math.hpp"
@@ -3412,6 +3413,34 @@ class Vm {
     return result_ok(RuntimeValue(std::move(names)));
   }
 
+  // The built-ins of std:links (include/conforma/links.hpp): grammars written as rules, compiled from a dictionary's files.
+  static RuntimeValue links_builtin(const std::string& fn, const Args& a) {
+    const auto bytes_of = [](const std::string& s) { return RuntimeValue(BytesV{std::vector<std::uint8_t>(s.begin(), s.end())}); };
+    if (fn == "links_compile") {
+      std::map<std::string, std::string> files;
+      const auto& entries = a.at(0).as<MapV>().entries;
+      const ValueList keys = entries.keys();
+      const ValueList texts = entries.values();
+      for (std::size_t i = 0; i < keys.size(); ++i) files[to_text(keys[i])] = to_text(texts[i]);
+      try {
+        return result_ok(bytes_of(links::Grammar::compile(files, to_text(a.at(1))).save()));
+      } catch (const std::exception& e) {
+        return result_err(e.what());
+      }
+    }
+    if (fn == "links_load") {
+      const std::vector<std::uint8_t> data = to_bytes(a.at(1));
+      const std::string why = links::install(to_text(a.at(0)), std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+      return why.empty() ? result_ok() : result_err(why);
+    }
+    const links::Grammar* g = links::installed(to_text(a.at(0)));
+    if (g == nullptr) return result_err("no link grammar is loaded under the name `" + to_text(a.at(0)) + "`");
+    if (fn == "links_read") return result_ok(bytes_of(links::pack_sentences(g->read(to_text(a.at(1))))));
+    ValueList names;
+    for (const std::string& n : fn == "links_entries" ? g->entries_of(to_text(a.at(1))) : g->link_names()) names.push_back(RuntimeValue(n));
+    return result_ok(RuntimeValue(std::move(names)));
+  }
+
   RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
     // Atomic<Int> and Atomic<U64>: each operation one atomic instruction on the cell every copy
@@ -3607,6 +3636,9 @@ class Vm {
         fn == "grammar_tags") {
       return grammar_builtin(fn, a, shared_.math);
     }
+    if (fn == "links_compile" || fn == "links_load" || fn == "links_read" || fn == "links_names" || fn == "links_entries") {
+    return links_builtin(fn, a);
+  }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
       return BytesV{std::vector<std::uint8_t>(text.begin(), text.end())};

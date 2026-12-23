@@ -4266,6 +4266,77 @@ def scores(name: String, treebank: String) -> Result<Scores, String> {
 }
 )conforma";
 
+const char kLinks[] = R"conforma(// std:links - text read by a grammar written as rules: a link grammar.
+//
+// A link grammar is a dictionary: each word with a formula of the links it can make to the
+// words on its left and on its right. A sentence is read when every word is linked and no two
+// links cross; such a set of links is a linkage. Nothing is learned and nothing is weighed: the
+// dictionary's costs say which readings are less usual, and its checks of a whole linkage (its
+// knowledge file) say which are not English, or not the dictionary's language. What the links
+// are, and so what kinds of relation a text holds, is the dictionary's.
+//
+// `links_compile(files, language)` compiles a dictionary in the format of the Link Grammar
+// project's (data/<language>/4.0.dict and the files beside it): `files` maps each file's path
+// ("en/4.0.dict", "en/words/words.n.1") to its text. The grammar is bytes, the same bytes from
+// the same files on every machine, so a program compiles it once, stores it, and loads it when
+// it runs. `links_load(name, grammar)` gives a name its grammar for the rest of the program;
+// `read_links` reads text with it. Reading is a function of the name and the text, so it may run
+// in `par_collect`. `links_names(name)` lists the grammar's links, and `links_entries(name,
+// word)` the entries its dictionary lists for a word as written. Nothing in the text is kept by
+// the grammar.
+//
+// A word of a sentence as read: `form` as written, `start` and `end` where it is in the text in
+// bytes (the walls the dictionary puts at a sentence's ends take none), `entries` the
+// dictionary's entries it was read as ("dog.n") with `shares`, the share of the kept linkages
+// that read it so; `linked` the share of them in which it is linked, and `guessed` whether the
+// dictionary lists no entry for it (read by its class, or as an unknown word).
+struct LinkedWord {
+  form: String,
+  start: Int,
+  end: Int,
+  entries: List<String>,
+  shares: List<Float>,
+  linked: Float,
+  guessed: Bool,
+}
+
+// A link of the kept linkages: the words it joins by their number in the sentence (`left` <
+// `right`), its name (its connectors' upper-case part and subscript: "Ss", "MVp", "Js"), which
+// end is the head when the dictionary marks it (1 the left word, -1 the right one, 0 unmarked)
+// and the share of the kept linkages that have it.
+struct Link {
+  left: Int,
+  right: Int,
+  label: String,
+  head: Int,
+  share: Float,
+}
+
+// A sentence and its linkage: where it is in the text, its words and links, how many of its
+// words no kept linkage links (`nulls`), the kept linkages' cost and how many were kept,
+// whether they pass the dictionary's checks of a whole linkage (`passes`), and whether the
+// sentence was read whole (false when it was too long or took too much work, and was read in
+// parts).
+struct Linkage {
+  start: Int,
+  end: Int,
+  words: List<LinkedWord>,
+  links: List<Link>,
+  nulls: Int,
+  cost: Float,
+  kept: Float,
+  passes: Bool,
+  whole: Bool,
+}
+
+// The sentences of `text` with their linkages, read by the link grammar loaded under `name`.
+def read_links(name: String, text: String) -> Result<List<Linkage>, String> {
+  let packed = try links_read(name, text);
+  let sentences: List<Linkage> = try unpack(packed);
+  return Ok(sentences);
+}
+)conforma";
+
 }  // namespace
 
 const std::vector<LibraryModule>& library_modules() {
@@ -4281,6 +4352,7 @@ const std::vector<LibraryModule>& library_modules() {
       {"std:deflate", kDeflate},
       {"std:json", kJson},
       {"std:grammar", kGrammar},
+      {"std:links", kLinks},
   };
   return modules;
 }

@@ -1588,6 +1588,61 @@ print(grammar_learn("# only a comment\n", text));
   CHECK_EQ(first_error("let g = grammar_read(1, \"b\");\n"), std::string("E0302"));
 }
 
+TEST(library, a_link_grammar_is_compiled_loaded_and_read_with_and_says_what_is_wrong) {
+  // A dictionary of four words. Everything a links built-in can say, in the interpreter (a compiled program prints the
+  // same: tests/native/links.conforma).
+  expect_lines(R"cf(import "std:links";
+var f: Map<String, String> = map();
+f["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {D-} & (Wd- & Ss+);\nthe: D+;\ndog: <noun>;\nruns: Ss-;\n";
+match (links_compile(f, "xx")) {
+  Ok(g) => {
+    print(links_load("lib-links", g));
+    print(links_load("lib-links", g));
+    print(links_load("lib-links", bytes("12345678")));
+    print(links_load("lib-links-other", bytes("12345678")));
+    print(links_names("lib-links"), links_names("lib-links-none"));
+    print(links_entries("lib-links", "dog"), links_entries("lib-links", "cat"), links_entries("lib-links-none", "dog"));
+    match (read_links("lib-links", "the dog runs")) {
+      Ok(found) => {
+        for s in found {
+          print(s.start, s.end, s.nulls, s.cost, s.kept, s.passes, s.whole);
+          for w in s.words {
+            print(w.form, w.start, w.end, w.entries, w.shares, w.linked, w.guessed);
+          }
+          for l in s.links {
+            print(l.left, l.right, l.label, l.head, l.share);
+          }
+        }
+      }
+      Err(e) => {
+        print(e);
+      }
+    }
+    print(read_links("lib-links-none", "x"));
+    print(links_read("lib-links", ""));
+  }
+  Err(e) => {
+    print(e);
+  }
+}
+f["xx/4.0.dict"] = "x: (A+";
+print(links_compile(f, "xx"));
+)cf",
+               {"Ok", "Ok", "Err(the name `lib-links` holds another link grammar already)",
+                "Err(not a link grammar: it does not begin as one at byte 0)",
+                "Ok([W, D, S]) Err(no link grammar is loaded under the name `lib-links-none`)",
+                "Ok([dog]) Ok([]) Err(no link grammar is loaded under the name `lib-links-none`)", "0 12 0 0 1 true true",
+                "LEFT-WALL 0 0 [LEFT-WALL] [1] 1 false", "the 0 3 [the] [1] 1 false", "dog 4 7 [dog] [1] 1 false",
+                "runs 8 12 [runs] [1] 1 false", "0 2 Wd 0 1", "1 2 D 0 1", "2 3 Ss 0 1",
+                "Err(no link grammar is loaded under the name `lib-links-none`)", "Ok([0])",
+                "Err(xx/4.0.dict, line 1: a formula that ends without ;)"});
+  CHECK_EQ(first_error("def f() -> Bool {\n  return is_ok(links_load(\"a\", bytes(\"b\")));\n}\n"), std::string("E0401"));
+  CHECK_EQ(first_error("let g = links_read(1, \"b\");\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let g = links_compile(1, \"b\");\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let g = links_names(1);\n"), std::string("E0302"));
+  CHECK_EQ(first_error("let g = links_entries(\"a\", 1);\n"), std::string("E0302"));
+}
+
 TEST(library, the_reference_names_everything_a_module_offers) {
   // The library section of docs/language.md: every function, struct and constant a module
   // offers (what is not `private`) is written there: functions, structs, enums and constants.

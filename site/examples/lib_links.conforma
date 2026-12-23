@@ -1,0 +1,27 @@
+import "std:links";
+
+def run() -> Result<Unit, String> with io {
+  var files: Map<String, String> = map();
+  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O-);\nthe a: D+;\ndog cat: <noun>;\nbig: A+;\nsees: Ss- & {O+};\n";
+  let grammar = try links_compile(files, "xx");
+  try links_load("tiny", grammar);
+  print(try links_names("tiny"));
+  for s in try read_links("tiny", "the big dog sees a cat") {
+    for l in s.links {
+      print(s.words[l.left].form, l.label, s.words[l.right].form);
+    }
+  }
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}

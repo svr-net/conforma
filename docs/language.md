@@ -2606,6 +2606,136 @@ sport sport NOUN 0 root
 . . PUNCT 0 root
 ```
 
+`std:links` reads text by a link grammar: a dictionary that people write, which says, for
+each word, which links it can make to the words on its left and on its right, and what each
+choice costs. Nothing is learned and nothing is counted from text: what a text says is read
+the way the dictionary says it is read. A sentence is read when each word takes one of its
+choices, every link of it is joined to a matching link of another word, and the links
+neither cross nor leave a word apart. Such a set of links is a linkage. The links' labels
+are the dictionary's own, so the dictionary, not the program, says what kinds of relation a
+text holds: in the English dictionary of the Link Grammar project, `S` joins a subject to
+its verb, `O` a verb to its object, `D` a determiner to its noun, `A` an adjective to its
+noun, `J` a preposition to its object and `MV` a verb to what modifies it, among some 100
+others.
+
+`links_compile(files, language)` compiles a dictionary from its files, a map from each
+file's path to its text, in the format of the Link Grammar project's dictionaries
+(github.com/opencog/link-grammar, `data/<language>/`). `<language>/4.0.dict` is required:
+entries `words: formula;`, where a formula joins connectors with `&` (and) and `or`; `{}`
+makes a part optional, `()` groups, `[]` adds a cost of 1 (or the number after it, or the
+cost a dialect name after it is given), `@` marks a connector that joins one or more links,
+and `h` and `d` mark the head and the dependent. A connector is upper-case letters, then a
+subscript of lower-case letters and `*`, then `+` (a link to a word on the right) or `-`
+(on the left); two connectors match when their upper-case parts are the same and their
+subscripts agree letter by letter. Entries may name macros (`<noun>`), word files
+(`/en/words/words.n.1`) and idioms (`kind_of`); `#define`, `UNLIMITED-CONNECTORS` and
+`LENGTH-LIMIT-n` are read too. Beside it, when given: `4.0.affix` (the punctuation and
+suffixes split off words, quotation marks and bullets), `4.0.regex` (the classes of the
+words the dictionary does not list: numbers, capitalized words, words ending in "-ing"),
+`4.0.dialect` (the costs of the named brackets) and `4.0.knowledge` (the checks of a whole
+linkage: which links start a domain, and the links a domain must hold, may not hold, must
+close in a cycle or may not reach past). What is wrong is said with the file and the line.
+
+A grammar is bytes, the same from the same files on every machine; `links_load(name,
+grammar)` gives a name its grammar for the rest of the program, as `grammar_load` does;
+`links_names(name)` lists its links' upper-case parts, and `links_entries(name, word)` the
+entries its dictionary lists for a word as written ("dogs" gives `[dogs.n]`, a word it does not
+list none: the classes that reading gives such a word are not looked at). `read_links(name, text)` splits the
+text into sentences (at the end of a line, and after a full stop, a question or exclamation
+mark or an ellipsis, before a word that may begin a sentence), each sentence into words by
+the affix file, and gives each word its entries: the dictionary's, or its class's when the
+dictionary does not list it, or those of `<UNKNOWN-WORD>`. A capitalized word where
+capitals are a convention (first, or after a full stop, a colon or a quotation mark) is
+read as its lower-case word too. Then the linkages with the fewest words left unlinked
+(null words) are tried, cheapest first, for those that pass the knowledge file's checks;
+when none of 100,000 passes, those with one null word more. All the linkages that pass at
+the least cost one has are kept: every link any of them has is given, with the share of
+them that have it. When none passes with at most 3 null words, the cheapest linkages with
+the fewest are kept, and the `Linkage` says that they do not pass. A sentence that needs
+more than 3 null words to be linked at all is cut in two after the punctuation (a comma,
+semicolon, colon or dash) nearest its middle, and each half is read the same way; a part
+with no punctuation to cut after is left unread, every word null. A sentence of more than
+94 words is read in parts cut after punctuation too. No linkage is chosen over another
+that the dictionary costs the same, and the same text gives the same linkages. Reading is
+a function of the name and the text: `read_links` may run in `par_collect`.
+
+The English dictionary of the Link Grammar project (release 5.12.5: 80,699 words in
+102,874 entries) compiled to 3.15 MB in 153 ms and loaded in 138 ms. On 100 sentences of
+English web text (FineWeb-Edu, 2,120 words), it left the same number of words unlinked as
+the project's own parser on 96 of the 97 that both read whole. The one it did not: the
+project's parser picks among the linkages of a long sentence at random, and gave 3 null
+words in one run and 2 in another, where this gave 2 (no linkage of it passes the checks
+with 3 or fewer). Reading them took 20.3 s on one thread: 80 ms a sentence at the median,
+522 ms at the 90th percentile and 2.5 s at most (in docker, on the machine these lines were
+written on). Web text that is not all sentences (menus, lists, headings run together) costs
+more: 30 KB of FineWeb-Edu took 234 s, and the project's own parser took 383 s on its first
+23 lines, where this took 104 s. Reading by a link grammar is a search among a sentence's
+linkages, and its cost grows with the cube of a sentence's length.
+
+| Function | Gives |
+|---|---|
+| `links_compile(files, language)` | the grammar of a link-grammar dictionary's files, by their paths, as bytes, or why not |
+| `links_load(name, grammar)` | gives `name` the grammar of the bytes for the rest of the program (the effect `io`) |
+| `read_links(name, text)` | the `Linkage`s of the sentences of a text, read by the grammar of `name` |
+| `links_names(name)` | the upper-case parts of the links of the grammar of `name` |
+| `links_entries(name, word)` | the entries the dictionary of the grammar of `name` lists for a word as written |
+| `links_read(name, text)` | what `read_links` unpacks: its value packed |
+
+A `Linkage` is one sentence: its `start` and `end` in the text, in bytes, its `words`, its
+`links`, how many words its kept linkages leave unlinked (`nulls`), their `cost`, how many
+were `kept`, whether they pass the knowledge file's checks (`passes`; false when none of
+those tried passed, and then they are those of the least cost) and whether it was read
+`whole` (false when it was longer than 96 words and read in parts, or took more work than a
+sentence may). A `LinkedWord` is its `form` as written, its `start` and `end` (the walls
+take no bytes), the `entries` it was read as, with the share of the kept linkages that read
+it so (`shares`), the share in which it is `linked`, and whether it was `guessed` (read by
+its class or as unknown). A `Link` joins the words `left` and `right` (their numbers in the
+sentence, 0 the first) with its `label` ("Ss", "MVp"), says which end is the `head` when its
+connectors mark one (1 the left word, -1 the right, 0 unmarked), and the `share` of the
+kept linkages that have it.
+
+```conforma
+import "std:links";
+
+def run() -> Result<Unit, String> with io {
+  var files: Map<String, String> = map();
+  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O-);\nthe a: D+;\ndog cat: <noun>;\nbig: A+;\nsees: Ss- & {O+};\n";
+  let grammar = try links_compile(files, "xx");
+  try links_load("tiny", grammar);
+  print(try links_names("tiny"));
+  for s in try read_links("tiny", "the big dog sees a cat") {
+    for l in s.links {
+      print(s.words[l.left].form, l.label, s.words[l.right].form);
+    }
+  }
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}
+```
+
+prints
+
+```
+[W, A, D, S, O]
+LEFT-WALL Wd dog
+the D dog
+big A dog
+dog Ss sees
+sees O cat
+a D cat
+```
+
 The names of a module are the program's names once it is imported with a plain
 `import "std:list";`: such a program does not declare a `sort` of its own (E0305) unless
 that one is `private`. Imported by name - `import "std:list" as list;` - the module

@@ -1,0 +1,77 @@
+// A link grammar compiled from a small dictionary, loaded under a name, and text read with
+// it, in parallel too: the compiled program prints what the interpreter prints.
+import "std:links";
+import "std:list";
+
+def files() -> Map<String, String> {
+  var f: Map<String, String> = map();
+  f["xx/4.0.dict"] = "LEFT-WALL: Wd+ & {RW+ or Xp+};\nRIGHT-WALL: RW-;\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O- or J-);\nthe a: D+;\n/xx/words/nouns: <noun>;\nbig: A+;\nsees: Ss- & {O+} & {@MV+};\nruns: Ss- & {@MV+};\nin: MV- & J+;\n.: Xp- & RW+;\n<UNKNOWN-WORD>: <noun>;\n";
+  f["xx/words/nouns"] = "dog cat park\n";
+  f["xx/4.0.affix"] = "\".\": RPUNC+;\n";
+  f["xx/4.0.knowledge"] = "DOMAIN_STARTER_LINKS: Ss;\nDOMAIN_CONTAINS_LINKS: Ss;\nCONTAINS_ONE_RULES:\nO, Ss, \"an object needs a subject\",\n";
+  return f;
+}
+
+def links_text(s: Linkage) -> String {
+  var out = "";
+  for l in s.links {
+    out = out + str(l.left) + "-" + str(l.right) + ":" + l.label + " ";
+  }
+  return out;
+}
+
+def count_links(text: String) -> Int {
+  match (read_links("small", text)) {
+    Ok(found) => {
+      var n = 0;
+      for s in found {
+        n = n + len(s.links);
+      }
+      return n;
+    }
+    Err(_) => {
+      return -1;
+    }
+  }
+}
+
+def run() -> Result<Unit, String> with io {
+  let grammar = try links_compile(files(), "xx");
+  print("compiled", len(grammar) > 0);
+  print("again the same bytes", try links_compile(files(), "xx") == grammar);
+  try links_load("small", grammar);
+  try links_load("small", grammar);
+  print("loaded twice");
+  print(links_load("small", bytes("other")));
+  print(links_load("broken", bytes("other")));
+  print(try links_names("small"));
+  print(try links_entries("small", "dog"), try links_entries("small", "the"), try links_entries("small", "fish"));
+  let text = "the big dog sees a cat in the park.\nthe dog runs\na fish runs";
+  let found = try read_links("small", text);
+  for s in found {
+    print(s.start, s.end, s.nulls, s.cost, s.kept, s.passes, s.whole, links_text(s));
+    for w in s.words {
+      print(" ", w.form, w.start, w.end, w.entries, w.shares, w.linked, w.guessed);
+    }
+  }
+  print(read_links("none", text));
+  var broken = files();
+  broken["xx/4.0.dict"] = "x: A+ &";
+  print(links_compile(broken, "xx"));
+  print(links_compile(files(), "yy"));
+  let texts = ["the dog runs.", "the cat sees a dog.", "", "the big dog runs in the park."];
+  print(par_collect(texts, count_links));
+  return Ok();
+}
+
+def main() -> Int with io {
+  match (run()) {
+    Ok => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}

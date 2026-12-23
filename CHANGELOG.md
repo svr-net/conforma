@@ -5,6 +5,20 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+### Test coverage: a function counted once, where the sources define it
+
+- The docker target `coverage` counts a function once, by its file and first line, as it counts
+  a line, and a function is called when any copy the compiler made of it ran. gcovr counts each
+  copy of a template - made once for each type it is used with - as a function of its own: a
+  program that keeps a map of a new type, and whose test never splits its chunks, removes from
+  it or walks it in order, added some 40 copies never called while the code they are made from
+  ran, and a struct added its own copies of `box` and `order_key`. The copies are still
+  measured, and shown in `summary.txt`; they are not held to a floor.
+- Measured on `main` at release 1.5.0: functions 99.6% (3,190 of 3,200), their copies 91.6%
+  (6,229 of 6,793); the floor of the functions is raised from 91.6% to 99.6%. The ten not called
+  are four growths of a table no test fills, three constructors the compiler leaves out, two
+  lambdas of the C++ link search and a split of a fused map no test makes large enough.
+
 ## 1.5.0
 
 Link grammars (`std:links`): text read by a dictionary people write, with nothing learned.

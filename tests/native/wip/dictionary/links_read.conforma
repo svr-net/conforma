@@ -126,6 +126,75 @@ def agree(a: PConnector, b: PConnector) -> Bool {
   return true;
 }
 
+// Numbers smallest first: a merge sort between two lists, with no call per comparison.
+def sort_ints(xs: List<Int>) -> List<Int> {
+  let n = len(xs);
+  var a = xs;
+  var b = xs;
+  var width = 1;
+  var into_b = true;
+  while (width < n) {
+    var i = 0;
+    while (i < n) {
+      let mid = imin(i + width, n);
+      let hi = imin(i + 2 * width, n);
+      var p = i;
+      var q = mid;
+      var k = i;
+      if (into_b) {
+        while (p < mid && q < hi) {
+          if (a[q] < a[p]) {
+            b[k] = a[q];
+            q += 1;
+          } else {
+            b[k] = a[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          b[k] = a[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          b[k] = a[q];
+          q += 1;
+          k += 1;
+        }
+      } else {
+        while (p < mid && q < hi) {
+          if (b[q] < b[p]) {
+            a[k] = b[q];
+            q += 1;
+          } else {
+            a[k] = b[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          a[k] = b[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          a[k] = b[q];
+          q += 1;
+          k += 1;
+        }
+      }
+      i += 2 * width;
+    }
+    into_b = !into_b;
+    width *= 2;
+  }
+  if (into_b) {
+    return a;
+  }
+  return b;
+}
+
 // Groups `ids` by word and upper part: `starts[w * nu + u] .. starts[w * nu + u + 1]` in the list it gives.
 def grouped(n: Int, nu: Int, words: List<Int>, uppers: List<Int>, ids: List<Int>, inout starts: List<Int>) -> List<Int> {
   var counts: List<Int> = [];
@@ -148,6 +217,21 @@ def grouped(n: Int, nu: Int, words: List<Int>, uppers: List<Int>, ids: List<Int>
     let slot = words[i] * nu + uppers[i];
     out[at[slot]] = ids[i];
     at[slot] += 1;
+  }
+  return out;
+}
+
+// A group's ways in the order of one of their lists, so the ways that share it are together: the groups keep their
+// places, as (word, upper part, list, way) sorts.
+def by_list(ids: List<Int>, dw: List<Int>, lists: List<Int>, lup: List<Int>, nu: Int, left: Bool) -> List<Int> {
+  var keys: List<Int> = [];
+  for d in ids {
+    keys.append(((dw[d] * nu + lup[lists[d]]) * 1048576 + lists[d]) * 1048576 + d);
+  }
+  let sorted = sort_ints(keys);
+  var out: List<Int> = [];
+  for k in sorted {
+    out.append(k % 1048576);
   }
   return out;
 }
@@ -226,9 +310,11 @@ def sentence_of(p: Prepared) -> S {
   }
   let n = len(p.words);
   var bl0: List<Int> = [];
-  let bl = grouped(n, nu, lw, lu, li, inout bl0);
+  let bl_any = grouped(n, nu, lw, lu, li, inout bl0);
+  let bl = by_list(bl_any, dw, dl, lup, nu, true);
   var br0: List<Int> = [];
-  let br = grouped(n, nu, rw, ru, ri, inout br0);
+  let br_any = grouped(n, nu, rw, ru, ri, inout br0);
+  let br = by_list(br_any, dw, dr, lup, nu, false);
   var st0: List<Int> = [];
   let st = grouped(n, 1, sw, sz, si, inout st0);
   return S(n, lcon, lnext, lmulti, lreach, lnear, lup, nc, join, dw, de, dl, dr, dc, nu, bl0, bl, br0, br, st0, st);
@@ -421,46 +507,52 @@ def least(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Float {
     var w = imax(l + 1, s.lnear[le]);
     while (w <= far) {
       let g = w * s.nu + s.lup[le];
+      var last_b = 0 - 1;
+      var lc = INF;
       for i in s.bl0[g] .. s.bl0[g + 1] {
         let d = s.bl[i];
         let b = s.dl[d];
-        if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
-          let nb = s.lnext[b];
-          var lc = least(s, inout q, l, w, ne, nb);
-          if (me) {
-            let got1 = least(s, inout q, l, w, le, nb);
-            lc = fmin(lc, got1);
-          }
-          if (s.lmulti[b]) {
-            let got2 = least(s, inout q, l, w, ne, b);
-            lc = fmin(lc, got2);
-          }
-          if (me && s.lmulti[b]) {
-            let got3 = least(s, inout q, l, w, le, b);
-            lc = fmin(lc, got3);
-          }
-          if (lc < INF) {
-            let cr = s.dr[d];
-            var rc = least(s, inout q, w, r, cr, re);
-            if (links_right(s, w, r, cr, re)) {
-              let got4 = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
-              rc = fmin(rc, got4);
-              if (s.lmulti[cr]) {
-                let got5 = least(s, inout q, w, r, cr, s.lnext[re]);
-                rc = fmin(rc, got5);
-              }
-              if (s.lmulti[re]) {
-                let got6 = least(s, inout q, w, r, s.lnext[cr], re);
-                rc = fmin(rc, got6);
-              }
-              if (s.lmulti[cr] && s.lmulti[re]) {
-                let got7 = least(s, inout q, w, r, cr, re);
-                rc = fmin(rc, got7);
-              }
+        if (b != last_b) {
+          last_b = b;
+          lc = INF;
+          if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
+            let nb = s.lnext[b];
+            lc = least(s, inout q, l, w, ne, nb);
+            if (me) {
+              let got1 = least(s, inout q, l, w, le, nb);
+              lc = fmin(lc, got1);
             }
-            if (rc < INF) {
-              best = fmin(best, s.dc[d] + lc + rc);
+            if (s.lmulti[b]) {
+              let got2 = least(s, inout q, l, w, ne, b);
+              lc = fmin(lc, got2);
             }
+            if (me && s.lmulti[b]) {
+              let got3 = least(s, inout q, l, w, le, b);
+              lc = fmin(lc, got3);
+            }
+          }
+        }
+        if (lc < INF) {
+          let cr = s.dr[d];
+          var rc = least(s, inout q, w, r, cr, re);
+          if (links_right(s, w, r, cr, re)) {
+            let got4 = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
+            rc = fmin(rc, got4);
+            if (s.lmulti[cr]) {
+              let got5 = least(s, inout q, w, r, cr, s.lnext[re]);
+              rc = fmin(rc, got5);
+            }
+            if (s.lmulti[re]) {
+              let got6 = least(s, inout q, w, r, s.lnext[cr], re);
+              rc = fmin(rc, got6);
+            }
+            if (s.lmulti[cr] && s.lmulti[re]) {
+              let got7 = least(s, inout q, w, r, cr, re);
+              rc = fmin(rc, got7);
+            }
+          }
+          if (rc < INF) {
+            best = fmin(best, s.dc[d] + lc + rc);
           }
         }
       }
@@ -472,24 +564,37 @@ def least(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Float {
     var w = imax(l + 1, r - s.lreach[re]);
     while (w <= far) {
       let g = w * s.nu + s.lup[re];
+      // The ways that share a right list are together: what is right of the word is found once for them.
+      var last_cr = 0 - 1;
+      var fits = false;
+      var known = false;
+      var rc = INF;
       for i in s.br0[g] .. s.br0[g + 1] {
         let d = s.br[i];
         let cr = s.dr[d];
-        if (s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce]) {
+        if (cr != last_cr) {
+          last_cr = cr;
+          fits = s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce];
+          known = false;
+        }
+        if (fits) {
           let lc = least(s, inout q, l, w, 0, s.dl[d]);
           if (lc < INF) {
-            var rc = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
-            if (s.lmulti[cr]) {
-              let got8 = least(s, inout q, w, r, cr, s.lnext[re]);
-              rc = fmin(rc, got8);
-            }
-            if (s.lmulti[re]) {
-              let got9 = least(s, inout q, w, r, s.lnext[cr], re);
-              rc = fmin(rc, got9);
-            }
-            if (s.lmulti[cr] && s.lmulti[re]) {
-              let got10 = least(s, inout q, w, r, cr, re);
-              rc = fmin(rc, got10);
+            if (!known) {
+              known = true;
+              rc = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
+              if (s.lmulti[cr]) {
+                let got8 = least(s, inout q, w, r, cr, s.lnext[re]);
+                rc = fmin(rc, got8);
+              }
+              if (s.lmulti[re]) {
+                let got9 = least(s, inout q, w, r, s.lnext[cr], re);
+                rc = fmin(rc, got9);
+              }
+              if (s.lmulti[cr] && s.lmulti[re]) {
+                let got10 = least(s, inout q, w, r, cr, re);
+                rc = fmin(rc, got10);
+              }
             }
             if (rc < INF) {
               best = fmin(best, s.dc[d] + lc + rc);
@@ -541,35 +646,42 @@ def reads(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Int {
     var w = imax(l + 1, s.lnear[le]);
     while (w <= far) {
       let g = w * s.nu + s.lup[le];
+      // The ways that share a left list are together: what is left of the word is found once for them.
+      var last_b = 0 - 1;
+      var ab: List<Array<U64, 4>> = [];
+      var ac: List<Float> = [];
       for i in s.bl0[g] .. s.bl0[g + 1] {
         let d = s.bl[i];
         let b = s.dl[d];
-        if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
-          let nb = s.lnext[b];
-          var ab: List<Array<U64, 4>> = [];
-          var ac: List<Float> = [];
-          gather(s, inout q, l, w, ne, nb, inout ab, inout ac);
-          if (me) {
-            gather(s, inout q, l, w, le, nb, inout ab, inout ac);
-          }
-          if (s.lmulti[b]) {
-            gather(s, inout q, l, w, ne, b, inout ab, inout ac);
-          }
-          if (me && s.lmulti[b]) {
-            gather(s, inout q, l, w, le, b, inout ab, inout ac);
-          }
-          if (len(ab) > 0) {
-            let cr = s.dr[d];
-            var bb: List<Array<U64, 4>> = [];
-            var bc: List<Float> = [];
-            gather(s, inout q, w, r, cr, re, inout bb, inout bc);
-            if (links_right(s, w, r, cr, re)) {
-              gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+        if (b != last_b) {
+          last_b = b;
+          ab = [];
+          ac = [];
+          if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
+            let nb = s.lnext[b];
+            gather(s, inout q, l, w, ne, nb, inout ab, inout ac);
+            if (me) {
+              gather(s, inout q, l, w, le, nb, inout ab, inout ac);
             }
-            for x in 0 .. len(ab) {
-              for y in 0 .. len(bb) {
-                add_reading(inout fb, inout fc, bor(ab[x], bb[y]), s.dc[d] + ac[x] + bc[y]);
-              }
+            if (s.lmulti[b]) {
+              gather(s, inout q, l, w, ne, b, inout ab, inout ac);
+            }
+            if (me && s.lmulti[b]) {
+              gather(s, inout q, l, w, le, b, inout ab, inout ac);
+            }
+          }
+        }
+        if (len(ab) > 0) {
+          let cr = s.dr[d];
+          var bb: List<Array<U64, 4>> = [];
+          var bc: List<Float> = [];
+          gather(s, inout q, w, r, cr, re, inout bb, inout bc);
+          if (links_right(s, w, r, cr, re)) {
+            gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+          }
+          for x in 0 .. len(ab) {
+            for y in 0 .. len(bb) {
+              add_reading(inout fb, inout fc, bor(ab[x], bb[y]), s.dc[d] + ac[x] + bc[y]);
             }
           }
         }
@@ -582,17 +694,31 @@ def reads(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Int {
     var w = imax(l + 1, r - s.lreach[re]);
     while (w <= far) {
       let g = w * s.nu + s.lup[re];
+      // The ways that share a right list are together: what is right of the word is found once for them.
+      var last_cr = 0 - 1;
+      var fits = false;
+      var known = false;
+      var bb: List<Array<U64, 4>> = [];
+      var bc: List<Float> = [];
       for i in s.br0[g] .. s.br0[g + 1] {
         let d = s.br[i];
         let cr = s.dr[d];
-        if (s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce]) {
+        if (cr != last_cr) {
+          last_cr = cr;
+          fits = s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce];
+          known = false;
+        }
+        if (fits) {
           var ab: List<Array<U64, 4>> = [];
           var ac: List<Float> = [];
           gather(s, inout q, l, w, 0, s.dl[d], inout ab, inout ac);
           if (len(ab) > 0) {
-            var bb: List<Array<U64, 4>> = [];
-            var bc: List<Float> = [];
-            gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+            if (!known) {
+              known = true;
+              bb = [];
+              bc = [];
+              gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+            }
             for x in 0 .. len(ab) {
               for y in 0 .. len(bb) {
                 add_reading(inout fb, inout fc, bor(ab[x], bb[y]), s.dc[d] + ac[x] + bc[y]);
@@ -940,6 +1066,7 @@ struct Walk {
   sure: List<Int>,
   some: List<Int>,
   uses: Map<Int, Bool>,
+  labels: Map<Int, String>,
 }
 
 def tie_a(t: Int) -> Int {
@@ -1004,7 +1131,17 @@ def walk(p: Prepared, s: S, inout q: Search, inout k: Walk, grammar: String, ino
     for t in links {
       as.append(tie_a(t));
       bs.append(tie_b(t));
-      labels.append(label(p, tie_ca(t), tie_cb(t)));
+      let pair = tie_ca(t) * len(p.connectors) + tie_cb(t);
+      match (get(k.labels, pair)) {
+        Some(x) => {
+          labels.append(x);
+        }
+        None => {
+          let x = label(p, tie_ca(t), tie_cb(t));
+          k.labels[pair] = x;
+          labels.append(x);
+        }
+      }
     }
     var ok = false;
     match (links_acceptable(grammar, s.n, as, bs, labels)) {
@@ -1083,6 +1220,7 @@ struct Found {
   uses: List<List<Int>>,
   passes: Bool,
   checked: Bool,
+  ns: List<Int>,
 }
 
 struct Top {
@@ -1092,14 +1230,18 @@ struct Top {
   d: Int,
 }
 
-def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
+def read_sentence(p: Prepared, grammar: String, work: Int) -> Found with io {
+  var ns: List<Int> = [0, 0, 0, 0, 0, 0, 0];
+  var c0 = clock_ns();
   let s = sentence_of(p);
+  ns[6] = clock_ns() - c0;
   var q = search(work);
   var tops: List<Top> = [];
   for stage in 0 .. 2 {
     if (len(tops) > 0 || q.over) {
       break;
     }
+    c0 = clock_ns();
     q.gaps = stage == 1;
     var all: List<Top> = [];
     var bb: List<Array<U64, 4>> = [];
@@ -1139,18 +1281,22 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
         }
       }
     }
+    ns[stage] = clock_ns() - c0;
   }
+  ns[4] = q.least.size;
+  ns[5] = q.used;
   var none: List<List<Int>> = [];
   if (q.over) {
-    return Found(false, [], [], [], none, false, false);
+    return Found(false, [], [], [], none, false, false, ns);
   }
   if (len(tops) == 0) {
     var out: List<Int> = [];
     for i in 0 .. s.n {
       out.append(i);
     }
-    return Found(true, out, [], [], none, false, true);
+    return Found(true, out, [], [], none, false, true, ns);
   }
+  c0 = clock_ns();
   // Every least-cost linkage, from the shared structure.
   var f = Forest([:], [:], [:], 0);
   var sure: List<Int> = [];
@@ -1165,8 +1311,10 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
       sure = meet(sure, got);
     }
   }
+  ns[2] = clock_ns() - c0;
+  c0 = clock_ns();
   // The knowledge file's checks, linkage by linkage, within the bound on work.
-  var k = Walk(0, work, false, false, [], [], [:]);
+  var k = Walk(0, work, false, false, [], [], [:], [:]);
   var uses: List<Int> = [];
   for i in 0 .. s.n {
     uses.append(-1);
@@ -1178,6 +1326,7 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
     walk(p, s, inout q, inout k, grammar, inout todo, inout links, inout uses);
     uses[t.f] = -1;
   }
+  ns[3] = clock_ns() - c0;
   let checked = !k.over;
   let passes = checked && k.any;
   var gone: Map<Int, Bool> = [:];
@@ -1213,5 +1362,5 @@ def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
   for u in keys(picked) {
     by_word[u / 1048576].append(u % 1048576);
   }
-  return Found(true, left_out, sure, some, by_word, passes, checked);
+  return Found(true, left_out, sure, some, by_word, passes, checked, ns);
 }

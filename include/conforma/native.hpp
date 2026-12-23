@@ -1398,12 +1398,13 @@ T wide_rotate(T x, std::int64_t places, bool left) {
 
 [[noreturn]] void fail_index(std::int64_t i, std::size_t size, Span where);
 
+// Indexing is in every loop of a compiled program, so it is always inlined: in range it is one comparison.
 template <class T>
-const T& at(const std::vector<T>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline const T& at(const std::vector<T>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
   return xs[static_cast<std::size_t>(i)];
 }
-inline bool at(const std::vector<bool>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline bool at(const std::vector<bool>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
   return xs[static_cast<std::size_t>(i)];
 }
@@ -1424,7 +1425,7 @@ std::array<T, N> filled(const T& x) {
 }
 
 template <class T, std::size_t N>
-const T& at(const std::array<T, N>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline const T& at(const std::array<T, N>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= N) fail_index(i, N, where);
   return xs[static_cast<std::size_t>(i)];
 }
@@ -1463,16 +1464,16 @@ std::int64_t len(const OrderedMap<K, V, H>& m) {
 // --- values changed where they are ---------------------------------------------------------
 
 template <class T>
-T& at_mut(std::vector<T>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline T& at_mut(std::vector<T>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
   return xs[static_cast<std::size_t>(i)];
 }
 template <class T, std::size_t N>
-T& at_mut(std::array<T, N>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline T& at_mut(std::array<T, N>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= N) fail_index(i, N, where);
   return xs[static_cast<std::size_t>(i)];
 }
-inline std::vector<bool>::reference at_mut(std::vector<bool>& xs, std::int64_t i, Span where) {
+[[gnu::always_inline]] inline std::vector<bool>::reference at_mut(std::vector<bool>& xs, std::int64_t i, Span where) {
   if (i < 0 || static_cast<std::size_t>(i) >= xs.size()) fail_index(i, xs.size(), where);
   return xs[static_cast<std::size_t>(i)];
 }

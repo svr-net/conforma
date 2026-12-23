@@ -283,6 +283,12 @@ struct GrammarParts {
   mutable std::vector<std::atomic<EntryStore*>> stores;
   mutable std::atomic<std::size_t> kept_weight{0};
   std::size_t keep_at_most = std::size_t{1} << 25;  // 32-bit words of every kept pattern together
+  // Names this grammar apart from every other made while the program runs, for what a thread keeps of it.
+  const std::uint64_t serial = next_serial();
+  static std::uint64_t next_serial() {
+    static std::atomic<std::uint64_t> made{0};
+    return made.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
   GrammarParts() = default;
   GrammarParts(const GrammarParts&) = delete;
   GrammarParts& operator=(const GrammarParts&) = delete;
@@ -3381,7 +3387,14 @@ bool Grammar::acceptable(int words, const std::vector<std::pair<int, int>>& ends
   for (const std::pair<int, int>& e : ends) {
     if (e.first < 0 || e.second >= words || e.first >= e.second) return false;
   }
-  std::unordered_map<std::string, LabelFacts> facts;
+  // What each link name is to the knowledge file's checks, kept by each thread for the grammar it last checked with:
+  // a reading checks linkage after linkage with the same few names.
+  thread_local std::uint64_t kept_for = 0;
+  thread_local std::unordered_map<std::string, LabelFacts> facts;
+  if (kept_for != p_->serial || facts.size() > (std::size_t{1} << 16)) {
+    facts.clear();
+    kept_for = p_->serial;
+  }
   std::vector<const LabelFacts*> of;
   of.reserve(labels.size());
   for (const std::string& l : labels) {

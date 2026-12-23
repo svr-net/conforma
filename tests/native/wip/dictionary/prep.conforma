@@ -275,6 +275,100 @@ def gather_cons(t: Tables, inout wk: Work, eroots: List<Int>, has_left_wall: Boo
   }
   wk.plus = plus;
   wk.minus = minus;
+  // Again and again: a connector that nothing in reach could join is no part of any linkage, nor is a part of a formula
+  // that needs it, nor the connectors only such parts hold; until nothing more goes.
+  for round in 0 .. 16 {
+    var np: List<U64> = [];
+    var nm: List<U64> = [];
+    for i in 0 .. wk.n * t.stride {
+      np.append(u64(0));
+      nm.append(u64(0));
+    }
+    for w in 0 .. wk.n {
+      if (takes_empty(t, wk, eroots, w, has_left_wall)) {
+        bit_set(inout np, w * t.stride, t.empty_con);
+      }
+      var cache: Map<Int, Bool> = [:];
+      var memo: Map<Int, Bool> = [:];
+      var seen: Map<Int, Bool> = [:];
+      for e in wk.ents[w] {
+        let ok = node_alive(t, wk, w, eroots[e], inout memo, inout cache);
+        if (ok) {
+          collect_cons(t, wk, w, eroots[e], inout memo, inout cache, inout seen, inout np, inout nm);
+        }
+      }
+    }
+    if (np == wk.plus && nm == wk.minus) {
+      break;
+    }
+    wk.plus = np;
+    wk.minus = nm;
+  }
+}
+
+// Whether a part of a formula could be in a linkage as the word's neighbours stand: a connector something in reach
+// could join, every part of an `and`, some part of an `or`.
+def node_alive(t: Tables, wk: Work, w: Int, id: Int, inout memo: Map<Int, Bool>, inout cache: Map<Int, Bool>) -> Bool {
+  match (get(memo, id)) {
+    Some(b) => {
+      return b;
+    }
+    None => {}
+  }
+  var ok = false;
+  let kind = t.nkind[id];
+  if (kind == 0) {
+    var key = t.ncon[id] * 2;
+    if (t.ndir[id] > 0) {
+      key += 1;
+    }
+    let v = alive_of(t, wk, inout cache, w, key);
+    ok = v && t.ncost[id] <= t.max_cost;
+  } else if (kind == 1) {
+    ok = true;
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      let kid = node_alive(t, wk, w, t.nkids[k], inout memo, inout cache);
+      if (!kid) {
+        ok = false;
+        break;
+      }
+    }
+  } else {
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      let kid = node_alive(t, wk, w, t.nkids[k], inout memo, inout cache);
+      if (kid) {
+        ok = true;
+        break;
+      }
+    }
+  }
+  memo[id] = ok;
+  return ok;
+}
+
+// The connectors of the parts of a formula that could be in a linkage, into the word's bits.
+def collect_cons(t: Tables, wk: Work, w: Int, id: Int, inout memo: Map<Int, Bool>, inout cache: Map<Int, Bool>, inout seen: Map<Int, Bool>,
+            inout plus: List<U64>, inout minus: List<U64>) {
+  if (has(seen, id)) {
+    return;
+  }
+  seen[id] = true;
+  let kind = t.nkind[id];
+  if (kind == 0) {
+    if (t.ndir[id] > 0) {
+      bit_set(inout plus, w * t.stride, t.ncon[id]);
+    } else {
+      bit_set(inout minus, w * t.stride, t.ncon[id]);
+    }
+    return;
+  }
+  for k in t.nk0[id] .. t.nk0[id + 1] {
+    let kid = t.nkids[k];
+    let ok = node_alive(t, wk, w, kid, inout memo, inout cache);
+    if (ok) {
+      collect_cons(t, wk, w, kid, inout memo, inout cache, inout seen, inout plus, inout minus);
+    }
+  }
 }
 
 def viable(t: Tables, wk: Work, w: Int, con: Int, right: Bool) -> Bool {
@@ -753,7 +847,7 @@ def marks_of(t: Tables, wk: Work, right_side: Bool) -> Marks {
       }
     }
   }
-  all.sort();
+  all = sort_ints(all);
   var m = Marks([], []);
   var i = 0;
   while (i < len(all)) {
@@ -786,6 +880,18 @@ def first_mark(m: Marks, key: Int) -> Int {
     }
   }
   return lo;
+}
+
+// Whether word `v`'s formulas hold a connector (of the side `bits` gathers) that joins `con`.
+def could_join(t: Tables, bits: List<U64>, v: Int, con: Int) -> Bool {
+  let at = v * t.stride;
+  let row = con * t.stride;
+  for k in 0 .. t.stride {
+    if ((bits[at + k] & t.mbits[row + k]) != u64(0)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 def power_pass(t: Tables, inout wk: Work, left_side: Bool) -> Bool {
@@ -991,8 +1097,10 @@ def rule_pass(t: Tables, inout wk: Work) -> Bool {
   return dropped;
 }
 
-def power(t: Tables, inout wk: Work) {
+def power(t: Tables, inout wk: Work) -> Int {
+  var rounds = 0;
   for round in 0 .. 64 {
+    rounds += 1;
     var changed = power_pass(t, inout wk, true);
     let more = power_pass(t, inout wk, false);
     changed = changed || more;
@@ -1000,6 +1108,7 @@ def power(t: Tables, inout wk: Work) {
       break;
     }
   }
+  return rounds;
 }
 
 // --- the ways as lists of connectors -------------------------------------------------------------------------------
@@ -1035,14 +1144,16 @@ def prepare_tokens(t: Tables, inout pp: Prep, grammar: String, toks: List<LinkTo
   if (wk.too) {
     return Prepared(toks[0].start, toks[len(toks) - 1].end, words, none, empty_lists, no_dis, no_entries, false);
   }
-  power(t, inout wk);
+  let r1 = power(t, inout wk);
+  pp.ns[6] += r1;
   pp.ns[3] += clock_ns() - c0;
   c0 = clock_ns();
   let ruled = rule_pass(t, inout wk);
   pp.ns[4] += clock_ns() - c0;
   c0 = clock_ns();
   if (ruled) {
-    power(t, inout wk);
+    let r2 = power(t, inout wk);
+    pp.ns[6] += r2;
   }
   pp.ns[3] += clock_ns() - c0;
   c0 = clock_ns();

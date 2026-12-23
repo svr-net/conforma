@@ -1,0 +1,141 @@
+// links.conforma on one thread, as a WebAssembly program runs (which has no pool of threads): the same readings.
+import "std:links";
+import "std:list";
+
+def files() -> Map<String, String> {
+  var f: Map<String, String> = map();
+  f["xx/4.0.dict"] = "% A small grammar of a small English.\n#define max-disjunct-cost 5;\n#define empty-connector ZZZ;\n\nLEFT-WALL: (Wd+ & {RW+ or Xp+}) or (Wi+ & {RW+ or Xp+}) or [[ZZZ+ & Wd+ & {RW+ or Xp+}]];\nRIGHT-WALL: RW-;\n\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O- or J-);\n<name>: (Wd- & Ss+) or O- or J-;\n\nthe a: D+;\n/xx/words/words.n: <noun>;\ncat.n: <noun> or [A+]colloquial;\nice_cream: <noun>;\nbig small: A+;\nvery: EA+;\n<adj-very>: {EA-} & A+;\ntall: <adj-very>;\nsees chases.v: Ss- & {O+} & {@MV+};\nsays: Ss- & QU+;\nruns: (Ss- & {@MV+}) or [Wi-]0.5;\nsee: Wi- & O+;\nin on: MV- & J+;\n.: Xp- & RW+;\n\"\"\": [[ZZZ-]] or QU-;\n<NUMBERS>: A+;\n<CAPITALIZED-WORDS>: <name>;\n<UNKNOWN-WORD>: <noun>;\nParis.p: <name> or XXXENTITY+;\ndogs: <noun> or XXXGIVEN+;\nRexes: <name> or XXXENTITY+;\npets: hA- or dA+;\n\nUNLIMITED-CONNECTORS: MV+;\nLENGTH-LIMIT-1: ZZZ+ & EA+;\n";
+  f["xx/words/words.n"] = "dog park\nfish\n";
+  f["xx/4.0.affix"] = "% Punctuation split from words.\n\"(\" \"\"\": LPUNC+;\n\")\" \".\" \":\" \"\"\": RPUNC+;\n's: SUF+;\nun: PRE+;\n\"/[a-z](--)[a-z]/.\\1\": MPUNC+;\n\"\"«»\": QUOTES+;\n\"•\": BULLETS+;\n";
+  f["xx/4.0.regex"] = "% The classes of words the dictionary does not list.\n<NUMBERS>: /^[0-9]+$/\n<CAPITALIZED-WORDS>: /^[A-Z][a-z]+$/\n<CAPITALIZED-WORDS>: !/^Zz/\n";
+  f["xx/4.0.dialect"] = "% Costs of the named brackets.\n[default]\ncasual\n[casual]\ncolloquial: 1.5\n";
+  f["xx/4.0.knowledge"] = "; The checks of a whole linkage.\nDOMAIN_STARTER_LINKS: Ss MV;\nURFL_DOMAIN_STARTER_LINKS: Wi;\nURFL_ONLY_DOMAIN_STARTER_LINKS: Wd;\nLEFT_DOMAIN_STARTER_LINKS: QU;\nDOMAIN_CONTAINS_LINKS: Ss MV;\nIGNORE_THESE_LINKS: Xp;\nRESTRICTED_LINKS: J;\nMUST_FORM_A_CYCLE_LINKS: EA;\nSTARTING_LINK_TYPE_TABLE: Ss s MV m Wi i Wd d QU q;\nCONTAINS_ONE_RULES:\nO, Ss Wi, \"an object needs a subject or a command\",\nCONTAINS_NONE_RULES:\nWi, Ss, \"a command has no subject\",\nFORM_A_CYCLE_RULES:\n@MUST_FORM_A_CYCLE_LINKS, \"a link that must close a cycle\"\nBOUNDED_RULES:\nm, \"a link of a modifier's domain reaches past it\",\n";
+  return f;
+}
+
+// A sentence as one line: where it is, whether it was read, passes the checks, was checked whole and is whole, its
+// cost, its links ("*" after one some kept linkage lacks) and the sets of words left out.
+def shown(s: Linkage) -> String {
+  var out = str(s.start) + "-" + str(s.end) + " read " + str(s.read) + " passes " + str(s.passes) + " checked " + str(s.checked) + " whole " + str(s.whole) + " cost " + str(s.cost) + " |";
+  for l in s.links {
+    out = out + " " + str(l.left) + "-" + str(l.right) + ":" + l.label;
+    if (l.head != 0) {
+      out = out + "^" + str(l.head);
+    }
+    if (!l.sure) {
+      out = out + "*";
+    }
+  }
+  if (len(s.left_out) > 0) {
+    out = out + " | out " + str(s.left_out);
+  }
+  return out;
+}
+
+def words(s: Linkage) -> String {
+  var out = "";
+  for w in s.words {
+    out = out + " " + w.form + "@" + str(w.start) + "-" + str(w.end) + str(w.entries);
+    if (w.guessed) {
+      out = out + "?";
+    }
+  }
+  return out;
+}
+
+def show(r: LinkReader, text: String) -> Result<Unit, String> {
+  for s in try read_links(r, text) {
+    print(shown(s));
+    print(" ", words(s));
+  }
+  return Ok();
+}
+
+def link_count(r: LinkReader, text: String) -> Int {
+  match (read_links(r, text)) {
+    Ok(found) => {
+      var n = 0;
+      for s in found {
+        n += len(s.links);
+      }
+      return n;
+    }
+    Err(_) => {
+      return -1;
+    }
+  }
+}
+
+def run() -> Result<Unit, String> with actor_io, io {
+  let grammar = try links_compile(files(), "xx");
+  print("the same files, the same bytes:", try links_compile(files(), "xx") == grammar);
+  try links_load("small", grammar);
+  print(links_reader("small"));
+  print("entries put in the space:", try links_space("small"));
+  print(links_space("small"));
+  print(links_reader("other"));
+  let r = try links_reader("small");
+  print("work:", r.work);
+  // Every word linked, at the least cost.
+  try show(r, "the dog sees a cat.");
+  try show(r, "the big dog runs in the park.");
+  try show(r, "see the cat");
+  // Sentences of a text, and the tokens of the affix file: punctuation, a suffix, a prefix, a mark between words, an
+  // idiom.
+  try show(r, "The dog runs. The cat runs. the dog runs\nsee the dog\n\n   ");
+  print(read_links(r, ""));
+  try show(r, "(the dog) runs.");
+  try show(r, "the dog's cat runs");
+  try show(r, "the undog runs");
+  try show(r, "the dog--cat runs");
+  try show(r, "the ice cream runs.");
+  // Words the dictionary does not list: by their class, or as unknown.
+  try show(r, "the dog sees 12 cats.");
+  try show(r, "the dog sees Rex");
+  try show(r, "the dog sees Zzz");
+  try show(r, "the dog sees Paris");
+  // A capital where capitals are a convention is read as its lower-case word too.
+  try show(r, "Cat runs.");
+  try show(r, "Dogs runs.");
+  try show(r, "the dog sees: Cat");
+  try show(r, "the dog sees \"Cat\"");
+  try show(r, "• Cat runs");
+  try show(r, "the dog sees Cat");
+  // Quotation marks anywhere, at a cost; a named cost from the dialect.
+  try show(r, "the dog sees \"the cat\".");
+  try show(r, "the cat dog runs.");
+  // The checks of a whole linkage: "very" links only by a link that must close a cycle, and nothing closes it.
+  try show(r, "the very tall dog runs.");
+  try show(r, "the dog says \"");
+  try show(r, "the very tall dog runs: the cat runs.");
+  // A sentence that takes more work than the reader allows is cut at the punctuation nearest its middle.
+  var little = r;
+  little.work = 32;
+  try show(little, "the big dog sees the cat: the dog runs in the park.");
+  little.work = 16;
+  try show(little, "the big dog sees the cat: the dog runs in the park.");
+  try show(little, "the big dog sees the cat in the park");
+  // The space saved, emptied and loaded: the same readings.
+  let saved = save_bytes(LinkDictionary);
+  renew(LinkDictionary);
+  print(links_reader("small"));
+  try load_bytes(LinkDictionary, saved);
+  let again = try links_reader("small");
+  try show(again, "the dog sees a cat.");
+  // Read in parallel.
+  let texts = ["the dog runs.", "the cat sees a dog.", "", "the big dog runs in the park."];
+  print(par_collect(texts, fn(t: String) => link_count(again, t)));
+  return Ok();
+}
+
+def main() -> Int with actor_io, io {
+  match (run()) {
+    Ok() => {
+      return 0;
+    }
+    Err(e) => {
+      print(e);
+      return 1;
+    }
+  }
+}

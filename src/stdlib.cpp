@@ -4270,7 +4270,7 @@ const char kLinks[] = R"conforma(// std:links - text read by a grammar written a
 //
 // A link grammar is a dictionary: each word with a formula of the links it can make to the
 // words on its left and on its right. A sentence is read when every word is linked and no two
-// links cross; such a set of links is a linkage. Nothing is learned and nothing is weighed: the
+// links cross; such a set of links is a linkage. Nothing is learned and nothing is counted: the
 // dictionary's costs say which readings are less usual, and its checks of a whole linkage (its
 // knowledge file) say which are not English, or not the dictionary's language. What the links
 // are, and so what kinds of relation a text holds, is the dictionary's.
@@ -4280,60 +4280,3604 @@ const char kLinks[] = R"conforma(// std:links - text read by a grammar written a
 // ("en/4.0.dict", "en/words/words.n.1") to its text. The grammar is bytes, the same bytes from
 // the same files on every machine, so a program compiles it once, stores it, and loads it when
 // it runs. `links_load(name, grammar)` gives a name its grammar for the rest of the program;
-// `read_links` reads text with it. Reading is a function of the name and the text, so it may run
-// in `par_collect`. `links_names(name)` lists the grammar's links, and `links_entries(name,
-// word)` the entries its dictionary lists for a word as written. Nothing in the text is kept by
-// the grammar.
+// `links_names(name)` lists the grammar's links, and `links_entries(name, word)` the entries its
+// dictionary lists for a word as written.
 //
+// The dictionary is read from a space: `links_space(name)` puts the dictionary of the grammar
+// loaded under `name` into the space `LinkDictionary` - each kind of word and each kind of link
+// a sphere, each word and each end of a connector a point inside its kind, each two connectors
+// that join a pair tagged with the link they make, each part of a formula a point with edges to
+// its parts, and the settings and the knowledge file's rules points with edges to what they
+// name. The space is saved and loaded as any space is (`save_bytes`, `load_bytes`), so a program
+// puts the dictionary in once. `links_reader(name)` reads the parser's tables back from the
+// space alone, and `read_links(reader, text)` reads text with them. Reading is a function of the
+// reader and the text: it may run in `par_collect`, and it reads the sentences of a text on
+// every thread of the program. Nothing in the text is kept by the grammar or the reader.
+//
+// A sentence is read into every linkage of the least cost: none is put before another, and
+// none is left out by a count. Where no linkage links every word, a linkage may leave words out:
+// each set of words left out that holds no other such set is kept, with the linkages that leave
+// it out, all at the least cost. A sentence whose linkages are too many to find within the
+// reader's `work` is cut in two at the punctuation nearest its middle, and its parts are read
+// the same way.
+// The dictionary of the grammar `links_space` was given: a space of 16 dimensions whose
+// entries are found by grade.
+private import "std:list" as list;
+private import "std:text" as txt;
+
+space LinkDictionary {
+  dim: 16,
+  model: spherical,
+  channels: grade,
+  seed: 1,
+  M: 4,
+  M_max: 8,
+  ef_construction: 16,
+}
+
 // A word of a sentence as read: `form` as written, `start` and `end` where it is in the text in
 // bytes (the walls the dictionary puts at a sentence's ends take none), `entries` the
-// dictionary's entries it was read as ("dog.n") with `shares`, the share of the kept linkages
-// that read it so; `linked` the share of them in which it is linked, and `guessed` whether the
+// dictionary's entries some kept linkage reads it as ("dog.n"), and `guessed` whether the
 // dictionary lists no entry for it (read by its class, or as an unknown word).
 struct LinkedWord {
   form: String,
   start: Int,
   end: Int,
   entries: List<String>,
-  shares: List<Float>,
-  linked: Float,
   guessed: Bool,
 }
 
 // A link of the kept linkages: the words it joins by their number in the sentence (`left` <
 // `right`), its name (its connectors' upper-case part and subscript: "Ss", "MVp", "Js"), which
-// end is the head when the dictionary marks it (1 the left word, -1 the right one, 0 unmarked)
-// and the share of the kept linkages that have it.
+// end is the head where the dictionary marks one (1 the left word, -1 the right one, 0 neither),
+// and whether every kept linkage has it (`sure`) or some do.
 struct Link {
   left: Int,
   right: Int,
   label: String,
   head: Int,
-  share: Float,
+  sure: Bool,
 }
 
-// A sentence and its linkage: where it is in the text, its words and links, how many of its
-// words no kept linkage links (`nulls`), the kept linkages' cost and how many were kept,
-// whether they pass the dictionary's checks of a whole linkage (`passes`), and whether the
-// sentence was read whole (false when it was too long or took too much work, and was read in
-// parts).
+// A sentence, or a part of one, as read: where it is in the text, its words and the links of its
+// kept linkages, the sets of words they leave out (each by the words' numbers; none when every
+// word is linked), the cost they share, whether it was read (`false` when it took more work than
+// the reader's `work`, or has more than 254 words, and has no punctuation to cut it at: its words
+// are then those of the text, without walls, and it has no links), whether some kept linkage
+// passes the dictionary's checks of a whole linkage, whether every one was checked (`false` when
+// there were too many), and whether it is a whole sentence or a part of one.
 struct Linkage {
   start: Int,
   end: Int,
   words: List<LinkedWord>,
   links: List<Link>,
-  nulls: Int,
+  left_out: List<List<Int>>,
   cost: Float,
-  kept: Float,
+  read: Bool,
   passes: Bool,
+  checked: Bool,
   whole: Bool,
 }
 
-// The sentences of `text` with their linkages, read by the link grammar loaded under `name`.
-def read_links(name: String, text: String) -> Result<List<Linkage>, String> {
-  let packed = try links_read(name, text);
-  let sentences: List<Linkage> = try unpack(packed);
-  return Ok(sentences);
+// What `read_links` reads with: the grammar's name, the most work a sentence may take before it
+// is cut (the regions of the search and the sets of words left out that it may hold), and the
+// dictionary's tables read from the space, with the ways of each formula worked out for the
+// words around it so far, kept for the sentences to come and shared by every thread.
+struct LinkReader {
+  name: String,
+  work: Int,
+  private tables: Tables,
+  private store: Prep,
+}
+
+// The work a sentence may take, unless the reader says otherwise.
+const LINKS_WORK: Int = 262144;
+
+// Puts the dictionary of the grammar loaded under `name` into the space `LinkDictionary`, which
+// holds no other: the number of entries it put in.
+def links_space(name: String) -> Result<Int, String> with actor_io {
+  if (grade(LinkDictionary, "=SETTINGS") != 0) {
+    return Err("the space LinkDictionary holds a dictionary already: `renew(LinkDictionary)` empties it");
+  }
+  let d: Dict = try unpack(try links_dictionary(name));
+  let b = build(d, name);
+  return Ok(b.kinds + len(d.uppers) + b.words + b.ends + b.nodes + b.pairs + 1 + len(d.rules));
+}
+
+// A reader of the dictionary in the space `LinkDictionary`, which must be the dictionary of the
+// grammar loaded under `name`.
+def links_reader(name: String) -> Result<LinkReader, String> with actor_io {
+  if (grade(LinkDictionary, "=SETTINGS") == 0) {
+    return Err("the space LinkDictionary holds no dictionary: `links_space` puts one in, `load_bytes` a saved one");
+  }
+  let held = tag_value(tags(LinkDictionary, "=SETTINGS"), "grammar:");
+  if (held != name) {
+    return Err("the space LinkDictionary holds the dictionary of `" + held + "`, not of `" + name + "`");
+  }
+  let known = try links_names(name);
+  return Ok(LinkReader(name, LINKS_WORK, tables_from_space(), prep()));
+}
+
+// The sentences of `text` with their linkages, read by `reader`, the sentences on every thread.
+def read_links(reader: LinkReader, text: String) -> Result<List<Linkage>, String> {
+  let sentences: List<List<LinkToken>> = try unpack(try links_sentences(reader.name, text));
+  let parts = list.par_collect(sentences, fn(toks: List<LinkToken>) => read_part(reader, toks, true));
+  var out: List<Linkage> = [];
+  for ps in parts {
+    for x in ps {
+      out.append(x);
+    }
+  }
+  return Ok(out);
+}
+
+private def cuts_after(form: String) -> Bool {
+  return form == "," || form == ";" || form == ":" || form == "--" || form == "—" || form == "–";
+}
+
+// A sentence read whole, or, where its linkages are too many to find, in two parts cut at the
+// punctuation nearest its middle, each read the same way.
+private def read_part(r: LinkReader, toks: List<LinkToken>, whole: Bool) -> List<Linkage> {
+  let none: List<Linkage> = [];
+  if (len(toks) == 0) {
+    return none;
+  }
+  if (len(toks) <= MOST_WORDS) {
+    let p = prepare_tokens(r.tables, r.store, r.name, toks);
+    let f = read_sentence(p, r.name, r.work);
+    if (f.read) {
+      return [linkage_of(p, f, whole)];
+    }
+  }
+  var cut = 0;
+  let mid = len(toks) / 2;
+  for k in 1 .. len(toks) {
+    if (cuts_after(toks[k - 1].form)) {
+      if (cut == 0 || abs(k - mid) < abs(cut - mid)) {
+        cut = k;
+      }
+    }
+  }
+  if (cut == 0) {
+    return [unread(toks, whole)];
+  }
+  let a = read_part(r, slice(toks, 0, cut), false);
+  let b = read_part(r, slice(toks, cut, len(toks)), false);
+  var out = a;
+  for x in b {
+    out.append(x);
+  }
+  return out;
+}
+
+// Which end of a link is the head, by the marks of its connectors: 1 the left word, -1 the right.
+private def head_of(p: Prepared, ca: Int, cb: Int) -> Int {
+  let a = p.connectors[ca].head;
+  let b = p.connectors[cb].head;
+  if (a == "h" || b == "d") {
+    return 1;
+  }
+  if (a == "d" || b == "h") {
+    return 0 - 1;
+  }
+  return 0;
+}
+
+private def linkage_of(p: Prepared, f: Found, whole: Bool) -> Linkage {
+  var words: List<LinkedWord> = [];
+  for i in 0 .. len(p.words) {
+    let w = p.words[i];
+    var used: List<Int> = [];
+    if (i < len(f.uses)) {
+      used = f.uses[i];
+    }
+    list.sort(inout used);
+    var entries: List<String> = [];
+    for e in used {
+      entries.append(p.entries[e]);
+    }
+    words.append(LinkedWord(w.form, w.start, w.end, entries, w.guessed));
+  }
+  var sure: Map<Int, Bool> = [:];
+  var ties: Map<Int, Bool> = [:];
+  for t in f.sure {
+    sure[t] = true;
+    ties[t] = true;
+  }
+  for t in f.some {
+    ties[t] = true;
+  }
+  var all = keys(ties);
+  list.sort(inout all);
+  var links: List<Link> = [];
+  for t in all {
+    let ca = tie_ca(t);
+    let cb = tie_cb(t);
+    links.append(Link(tie_a(t), tie_b(t), label(p, ca, cb), head_of(p, ca, cb), has(sure, t)));
+  }
+  return Linkage(p.start, p.end, words, links, f.outs, f.cost, true, f.passes, f.checked, whole);
+}
+
+private def unread(toks: List<LinkToken>, whole: Bool) -> Linkage {
+  var words: List<LinkedWord> = [];
+  for x in toks {
+    words.append(LinkedWord(x.form, x.start, x.end, [], false));
+  }
+  let no_links: List<Link> = [];
+  let no_outs: List<List<Int>> = [];
+  return Linkage(toks[0].start, toks[len(toks) - 1].end, words, no_links, no_outs, 0.0, false, false, false, whole);
+}
+
+private struct DConnector {
+  name: String,
+  upper: Int,
+  lower: String,
+  head: String,
+  limit: Int,
+}
+
+private struct DNode {
+  kind: Int,
+  dir: Int,
+  multi: Bool,
+  cost: Float,
+  con: Int,
+  kids: List<Int>,
+}
+
+private struct DEntry {
+  name: String,
+  root: Int,
+}
+
+private struct DWord {
+  form: String,
+  entries: List<Int>,
+}
+
+private struct DRule {
+  trigger: String,
+  connectors: List<Int>,
+  pairs: List<Int>,
+}
+
+private struct Dict {
+  uppers: List<String>,
+  connectors: List<DConnector>,
+  nodes: List<DNode>,
+  entries: List<DEntry>,
+  words: List<DWord>,
+  classes: List<String>,
+  left_wall: List<Int>,
+  right_wall: List<Int>,
+  unknown: List<Int>,
+  joins: List<Int>,
+  max_cost: Float,
+  short_length: Int,
+  empty_con: Int,
+  empty_left: List<Bool>,
+  common_entity: List<Bool>,
+  entity: List<Bool>,
+  quotes: List<String>,
+  bullets: List<String>,
+  rules: List<DRule>,
+}
+
+private const DIM: Int = 16;
+private const RADIUS: Float = 0.3;
+
+// The k-th place for a sphere or a group of nodes: the k-th vector with four coordinates of 1 or -1 and the rest 0. Two
+// of them are at least 0.72 apart (a cosine of at most 3/4), so spheres of radius 0.3 about them never meet.
+private def place(k: Int) -> Vec {
+  var v: Vec = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+  var n = k / 16;
+  let signs = k % 16;
+  var picked = 0;
+  for a in 0 .. DIM {
+    for b in a + 1 .. DIM {
+      for c in b + 1 .. DIM {
+        for d in c + 1 .. DIM {
+          if (picked == n) {
+            v[a] = 1.0;
+            v[b] = 1.0;
+            v[c] = 1.0;
+            v[d] = 1.0;
+            if (signs % 2 == 1) {
+              v[a] = -1.0;
+            }
+            if (signs / 2 % 2 == 1) {
+              v[b] = -1.0;
+            }
+            if (signs / 4 % 2 == 1) {
+              v[c] = -1.0;
+            }
+            if (signs / 8 % 2 == 1) {
+              v[d] = -1.0;
+            }
+            return v * 0.5;
+          }
+          picked += 1;
+        }
+      }
+    }
+  }
+  return v;
+}
+
+// A number from 0 to 1 drawn from `x` (splitmix64): the same `x`, the same number.
+private def drawn(x: Int) -> Float {
+  var z: U64 = u64(x) + 0x9E3779B97F4A7C15;
+  z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9;
+  z = (z ^ z >> 27) * 0x94D049BB133111EB;
+  z = z ^ z >> 31;
+  return float(int(z >> 11)) / 9007199254740992.0;
+}
+
+// The i-th point about centre `c`, at an angle of 0.02 to 0.27 from it, in a direction drawn from `i` and `salt`.
+private def about(c: Vec, i: Int, salt: Int) -> Vec {
+  var t: Vec = c * 0.0;
+  for k in 0 .. DIM {
+    t[k] = drawn(i * 64 + salt * 1000003 + k) - 0.5;
+  }
+  t = t - c * dot(t, c);
+  t = t * (1.0 / norm(t));
+  let a = 0.02 + 0.25 * drawn(i * 64 + salt * 1000003 + 63);
+  return c * cos(a) + t * sin(a);
+}
+
+// What an entry adds to the spelling of its word: ".n" for "dog.n" of "dog"; the whole name after "=" when it does not
+// begin with the spelling.
+private def suffix(form: String, name: String) -> String {
+  if (txt.starts_with(name, form)) {
+    return slice(name, len(form), len(name));
+  }
+  return "=" + name;
+}
+
+private def kind_key(d: Dict, w: DWord) -> String {
+  var key = "";
+  for e in w.entries {
+    key += suffix(w.form, d.entries[e].name) + "\x01" + str(d.entries[e].root) + "\x02";
+  }
+  return key;
+}
+
+private def word_list(d: Dict) -> List<DWord> {
+  var all = d.words;
+  all.append(DWord("=LEFT-WALL", d.left_wall));
+  all.append(DWord("=RIGHT-WALL", d.right_wall));
+  all.append(DWord("=UNKNOWN", d.unknown));
+  return all;
+}
+
+private def node_name(i: Int) -> String {
+  return "f:" + str(i);
+}
+
+private def end_name(d: Dict, c: Int, dir: Int) -> String {
+  if (dir > 0) {
+    return "r:" + d.connectors[c].name;
+  }
+  return "l:" + d.connectors[c].name;
+}
+
+// The name of the link two connectors make: the upper part, then letter by letter the subscript of either where the
+// other has none or '*'.
+private def link_label(d: Dict, a: Int, b: Int) -> String {
+  let x = bytes(d.connectors[a].lower);
+  let y = bytes(d.connectors[b].lower);
+  var out = d.uppers[d.connectors[a].upper];
+  var i = 0;
+  while (i < len(x) || i < len(y)) {
+    var cx: U8 = 42;
+    var cy: U8 = 42;
+    if (i < len(x)) {
+      cx = x[i];
+    }
+    if (i < len(y)) {
+      cy = y[i];
+    }
+    if (cx == 42) {
+      out += text([cy]);
+    } else {
+      out += text([cx]);
+    }
+    i += 1;
+  }
+  return out;
+}
+
+private struct Built {
+  kinds: Int,
+  words: Int,
+  ends: Int,
+  nodes: Int,
+  pairs: Int,
+  edges: Int,
+}
+
+// How many entries one call puts into the space: each call is answered well within the program's ask timeout (5
+// seconds unless the program says otherwise) on a machine whose every thread is busy. A sphere costs more than a point.
+private const CHUNK: Int = 1024;
+private const CAP_CHUNK: Int = 128;
+
+private def flush_points(inout names: List<String>, inout vecs: List<Vec>) with actor_io {
+  if (len(names) > 0) {
+    insert_all(LinkDictionary, names, vecs);
+    names = [];
+    vecs = [];
+  }
+}
+
+private def flush_edges(inout froms: List<String>, inout tos: List<String>, inout tags: List<String>) with actor_io {
+  if (len(froms) > 0) {
+    insert_edges(LinkDictionary, froms, tos, tags);
+    froms = [];
+    tos = [];
+    tags = [];
+  }
+}
+
+private def build(d: Dict, grammar: String) -> Built with actor_io {
+  let words = word_list(d);
+  // Kinds of word: the words with the same entries, up to their spelling, in the order their first word comes.
+  var kind_of: Map<String, Int> = [:];
+  var first: List<Int> = [];
+  var word_kind: List<Int> = [];
+  for i in 0 .. len(words) {
+    let key = kind_key(d, words[i]);
+    if (!has(kind_of, key)) {
+      kind_of[key] = len(first);
+      first.append(i);
+    }
+    word_kind.append(kind_of[key]);
+  }
+  let kinds = len(first);
+  // The spheres: kinds of word, then kinds of link.
+  var names: List<String> = [];
+  var centres: List<Vec> = [];
+  var radii: List<Float> = [];
+  for k in 0 .. kinds {
+    names.append("k:" + str(k));
+    centres.append(place(k));
+    radii.append(RADIUS);
+  }
+  for u in 0 .. len(d.uppers) {
+    names.append("u:" + d.uppers[u]);
+    centres.append(place(kinds + u));
+    radii.append(RADIUS);
+  }
+  var at = 0;
+  while (at < len(names)) {
+    let to = min(at + CAP_CHUNK, len(names));
+    insert_caps(LinkDictionary, slice(names, at, to), slice(centres, at, to), slice(radii, at, to));
+    at = to;
+  }
+  // The points: words in their kinds, the ends of the connectors in their kinds of link, the nodes in places of their own.
+  var pn: List<String> = [];
+  var pv: List<Vec> = [];
+  for i in 0 .. len(words) {
+    pn.append("w:" + words[i].form);
+    pv.append(about(place(word_kind[i]), i, 1));
+    if (len(pn) >= CHUNK) {
+      flush_points(inout pn, inout pv);
+    }
+  }
+  for c in 0 .. len(d.connectors) {
+    let centre = place(kinds + d.connectors[c].upper);
+    pn.append(end_name(d, c, 1));
+    pv.append(about(centre, c, 2));
+    pn.append(end_name(d, c, -1));
+    pv.append(about(centre, c, 3));
+    if (len(pn) >= CHUNK) {
+      flush_points(inout pn, inout pv);
+    }
+  }
+  let groups = kinds + len(d.uppers);
+  for i in 0 .. len(d.nodes) {
+    pn.append(node_name(i));
+    pv.append(about(place(groups + i / 64), i, 4));
+    if (len(pn) >= CHUNK) {
+      flush_points(inout pn, inout pv);
+    }
+  }
+  flush_points(inout pn, inout pv);
+  // The pairs: the right end of a connector and the left end of one it joins.
+  var qn: List<String> = [];
+  var qa: List<String> = [];
+  var qb: List<String> = [];
+  var qt: List<List<String>> = [];
+  var pairs = 0;
+  var j = 0;
+  while (j < len(d.joins)) {
+    let a = d.joins[j];
+    let b = d.joins[j + 1];
+    qn.append("j:" + d.connectors[a].name + "|" + d.connectors[b].name);
+    qa.append(end_name(d, a, 1));
+    qb.append(end_name(d, b, -1));
+    qt.append([link_label(d, a, b)]);
+    pairs += 1;
+    if (len(qn) >= CHUNK) {
+      insert_pairs(LinkDictionary, qn, qa, qb, qt);
+      qn = [];
+      qa = [];
+      qb = [];
+      qt = [];
+    }
+    j += 2;
+  }
+  if (len(qn) > 0) {
+    insert_pairs(LinkDictionary, qn, qa, qb, qt);
+  }
+  // The edges: kinds to the formulas of their entries; nodes to their operands; connectors to their ends.
+  var ef: List<String> = [];
+  var et: List<String> = [];
+  var eg: List<String> = [];
+  var edges = 0;
+  for k in 0 .. kinds {
+    let w = words[first[k]];
+    for e in w.entries {
+      ef.append("k:" + str(k));
+      et.append(node_name(d.entries[e].root));
+      eg.append(suffix(w.form, d.entries[e].name));
+    }
+    if (len(ef) >= CHUNK) {
+      edges += len(ef);
+      flush_edges(inout ef, inout et, inout eg);
+    }
+  }
+  for i in 0 .. len(d.nodes) {
+    let n = d.nodes[i];
+    if (n.kind == 0) {
+      ef.append(node_name(i));
+      et.append(end_name(d, n.con, n.dir));
+      if (n.multi) {
+        eg.append("@");
+      } else {
+        eg.append("1");
+      }
+      tag(LinkDictionary, node_name(i), "con");
+    } else {
+      for x in n.kids {
+        ef.append(node_name(i));
+        et.append(node_name(x));
+        eg.append("kid");
+      }
+      if (n.kind == 1) {
+        tag(LinkDictionary, node_name(i), "and");
+      } else {
+        tag(LinkDictionary, node_name(i), "or");
+      }
+    }
+    if (n.cost != 0.0) {
+      tag(LinkDictionary, node_name(i), "cost:" + str(n.cost));
+    }
+    if (len(ef) >= CHUNK) {
+      edges += len(ef);
+      flush_edges(inout ef, inout et, inout eg);
+    }
+  }
+  edges += len(ef);
+  flush_edges(inout ef, inout et, inout eg);
+  // What the dictionary says of itself: a point of its own, with its settings as tags and edges to every kind of word,
+  // every kind of link and every rule.
+  insert_all(LinkDictionary, ["=SETTINGS"], [place(groups + len(d.nodes) / 64 + 1)]);
+  tag(LinkDictionary, "=SETTINGS", "grammar:" + grammar);
+  tag(LinkDictionary, "=SETTINGS", "short:" + str(d.short_length));
+  tag(LinkDictionary, "=SETTINGS", "max_cost:" + str(d.max_cost));
+  if (d.empty_con >= 0) {
+    tag(LinkDictionary, "=SETTINGS", "empty:" + d.connectors[d.empty_con].name);
+  }
+  for q in d.quotes {
+    tag(LinkDictionary, "=SETTINGS", "quote:" + q);
+  }
+  for q in d.bullets {
+    tag(LinkDictionary, "=SETTINGS", "bullet:" + q);
+  }
+  for c in 0 .. len(d.connectors) {
+    var r = d.connectors[c].limit;
+    if (r < 0) {
+      r = 255;
+    }
+    tag(LinkDictionary, end_name(d, c, 1), "reach:" + str(r));
+  }
+  for k in 0 .. kinds {
+    ef.append("=SETTINGS");
+    et.append("k:" + str(k));
+    eg.append("kind");
+  }
+  for u in 0 .. len(d.uppers) {
+    ef.append("=SETTINGS");
+    et.append("u:" + d.uppers[u]);
+    eg.append("link kind");
+  }
+  // The rules: a point each, tagged with its trigger, with edges to the connectors it names and to the links it needs.
+  var joined: Map<String, Bool> = [:];
+  var jj = 0;
+  while (jj < len(d.joins)) {
+    joined["j:" + d.connectors[d.joins[jj]].name + "|" + d.connectors[d.joins[jj + 1]].name] = true;
+    jj += 2;
+  }
+  var rn: List<String> = [];
+  var rv: List<Vec> = [];
+  for r in 0 .. len(d.rules) {
+    rn.append("q:" + str(r));
+    rv.append(about(place(groups + len(d.nodes) / 64 + 2), r, 5));
+  }
+  if (len(rn) > 0) {
+    insert_all(LinkDictionary, rn, rv);
+  }
+  for r in 0 .. len(d.rules) {
+    let q = "q:" + str(r);
+    tag(LinkDictionary, q, "trigger:" + d.rules[r].trigger);
+    ef.append("=SETTINGS");
+    et.append(q);
+    eg.append("rule");
+    for c in d.rules[r].connectors {
+      ef.append(q);
+      et.append(end_name(d, c, 1));
+      eg.append("trigger");
+    }
+    var i = 0;
+    while (i < len(d.rules[r].pairs)) {
+      let pn2 = "j:" + d.connectors[d.rules[r].pairs[i]].name + "|" + d.connectors[d.rules[r].pairs[i + 1]].name;
+      // A pair the rule names that no two connectors make is a link no linkage has.
+      if (has(joined, pn2)) {
+        ef.append(q);
+        et.append(pn2);
+        eg.append("needs");
+      }
+      i += 2;
+    }
+  }
+  edges += len(ef);
+  flush_edges(inout ef, inout et, inout eg);
+  return Built(kinds, len(words), 2 * len(d.connectors), len(d.nodes), pairs, edges);
+}
+
+private struct Tables {
+  uppers: List<String>,
+  cname: List<String>,
+  cupper: List<Int>,
+  clower: List<String>,
+  chead: List<String>,
+  creach: List<Int>,
+  nc: Int,
+  stride: Int,
+  mbits: List<U64>,
+  labels: Map<Int, String>,
+  nkind: List<Int>,
+  ndir: List<Int>,
+  nmulti: List<Bool>,
+  ncost: List<Float>,
+  ncon: List<Int>,
+  nk0: List<Int>,
+  nkids: List<Int>,
+  word_kind: Map<String, Int>,
+  ksuf: List<List<String>>,
+  kroot: List<List<Int>>,
+  rcommon: List<Bool>,
+  rentity: List<Bool>,
+  rempty: List<Bool>,
+  rkeys: Map<Int, List<Int>>,
+  max_cost: Float,
+  short_length: Int,
+  empty_con: Int,
+  quotes: List<String>,
+  bullets: List<String>,
+  rtrigger: List<String>,
+  rcons: List<List<Int>>,
+  rpairs: List<List<Int>>,
+  left_wall: Int,
+  right_wall: Int,
+  unknown: Int,
+}
+
+private def after(t: String, head: String) -> String {
+  return slice(t, len(head), len(t));
+}
+
+private def tag_value(ts: List<String>, head: String) -> String {
+  for t in ts {
+    if (txt.starts_with(t, head)) {
+      return after(t, head);
+    }
+  }
+  return "";
+}
+
+private def is_lower_byte(b: U8) -> Bool {
+  return b >= 97 && b <= 122;
+}
+
+private def is_upper_byte(b: U8) -> Bool {
+  return b >= 65 && b <= 90;
+}
+
+private def joins(t: Tables, a: Int, b: Int) -> Bool {
+  return t.mbits[a * t.stride + b / 64] >> u64(b % 64) & u64(1) != u64(0);
+}
+
+// Whether a formula holds a connector of the name `name` (any side), or the connector `con` on the left.
+private def holds_name(t: Tables, root: Int, name: String) -> Bool {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      if (t.cname[t.ncon[id]] == name) {
+        return true;
+      }
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  return false;
+}
+
+private def holds_left(t: Tables, root: Int, con: Int) -> Bool {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      if (t.ncon[id] == con && t.ndir[id] < 0) {
+        return true;
+      }
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  return false;
+}
+
+private def keys_of(t: Tables, root: Int) -> List<Int> {
+  var stack: List<Int> = [root];
+  var seen: Map<Int, Bool> = [:];
+  var keys: Map<Int, Bool> = [:];
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(seen, id)) {
+      continue;
+    }
+    seen[id] = true;
+    if (t.nkind[id] == 0) {
+      var k = t.ncon[id] * 2;
+      if (t.ndir[id] > 0) {
+        k += 1;
+      }
+      keys[k] = true;
+    } else {
+      for k in t.nk0[id] .. t.nk0[id + 1] {
+        stack.append(t.nkids[k]);
+      }
+    }
+  }
+  var out = keys(keys);
+  list.sort(inout out);
+  return out;
+}
+
+private def node_of(name: String) -> Int {
+  return unwrap_or(txt.parse_int(after(name, "f:")), -1);
+}
+
+private def tables_from_space() -> Tables with actor_io {
+  let st = tags(LinkDictionary, "=SETTINGS");
+  var quotes: List<String> = [];
+  var bullets: List<String> = [];
+  for x in st {
+    if (txt.starts_with(x, "quote:")) {
+      quotes.append(after(x, "quote:"));
+    }
+    if (txt.starts_with(x, "bullet:")) {
+      bullets.append(after(x, "bullet:"));
+    }
+  }
+  // The kinds of link and their connectors: each connector is the right end inside the sphere of its kind of link.
+  var uppers: List<String> = [];
+  var cname: List<String> = [];
+  var cupper: List<Int> = [];
+  var clower: List<String> = [];
+  var chead: List<String> = [];
+  var creach: List<Int> = [];
+  var cid: Map<String, Int> = [:];
+  var pairs: List<String> = [];
+  for u in edges_out(LinkDictionary, "=SETTINGS", "link kind") {
+    let ui = len(uppers);
+    uppers.append(after(u, "u:"));
+    for h in under(LinkDictionary, u) {
+      if (txt.starts_with(h.name, "r:")) {
+        let name = after(h.name, "r:");
+        cid[name] = len(cname);
+        cname.append(name);
+        cupper.append(ui);
+        // The connector's name is its head mark (h or d, when it has one), its upper part, then its subscript.
+        let b = bytes(name);
+        let ub = bytes(uppers[ui]);
+        var head = "";
+        var at = 0;
+        if (len(b) > len(ub) && is_lower_byte(b[0]) && slice(b, 1, 1 + len(ub)) == ub) {
+          head = text([b[0]]);
+          at = 1;
+        }
+        clower.append(text(slice(b, at + len(ub), len(b))));
+        chead.append(head);
+        creach.append(unwrap_or(txt.parse_int(tag_value(tags(LinkDictionary, h.name), "reach:")), 16));
+      } else if (txt.starts_with(h.name, "j:")) {
+        pairs.append(h.name);
+      }
+    }
+  }
+  let nc = len(cname);
+  let stride = (nc + 63) / 64;
+  var mbits: List<U64> = [];
+  for i in 0 .. nc * stride {
+    mbits.append(u64(0));
+  }
+  var labels: Map<Int, String> = [:];
+  for p in pairs {
+    let two = ends(LinkDictionary, p);
+    let a = cid[after(two[0], "r:")];
+    let b = cid[after(two[1], "l:")];
+    mbits[a * stride + b / 64] = mbits[a * stride + b / 64] | u64(1) << u64(b % 64);
+    labels[a * nc + b] = tags(LinkDictionary, p)[0];
+  }
+  // The kinds of word: the words inside each sphere, and the formulas of its entries by its edges.
+  var word_kind: Map<String, Int> = [:];
+  var ksuf: List<List<String>> = [];
+  var kroot: List<List<Int>> = [];
+  var roots: List<Int> = [];
+  for k in edges_out(LinkDictionary, "=SETTINGS", "kind") {
+    let ki = len(ksuf);
+    for h in under(LinkDictionary, k) {
+      if (txt.starts_with(h.name, "w:")) {
+        word_kind[after(h.name, "w:")] = ki;
+      }
+    }
+    var sufs: List<String> = [];
+    var rs: List<Int> = [];
+    for e in edges_of(LinkDictionary, k) {
+      if (e[0] == k) {
+        sufs.append(e[1]);
+        rs.append(node_of(e[2]));
+        roots.append(node_of(e[2]));
+      }
+    }
+    ksuf.append(sufs);
+    kroot.append(rs);
+  }
+  // The rules.
+  var rtrigger: List<String> = [];
+  var rcons: List<List<Int>> = [];
+  var rpairs: List<List<Int>> = [];
+  for q in edges_out(LinkDictionary, "=SETTINGS", "rule") {
+    rtrigger.append(tag_value(tags(LinkDictionary, q), "trigger:"));
+    var cs: List<Int> = [];
+    for x in edges_out(LinkDictionary, q, "trigger") {
+      cs.append(cid[after(x, "r:")]);
+    }
+    rcons.append(cs);
+    var ps: List<Int> = [];
+    for p in edges_out(LinkDictionary, q, "needs") {
+      let two = ends(LinkDictionary, p);
+      ps.append(cid[after(two[0], "r:")]);
+      ps.append(cid[after(two[1], "l:")]);
+    }
+    rpairs.append(ps);
+  }
+  // The formulas: every node reached from a root, by its tags and edges.
+  var kind_of: Map<Int, Int> = [:];
+  var dir_of: Map<Int, Int> = [:];
+  var multi_of: Map<Int, Bool> = [:];
+  var cost_of: Map<Int, Float> = [:];
+  var con_of: Map<Int, Int> = [:];
+  var kids_of: Map<Int, List<Int>> = [:];
+  var most = 0;
+  var stack = roots;
+  while (len(stack) > 0) {
+    let id = stack.pop();
+    if (has(kind_of, id)) {
+      continue;
+    }
+    if (id > most) {
+      most = id;
+    }
+    let name = node_name(id);
+    let ts = tags(LinkDictionary, name);
+    cost_of[id] = cost_tag(ts);
+    if (list.contains(ts, "con")) {
+      kind_of[id] = 0;
+      var to = edges_out(LinkDictionary, name, "1");
+      multi_of[id] = false;
+      if (len(to) == 0) {
+        to = edges_out(LinkDictionary, name, "@");
+        multi_of[id] = true;
+      }
+      if (txt.starts_with(to[0], "r:")) {
+        dir_of[id] = 1;
+        con_of[id] = cid[after(to[0], "r:")];
+      } else {
+        dir_of[id] = 0 - 1;
+        con_of[id] = cid[after(to[0], "l:")];
+      }
+    } else {
+      if (list.contains(ts, "and")) {
+        kind_of[id] = 1;
+      } else {
+        kind_of[id] = 2;
+      }
+      var ks: List<Int> = [];
+      for x in edges_out(LinkDictionary, name, "kid") {
+        let kid = node_of(x);
+        ks.append(kid);
+        stack.append(kid);
+      }
+      kids_of[id] = ks;
+    }
+  }
+  var nkind: List<Int> = [];
+  var ndir: List<Int> = [];
+  var nmulti: List<Bool> = [];
+  var ncost: List<Float> = [];
+  var ncon: List<Int> = [];
+  var nk0: List<Int> = [];
+  var nkids: List<Int> = [];
+  for id in 0 .. most + 1 {
+    nk0.append(len(nkids));
+    if (has(kind_of, id)) {
+      nkind.append(kind_of[id]);
+      ncost.append(cost_of[id]);
+      if (kind_of[id] == 0) {
+        ndir.append(dir_of[id]);
+        nmulti.append(multi_of[id]);
+        ncon.append(con_of[id]);
+      } else {
+        ndir.append(0);
+        nmulti.append(false);
+        ncon.append(0 - 1);
+        for x in kids_of[id] {
+          nkids.append(x);
+        }
+      }
+    } else {
+      nkind.append(1);
+      ncost.append(0.0);
+      ndir.append(0);
+      nmulti.append(false);
+      ncon.append(0 - 1);
+    }
+  }
+  nk0.append(len(nkids));
+  var empty_con = 0 - 1;
+  let en = tag_value(st, "empty:");
+  if (en != "") {
+    empty_con = cid[en];
+  }
+  var t = Tables(uppers, cname, cupper, clower, chead, creach, nc, stride, mbits, labels, nkind, ndir, nmulti, ncost, ncon, nk0, nkids, word_kind, ksuf, kroot, [], [], [], [:], unwrap_or(parse_float(tag_value(st, "max_cost:")), 10.0), unwrap_or(txt.parse_int(tag_value(st, "short:")), 16), empty_con, quotes, bullets, rtrigger, rcons, rpairs, 0, 0, 0);
+  var rcommon: List<Bool> = [];
+  var rentity: List<Bool> = [];
+  var rempty: List<Bool> = [];
+  for id in 0 .. most + 1 {
+    rcommon.append(false);
+    rentity.append(false);
+    rempty.append(false);
+  }
+  var rkeys: Map<Int, List<Int>> = [:];
+  for r in roots {
+    if (!has(rkeys, r)) {
+      rcommon[r] = holds_name(t, r, "XXXGIVEN");
+      rentity[r] = holds_name(t, r, "XXXENTITY");
+      if (empty_con >= 0) {
+        rempty[r] = holds_left(t, r, empty_con);
+      }
+      rkeys[r] = keys_of(t, r);
+    }
+  }
+  t.rcommon = rcommon;
+  t.rentity = rentity;
+  t.rempty = rempty;
+  t.rkeys = rkeys;
+  t.left_wall = unwrap_or(get(word_kind, "=LEFT-WALL"), 0 - 1);
+  t.right_wall = unwrap_or(get(word_kind, "=RIGHT-WALL"), 0 - 1);
+  t.unknown = unwrap_or(get(word_kind, "=UNKNOWN"), 0 - 1);
+  return t;
+}
+
+private struct LinkToken {
+  form: String,
+  start: Int,
+  end: Int,
+}
+
+private struct PWord {
+  form: String,
+  start: Int,
+  end: Int,
+  guessed: Bool,
+}
+
+private struct PConnector {
+  upper: String,
+  lower: String,
+  head: String,
+}
+
+private struct PList {
+  con: Int,
+  next: Int,
+  multi: Bool,
+  reach: Int,
+  nearest: Int,
+}
+
+private struct PDisjunct {
+  word: Int,
+  entry: Int,
+  left: Int,
+  right: Int,
+  cost: Float,
+}
+
+private struct Prepared {
+  start: Int,
+  end: Int,
+  words: List<PWord>,
+  connectors: List<PConnector>,
+  lists: List<PList>,
+  disjuncts: List<PDisjunct>,
+  entries: List<String>,
+  fits: Bool,
+}
+
+private const INF: Float = 1.0e30;
+private const SAME: Float = 0.001;
+
+private def fmin(a: Float, b: Float) -> Float {
+  if (a < b) {
+    return a;
+  }
+  return b;
+}
+
+private def imin(a: Int, b: Int) -> Int {
+  if (a < b) {
+    return a;
+  }
+  return b;
+}
+
+private def imax(a: Int, b: Int) -> Int {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
+
+// The sentence as flat lists.
+private struct S {
+  n: Int,
+  lcon: List<Int>,
+  lnext: List<Int>,
+  lmulti: List<Bool>,
+  lreach: List<Int>,
+  lnear: List<Int>,
+  lup: List<Int>,
+  nc: Int,
+  join: List<Bool>,
+  dw: List<Int>,
+  de: List<Int>,
+  dl: List<Int>,
+  dr: List<Int>,
+  dc: List<Float>,
+  nu: Int,
+  bl0: List<Int>,
+  bl: List<Int>,
+  br0: List<Int>,
+  br: List<Int>,
+  st0: List<Int>,
+  st: List<Int>,
+}
+
+// Whether two connectors join: the same upper part, subscripts that agree letter by letter (`*` agrees with any), and
+// not both heads nor both dependents.
+private def agree(a: PConnector, b: PConnector) -> Bool {
+  if (a.head != "" && b.head != "" && a.head == b.head) {
+    return false;
+  }
+  if (a.upper != b.upper) {
+    return false;
+  }
+  let x = bytes(a.lower);
+  let y = bytes(b.lower);
+  var i = 0;
+  while (i < len(x) && i < len(y)) {
+    if (x[i] != 42 && y[i] != 42 && x[i] != y[i]) {
+      return false;
+    }
+    i += 1;
+  }
+  return true;
+}
+
+// Numbers smallest first: a merge sort between two lists, with no call per comparison.
+private def sort_ints(xs: List<Int>) -> List<Int> {
+  let n = len(xs);
+  var a = xs;
+  var b = xs;
+  var width = 1;
+  var into_b = true;
+  while (width < n) {
+    var i = 0;
+    while (i < n) {
+      let mid = imin(i + width, n);
+      let hi = imin(i + 2 * width, n);
+      var p = i;
+      var q = mid;
+      var k = i;
+      if (into_b) {
+        while (p < mid && q < hi) {
+          if (a[q] < a[p]) {
+            b[k] = a[q];
+            q += 1;
+          } else {
+            b[k] = a[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          b[k] = a[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          b[k] = a[q];
+          q += 1;
+          k += 1;
+        }
+      } else {
+        while (p < mid && q < hi) {
+          if (b[q] < b[p]) {
+            a[k] = b[q];
+            q += 1;
+          } else {
+            a[k] = b[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          a[k] = b[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          a[k] = b[q];
+          q += 1;
+          k += 1;
+        }
+      }
+      i += 2 * width;
+    }
+    into_b = !into_b;
+    width *= 2;
+  }
+  if (into_b) {
+    return a;
+  }
+  return b;
+}
+
+// Groups `ids` by word and upper part: `starts[w * nu + u] .. starts[w * nu + u + 1]` in the list it gives.
+private def grouped(n: Int, nu: Int, words: List<Int>, uppers: List<Int>, ids: List<Int>, inout starts: List<Int>) -> List<Int> {
+  var counts: List<Int> = [];
+  for i in 0 .. n * nu + 1 {
+    counts.append(0);
+  }
+  for i in 0 .. len(ids) {
+    counts[words[i] * nu + uppers[i] + 1] += 1;
+  }
+  for i in 1 .. n * nu + 1 {
+    counts[i] += counts[i - 1];
+  }
+  starts = counts;
+  var at = counts;
+  var out: List<Int> = [];
+  for i in 0 .. len(ids) {
+    out.append(0);
+  }
+  for i in 0 .. len(ids) {
+    let slot = words[i] * nu + uppers[i];
+    out[at[slot]] = ids[i];
+    at[slot] += 1;
+  }
+  return out;
+}
+
+// A group's ways in the order of one of their lists, so the ways that share it are together: the groups keep their
+// places, as (word, upper part, list, way) sorts.
+private def by_list(ids: List<Int>, dw: List<Int>, lists: List<Int>, lup: List<Int>, nu: Int, left: Bool) -> List<Int> {
+  var keys: List<Int> = [];
+  for d in ids {
+    keys.append(((dw[d] * nu + lup[lists[d]]) * 1048576 + lists[d]) * 1048576 + d);
+  }
+  let sorted = sort_ints(keys);
+  var out: List<Int> = [];
+  for k in sorted {
+    out.append(k % 1048576);
+  }
+  return out;
+}
+
+private def sentence_of(p: Prepared) -> S {
+  var ups: Map<String, Int> = [:];
+  var cup: List<Int> = [];
+  for c in p.connectors {
+    if (!has(ups, c.upper)) {
+      ups[c.upper] = len(ups);
+    }
+    cup.append(ups[c.upper]);
+  }
+  let nu = imax(1, len(ups));
+  let nc = len(p.connectors);
+  var join: List<Bool> = [];
+  for i in 0 .. nc * nc {
+    join.append(false);
+  }
+  for a in 0 .. nc {
+    for b in 0 .. nc {
+      if (cup[a] == cup[b] && agree(p.connectors[a], p.connectors[b])) {
+        join[a * nc + b] = true;
+      }
+    }
+  }
+  var lcon: List<Int> = [];
+  var lnext: List<Int> = [];
+  var lmulti: List<Bool> = [];
+  var lreach: List<Int> = [];
+  var lnear: List<Int> = [];
+  var lup: List<Int> = [];
+  for l in p.lists {
+    lcon.append(l.con);
+    lnext.append(l.next);
+    lmulti.append(l.multi);
+    lreach.append(l.reach);
+    lnear.append(l.nearest);
+    if (l.con < len(cup)) {
+      lup.append(cup[l.con]);
+    } else {
+      // the empty list, of a sentence none of whose ways is left
+      lup.append(0);
+    }
+  }
+  var dw: List<Int> = [];
+  var de: List<Int> = [];
+  var dl: List<Int> = [];
+  var dr: List<Int> = [];
+  var dc: List<Float> = [];
+  var lw: List<Int> = [];
+  var lu: List<Int> = [];
+  var li: List<Int> = [];
+  var rw: List<Int> = [];
+  var ru: List<Int> = [];
+  var ri: List<Int> = [];
+  var sw: List<Int> = [];
+  var sz: List<Int> = [];
+  var si: List<Int> = [];
+  for i in 0 .. len(p.disjuncts) {
+    let d = p.disjuncts[i];
+    dw.append(d.word);
+    de.append(d.entry);
+    dl.append(d.left);
+    dr.append(d.right);
+    dc.append(d.cost);
+    if (d.left != 0) {
+      lw.append(d.word);
+      lu.append(lup[d.left]);
+      li.append(i);
+    } else {
+      sw.append(d.word);
+      sz.append(0);
+      si.append(i);
+    }
+    if (d.right != 0) {
+      rw.append(d.word);
+      ru.append(lup[d.right]);
+      ri.append(i);
+    }
+  }
+  let n = len(p.words);
+  var bl0: List<Int> = [];
+  let bl_any = grouped(n, nu, lw, lu, li, inout bl0);
+  let bl = by_list(bl_any, dw, dl, lup, nu, true);
+  var br0: List<Int> = [];
+  let br_any = grouped(n, nu, rw, ru, ri, inout br0);
+  let br = by_list(br_any, dw, dr, lup, nu, false);
+  var st0: List<Int> = [];
+  let st = grouped(n, 1, sw, sz, si, inout st0);
+  return S(n, lcon, lnext, lmulti, lreach, lnear, lup, nc, join, dw, de, dl, dr, dc, nu, bl0, bl, br0, br, st0, st);
+}
+
+// The most words a sentence read has: a region keeps a word's place in 8 bits, and a set of words left out is 256 bits.
+private const MOST_WORDS: Int = 254;
+
+// A region as one number: words below 256, lists below 2^20.
+private def key(l: Int, r: Int, le: Int, re: Int) -> Int {
+  return ((l * 256 + r) * 1048576 + le) * 1048576 + re;
+}
+
+// A table from regions to numbers: open addressing, keys never 0 (a region's right end is past its left one).
+private struct Table {
+  keys: List<Int>,
+  vals: List<Int>,
+  size: Int,
+  mask: Int,
+}
+
+private def table(bits: Int) -> Table {
+  var keys: List<Int> = [];
+  var vals: List<Int> = [];
+  for i in 0 .. 1 << bits {
+    keys.append(0);
+    vals.append(0);
+  }
+  return Table(keys, vals, 0, (1 << bits) - 1);
+}
+
+private def slot(t: Table, k: Int) -> Int {
+  let h: U64 = u64(k) * 0x9E3779B97F4A7C15;
+  var i = int(h >> 24) & t.mask;
+  while (t.keys[i] != 0 && t.keys[i] != k) {
+    i = i + 1 & t.mask;
+  }
+  return i;
+}
+
+private def put(inout t: Table, k: Int, v: Int) {
+  if ((t.size + 1) * 2 > t.mask + 1) {
+    let old_keys = t.keys;
+    let old_vals = t.vals;
+    var bits = 0;
+    while (1 << bits < (t.mask + 1) * 2) {
+      bits += 1;
+    }
+    t = table(bits);
+    for i in 0 .. len(old_keys) {
+      if (old_keys[i] != 0) {
+        let at = slot(t, old_keys[i]);
+        t.keys[at] = old_keys[i];
+        t.vals[at] = old_vals[i];
+        t.size += 1;
+      }
+    }
+  }
+  let at = slot(t, k);
+  if (t.keys[at] == 0) {
+    t.size += 1;
+  }
+  t.keys[at] = k;
+  t.vals[at] = v;
+}
+
+// Words left out, as bits.
+private def bset(b: Array<U64, 4>, i: Int) -> Array<U64, 4> {
+  var o = b;
+  o[i >> 6] = o[i >> 6] | u64(1) << u64(i & 63);
+  return o;
+}
+
+private def bhas(b: Array<U64, 4>, i: Int) -> Bool {
+  return b[i >> 6] >> u64(i & 63) & u64(1) != u64(0);
+}
+
+private def bor(a: Array<U64, 4>, b: Array<U64, 4>) -> Array<U64, 4> {
+  var o = a;
+  for k in 0 .. 4 {
+    o[k] = a[k] | b[k];
+  }
+  return o;
+}
+
+private def bwithin(a: Array<U64, 4>, b: Array<U64, 4>) -> Bool {
+  for k in 0 .. 4 {
+    if (a[k] & ~b[k] != u64(0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+private def bsame(a: Array<U64, 4>, b: Array<U64, 4>) -> Bool {
+  return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+}
+
+private def bempty(a: Array<U64, 4>) -> Bool {
+  return a[0] | a[1] | a[2] | a[3] == u64(0);
+}
+
+private const NONE_BITS: Array<U64, 4> = [0; 4];
+
+// The words of `b` from `a` to `c`, both excluded.
+private def between(b: Array<U64, 4>, a: Int, c: Int) -> Array<U64, 4> {
+  var o = NONE_BITS;
+  for i in a + 1 .. c {
+    if (bhas(b, i)) {
+      o = bset(o, i);
+    }
+  }
+  return o;
+}
+
+// What the search keeps: the least cost of each region read with every word linked, and the readings of each region
+// that may leave words out (every set left out that holds no other, each at its least cost), in one pool.
+private struct Search {
+  gaps: Bool,
+  least: Table,
+  costs: List<Float>,
+  reads: Table,
+  rstart: List<Int>,
+  rcount: List<Int>,
+  pbits: List<Array<U64, 4>>,
+  pcost: List<Float>,
+  work: Int,
+  used: Int,
+  over: Bool,
+}
+
+private def search(work: Int) -> Search {
+  return Search(false, table(12), [], table(12), [], [], [], [], work, 0, false);
+}
+
+// Adds a reading to an antichain of sets left out.
+private def add_reading(inout xb: List<Array<U64, 4>>, inout xc: List<Float>, b: Array<U64, 4>, c: Float) {
+  for i in 0 .. len(xb) {
+    if (bsame(xb[i], b)) {
+      if (c < xc[i]) {
+        xc[i] = c;
+      }
+      return;
+    }
+    if (bwithin(xb[i], b)) {
+      return;
+    }
+  }
+  var k = 0;
+  for i in 0 .. len(xb) {
+    if (!bwithin(b, xb[i])) {
+      xb[k] = xb[i];
+      xc[k] = xc[i];
+      k += 1;
+    }
+  }
+  while (len(xb) > k) {
+    xb.pop();
+    xc.pop();
+  }
+  xb.append(b);
+  xc.append(c);
+}
+
+// Whether the right connector list `cr` of the word at `w` links to the left list `re` of `r`.
+private def links_right(s: S, w: Int, r: Int, cr: Int, re: Int) -> Bool {
+  return re != 0 && cr != 0 && s.lnear[cr] <= r && s.lnear[re] >= w && r - w <= s.lreach[cr] && r - w <= s.lreach[re] && s.join[s.lcon[cr] * s.nc + s.lcon[re]];
+}
+
+// The least cost of linking a region with every word between its ends linked; INF when it cannot be.
+private def least(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Float {
+  if (r == l + 1) {
+    if (le == 0 && re == 0) {
+      return 0.0;
+    }
+    return INF;
+  }
+  if (le == 0 && re == 0 || q.over) {
+    return INF;
+  }
+  let k = key(l, r, le, re);
+  let at = slot(q.least, k);
+  if (q.least.keys[at] == k) {
+    return q.costs[q.least.vals[at]];
+  }
+  var best = INF;
+  if (le != 0) {
+    let far = imin(r - 1, l + s.lreach[le]);
+    let ca = s.lcon[le];
+    let ne = s.lnext[le];
+    let me = s.lmulti[le];
+    var w = imax(l + 1, s.lnear[le]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[le];
+      var last_b = 0 - 1;
+      var lc = INF;
+      for i in s.bl0[g] .. s.bl0[g + 1] {
+        let d = s.bl[i];
+        let b = s.dl[d];
+        if (b != last_b) {
+          last_b = b;
+          lc = INF;
+          if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
+            let nb = s.lnext[b];
+            lc = least(s, inout q, l, w, ne, nb);
+            if (me) {
+              let got1 = least(s, inout q, l, w, le, nb);
+              lc = fmin(lc, got1);
+            }
+            if (s.lmulti[b]) {
+              let got2 = least(s, inout q, l, w, ne, b);
+              lc = fmin(lc, got2);
+            }
+            if (me && s.lmulti[b]) {
+              let got3 = least(s, inout q, l, w, le, b);
+              lc = fmin(lc, got3);
+            }
+          }
+        }
+        if (lc < INF) {
+          let cr = s.dr[d];
+          var rc = least(s, inout q, w, r, cr, re);
+          if (links_right(s, w, r, cr, re)) {
+            let got4 = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
+            rc = fmin(rc, got4);
+            if (s.lmulti[cr]) {
+              let got5 = least(s, inout q, w, r, cr, s.lnext[re]);
+              rc = fmin(rc, got5);
+            }
+            if (s.lmulti[re]) {
+              let got6 = least(s, inout q, w, r, s.lnext[cr], re);
+              rc = fmin(rc, got6);
+            }
+            if (s.lmulti[cr] && s.lmulti[re]) {
+              let got7 = least(s, inout q, w, r, cr, re);
+              rc = fmin(rc, got7);
+            }
+          }
+          if (rc < INF) {
+            best = fmin(best, s.dc[d] + lc + rc);
+          }
+        }
+      }
+      w += 1;
+    }
+  } else {
+    let far = imin(r - 1, s.lnear[re]);
+    let ce = s.lcon[re];
+    var w = imax(l + 1, r - s.lreach[re]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[re];
+      // The ways that share a right list are together: what is right of the word is found once for them.
+      var last_cr = 0 - 1;
+      var fits = false;
+      var known = false;
+      var rc = INF;
+      for i in s.br0[g] .. s.br0[g + 1] {
+        let d = s.br[i];
+        let cr = s.dr[d];
+        if (cr != last_cr) {
+          last_cr = cr;
+          fits = s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce];
+          known = false;
+        }
+        if (fits) {
+          let lc = least(s, inout q, l, w, 0, s.dl[d]);
+          if (lc < INF) {
+            if (!known) {
+              known = true;
+              rc = least(s, inout q, w, r, s.lnext[cr], s.lnext[re]);
+              if (s.lmulti[cr]) {
+                let got8 = least(s, inout q, w, r, cr, s.lnext[re]);
+                rc = fmin(rc, got8);
+              }
+              if (s.lmulti[re]) {
+                let got9 = least(s, inout q, w, r, s.lnext[cr], re);
+                rc = fmin(rc, got9);
+              }
+              if (s.lmulti[cr] && s.lmulti[re]) {
+                let got10 = least(s, inout q, w, r, cr, re);
+                rc = fmin(rc, got10);
+              }
+            }
+            if (rc < INF) {
+              best = fmin(best, s.dc[d] + lc + rc);
+            }
+          }
+        }
+      }
+      w += 1;
+    }
+  }
+  if (q.least.size >= q.work) {
+    q.over = true;
+    return INF;
+  }
+  q.costs.append(best);
+  let slot_at = len(q.costs) - 1;
+  put(inout q.least, k, slot_at);
+  return best;
+}
+
+// The readings of a region that may leave words out: its slot in the pool (`rstart`, `rcount`).
+private def reads(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int) -> Int {
+  let k = key(l, r, le, re);
+  let at = slot(q.reads, k);
+  if (q.reads.keys[at] == k) {
+    return q.reads.vals[at];
+  }
+  var fb: List<Array<U64, 4>> = [];
+  var fc: List<Float> = [];
+  if (q.over) {
+    // nothing: the search stopped
+  } else if (r == l + 1) {
+    if (le == 0 && re == 0) {
+      fb.append(NONE_BITS);
+      fc.append(0.0);
+    }
+  } else if (le == 0 && re == 0) {
+    var b = NONE_BITS;
+    for i in l + 1 .. r {
+      b = bset(b, i);
+    }
+    fb.append(b);
+    fc.append(0.0);
+  } else if (le != 0) {
+    let far = imin(r - 1, l + s.lreach[le]);
+    let ca = s.lcon[le];
+    let ne = s.lnext[le];
+    let me = s.lmulti[le];
+    var w = imax(l + 1, s.lnear[le]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[le];
+      // The ways that share a left list are together: what is left of the word is found once for them.
+      var last_b = 0 - 1;
+      var ab: List<Array<U64, 4>> = [];
+      var ac: List<Float> = [];
+      for i in s.bl0[g] .. s.bl0[g + 1] {
+        let d = s.bl[i];
+        let b = s.dl[d];
+        if (b != last_b) {
+          last_b = b;
+          ab = [];
+          ac = [];
+          if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
+            let nb = s.lnext[b];
+            gather(s, inout q, l, w, ne, nb, inout ab, inout ac);
+            if (me) {
+              gather(s, inout q, l, w, le, nb, inout ab, inout ac);
+            }
+            if (s.lmulti[b]) {
+              gather(s, inout q, l, w, ne, b, inout ab, inout ac);
+            }
+            if (me && s.lmulti[b]) {
+              gather(s, inout q, l, w, le, b, inout ab, inout ac);
+            }
+          }
+        }
+        if (len(ab) > 0) {
+          let cr = s.dr[d];
+          var bb: List<Array<U64, 4>> = [];
+          var bc: List<Float> = [];
+          gather(s, inout q, w, r, cr, re, inout bb, inout bc);
+          if (links_right(s, w, r, cr, re)) {
+            gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+          }
+          for x in 0 .. len(ab) {
+            for y in 0 .. len(bb) {
+              add_reading(inout fb, inout fc, bor(ab[x], bb[y]), s.dc[d] + ac[x] + bc[y]);
+            }
+          }
+        }
+      }
+      w += 1;
+    }
+  } else {
+    let far = imin(r - 1, s.lnear[re]);
+    let ce = s.lcon[re];
+    var w = imax(l + 1, r - s.lreach[re]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[re];
+      // The ways that share a right list are together: what is right of the word is found once for them.
+      var last_cr = 0 - 1;
+      var fits = false;
+      var known = false;
+      var bb: List<Array<U64, 4>> = [];
+      var bc: List<Float> = [];
+      for i in s.br0[g] .. s.br0[g + 1] {
+        let d = s.br[i];
+        let cr = s.dr[d];
+        if (cr != last_cr) {
+          last_cr = cr;
+          fits = s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce];
+          known = false;
+        }
+        if (fits) {
+          var ab: List<Array<U64, 4>> = [];
+          var ac: List<Float> = [];
+          gather(s, inout q, l, w, 0, s.dl[d], inout ab, inout ac);
+          if (len(ab) > 0) {
+            if (!known) {
+              known = true;
+              bb = [];
+              bc = [];
+              gather_pairs(s, inout q, w, r, cr, re, inout bb, inout bc);
+            }
+            for x in 0 .. len(ab) {
+              for y in 0 .. len(bb) {
+                add_reading(inout fb, inout fc, bor(ab[x], bb[y]), s.dc[d] + ac[x] + bc[y]);
+              }
+            }
+          }
+        }
+      }
+      w += 1;
+    }
+  }
+  q.used += len(fb) + 1;
+  if (q.used >= q.work) {
+    q.over = true;
+  }
+  let at2 = len(q.rstart);
+  q.rstart.append(len(q.pbits));
+  q.rcount.append(len(fb));
+  for i in 0 .. len(fb) {
+    q.pbits.append(fb[i]);
+    q.pcost.append(fc[i]);
+  }
+  put(inout q.reads, k, at2);
+  return at2;
+}
+
+// Adds a region's readings to an antichain.
+private def gather(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int, inout xb: List<Array<U64, 4>>, inout xc: List<Float>) {
+  let at = reads(s, inout q, l, r, le, re);
+  let from = q.rstart[at];
+  for i in from .. from + q.rcount[at] {
+    add_reading(inout xb, inout xc, q.pbits[i], q.pcost[i]);
+  }
+}
+
+// Adds the readings of the regions right of a word that links to `r`, each way the two connectors may link.
+private def gather_pairs(s: S, inout q: Search, w: Int, r: Int, cr: Int, re: Int, inout xb: List<Array<U64, 4>>, inout xc: List<Float>) {
+  gather(s, inout q, w, r, s.lnext[cr], s.lnext[re], inout xb, inout xc);
+  if (s.lmulti[cr]) {
+    gather(s, inout q, w, r, cr, s.lnext[re], inout xb, inout xc);
+  }
+  if (s.lmulti[re]) {
+    gather(s, inout q, w, r, s.lnext[cr], re, inout xb, inout xc);
+  }
+  if (s.lmulti[cr] && s.lmulti[re]) {
+    gather(s, inout q, w, r, cr, re, inout xb, inout xc);
+  }
+}
+
+// The least cost of linking a region leaving out just the words `out`; INF when it cannot be.
+private def cost_of(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int, out: Array<U64, 4>) -> Float {
+  if (!q.gaps) {
+    if (bempty(out)) {
+      return least(s, inout q, l, r, le, re);
+    }
+    return INF;
+  }
+  let at = reads(s, inout q, l, r, le, re);
+  let from = q.rstart[at];
+  for i in from .. from + q.rcount[at] {
+    if (bsame(q.pbits[i], out)) {
+      return q.pcost[i];
+    }
+  }
+  return INF;
+}
+
+// One way a region of the least cost is linked: the word it links to and its disjunct, whether it links to `l`, the
+// words left out on each side, and the regions on each side at their least cost (with, for each right one, whether the
+// word links to `r` there).
+private struct Step {
+  w: Int,
+  d: Int,
+  to_l: Bool,
+  lo: Array<U64, 4>,
+  ro: Array<U64, 4>,
+  lefts: List<Array<Int, 4>>,
+  rights: List<Array<Int, 4>>,
+  both: List<Bool>,
+}
+
+private def steps_of(s: S, inout q: Search, l: Int, r: Int, le: Int, re: Int, out: Array<U64, 4>) -> List<Step> {
+  var steps: List<Step> = [];
+  let whole = cost_of(s, inout q, l, r, le, re, out);
+  if (whole >= INF) {
+    return steps;
+  }
+  // The ways: (w, d, to_l, left regions, right regions with whether they link w to r).
+  var ws: List<Int> = [];
+  var ds: List<Int> = [];
+  var tl: List<Bool> = [];
+  var lr: List<List<Array<Int, 4>>> = [];
+  var rr: List<List<Array<Int, 4>>> = [];
+  var rb: List<List<Bool>> = [];
+  if (le != 0) {
+    let far = imin(r - 1, l + s.lreach[le]);
+    let ca = s.lcon[le];
+    let ne = s.lnext[le];
+    let me = s.lmulti[le];
+    var w = imax(l + 1, s.lnear[le]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[le];
+      for i in s.bl0[g] .. s.bl0[g + 1] {
+        let d = s.bl[i];
+        let b = s.dl[d];
+        if (s.lnear[b] >= l && w - l <= s.lreach[b] && s.join[ca * s.nc + s.lcon[b]]) {
+          let nb = s.lnext[b];
+          var lefts: List<Array<Int, 4>> = [[l, w, ne, nb]];
+          if (me) {
+            lefts.append([l, w, le, nb]);
+          }
+          if (s.lmulti[b]) {
+            lefts.append([l, w, ne, b]);
+          }
+          if (me && s.lmulti[b]) {
+            lefts.append([l, w, le, b]);
+          }
+          let cr = s.dr[d];
+          var rights: List<Array<Int, 4>> = [[w, r, cr, re]];
+          var both: List<Bool> = [false];
+          if (links_right(s, w, r, cr, re)) {
+            pairs_into(s, w, r, cr, re, inout rights, inout both);
+          }
+          ws.append(w);
+          ds.append(d);
+          tl.append(true);
+          lr.append(lefts);
+          rr.append(rights);
+          rb.append(both);
+        }
+      }
+      w += 1;
+    }
+  } else if (re != 0) {
+    let far = imin(r - 1, s.lnear[re]);
+    let ce = s.lcon[re];
+    var w = imax(l + 1, r - s.lreach[re]);
+    while (w <= far) {
+      let g = w * s.nu + s.lup[re];
+      for i in s.br0[g] .. s.br0[g + 1] {
+        let d = s.br[i];
+        let cr = s.dr[d];
+        if (s.lnear[cr] <= r && r - w <= s.lreach[cr] && s.join[s.lcon[cr] * s.nc + ce]) {
+          var rights: List<Array<Int, 4>> = [];
+          var both: List<Bool> = [];
+          pairs_into(s, w, r, cr, re, inout rights, inout both);
+          ws.append(w);
+          ds.append(d);
+          tl.append(false);
+          lr.append([[l, w, 0, s.dl[d]]]);
+          rr.append(rights);
+          rb.append(both);
+        }
+      }
+      w += 1;
+    }
+  }
+  for k in 0 .. len(ws) {
+    let w = ws[k];
+    if (bhas(out, w)) {
+      continue;
+    }
+    let lo = between(out, l, w);
+    let ro = between(out, w, r);
+    var lc = INF;
+    var lcs: List<Float> = [];
+    for x in lr[k] {
+      let c = cost_of(s, inout q, x[0], x[1], x[2], x[3], lo);
+      lcs.append(c);
+      lc = fmin(lc, c);
+    }
+    if (lc >= INF) {
+      continue;
+    }
+    var rc = INF;
+    var rcs: List<Float> = [];
+    for x in rr[k] {
+      let c = cost_of(s, inout q, x[0], x[1], x[2], x[3], ro);
+      rcs.append(c);
+      rc = fmin(rc, c);
+    }
+    if (rc >= INF || s.dc[ds[k]] + lc + rc > whole + SAME) {
+      continue;
+    }
+    var lefts: List<Array<Int, 4>> = [];
+    for i in 0 .. len(lcs) {
+      if (lcs[i] <= lc + SAME) {
+        lefts.append(lr[k][i]);
+      }
+    }
+    var rights: List<Array<Int, 4>> = [];
+    var both: List<Bool> = [];
+    for i in 0 .. len(rcs) {
+      if (rcs[i] <= rc + SAME) {
+        rights.append(rr[k][i]);
+        both.append(rb[k][i]);
+      }
+    }
+    steps.append(Step(w, ds[k], tl[k], lo, ro, lefts, rights, both));
+  }
+  return steps;
+}
+
+private def pairs_into(s: S, w: Int, r: Int, cr: Int, re: Int, inout rights: List<Array<Int, 4>>, inout both: List<Bool>) {
+  rights.append([w, r, s.lnext[cr], s.lnext[re]]);
+  both.append(true);
+  if (s.lmulti[cr]) {
+    rights.append([w, r, cr, s.lnext[re]]);
+    both.append(true);
+  }
+  if (s.lmulti[re]) {
+    rights.append([w, r, s.lnext[cr], re]);
+    both.append(true);
+  }
+  if (s.lmulti[cr] && s.lmulti[re]) {
+    rights.append([w, r, cr, re]);
+    both.append(true);
+  }
+}
+
+// A link as one number: the words it joins and the connectors that join there.
+private def tie(a: Int, b: Int, ca: Int, cb: Int) -> Int {
+  return ((a * 256 + b) * 1048576 + ca) * 1048576 + cb;
+}
+
+private def meet(a: List<Int>, b: List<Int>) -> List<Int> {
+  var out: List<Int> = [];
+  var i = 0;
+  var j = 0;
+  while (i < len(a) && j < len(b)) {
+    if (a[i] == b[j]) {
+      out.append(a[i]);
+      i += 1;
+      j += 1;
+    } else if (a[i] < b[j]) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return out;
+}
+
+private def join_sorted(a: List<Int>, b: List<Int>) -> List<Int> {
+  var out: List<Int> = [];
+  var i = 0;
+  var j = 0;
+  while (i < len(a) || j < len(b)) {
+    if (j >= len(b) || i < len(a) && a[i] < b[j]) {
+      out.append(a[i]);
+      i += 1;
+    } else if (i >= len(a) || b[j] < a[i]) {
+      out.append(b[j]);
+      j += 1;
+    } else {
+      out.append(a[i]);
+      i += 1;
+      j += 1;
+    }
+  }
+  return out;
+}
+
+// What the shared structure of the least-cost linkages gives: the links each has (per region and set left out), the
+// links some has, and the entries some reads each word as.
+private struct Forest {
+  sure: Map<List<Int>, List<Int>>,
+  some: Map<Int, Bool>,
+  uses: Map<Int, Bool>,
+  nodes: Int,
+}
+
+private def node_key(l: Int, r: Int, le: Int, re: Int, out: Array<U64, 4>) -> List<Int> {
+  return [key(l, r, le, re), int(out[0]), int(out[1]), int(out[2]), int(out[3])];
+}
+
+// The links every least-cost linkage of a region has; adds the links some of them has, and the entries they read the
+// words as, to the forest. No linkage is walked one by one.
+private def sure_of(s: S, inout q: Search, inout f: Forest, l: Int, r: Int, le: Int, re: Int, out: Array<U64, 4>) -> List<Int> {
+  if (le == 0 && re == 0) {
+    return [];
+  }
+  let nk = node_key(l, r, le, re, out);
+  if (has(f.sure, nk)) {
+    return f.sure[nk];
+  }
+  var sure: List<Int> = [];
+  var first = true;
+  let steps = steps_of(s, inout q, l, r, le, re, out);
+  for st in steps {
+    f.uses[st.w * 1048576 + s.de[st.d]] = true;
+    var mine: List<Int> = [];
+    if (st.to_l) {
+      let t = tie(l, st.w, s.lcon[le], s.lcon[s.dl[st.d]]);
+      mine.append(t);
+      f.some[t] = true;
+    }
+    var left: List<Int> = [];
+    var lfirst = true;
+    for x in st.lefts {
+      let got = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.lo);
+      if (lfirst) {
+        left = got;
+        lfirst = false;
+      } else {
+        left = meet(left, got);
+      }
+    }
+    var right: List<Int> = [];
+    var rfirst = true;
+    for j in 0 .. len(st.rights) {
+      let x = st.rights[j];
+      var one = sure_of(s, inout q, inout f, x[0], x[1], x[2], x[3], st.ro);
+      if (st.both[j]) {
+        let t = tie(st.w, r, s.lcon[s.dr[st.d]], s.lcon[re]);
+        one = join_sorted(one, [t]);
+        f.some[t] = true;
+      }
+      if (rfirst) {
+        right = one;
+        rfirst = false;
+      } else {
+        right = meet(right, one);
+      }
+    }
+    let all = join_sorted(join_sorted(mine, left), right);
+    if (first) {
+      sure = all;
+      first = false;
+    } else {
+      sure = meet(sure, all);
+    }
+  }
+  f.nodes += 1;
+  f.sure[nk] = sure;
+  return sure;
+}
+
+// Every least-cost linkage, one by one, for the knowledge file's checks: those that pass, gathered as sets.
+private struct Walk {
+  steps: Int,
+  most: Int,
+  over: Bool,
+  any: Bool,
+  passed: Bool,
+  sure: List<Int>,
+  some: List<Int>,
+  uses: Map<Int, Bool>,
+  labels: Map<Int, String>,
+}
+
+private def tie_a(t: Int) -> Int {
+  return t / (256 * 1048576 * 1048576);
+}
+
+private def tie_b(t: Int) -> Int {
+  return t / (1048576 * 1048576) % 256;
+}
+
+private def tie_ca(t: Int) -> Int {
+  return t / 1048576 % 1048576;
+}
+
+private def tie_cb(t: Int) -> Int {
+  return t % 1048576;
+}
+
+private def label(p: Prepared, ca: Int, cb: Int) -> String {
+  let a = p.connectors[ca];
+  let b = p.connectors[cb];
+  let x = bytes(a.lower);
+  let y = bytes(b.lower);
+  var out = a.upper;
+  var i = 0;
+  while (i < len(x) || i < len(y)) {
+    var cx: U8 = 42;
+    var cy: U8 = 42;
+    if (i < len(x)) {
+      cx = x[i];
+    }
+    if (i < len(y)) {
+      cy = y[i];
+    }
+    if (cx == 42) {
+      out += text([cy]);
+    } else {
+      out += text([cx]);
+    }
+    i += 1;
+  }
+  return out;
+}
+
+private struct Todo {
+  r: Array<Int, 4>,
+  out: Array<U64, 4>,
+}
+
+private def walk(p: Prepared, s: S, inout q: Search, inout k: Walk, grammar: String, inout todo: List<Todo>, inout links: List<Int>, inout uses: List<Int>) {
+  k.steps += 1;
+  if (k.steps >= k.most) {
+    k.over = true;
+  }
+  if (k.over) {
+    return;
+  }
+  if (len(todo) == 0) {
+    var as: List<Int> = [];
+    var bs: List<Int> = [];
+    var labels: List<String> = [];
+    for t in links {
+      as.append(tie_a(t));
+      bs.append(tie_b(t));
+      let pair = tie_ca(t) * len(p.connectors) + tie_cb(t);
+      match (get(k.labels, pair)) {
+        Some(x) => {
+          labels.append(x);
+        }
+        None => {
+          let x = label(p, tie_ca(t), tie_cb(t));
+          k.labels[pair] = x;
+          labels.append(x);
+        }
+      }
+    }
+    var ok = false;
+    match (links_acceptable(grammar, s.n, as, bs, labels)) {
+      Ok(b) => {
+        ok = b;
+      }
+      Err(e) => {
+      }
+    }
+    if (ok) {
+      k.passed = true;
+      var sorted = links;
+      list.sort(inout sorted);
+      if (!k.any) {
+        k.any = true;
+        k.sure = sorted;
+      } else {
+        k.sure = meet(k.sure, sorted);
+      }
+      k.some = join_sorted(k.some, sorted);
+      for w in 0 .. s.n {
+        if (uses[w] >= 0) {
+          k.uses[w * 1048576 + uses[w]] = true;
+        }
+      }
+    }
+    return;
+  }
+  let t = todo.pop();
+  let x = t.r;
+  if (x[2] == 0 && x[3] == 0) {
+    walk(p, s, inout q, inout k, grammar, inout todo, inout links, inout uses);
+    todo.append(t);
+    return;
+  }
+  let steps = steps_of(s, inout q, x[0], x[1], x[2], x[3], t.out);
+  for st in steps {
+    let before = uses[st.w];
+    uses[st.w] = s.de[st.d];
+    for lf in st.lefts {
+      for j in 0 .. len(st.rights) {
+        let mark = len(links);
+        if (st.to_l) {
+          links.append(tie(x[0], st.w, s.lcon[x[2]], s.lcon[s.dl[st.d]]));
+        }
+        if (st.both[j]) {
+          links.append(tie(st.w, x[1], s.lcon[s.dr[st.d]], s.lcon[x[3]]));
+        }
+        todo.append(Todo(lf, st.lo));
+        todo.append(Todo(st.rights[j], st.ro));
+        walk(p, s, inout q, inout k, grammar, inout todo, inout links, inout uses);
+        todo.pop();
+        todo.pop();
+        while (len(links) > mark) {
+          links.pop();
+        }
+        if (k.over) {
+          uses[st.w] = before;
+          todo.append(t);
+          return;
+        }
+      }
+    }
+    uses[st.w] = before;
+  }
+  todo.append(t);
+}
+
+// A sentence read with sets: the words some kept linkage leaves out, the links every kept linkage has and the links
+// some has (as `tie` numbers), the entries some kept linkage reads each word as, whether the kept linkages pass the
+// knowledge file's checks and whether they were each checked. `read` is false when the search took more than its
+// bound on work.
+// What reading a prepared sentence gave: whether it was read (not when it took more work than allowed), each set of
+// words a kept linkage leaves out that holds no other such set, the links every kept linkage has and those some one
+// has (as ties), the entries each word is read as by some kept linkage, the kept linkages' cost, whether some kept
+// linkage passes the knowledge file's checks, and whether every kept linkage was checked.
+private struct Found {
+  read: Bool,
+  outs: List<List<Int>>,
+  sure: List<Int>,
+  some: List<Int>,
+  uses: List<List<Int>>,
+  cost: Float,
+  passes: Bool,
+  checked: Bool,
+}
+
+private struct Top {
+  out: Array<U64, 4>,
+  cost: Float,
+  f: Int,
+  d: Int,
+}
+
+private def read_sentence(p: Prepared, grammar: String, work: Int) -> Found {
+  let none: List<List<Int>> = [];
+  if (!p.fits || len(p.words) > MOST_WORDS) {
+    // Its words' formulas have more ways than are written out, or it has more words than a region or a set of words
+    // left out holds: it is not read.
+    return Found(false, none, [], [], none, 0.0, false, false);
+  }
+  let s = sentence_of(p);
+  var q = search(work);
+  var tops: List<Top> = [];
+  for stage in 0 .. 2 {
+    if (len(tops) > 0 || q.over) {
+      break;
+    }
+    q.gaps = stage == 1;
+    var all: List<Top> = [];
+    var bb: List<Array<U64, 4>> = [];
+    var bc: List<Float> = [];
+    var last = 0;
+    if (q.gaps) {
+      last = s.n - 1;
+    }
+    for f in 0 .. last + 1 {
+      var before = NONE_BITS;
+      for i in 0 .. f {
+        before = bset(before, i);
+      }
+      for i in s.st0[f] .. s.st0[f + 1] {
+        let d = s.st[i];
+        if (!q.gaps) {
+          let c = least(s, inout q, f, s.n, s.dr[d], 0);
+          if (c < INF) {
+            all.append(Top(before, c + s.dc[d], f, d));
+            add_reading(inout bb, inout bc, before, c + s.dc[d]);
+          }
+        } else {
+          let at = reads(s, inout q, f, s.n, s.dr[d], 0);
+          let from = q.rstart[at];
+          for j in from .. from + q.rcount[at] {
+            let o = bor(q.pbits[j], before);
+            all.append(Top(o, q.pcost[j] + s.dc[d], f, d));
+            add_reading(inout bb, inout bc, o, q.pcost[j] + s.dc[d]);
+          }
+        }
+      }
+    }
+    for t in all {
+      for j in 0 .. len(bb) {
+        if (bsame(bb[j], t.out) && t.cost <= bc[j] + SAME) {
+          tops.append(t);
+        }
+      }
+    }
+  }
+  if (q.over) {
+    return Found(false, none, [], [], none, 0.0, false, false);
+  }
+  if (len(tops) == 0) {
+    var out: List<Int> = [];
+    for i in 0 .. s.n {
+      out.append(i);
+    }
+    return Found(true, [out], [], [], none, 0.0, false, true);
+  }
+  // Every least-cost linkage, from the shared structure.
+  var f = Forest([:], [:], [:], 0);
+  var sure: List<Int> = [];
+  var first = true;
+  for t in tops {
+    f.uses[t.f * 1048576 + s.de[t.d]] = true;
+    let got = sure_of(s, inout q, inout f, t.f, s.n, s.dr[t.d], 0, between(t.out, t.f, s.n));
+    if (first) {
+      sure = got;
+      first = false;
+    } else {
+      sure = meet(sure, got);
+    }
+  }
+  // The knowledge file's checks, linkage by linkage, within the bound on work.
+  var k = Walk(0, work, false, false, false, [], [], [:], [:]);
+  var uses: List<Int> = [];
+  for i in 0 .. s.n {
+    uses.append(-1);
+  }
+  var passing: List<Bool> = [];
+  for t in tops {
+    uses[t.f] = s.de[t.d];
+    var todo: List<Todo> = [Todo([t.f, s.n, s.dr[t.d], 0], between(t.out, t.f, s.n))];
+    var links: List<Int> = [];
+    k.passed = false;
+    walk(p, s, inout q, inout k, grammar, inout todo, inout links, inout uses);
+    passing.append(k.passed);
+    uses[t.f] = -1;
+  }
+  let checked = !k.over;
+  let passes = checked && k.any;
+  // The sets of words the kept linkages leave out, each once (none when they link every word), and their cost: the
+  // linkages that pass the checks when some do, else every one.
+  var outs: List<List<Int>> = [];
+  var cost = INF;
+  var seen_outs: List<Array<U64, 4>> = [];
+  for ti in 0 .. len(tops) {
+    let t = tops[ti];
+    if (passes && !passing[ti]) {
+      continue;
+    }
+    cost = fmin(cost, t.cost);
+    var known = false;
+    for o in seen_outs {
+      if (bsame(o, t.out)) {
+        known = true;
+      }
+    }
+    if (!known) {
+      seen_outs.append(t.out);
+      var ws: List<Int> = [];
+      for i in 0 .. s.n {
+        if (bhas(t.out, i)) {
+          ws.append(i);
+        }
+      }
+      if (len(ws) > 0) {
+        outs.append(ws);
+      }
+    }
+  }
+  var some: List<Int> = [];
+  var picked: Map<Int, Bool> = f.uses;
+  if (passes) {
+    sure = k.sure;
+    some = k.some;
+    picked = k.uses;
+  } else {
+    for t in keys(f.some) {
+      some.append(t);
+    }
+    list.sort(inout some);
+  }
+  var by_word: List<List<Int>> = [];
+  for w in 0 .. s.n {
+    by_word.append([]);
+  }
+  for u in keys(picked) {
+    by_word[u / 1048576].append(u % 1048576);
+  }
+  return Found(true, outs, sure, some, by_word, cost, passes, checked);
+}
+
+private struct Pruned {
+  cost: List<Float>,
+  at: List<Int>,
+  lefts: List<Int>,
+  conns: List<Int>,
+}
+
+// What is kept from one sentence to the next: each formula's ways for each pattern met, shared by every thread that
+// reads (a copy is the same map).
+private struct Prep {
+  store: ParMap<List<Int>, Pruned>,
+}
+
+private def prep() -> Prep {
+  return Prep(par_map());
+}
+
+private const MOST_DRAFTS: Int = 1048576;
+
+// The ways of one sentence, word by word: each way's entry, cost, and its left and right connectors (con * 2 + 1 when
+// it may link many times) with the nearest word each may link, in `wc` and `wn`; ways pruned are marked dead.
+private struct Work {
+  n: Int,
+  ents: List<List<Int>>,
+  plus: List<U64>,
+  minus: List<U64>,
+  ws0: List<Int>,
+  wentry: List<Int>,
+  wcost: List<Float>,
+  wl0: List<Int>,
+  wln: List<Int>,
+  wr0: List<Int>,
+  wrn: List<Int>,
+  wc: List<Int>,
+  wn: List<Int>,
+  alive: List<Bool>,
+  too: Bool,
+}
+
+// Formulas written out: each way (draft) a cost and a run of connectors in `conns` (its left ones first), which ways
+// may share; `r0` and `rn` name runs of ways, the ways of a formula's node.
+private struct Pool {
+  cost: List<Float>,
+  at: List<Int>,
+  lefts: List<Int>,
+  len: List<Int>,
+  conns: List<Int>,
+  r0: List<Int>,
+  rn: List<Int>,
+}
+
+private def pool() -> Pool {
+  return Pool([], [], [], [], [], [], []);
+}
+
+// --- words and their entries -----------------------------------------------------------------------------------------
+private def lower_ascii(s: String) -> String {
+  var b = bytes(s);
+  for i in 0 .. len(b) {
+    if (b[i] >= 65 && b[i] <= 90) {
+      b[i] = b[i] + 32;
+    }
+  }
+  return text(b);
+}
+
+// The entries a spelling has, as names and formulas, appended to `names` and `roots`; false when the dictionary has it not.
+private def entries_of(t: Tables, spelling: String, inout names: List<String>, inout roots: List<Int>) -> Bool {
+  match (get(t.word_kind, spelling)) {
+    Some(k) => {
+      for i in 0 .. len(t.ksuf[k]) {
+        let s = t.ksuf[k][i];
+        if (txt.starts_with(s, "=")) {
+          names.append(after(s, "="));
+        } else {
+          names.append(spelling + s);
+        }
+        roots.append(t.kroot[k][i]);
+      }
+      return true;
+    }
+    None => {
+      return false;
+    }
+  }
+}
+
+private def in_list(xs: List<String>, x: String) -> Bool {
+  for y in xs {
+    if (y == x) {
+      return true;
+    }
+  }
+  return false;
+}
+
+private def any_flag(flags: List<Bool>, roots: List<Int>) -> Bool {
+  for r in roots {
+    if (flags[r]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The words of a run of tokens, walls included, each with its entries (by number in `enames`), as the dictionary gives
+// them: a capitalized word where a sentence may begin is also read as its lower-case word, and a word not in the
+// dictionary by its class, else as an unknown word.
+private def words_of(t: Tables, grammar: String, toks: List<LinkToken>, inout words: List<PWord>, inout went: List<List<Int>>, inout enames: List<String>, inout eroots: List<Int>) {
+  var index: Map<String, Int> = [:];
+  let start = toks[0].start;
+  let end = toks[len(toks) - 1].end;
+  var wall_names: List<String> = [];
+  var wall_roots: List<Int> = [];
+  let lw = entries_of(t, "=LEFT-WALL", inout wall_names, inout wall_roots);
+  if (lw && len(wall_names) > 0) {
+    words.append(PWord("LEFT-WALL", start, start, false));
+    let got = interned(wall_names, wall_roots, inout index, inout enames, inout eroots);
+    went.append(got);
+  }
+  var before = "";
+  var first = true;
+  for tk in toks {
+    var names: List<String> = [];
+    var roots: List<Int> = [];
+    var guessed = false;
+    let known = entries_of(t, tk.form, inout names, inout roots);
+    let b = bytes(tk.form);
+    let capital = len(b) > 0 && b[0] >= 65 && b[0] <= 90;
+    let conventional = first || before == ":" || before == "." || before == "..." || before == "…" || before == "?" || before == "!" || before == "？" || before == "！" || in_list(t.bullets, before) || in_list(t.quotes, before);
+    var lower = false;
+    if (capital && conventional) {
+      var ln: List<String> = [];
+      var lr: List<Int> = [];
+      if (entries_of(t, lower_ascii(tk.form), inout ln, inout lr)) {
+        lower = true;
+        let common = any_flag(t.rcommon, lr);
+        for i in 0 .. len(ln) {
+          names.append(ln[i]);
+          roots.append(lr[i]);
+        }
+        if (!known) {
+          let c = unwrap_or(links_class(grammar, tk.form), "");
+          if (c != "") {
+            var cn: List<String> = [];
+            var cr: List<Int> = [];
+            let found = entries_of(t, c, inout cn, inout cr);
+            if (found && (common || any_flag(t.rentity, cr))) {
+              for i in 0 .. len(cn) {
+                names.append(cn[i]);
+                roots.append(cr[i]);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!known && !lower) {
+      let c = unwrap_or(links_class(grammar, tk.form), "");
+      if (c != "") {
+        var cn: List<String> = [];
+        var cr: List<Int> = [];
+        if (entries_of(t, c, inout cn, inout cr)) {
+          names = cn;
+          roots = cr;
+          guessed = true;
+        }
+      }
+    }
+    if (len(names) == 0) {
+      let ok = entries_of(t, "=UNKNOWN", inout names, inout roots);
+      guessed = ok;
+    }
+    before = tk.form;
+    first = false;
+    words.append(PWord(tk.form, tk.start, tk.end, guessed));
+    let got = interned(names, roots, inout index, inout enames, inout eroots);
+    went.append(got);
+  }
+  wall_names = [];
+  wall_roots = [];
+  let rw = entries_of(t, "=RIGHT-WALL", inout wall_names, inout wall_roots);
+  if (rw && len(wall_names) > 0) {
+    words.append(PWord("RIGHT-WALL", end, end, false));
+    let got = interned(wall_names, wall_roots, inout index, inout enames, inout eroots);
+    went.append(got);
+  }
+}
+
+// The sentence's numbers of entries, each entry (name and formula) numbered once, sorted and each once.
+private def interned(names: List<String>, roots: List<Int>, inout index: Map<String, Int>, inout enames: List<String>, inout eroots: List<Int>) -> List<Int> {
+  var out: List<Int> = [];
+  for i in 0 .. len(names) {
+    let k = names[i] + "\x01" + str(roots[i]);
+    if (!has(index, k)) {
+      index[k] = len(enames);
+      enames.append(names[i]);
+      eroots.append(roots[i]);
+    }
+    out.append(index[k]);
+  }
+  list.sort(inout out);
+  var once: List<Int> = [];
+  for x in out {
+    if (len(once) == 0 || once[len(once) - 1] != x) {
+      once.append(x);
+    }
+  }
+  return once;
+}
+
+// --- the connectors each word's formulas hold, and whether one could join anything in reach -----------------------
+private def bit_set(inout bits: List<U64>, at: Int, c: Int) {
+  bits[at + c / 64] = bits[at + c / 64] | u64(1) << u64(c % 64);
+}
+
+private def takes_empty(t: Tables, wk: Work, eroots: List<Int>, w: Int, has_left_wall: Bool) -> Bool {
+  if (t.empty_con < 0 || w + 1 >= wk.n || w == 0 && has_left_wall) {
+    return false;
+  }
+  for e in wk.ents[w + 1] {
+    if (t.rempty[eroots[e]]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+private def gather_cons(t: Tables, inout wk: Work, eroots: List<Int>, has_left_wall: Bool) {
+  var plus: List<U64> = [];
+  var minus: List<U64> = [];
+  for i in 0 .. wk.n * t.stride {
+    plus.append(u64(0));
+    minus.append(u64(0));
+  }
+  for w in 0 .. wk.n {
+    if (takes_empty(t, wk, eroots, w, has_left_wall)) {
+      bit_set(inout plus, w * t.stride, t.empty_con);
+    }
+    var seen: Map<Int, Bool> = [:];
+    var stack: List<Int> = [];
+    for e in wk.ents[w] {
+      stack.append(eroots[e]);
+    }
+    while (len(stack) > 0) {
+      let id = stack.pop();
+      if (has(seen, id)) {
+        continue;
+      }
+      seen[id] = true;
+      if (t.nkind[id] == 0) {
+        if (t.ndir[id] > 0) {
+          bit_set(inout plus, w * t.stride, t.ncon[id]);
+        } else {
+          bit_set(inout minus, w * t.stride, t.ncon[id]);
+        }
+      } else {
+        for k in t.nk0[id] .. t.nk0[id + 1] {
+          stack.append(t.nkids[k]);
+        }
+      }
+    }
+  }
+  wk.plus = plus;
+  wk.minus = minus;
+  // Again and again: a connector that nothing in reach could join is no part of any linkage, nor is a part of a formula
+  // that needs it, nor the connectors only such parts hold; until nothing more goes.
+  for round in 0 .. 16 {
+    var np: List<U64> = [];
+    var nm: List<U64> = [];
+    for i in 0 .. wk.n * t.stride {
+      np.append(u64(0));
+      nm.append(u64(0));
+    }
+    for w in 0 .. wk.n {
+      if (takes_empty(t, wk, eroots, w, has_left_wall)) {
+        bit_set(inout np, w * t.stride, t.empty_con);
+      }
+      var cache: Map<Int, Bool> = [:];
+      var memo: Map<Int, Bool> = [:];
+      var seen: Map<Int, Bool> = [:];
+      for e in wk.ents[w] {
+        let ok = node_alive(t, wk, w, eroots[e], inout memo, inout cache);
+        if (ok) {
+          collect_cons(t, wk, w, eroots[e], inout memo, inout cache, inout seen, inout np, inout nm);
+        }
+      }
+    }
+    if (np == wk.plus && nm == wk.minus) {
+      break;
+    }
+    wk.plus = np;
+    wk.minus = nm;
+  }
+}
+
+// Whether a part of a formula could be in a linkage as the word's neighbours stand: a connector something in reach
+// could join, every part of an `and`, some part of an `or`.
+private def node_alive(t: Tables, wk: Work, w: Int, id: Int, inout memo: Map<Int, Bool>, inout cache: Map<Int, Bool>) -> Bool {
+  match (get(memo, id)) {
+    Some(b) => {
+      return b;
+    }
+    None => {
+    }
+  }
+  var ok = false;
+  let kind = t.nkind[id];
+  if (kind == 0) {
+    var key = t.ncon[id] * 2;
+    if (t.ndir[id] > 0) {
+      key += 1;
+    }
+    let v = alive_of(t, wk, inout cache, w, key);
+    ok = v && t.ncost[id] <= t.max_cost;
+  } else if (kind == 1) {
+    ok = true;
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      let kid = node_alive(t, wk, w, t.nkids[k], inout memo, inout cache);
+      if (!kid) {
+        ok = false;
+        break;
+      }
+    }
+  } else {
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      let kid = node_alive(t, wk, w, t.nkids[k], inout memo, inout cache);
+      if (kid) {
+        ok = true;
+        break;
+      }
+    }
+  }
+  memo[id] = ok;
+  return ok;
+}
+
+// The connectors of the parts of a formula that could be in a linkage, into the word's bits.
+private def collect_cons(t: Tables, wk: Work, w: Int, id: Int, inout memo: Map<Int, Bool>, inout cache: Map<Int, Bool>, inout seen: Map<Int, Bool>, inout plus: List<U64>, inout minus: List<U64>) {
+  if (has(seen, id)) {
+    return;
+  }
+  seen[id] = true;
+  let kind = t.nkind[id];
+  if (kind == 0) {
+    if (t.ndir[id] > 0) {
+      bit_set(inout plus, w * t.stride, t.ncon[id]);
+    } else {
+      bit_set(inout minus, w * t.stride, t.ncon[id]);
+    }
+    return;
+  }
+  for k in t.nk0[id] .. t.nk0[id + 1] {
+    let kid = t.nkids[k];
+    let ok = node_alive(t, wk, w, kid, inout memo, inout cache);
+    if (ok) {
+      collect_cons(t, wk, w, kid, inout memo, inout cache, inout seen, inout plus, inout minus);
+    }
+  }
+}
+
+private def viable(t: Tables, wk: Work, w: Int, con: Int, right: Bool) -> Bool {
+  let r = t.creach[con];
+  let row = con * t.stride;
+  if (!right) {
+    var v = w - 1;
+    while (v >= imax(0, w - r)) {
+      let at = v * t.stride;
+      for k in 0 .. t.stride {
+        if (wk.plus[at + k] & t.mbits[row + k] != u64(0)) {
+          return true;
+        }
+      }
+      v -= 1;
+    }
+  } else {
+    var v = w + 1;
+    while (v <= imin(wk.n - 1, w + r)) {
+      let at = v * t.stride;
+      for k in 0 .. t.stride {
+        if (wk.minus[at + k] & t.mbits[row + k] != u64(0)) {
+          return true;
+        }
+      }
+      v += 1;
+    }
+  }
+  return false;
+}
+
+private def alive_of(t: Tables, wk: Work, inout alive: Map<Int, Bool>, w: Int, key: Int) -> Bool {
+  match (get(alive, key)) {
+    Some(b) => {
+      return b;
+    }
+    None => {
+      let b = viable(t, wk, w, key / 2, key % 2 == 1);
+      alive[key] = b;
+      return b;
+    }
+  }
+}
+
+// --- formulas written out ------------------------------------------------------------------------------------------
+private def run_of(inout pl: Pool, first: Int) -> Int {
+  pl.r0.append(first);
+  pl.rn.append(len(pl.cost) - first);
+  return len(pl.r0) - 1;
+}
+
+private def copy_way(inout pl: Pool, from: Int, cost: Float) {
+  pl.cost.append(cost);
+  pl.at.append(pl.at[from]);
+  pl.lefts.append(pl.lefts[from]);
+  pl.len.append(pl.len[from]);
+}
+
+// The way of `a` and `b` together: the left connectors of `a` then of `b`, then the right ones of `a` then of `b`.
+private def joined_way(inout pl: Pool, a: Int, b: Int, cost: Float) {
+  pl.cost.append(cost);
+  if (pl.len[a] == 0) {
+    pl.at.append(pl.at[b]);
+    pl.lefts.append(pl.lefts[b]);
+    pl.len.append(pl.len[b]);
+    return;
+  }
+  if (pl.len[b] == 0) {
+    pl.at.append(pl.at[a]);
+    pl.lefts.append(pl.lefts[a]);
+    pl.len.append(pl.len[a]);
+    return;
+  }
+  let start = len(pl.conns);
+  let aa = pl.at[a];
+  let al = pl.lefts[a];
+  let an = pl.len[a];
+  let ba = pl.at[b];
+  let bl = pl.lefts[b];
+  let bn = pl.len[b];
+  for k in aa .. aa + al {
+    let c = pl.conns[k];
+    pl.conns.append(c);
+  }
+  for k in ba .. ba + bl {
+    let c = pl.conns[k];
+    pl.conns.append(c);
+  }
+  for k in aa + al .. aa + an {
+    let c = pl.conns[k];
+    pl.conns.append(c);
+  }
+  for k in ba + bl .. ba + bn {
+    let c = pl.conns[k];
+    pl.conns.append(c);
+  }
+  pl.at.append(start);
+  pl.lefts.append(al + bl);
+  pl.len.append(an + bn);
+}
+
+// The ways of a node of a formula, as a run of the pool; each node once for a word.
+private def expand(t: Tables, wk: Work, id: Int, w: Int, inout memo: Map<Int, Int>, inout alive: Map<Int, Bool>, inout pl: Pool, inout too: Bool) -> Int {
+  match (get(memo, id)) {
+    Some(r) => {
+      return r;
+    }
+    None => {
+    }
+  }
+  let kind = t.nkind[id];
+  var rid = 0;
+  if (kind == 0) {
+    var key = t.ncon[id] * 2;
+    if (t.ndir[id] > 0) {
+      key += 1;
+    }
+    let ok = alive_of(t, wk, inout alive, w, key);
+    let first = len(pl.cost);
+    if (ok && t.ncost[id] <= t.max_cost) {
+      var c = t.ncon[id] * 2;
+      if (t.nmulti[id]) {
+        c += 1;
+      }
+      pl.cost.append(t.ncost[id]);
+      pl.at.append(len(pl.conns));
+      pl.conns.append(c);
+      if (t.ndir[id] > 0) {
+        pl.lefts.append(0);
+      } else {
+        pl.lefts.append(1);
+      }
+      pl.len.append(1);
+    }
+    rid = run_of(inout pl, first);
+  } else if (kind == 2) {
+    var kids: List<Int> = [];
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      let r = expand(t, wk, t.nkids[k], w, inout memo, inout alive, inout pl, inout too);
+      kids.append(r);
+    }
+    let first = len(pl.cost);
+    for r in kids {
+      let a = pl.r0[r];
+      let b = a + pl.rn[r];
+      for i in a .. b {
+        let c = pl.cost[i] + t.ncost[id];
+        if (c > t.max_cost) {
+          continue;
+        }
+        copy_way(inout pl, i, c);
+      }
+    }
+    rid = run_of(inout pl, first);
+  } else {
+    var first = len(pl.cost);
+    pl.cost.append(t.ncost[id]);
+    pl.at.append(len(pl.conns));
+    pl.lefts.append(0);
+    pl.len.append(0);
+    var cur = run_of(inout pl, first);
+    for k in t.nk0[id] .. t.nk0[id + 1] {
+      if (pl.rn[cur] == 0 || too) {
+        break;
+      }
+      let part = expand(t, wk, t.nkids[k], w, inout memo, inout alive, inout pl, inout too);
+      first = len(pl.cost);
+      let a0 = pl.r0[cur];
+      let a1 = a0 + pl.rn[cur];
+      let b0 = pl.r0[part];
+      let b1 = b0 + pl.rn[part];
+      for a in a0 .. a1 {
+        for b in b0 .. b1 {
+          let c = pl.cost[a] + pl.cost[b];
+          if (c > t.max_cost) {
+            continue;
+          }
+          joined_way(inout pl, a, b, c);
+        }
+      }
+      cur = run_of(inout pl, first);
+      if (pl.rn[cur] > MOST_DRAFTS) {
+        too = true;
+      }
+    }
+    rid = cur;
+  }
+  memo[id] = rid;
+  return rid;
+}
+
+// Ways compared by their left connectors, then their right ones (each in order, a shorter run first when one begins
+// the other), then their cost.
+private def run_cmp(pl: Pool, a0: Int, an: Int, b0: Int, bn: Int) -> Int {
+  var i = 0;
+  while (i < an && i < bn) {
+    let x = pl.conns[a0 + i];
+    let y = pl.conns[b0 + i];
+    if (x < y) {
+      return 0 - 1;
+    }
+    if (x > y) {
+      return 1;
+    }
+    i += 1;
+  }
+  if (an < bn) {
+    return 0 - 1;
+  }
+  if (an > bn) {
+    return 1;
+  }
+  return 0;
+}
+
+private def ways_cmp(pl: Pool, x: Int, y: Int) -> Int {
+  let l = run_cmp(pl, pl.at[x], pl.lefts[x], pl.at[y], pl.lefts[y]);
+  if (l != 0) {
+    return l;
+  }
+  return run_cmp(pl, pl.at[x] + pl.lefts[x], pl.len[x] - pl.lefts[x], pl.at[y] + pl.lefts[y], pl.len[y] - pl.lefts[y]);
+}
+
+private def way_cmp(pl: Pool, x: Int, y: Int) -> Int {
+  let c = ways_cmp(pl, x, y);
+  if (c != 0) {
+    return c;
+  }
+  if (pl.cost[x] < pl.cost[y]) {
+    return 0 - 1;
+  }
+  if (pl.cost[x] > pl.cost[y]) {
+    return 1;
+  }
+  return 0;
+}
+
+// The ways `xs` in order, merged bottom up.
+private def sorted_ways(pl: Pool, xs: List<Int>) -> List<Int> {
+  var a = xs;
+  var b = xs;
+  let n = len(a);
+  var width = 1;
+  var into_b = true;
+  while (width < n) {
+    var i = 0;
+    while (i < n) {
+      let mid = imin(i + width, n);
+      let hi = imin(i + 2 * width, n);
+      var p = i;
+      var q = mid;
+      var k = i;
+      if (into_b) {
+        while (p < mid && q < hi) {
+          if (way_cmp(pl, a[q], a[p]) < 0) {
+            b[k] = a[q];
+            q += 1;
+          } else {
+            b[k] = a[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          b[k] = a[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          b[k] = a[q];
+          q += 1;
+          k += 1;
+        }
+      } else {
+        while (p < mid && q < hi) {
+          if (way_cmp(pl, b[q], b[p]) < 0) {
+            a[k] = b[q];
+            q += 1;
+          } else {
+            a[k] = b[p];
+            p += 1;
+          }
+          k += 1;
+        }
+        while (p < mid) {
+          a[k] = b[p];
+          p += 1;
+          k += 1;
+        }
+        while (q < hi) {
+          a[k] = b[q];
+          q += 1;
+          k += 1;
+        }
+      }
+      i += 2 * width;
+    }
+    into_b = !into_b;
+    width *= 2;
+  }
+  if (into_b) {
+    return a;
+  }
+  return b;
+}
+
+// The ways of a run of the pool in order, each (left, right) once at its least cost, as a `Pruned`.
+private def pruned_of(pl: Pool, xs: List<Int>) -> Pruned {
+  let order = sorted_ways(pl, xs);
+  var made = Pruned([], [], [], []);
+  var last = 0 - 1;
+  for x in order {
+    if (last >= 0 && ways_cmp(pl, x, last) == 0) {
+      continue;
+    }
+    last = x;
+    made.cost.append(pl.cost[x]);
+    made.at.append(len(made.conns));
+    made.lefts.append(pl.lefts[x]);
+    for k in pl.at[x] .. pl.at[x] + pl.len[x] {
+      made.conns.append(pl.conns[k]);
+    }
+  }
+  made.at.append(len(made.conns));
+  return made;
+}
+
+private def keep_way(inout wk: Work, e: Int, w: Int, cost: Float, p: Pruned, i: Int, extra: Int) {
+  let a = p.at[i];
+  let m = a + p.lefts[i];
+  let b = p.at[i + 1];
+  wk.wentry.append(e);
+  wk.wcost.append(cost);
+  wk.wl0.append(len(wk.wc));
+  wk.wln.append(m - a);
+  for k in a .. m {
+    wk.wc.append(p.conns[k]);
+    wk.wn.append(w - 1);
+  }
+  wk.wr0.append(len(wk.wc));
+  var rn = b - m;
+  if (extra >= 0) {
+    wk.wc.append(extra);
+    wk.wn.append(w + 1);
+    rn += 1;
+  }
+  wk.wrn.append(rn);
+  for k in m .. b {
+    wk.wc.append(p.conns[k]);
+    wk.wn.append(w + 1);
+  }
+  wk.alive.append(true);
+}
+
+private def expand_word(t: Tables, inout wk: Work, pp: Prep, eroots: List<Int>, w: Int, has_left_wall: Bool) {
+  var alive: Map<Int, Bool> = [:];
+  var memo: Map<Int, Int> = [:];
+  var pl = pool();
+  let empty = takes_empty(t, wk, eroots, w, has_left_wall);
+  for e in wk.ents[w] {
+    let root = eroots[e];
+    let keys = t.rkeys[root];
+    var pattern: List<Int> = [root];
+    var word: Int = 0;
+    for k in 0 .. len(keys) {
+      let ok = alive_of(t, wk, inout alive, w, keys[k]);
+      if (ok) {
+        word = word | 1 << k % 62;
+      }
+      if (k % 62 == 61) {
+        pattern.append(word);
+        word = 0;
+      }
+    }
+    pattern.append(word);
+    var hit = Pruned([], [], [], []);
+    match (pp.store.get(pattern)) {
+      Some(p) => {
+        hit = p;
+      }
+      None => {
+        var too = false;
+        let r = expand(t, wk, root, w, inout memo, inout alive, inout pl, inout too);
+        if (too) {
+          wk.too = true;
+          return;
+        }
+        var xs: List<Int> = [];
+        for i in pl.r0[r] .. pl.r0[r] + pl.rn[r] {
+          xs.append(i);
+        }
+        let made = pruned_of(pl, xs);
+        let was = pp.store.put(pattern, made);
+        hit = made;
+      }
+    }
+    if (!empty) {
+      for i in 0 .. len(hit.cost) {
+        if (hit.at[i] == hit.at[i + 1]) {
+          continue;
+        }
+        keep_way(inout wk, e, w, hit.cost[i], hit, i, 0 - 1);
+      }
+    } else {
+      // The next word may link left to this one by the empty connector: each way also with it, first on the right.
+      var ep = pool();
+      var xs: List<Int> = [];
+      for i in 0 .. len(hit.cost) {
+        let a = hit.at[i];
+        let m = a + hit.lefts[i];
+        let b = hit.at[i + 1];
+        xs.append(len(ep.cost));
+        ep.cost.append(hit.cost[i]);
+        ep.at.append(len(ep.conns));
+        ep.lefts.append(m - a);
+        ep.len.append(b - a + 1);
+        for k in a .. m {
+          ep.conns.append(hit.conns[k]);
+        }
+        ep.conns.append(t.empty_con * 2);
+        for k in m .. b {
+          ep.conns.append(hit.conns[k]);
+        }
+        if (a != b) {
+          xs.append(len(ep.cost));
+          ep.cost.append(hit.cost[i]);
+          ep.at.append(len(ep.conns));
+          ep.lefts.append(m - a);
+          ep.len.append(b - a);
+          for k in a .. b {
+            ep.conns.append(hit.conns[k]);
+          }
+        }
+      }
+      let all = pruned_of(ep, xs);
+      for i in 0 .. len(all.cost) {
+        keep_way(inout wk, e, w, all.cost[i], all, i, 0 - 1);
+      }
+    }
+  }
+}
+
+// --- pruning -------------------------------------------------------------------------------------------------------
+// The connectors of one side of every word's live ways, as sorted keys (word, upper part, connector, whether it is the
+// last of its side) with the nearest word each may link on that side, merged over all ways: the least nearest for a
+// right side, the most for a left side.
+private struct Marks {
+  key: List<Int>,
+  near: List<Int>,
+}
+
+private def marks_of(t: Tables, wk: Work, right_side: Bool) -> Marks {
+  let nu = len(t.uppers);
+  var all: List<Int> = [];
+  for v in 0 .. wk.n {
+    for i in wk.ws0[v] .. wk.ws0[v + 1] {
+      if (!wk.alive[i]) {
+        continue;
+      }
+      var a = wk.wl0[i];
+      var n = wk.wln[i];
+      if (right_side) {
+        a = wk.wr0[i];
+        n = wk.wrn[i];
+      }
+      for k in 0 .. n {
+        let con = wk.wc[a + k] / 2;
+        var shallow = 0;
+        if (k + 1 == n) {
+          shallow = 1;
+        }
+        all.append((((v * nu + t.cupper[con]) * t.nc + con) * 2 + shallow) * 256 + wk.wn[a + k]);
+      }
+    }
+  }
+  all = sort_ints(all);
+  var m = Marks([], []);
+  var i = 0;
+  while (i < len(all)) {
+    let key = all[i] / 256;
+    var j = i;
+    while (j < len(all) && all[j] / 256 == key) {
+      j += 1;
+    }
+    m.key.append(key);
+    if (right_side) {
+      m.near.append(all[i] % 256);
+    } else {
+      m.near.append(all[j - 1] % 256);
+    }
+    i = j;
+  }
+  return m;
+}
+
+// The first mark at or past a key.
+private def first_mark(m: Marks, key: Int) -> Int {
+  var lo = 0;
+  var hi = len(m.key);
+  while (lo < hi) {
+    let mid = (lo + hi) / 2;
+    if (m.key[mid] < key) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+// Whether word `v`'s formulas hold a connector (of the side `bits` gathers) that joins `con`.
+private def power_pass(t: Tables, inout wk: Work, left_side: Bool) -> Bool {
+  let other = marks_of(t, wk, left_side);
+  let nu = len(t.uppers);
+  var changed = false;
+  for w in 0 .. wk.n {
+    for i in wk.ws0[w] .. wk.ws0[w + 1] {
+      if (!wk.alive[i]) {
+        continue;
+      }
+      var a = wk.wr0[i];
+      var n = wk.wrn[i];
+      if (left_side) {
+        a = wk.wl0[i];
+        n = wk.wln[i];
+      }
+      var prev = w;
+      var ok = true;
+      var k = 0;
+      while (k < n && ok) {
+        let con = wk.wc[a + k] / 2;
+        let shallow = k + 1 == n;
+        let reach = t.creach[con];
+        let up = t.cupper[con];
+        let near = wk.wn[a + k];
+        var found = 0 - 1;
+        if (left_side) {
+          var v = imin(near, prev - 1);
+          while (v >= imax(0, w - reach) && found < 0) {
+            let lo = (v * nu + up) * t.nc * 2;
+            var x = first_mark(other, lo);
+            while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
+              let mc = other.key[x] / 2 % t.nc;
+              let ms = other.key[x] % 2 == 1;
+              if ((shallow || ms) && other.near[x] <= w && w - v <= t.creach[mc] && joins(t, mc, con)) {
+                found = v;
+                break;
+              }
+              x += 1;
+            }
+            v -= 1;
+          }
+          if (found >= 0 && found < near) {
+            wk.wn[a + k] = found;
+            changed = true;
+          }
+        } else {
+          var v = imax(near, prev + 1);
+          while (v <= imin(wk.n - 1, w + reach) && found < 0) {
+            let lo = (v * nu + up) * t.nc * 2;
+            var x = first_mark(other, lo);
+            while (x < len(other.key) && other.key[x] < lo + t.nc * 2) {
+              let mc = other.key[x] / 2 % t.nc;
+              let ms = other.key[x] % 2 == 1;
+              if ((shallow || ms) && other.near[x] >= w && v - w <= t.creach[mc] && joins(t, con, mc)) {
+                found = v;
+                break;
+              }
+              x += 1;
+            }
+            v += 1;
+          }
+          if (found >= 0 && found > near) {
+            wk.wn[a + k] = found;
+            changed = true;
+          }
+        }
+        ok = found >= 0;
+        prev = found;
+        k += 1;
+      }
+      if (!ok) {
+        wk.alive[i] = false;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+private def bit_has(bits: List<U64>, c: Int) -> Bool {
+  return bits[c / 64] >> u64(c % 64) & u64(1) != u64(0);
+}
+
+private def strip_head(name: String) -> String {
+  let b = bytes(name);
+  if (len(b) > 0 && b[0] >= 97 && b[0] <= 122) {
+    return text(slice(b, 1, len(b)));
+  }
+  return name;
+}
+
+private def rule_pass(t: Tables, inout wk: Work) -> Bool {
+  if (len(t.rtrigger) == 0) {
+    return false;
+  }
+  var plus: List<U64> = [];
+  var minus: List<U64> = [];
+  var barred: List<U64> = [];
+  for i in 0 .. t.stride {
+    plus.append(u64(0));
+    minus.append(u64(0));
+    barred.append(u64(0));
+  }
+  for i in 0 .. len(wk.alive) {
+    if (!wk.alive[i]) {
+      continue;
+    }
+    for k in wk.wl0[i] .. wk.wl0[i] + wk.wln[i] {
+      bit_set(inout minus, 0, wk.wc[k] / 2);
+    }
+    for k in wk.wr0[i] .. wk.wr0[i] + wk.wrn[i] {
+      bit_set(inout plus, 0, wk.wc[k] / 2);
+    }
+  }
+  var any = false;
+  for r in 0 .. len(t.rtrigger) {
+    var triggered = false;
+    for c in t.rcons[r] {
+      if (bit_has(plus, c) || bit_has(minus, c)) {
+        triggered = true;
+        break;
+      }
+    }
+    if (!triggered) {
+      continue;
+    }
+    var met = false;
+    var i = 0;
+    while (i < len(t.rpairs[r])) {
+      if (bit_has(plus, t.rpairs[r][i]) && bit_has(minus, t.rpairs[r][i + 1])) {
+        met = true;
+        break;
+      }
+      i += 2;
+    }
+    if (met) {
+      continue;
+    }
+    let sel = bytes(t.rtrigger[r]);
+    var wild = false;
+    for b in sel {
+      if (b == 42) {
+        wild = true;
+      }
+    }
+    for c in t.rcons[r] {
+      if (!(bit_has(plus, c) || bit_has(minus, c))) {
+        continue;
+      }
+      if (wild) {
+        var unsure = false;
+        for x in 0 .. t.nc {
+          if (unsure) {
+            break;
+          }
+          if (!(bit_has(plus, c) && bit_has(minus, x) || bit_has(minus, c) && bit_has(plus, x))) {
+            continue;
+          }
+          if (!joins(t, c, x)) {
+            continue;
+          }
+          let name = bytes(strip_head(t.cname[x]));
+          var j = 0;
+          while (j < len(sel) && !unsure) {
+            unsure = sel[j] == 42 && j < len(name) && name[j] != 42;
+            j += 1;
+          }
+        }
+        if (unsure) {
+          continue;
+        }
+      }
+      bit_set(inout barred, 0, c);
+      any = true;
+    }
+  }
+  if (!any) {
+    return false;
+  }
+  var dropped = false;
+  for i in 0 .. len(wk.alive) {
+    if (!wk.alive[i]) {
+      continue;
+    }
+    var bad = false;
+    for k in wk.wl0[i] .. wk.wl0[i] + wk.wln[i] {
+      if (bit_has(barred, wk.wc[k] / 2)) {
+        bad = true;
+      }
+    }
+    for k in wk.wr0[i] .. wk.wr0[i] + wk.wrn[i] {
+      if (bit_has(barred, wk.wc[k] / 2)) {
+        bad = true;
+      }
+    }
+    if (bad) {
+      wk.alive[i] = false;
+      dropped = true;
+    }
+  }
+  return dropped;
+}
+
+private def power(t: Tables, inout wk: Work) -> Int {
+  var rounds = 0;
+  for round in 0 .. 64 {
+    rounds += 1;
+    var changed = power_pass(t, inout wk, true);
+    let more = power_pass(t, inout wk, false);
+    changed = changed || more;
+    if (!changed) {
+      break;
+    }
+  }
+  return rounds;
+}
+
+// --- the ways as lists of connectors -------------------------------------------------------------------------------
+private def prepare_tokens(t: Tables, pp: Prep, grammar: String, toks: List<LinkToken>) -> Prepared {
+  var words: List<PWord> = [];
+  var went: List<List<Int>> = [];
+  var enames: List<String> = [];
+  var eroots: List<Int> = [];
+  words_of(t, grammar, toks, inout words, inout went, inout enames, inout eroots);
+  let has_left_wall = len(words) > 0 && words[0].form == "LEFT-WALL" && words[0].end == words[0].start;
+  var wk = Work(len(words), went, [], [], [], [], [], [], [], [], [], [], [], [], false);
+  gather_cons(t, inout wk, eroots, has_left_wall);
+  for w in 0 .. wk.n {
+    wk.ws0.append(len(wk.alive));
+    expand_word(t, inout wk, pp, eroots, w, has_left_wall);
+    if (wk.too) {
+      break;
+    }
+  }
+  wk.ws0.append(len(wk.alive));
+  var none: List<PConnector> = [];
+  var empty_lists: List<PList> = [PList(0, 0, false, 0, 0)];
+  var no_dis: List<PDisjunct> = [];
+  var no_entries: List<String> = [];
+  if (wk.too) {
+    return Prepared(toks[0].start, toks[len(toks) - 1].end, words, none, empty_lists, no_dis, no_entries, false);
+  }
+  let r1 = power(t, inout wk);
+  let ruled = rule_pass(t, inout wk);
+  if (ruled) {
+    let r2 = power(t, inout wk);
+  }
+  // Lists of connectors, farthest first, each (connector, nearest, rest) once; connectors and entries numbered in the
+  // order they are first met.
+  var lists: List<PList> = [PList(0, 0, false, 0, 0)];
+  var interned_at: Map<Int, Int> = [:];
+  var local: Map<Int, Int> = [:];
+  var cons: List<PConnector> = [];
+  var dis: List<PDisjunct> = [];
+  var entry_of: Map<Int, Int> = [:];
+  var entries: List<String> = [];
+  var hl: List<Int> = [];
+  var hr: List<Int> = [];
+  for i in 0 .. len(wk.alive) {
+    hl.append(0);
+    hr.append(0);
+    if (!wk.alive[i]) {
+      continue;
+    }
+    var l = 0;
+    for k in wk.wl0[i] .. wk.wl0[i] + wk.wln[i] {
+      let key = (wk.wc[k] * 256 + wk.wn[k]) * 4294967296 + l;
+      match (get(interned_at, key)) {
+        Some(id) => {
+          l = id;
+        }
+        None => {
+          let id = len(lists);
+          interned_at[key] = id;
+          lists.append(PList(wk.wc[k] / 2, l, wk.wc[k] % 2 == 1, t.creach[wk.wc[k] / 2], wk.wn[k]));
+          l = id;
+        }
+      }
+    }
+    var r = 0;
+    for k in wk.wr0[i] .. wk.wr0[i] + wk.wrn[i] {
+      let key = (wk.wc[k] * 256 + wk.wn[k]) * 4294967296 + r;
+      match (get(interned_at, key)) {
+        Some(id) => {
+          r = id;
+        }
+        None => {
+          let id = len(lists);
+          interned_at[key] = id;
+          lists.append(PList(wk.wc[k] / 2, r, wk.wc[k] % 2 == 1, t.creach[wk.wc[k] / 2], wk.wn[k]));
+          r = id;
+        }
+      }
+    }
+    hl[i] = l;
+    hr[i] = r;
+  }
+  // The connectors numbered as the lists come, the lists made local.
+  for i in 1 .. len(lists) {
+    let g = lists[i].con;
+    if (!has(local, g)) {
+      local[g] = len(cons);
+      cons.append(PConnector(t.uppers[t.cupper[g]], t.clower[g], t.chead[g]));
+    }
+    lists[i].con = local[g];
+  }
+  for w in 0 .. wk.n {
+    for i in wk.ws0[w] .. wk.ws0[w + 1] {
+      if (!wk.alive[i]) {
+        continue;
+      }
+      let e = wk.wentry[i];
+      if (!has(entry_of, e)) {
+        entry_of[e] = len(entries);
+        entries.append(enames[e]);
+      }
+      dis.append(PDisjunct(w, entry_of[e], hl[i], hr[i], wk.wcost[i]));
+    }
+  }
+  return Prepared(toks[0].start, toks[len(toks) - 1].end, words, cons, lists, dis, entries, true);
+}
+
+// A part of a formula's cost, from its tags: 0 where it has none.
+private def cost_tag(ts: List<String>) -> Float {
+  for t in ts {
+    if (txt.starts_with(t, "cost:")) {
+      return float(f32(unwrap_or(parse_float(slice(t, 5, len(t))), -1.0)));
+    }
+  }
+  return 0.0;
 }
 )conforma";
 

@@ -42,6 +42,29 @@ bool contains(const std::string& text, const std::string& part) { return text.fi
 
 }  // namespace
 
+TEST(cov_codegen, the_kernels_of_std_list_imported_by_name_are_shared_out_among_threads) {
+  // `list.par_collect` is an instance of the library's function under a name of the program's own
+  // (`par_collect$N<...>`): it is still a kernel, its calls shared out among the program's threads.
+  SourceSet sources;
+  sources.files.push_back(SourceFile{"main.conforma",
+                                     "import \"std:list\" as list;\n\nsystem {\n  threads: 4,\n}\n\n"
+                                     "def sq(x: Int) -> Int {\n  return x * x;\n}\n\n"
+                                     "let xs: List<Int> = [1, 2, 3];\n"
+                                     "print(list.par_collect(xs, sq), list.par_fold(list.range(0, 4), 0, fn(a: Int, i: Int) => a + i, "
+                                     "fn(a: Int, b: Int) => a + b));\n",
+                                     {}});
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse_sources(sources, diagnostics);
+  Checker checker;
+  const bool ok = !has_errors(diagnostics) && checker.check(*program, diagnostics);
+  for (const Diagnostic& d : diagnostics) t::fail(__FILE__, __LINE__, d.message);
+  CHECK(ok);
+  if (!ok) return;
+  const std::string cpp = codegen::emit_cpp(*program, checker.info(), sources, false);
+  CHECK_MSG(contains(cpp, "return cf::par_collect<"), cpp);
+  CHECK_MSG(contains(cpp, "cf::par_fold"), cpp);
+}
+
 TEST(cov_codegen, a_part_of_a_variable_that_becomes_the_variable_is_copied_out_first) {
   const std::string cpp = cpp_of(
       "struct Tree {\n  v: Int,\n  kids: List<Tree>,\n}\ndef walk_down(t0: Tree) -> Int {\n  var t = t0;\n  t = t.kids[0];\n  return t.v;\n}\n"

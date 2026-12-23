@@ -5,6 +5,33 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 2.0.0
+
+Link grammars (`std:links`) are read from a space, by a parser written in Conforma.
+
+- `links_space(name)` puts a dictionary into the space `LinkDictionary`, which `std:links`
+  declares: kinds of word and of link as spheres, words and connector ends as points inside
+  them, connectors that join as pairs tagged with their link, formulas as points with edges to
+  their parts, and the dictionary's settings and checks as points. It is saved and loaded as
+  any space is. `links_reader(name)` reads the parser's tables back from the space alone.
+- `read_links(reader, text)` takes a `LinkReader`, not a name (a breaking change), and reads the
+  sentences of a text on every thread. It keeps every linkage of the least cost, none ranked
+  and none dropped by a count: a `Link` says whether every kept linkage has it (`sure`), and a
+  `Linkage` gives the sets of words its linkages leave out (`left_out`), whether it was `read`
+  and whether every kept linkage was `checked`. `nulls`, `kept`, `shares`, `linked` and `share`
+  are gone. A part that many linkages share is read once for all of them, and what a formula
+  gives for the words around it is kept for the sentences to come.
+- The C++ search is removed, with `links_read`; what stays in C++ is compiling a dictionary,
+  splitting a text into sentences, the classes of words the dictionary does not list, the
+  checks of a whole linkage and the dictionary given whole: `links_sentences`, `links_class`,
+  `links_acceptable` and `links_dictionary`.
+- When no kept linkage passes the knowledge file's checks, they are all kept and the `Linkage`
+  says so; Link Grammar's own parser reads again with one more word left out, and this one does
+  not yet (213 of 906 sentences and parts of 100 KB of web text).
+- A function of `std:list` reached by a name of its own (`list.par_collect`) runs on the
+  program's threads, as it does under a plain `import`; it ran on one.
+- 102 sentences of web text read in 6.7 to 8.3 s on four threads, 100 KB of it in 58 to 62 s.
+
 ## 1.5.0
 
 Link grammars (`std:links`): text read by a dictionary people write, with nothing learned.

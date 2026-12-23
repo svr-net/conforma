@@ -5212,13 +5212,6 @@ struct Checker::Impl {
       }
       return result_of(make(K::Unit), make(K::String));
     }
-    if (fn == "links_read") {
-      if (arity(e, 2, 2)) {
-        expect_type(arg(0), make(K::String), "the grammar's name");
-        expect_type(arg(1), make(K::String), "the text");
-      }
-      return result_of(list_of(make(K::U8)), make(K::String));
-    }
     if (fn == "links_acceptable") {
       if (arity(e, 5, 5)) {
         expect_type(arg(0), make(K::String), "the grammar's name");
@@ -5233,15 +5226,6 @@ struct Checker::Impl {
       if (arity(e, 2, 2)) {
         expect_type(arg(0), make(K::String), "the grammar's name");
         expect_type(arg(1), make(K::String), "the text");
-      }
-      return result_of(list_of(make(K::U8)), make(K::String));
-    }
-    if (fn == "links_prepare") {
-      if (arity(e, 4, 4)) {
-        expect_type(arg(0), make(K::String), "the grammar's name");
-        expect_type(arg(1), list_of(make(K::String)), "the tokens as written");
-        expect_type(arg(2), list_of(make(K::Int)), "where each token starts in the text");
-        expect_type(arg(3), list_of(make(K::Int)), "where each token ends in the text");
       }
       return result_of(list_of(make(K::U8)), make(K::String));
     }

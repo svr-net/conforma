@@ -2807,7 +2807,8 @@ class Generator {
   /// nothing else (E0327). False, having written nothing, for a body of another shape: the
   /// function is then compiled as written, and runs on one thread.
   bool kernel_body(const FuncDecl& fn, const FuncSig& sig) {
-    const std::string pattern = fn.name.substr(0, fn.name.find('<'));
+    // `par_collect<...>`, or `par_collect$2<...>` when std:list is reached by a name of its own (`list.par_collect`).
+    const std::string pattern = plain_name(fn.name.substr(0, fn.name.find('<')));
     if (pattern == "par_collect" || pattern == "par_collect_range") return collect_body(fn, sig, pattern == "par_collect_range");
     if (pattern == "par_fold" || pattern == "par_fold_range") return fold_body(fn, sig, pattern == "par_fold_range");
     assert(pattern == "par_for" || pattern == "par_for_range");  // the kernels of std:list are these six (is_kernel_name)

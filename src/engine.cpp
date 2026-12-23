@@ -3435,7 +3435,6 @@ class Vm {
     }
     const links::Grammar* g = links::installed(to_text(a.at(0)));
     if (g == nullptr) return result_err("no link grammar is loaded under the name `" + to_text(a.at(0)) + "`");
-    if (fn == "links_read") return result_ok(bytes_of(links::pack_sentences(g->read(to_text(a.at(1))))));
     if (fn == "links_acceptable") {
       const ValueList& as = a.at(2).as<ValueList>();
       const ValueList& bs = a.at(3).as<ValueList>();
@@ -3452,18 +3451,6 @@ class Vm {
     if (fn == "links_sentences") return result_ok(bytes_of(links::pack_tokens(g->sentences(to_text(a.at(1))))));
     if (fn == "links_dictionary") return result_ok(bytes_of(g->dictionary()));
     if (fn == "links_class") return result_ok(RuntimeValue(g->class_of(to_text(a.at(1)))));
-    if (fn == "links_prepare") {
-      const ValueList& forms = a.at(1).as<ValueList>();
-      const ValueList& starts = a.at(2).as<ValueList>();
-      const ValueList& ends = a.at(3).as<ValueList>();
-      if (starts.size() != forms.size() || ends.size() != forms.size()) return result_err("`links_prepare` needs a start and an end for each token");
-      std::vector<links::LinkToken> toks;
-      toks.reserve(forms.size());
-      for (std::size_t i = 0; i < forms.size(); ++i) {
-        toks.push_back(links::LinkToken{to_text(forms[i]), static_cast<std::size_t>(to_int(starts[i])), static_cast<std::size_t>(to_int(ends[i]))});
-      }
-      return result_ok(bytes_of(links::pack_prepared(g->prepare(toks))));
-    }
     ValueList names;
     for (const std::string& n : fn == "links_entries" ? g->entries_of(to_text(a.at(1))) : g->link_names()) names.push_back(RuntimeValue(n));
     return result_ok(RuntimeValue(std::move(names)));
@@ -3664,10 +3651,10 @@ class Vm {
         fn == "grammar_tags") {
       return grammar_builtin(fn, a, shared_.math);
     }
-    if (fn == "links_compile" || fn == "links_load" || fn == "links_read" || fn == "links_names" || fn == "links_entries" ||
-        fn == "links_sentences" || fn == "links_prepare" || fn == "links_acceptable" || fn == "links_dictionary" || fn == "links_class") {
-    return links_builtin(fn, a);
-  }
+    if (fn == "links_compile" || fn == "links_load" || fn == "links_names" || fn == "links_entries" || fn == "links_sentences" ||
+        fn == "links_acceptable" || fn == "links_dictionary" || fn == "links_class") {
+      return links_builtin(fn, a);
+    }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
       return BytesV{std::vector<std::uint8_t>(text.begin(), text.end())};

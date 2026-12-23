@@ -5,6 +5,13 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 1.5.0
+
+Link grammars (`std:links`): text read by a dictionary people write, with nothing learned.
+`links_compile` compiles a dictionary in the Link Grammar project's format, `links_load` gives a
+name its grammar, `read_links` reads text into sentences with the links of their cheapest
+linkages, and `links_entries` gives the entries the dictionary has for a word.
+
 - Link grammars (`std:links`): text read by a dictionary people write, which says for each word
   the links it can make to the words on its left and right, with nothing learned. `links_compile`
   compiles a dictionary in the format of the Link Grammar project's (the dictionary, affix, regex,

@@ -13,7 +13,7 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">1.5.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">2.0.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" aria-current="page" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
@@ -463,28 +463,35 @@ sport sport NOUN 0 root
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="links">std:links</h2>
-<p>A link grammar is a dictionary people write: for each word, the links it can make to the words on its left and on its right, and what each choice costs. <code>links_compile</code> compiles one from its files, in the format of the Link Grammar project's dictionaries, as bytes a program stores; <code>links_load</code> gives a name its grammar, and <code>read_links</code> reads text with it into sentences, each with its words and the links between them. A sentence is read when every word takes one of its choices and the links neither cross nor leave a word apart; the linkages with the fewest words left out are tried cheapest first, and those that pass the dictionary's checks at the least cost are kept, each link with the share of them that has it. The labels are the dictionary's (in English, <code>S</code> subject to verb, <code>O</code> verb to object, <code>D</code> determiner to noun, ...), so the dictionary, not the program, says what kinds of relation a text holds. With the project's English dictionary, it left the same words unlinked as the project's own parser on 96 of 97 sentences of web text. A dictionary of eight words, as here:</p>
+<p>A link grammar is a dictionary people write: for each word, the links it can make to the words on its left and on its right, and what each choice costs. <code>links_compile</code> compiles one from its files, in the format of the Link Grammar project's dictionaries, as bytes a program stores, and <code>links_load</code> gives a name its grammar. <code>links_space</code> puts the dictionary into the module's space <code>LinkDictionary</code>: kinds of word and of link as spheres, words and connector ends as points inside them, connectors that join as pairs tagged with their link, formulas as points with edges to their parts. The space is saved and loaded as any space is, so a program puts the dictionary in once. <code>links_reader</code> reads the parser's tables back from the space, and <code>read_links</code> reads text with it on every thread, into sentences with their words and the links between them. A sentence is read into every linkage of the least cost, none put before another: a link every kept linkage has is <code>sure</code>, and when no linkage links every word, each set of words left out that holds no other is given. The labels are the dictionary's (in English, <code>S</code> subject to verb, <code>O</code> verb to object, <code>D</code> determiner to noun, ...), so the dictionary, not the program, says what kinds of relation a text holds. A dictionary of nine words, as here; the third sentence links every word but the second "the":</p>
 <figure class="code">
 <figcaption><a href="examples/lib_links.conforma">lib_links.conforma</a><span>conforma run lib_links.conforma</span></figcaption>
 <pre data-example="lib_links"><code>import "std:links";
 
-def run() -&gt; Result&lt;Unit, String&gt; with io {
+def run() -&gt; Result&lt;Unit, String&gt; with actor_io, io {
   var files: Map&lt;String, String&gt; = map();
-  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n&lt;noun&gt;: {@A-} &amp; {D-} &amp; ((Wd- &amp; Ss+) or O-);\nthe a: D+;\ndog cat: &lt;noun&gt;;\nbig: A+;\nsees: Ss- &amp; {O+};\n";
+  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n&lt;noun&gt;: {@A-} &amp; {D-} &amp; ((Wd- &amp; Ss+) or O-);\nthe a: D+;\ndog cat: &lt;noun&gt;;\nbig: A+;\nsees: Ss- &amp; {O+};\nsaw: [Ss- &amp; {O+}] or (A+ &amp; O-);\n";
   let grammar = try links_compile(files, "xx");
   try links_load("tiny", grammar);
   print(try links_names("tiny"));
-  for s in try read_links("tiny", "the big dog sees a cat") {
+  print(try links_space("tiny"), "entries in LinkDictionary");
+  let reader = try links_reader("tiny");
+  for s in try read_links(reader, "the big dog sees a cat\nthe cat saw a dog\nthe dog the sees a cat") {
+    print(s.cost, s.passes, s.left_out);
     for l in s.links {
-      print(s.words[l.left].form, l.label, s.words[l.right].form);
+      var mark = "";
+      if (!l.sure) {
+        mark = " (some linkages)";
+      }
+      print("  " + s.words[l.left].form + " " + l.label + " " + s.words[l.right].form + mark);
     }
   }
   return Ok();
 }
 
-def main() -&gt; Int with io {
+def main() -&gt; Int with actor_io, io {
   match (run()) {
-    Ok =&gt; {
+    Ok() =&gt; {
       return 0;
     }
     Err(e) =&gt; {
@@ -496,12 +503,26 @@ def main() -&gt; Int with io {
 </code></pre>
 <div class="code-label">prints</div>
 <pre data-output="lib_links.out"><code>[W, A, D, S, O]
-LEFT-WALL Wd dog
-the D dog
-big A dog
-dog Ss sees
-sees O cat
-a D cat
+73 entries in LinkDictionary
+0 true []
+  LEFT-WALL Wd dog
+  the D dog
+  big A dog
+  dog Ss sees
+  sees O cat
+  a D cat
+1 true []
+  LEFT-WALL Wd cat
+  the D cat
+  cat Ss saw
+  saw O dog
+  a D dog
+0 true [[3]]
+  LEFT-WALL Wd dog
+  the D dog
+  dog Ss sees
+  sees O cat
+  a D cat
 </code></pre>
 </figure>
 </div></section>
@@ -521,7 +542,7 @@ a D cat
 <div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
 <div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<p>Conforma 1.5.0 &middot; MIT License &middot; This site describes release 1.5.0 and the <code>main</code> branch it was made from.</p>
+<p>Conforma 2.0.0 &middot; MIT License &middot; This site describes release 2.0.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
 </div></footer>
 </body>

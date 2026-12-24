@@ -12,6 +12,11 @@ what comes next. These are the rules that do not change.
   Conforma limitations to become modern non-scrpting  programming language with native
   aot capabilities."
 - "Open PR and merge it on green. Start making releases at some point."
+- "Just to present the idea about what  Conforma would become like adaptive operating space
+  for given grammar on one side and operating system on the other side with both firm
+  defined rules of engagement, so Confirma provides the most optimum space for meaning
+  programs." (A direction, not a task: a grammar is held as a space, `std:links` the first;
+  the runtime meets the machine on the other side; and each side keeps to the border below.)
 
 ## What belongs in Conforma (agreed with the owner)
 

@@ -5,6 +5,40 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 2.0.0
+
+Link grammars (`std:links`) are read from a space, by a parser written in Conforma.
+
+- `links_space(name)` puts a dictionary into the space `LinkDictionary`, which `std:links`
+  declares: kinds of word and of link as spheres, words and connector ends as points inside
+  them, connectors that join as pairs tagged with their link, formulas as points with edges to
+  their parts, and the dictionary's settings and checks as points. It is saved and loaded as
+  any space is. `links_reader(name)` reads the parser's tables back from the space alone.
+- `read_links(reader, text)` takes a `LinkReader`, not a name (a breaking change), and reads the
+  sentences of a text on every thread. It keeps every linkage of the least cost, none ranked
+  and none dropped by a count: a `Link` says whether every kept linkage has it (`sure`), and a
+  `Linkage` gives the sets of words its linkages leave out (`left_out`), whether it was `read`
+  and whether every kept linkage was `checked`. `nulls`, `kept`, `shares`, `linked` and `share`
+  are gone. A part that many linkages share is read once for all of them, and what a formula
+  gives for the words around it is kept for the sentences to come.
+- The C++ search is removed, with `links_read`; what stays in C++ is compiling a dictionary,
+  splitting a text into sentences, the classes of words the dictionary does not list, the
+  checks of a whole linkage and the dictionary given whole: `links_sentences`, `links_class`,
+  `links_acceptable` and `links_dictionary`.
+- When no kept linkage passes the knowledge file's checks, they are all kept and the `Linkage`
+  says so; Link Grammar's own parser reads again with one more word left out, and this one does
+  not yet (213 of 906 sentences and parts of 100 KB of web text).
+- The ways of a word that share a list of connectors on one side are checked once for that list
+  when what cannot link is pruned, and a formula kept for the sentences to come keeps its lists
+  with it. The 2.5 million ways of the words of 102 sentences of web text, before pruning, hold
+  248,000 different left lists and 188,000 different right ones. Preparing every sentence of
+  100 KB of web text took 12.5 s on one thread instead of 32.4 s once the formulas were kept, and
+  23.6 s instead of 39.8 s the first time, with the same linkages.
+- A function of `std:list` reached by a name of its own (`list.par_collect`) runs on the
+  program's threads, as it does under a plain `import`; it ran on one.
+- 102 sentences of web text read in 5.1 to 5.5 s on four threads, 100 KB of it in 35 to 44 s
+  (121 to 122 s on one thread).
+
 ### Test coverage: a function counted once, where the sources define it
 
 - The docker target `coverage` counts a function once, by its file and first line, as it counts

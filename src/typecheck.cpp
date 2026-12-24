@@ -5212,11 +5212,32 @@ struct Checker::Impl {
       }
       return result_of(make(K::Unit), make(K::String));
     }
-    if (fn == "links_read") {
+    if (fn == "links_acceptable") {
+      if (arity(e, 5, 5)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), make(K::Int), "the number of words of the sentence");
+        expect_type(arg(2), list_of(make(K::Int)), "the left end of each link");
+        expect_type(arg(3), list_of(make(K::Int)), "the right end of each link");
+        expect_type(arg(4), list_of(make(K::String)), "the name of each link");
+      }
+      return result_of(make(K::Bool), make(K::String));
+    }
+    if (fn == "links_sentences") {
       if (arity(e, 2, 2)) {
         expect_type(arg(0), make(K::String), "the grammar's name");
         expect_type(arg(1), make(K::String), "the text");
       }
+      return result_of(list_of(make(K::U8)), make(K::String));
+    }
+    if (fn == "links_class") {
+      if (arity(e, 2, 2)) {
+        expect_type(arg(0), make(K::String), "the grammar's name");
+        expect_type(arg(1), make(K::String), "the word");
+      }
+      return result_of(make(K::String), make(K::String));
+    }
+    if (fn == "links_dictionary") {
+      if (arity(e, 1, 1)) expect_type(arg(0), make(K::String), "the grammar's name");
       return result_of(list_of(make(K::U8)), make(K::String));
     }
     if (fn == "links_names") {

@@ -1,22 +1,29 @@
 import "std:links";
 
-def run() -> Result<Unit, String> with io {
+def run() -> Result<Unit, String> with actor_io, io {
   var files: Map<String, String> = map();
-  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O-);\nthe a: D+;\ndog cat: <noun>;\nbig: A+;\nsees: Ss- & {O+};\n";
+  files["xx/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {@A-} & {D-} & ((Wd- & Ss+) or O-);\nthe a: D+;\ndog cat: <noun>;\nbig: A+;\nsees: Ss- & {O+};\nsaw: [Ss- & {O+}] or (A+ & O-);\n";
   let grammar = try links_compile(files, "xx");
   try links_load("tiny", grammar);
   print(try links_names("tiny"));
-  for s in try read_links("tiny", "the big dog sees a cat") {
+  print(try links_space("tiny"), "entries in LinkDictionary");
+  let reader = try links_reader("tiny");
+  for s in try read_links(reader, "the big dog sees a cat\nthe cat saw a dog\nthe dog the sees a cat") {
+    print(s.cost, s.passes, s.left_out);
     for l in s.links {
-      print(s.words[l.left].form, l.label, s.words[l.right].form);
+      var mark = "";
+      if (!l.sure) {
+        mark = " (some linkages)";
+      }
+      print("  " + s.words[l.left].form + " " + l.label + " " + s.words[l.right].form + mark);
     }
   }
   return Ok();
 }
 
-def main() -> Int with io {
+def main() -> Int with actor_io, io {
   match (run()) {
-    Ok => {
+    Ok() => {
       return 0;
     }
     Err(e) => {

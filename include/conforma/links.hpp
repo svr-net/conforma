@@ -19,18 +19,14 @@
 // whole linkage: links that start a domain, and rules on the links a domain must hold, may not hold, must close in a
 // cycle or may not reach past).
 //
-// Reading a text: it is split into sentences (at the end of a line, and after a token that ends one, before a token that
-// may begin one), each sentence into tokens by the affix file, each token given the dictionary's entries for it (or for
-// its class; a capitalized word where capitals are a convention, first or after a full stop, a colon or a quotation
-// mark, also as its lower-case word). Connectors that no linkage could use are pruned, and so are those of the knowledge
-// file's rules that no pair of the sentence's connectors could satisfy. Then the linkages with the fewest words left
-// unlinked (null words) are tried, cheapest first, for those that pass the knowledge file's checks; when none of
-// `Options::tries` of them passes, those with one more null word, and so on. Those that pass at the least cost any
-// passing one has are kept: every link any of them has is given, with the share of them that have it (1 when all do).
-// No linkage is chosen over another the dictionary costs the same, and the same text gives the same linkages.
+// Reading a text: here it is split into sentences (at the end of a line, and after a token that ends one, before a token
+// that may begin one) and each sentence into tokens by the affix file (`sentences`); a word the dictionary does not list
+// is given its class by the regex file (`class_of`); and a linkage is checked as a whole by the knowledge file
+// (`acceptable`). The sentences' linkages are found by std:links, a program in Conforma: it puts the dictionary
+// (`dictionary`) into a space and reads every sentence from that space.
 //
-// A compiled grammar is bytes (`save`, `load`); loading the same bytes gives the same grammar on every machine. Reading
-// is const: one grammar may be read from on any number of threads at once.
+// A compiled grammar is bytes (`save`, `load`); loading the same bytes gives the same grammar on every machine. Its
+// functions are const: one grammar may be used on any number of threads at once.
 #pragma once
 
 #include <cstddef>
@@ -43,54 +39,11 @@
 
 namespace conforma::links {
 
-/// A word of a sentence as read. The first word of a sentence is the dictionary's LEFT-WALL and the last its RIGHT-WALL,
-/// when it has them (their `form` is their name, and they take no bytes of the text: `start` == `end`).
-struct Word {
-  std::string form;                  ///< as written: one token of the text
-  std::size_t start = 0;             ///< its bytes in the text (end excluded)
+/// A token of a text: as written, and its bytes in the text (end excluded).
+struct LinkToken {
+  std::string form;
+  std::size_t start = 0;
   std::size_t end = 0;
-  std::vector<std::string> entries;  ///< the dictionary entries it was read as ("dog.n"), in the kept linkages
-  std::vector<double> shares;        ///< for each entry, the share of the kept linkages that read it so
-  double linked = 0;                 ///< the share of the kept linkages in which it is linked (1 - its share as a null word)
-  bool guessed = false;              ///< the dictionary lists no entry for it: read by its class (a regex) or as unknown
-};
-
-/// A link of the kept linkages.
-struct Link {
-  int left = 0;           ///< the words it joins, by their number in the sentence (left < right)
-  int right = 0;
-  std::string label;      ///< the link's name: its connectors' upper-case part and subscript ("Ss", "MVp", "Js")
-  /// Which end is the head, when the connectors mark it (`h`, `d`): 1 the left word, -1 the right word, 0 unmarked.
-  int head = 0;
-  double share = 0;       ///< the share of the kept linkages that have this link
-};
-
-struct Sentence {
-  std::size_t start = 0;  ///< its bytes in the text
-  std::size_t end = 0;
-  std::vector<Word> words;
-  std::vector<Link> links;
-  int nulls = 0;          ///< the words every kept linkage leaves unlinked
-  double cost = 0;        ///< the cost of the kept linkages
-  double linkages = 0;    ///< how many linkages were kept (`Options::tries` at most); 0 when none was found
-  /// Whether the kept linkages pass the grammar's checks of a whole linkage (its knowledge file): they are those of the
-  /// least cost that pass. False when none of those tried passed: then they are those of the least cost.
-  bool passes = true;
-  /// False when the sentence was not read whole: longer than the most words a sentence may have (`max_words`), it was
-  /// read in parts at its punctuation; or the work it took passed the limit, and it was read with the words it could.
-  bool whole = true;
-};
-
-struct Options {
-  /// The most words (tokens, walls included) a sentence is read with at once; longer ones are read in parts.
-  std::size_t max_words = 96;
-  /// The most entries of the count table one sentence may make before its reading stops.
-  std::size_t max_work = std::size_t{1} << 22;
-  /// The most linkages of a sentence tried, cheapest first, for those that pass the grammar's checks of a whole linkage.
-  std::size_t tries = 100000;
-  /// The most words of a sentence left unlinked. A sentence that needs more is cut in two after the punctuation nearest
-  /// its middle, and each half is read the same way; a part with no punctuation to cut after is left unread.
-  std::size_t max_nulls = 3;
 };
 
 /// What a compiled grammar holds (links.cpp).
@@ -112,16 +65,28 @@ class Grammar {
   std::string save() const;
   static Grammar load(std::string_view bytes);
 
-  /// The sentences of a text, each with its words and the links of its kept linkages.
-  std::vector<Sentence> read(std::string_view text, const Options& options = {}) const;
+  /// The sentences of a text as tokens: cut at the end of a line, and after a token that ends a sentence before a token
+  /// that may begin one; each token split by the affix file.
+  std::vector<std::vector<LinkToken>> sentences(std::string_view text) const;
+  /// Whether a linkage of a sentence of `words` words passes the whole-sentence checks of the grammar's knowledge file:
+  /// `ends[k]` are the words link `k` joins (left first) and `labels[k]` its name.
+  bool acceptable(int words, const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels) const;
 
   /// What the grammar holds: the number of words it lists, of entries, and its connector names.
   std::size_t word_count() const;
   std::size_t entry_count() const;
   std::vector<std::string> link_names() const;
   /// The entries the dictionary lists for a word as written ("dogs" -> "dogs.n"), in the order of the dictionary: none for
-  /// a word it does not list (its classes, which `read` gives such a word, are not looked at).
+  /// a word it does not list (its classes are not looked at: `class_of`).
   std::vector<std::string> entries_of(const std::string& word) const;
+
+  /// The whole dictionary, packed for `unpack` into `Dictionary` of std:links: its upper parts, its connectors, its
+  /// formulas as nodes, its entries, its words (by spelling) with their entries, its word classes with theirs, the
+  /// entries of the walls and of an unknown word, and the pairs of connectors that join.
+  std::string dictionary() const;
+  /// The name of the first word class of the dictionary whose patterns a word not in the dictionary matches
+  /// ("<CAPITALIZED-WORDS>"), its entries being those the dictionary lists under that name; "" when it matches none.
+  std::string class_of(const std::string& word) const;
 
  private:
 
@@ -135,7 +100,7 @@ class Grammar {
 std::string install(const std::string& name, std::string_view bytes);
 const Grammar* installed(std::string_view name);
 
-/// Sentences in the packed form of `List<Linkage>` of std:links, which `unpack` reads.
-std::string pack_sentences(const std::vector<Sentence>& sentences);
+/// Sentences as tokens in the packed form of `List<List<LinkToken>>` of std:links.
+std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences);
 
 }  // namespace conforma::links

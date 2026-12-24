@@ -1,23 +1,19 @@
 // Conforma - link grammars (include/conforma/links.hpp): a dictionary of words and their connector formulas, compiled
-// to bytes, and text read by it.
+// to bytes.
 //
-// Reading one sentence:
-//   1. each word's formulas are written out as disjuncts (one way of satisfying the formula each: the connectors it
-//      links to its left and to its right, and its cost), leaving out every connector that no word of the sentence
-//      could join and every disjunct that costs more than the dictionary's most;
-//   2. disjuncts with a connector that no disjunct of a word in reach can join are dropped, again until none is; then
-//      those with a connector that a rule of the knowledge file names when no pair of the sentence's connectors could
-//      make a link the rule needs, and again the first;
-//   3. the linkages are counted (the link grammar's recursion over the regions between two words, each region with
-//      what its two end words still have to link inside it), keeping for each region the least cost of a way to link it
-//      and how many ways have that cost, first with no word left unlinked, then with one, and so on;
-//   4. the linkages with the fewest null words are taken one by one, cheapest first (lazy k-best enumeration
-//      over the count table), and checked as a whole by the knowledge file; the cheapest that pass are kept, and when
-//      none of those tried passes, the count goes on to one more null word.
+// What is here is what a program cannot write as well in Conforma: the dictionary's files compiled to bytes, a text cut
+// into sentences and tokens by the affix file, a word's class by the regex file, a whole linkage checked by the knowledge
+// file, and the dictionary given whole to std:links, whose program puts it in a space and reads sentences from that space
+// (src/stdlib.cpp, kLinks).
 #include "conforma/links.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <deque>
+#include <iterator>
+#include <set>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -244,6 +240,16 @@ struct GrammarParts {
   std::vector<std::vector<std::uint64_t>> rule_triggers;  // per rule: the connectors its trigger names, as bits
   // Per rule: the pairs of connectors (the left word's, the right word's) that join into a link the rule needs.
   std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> rule_pairs;
+
+  // Names this grammar apart from every other made while the program runs, for what a thread keeps of it.
+  const std::uint64_t serial = next_serial();
+  static std::uint64_t next_serial() {
+    static std::atomic<std::uint64_t> made{0};
+    return made.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+  GrammarParts() = default;
+  GrammarParts(const GrammarParts&) = delete;
+  GrammarParts& operator=(const GrammarParts&) = delete;
 
   bool join(std::uint32_t a, std::uint32_t b) const { return (matches[a * stride + b / 64] >> (b % 64)) & 1U; }
   int reach(std::uint32_t c) const {
@@ -1063,6 +1069,8 @@ class Compiler {
 
 }  // namespace
 
+
+
 void GrammarParts::prepare() {
   const std::size_t n = cons.size();
   stride = (n + 63) / 64;
@@ -1671,904 +1679,14 @@ bool may_begin(const std::string& t) {
   return is_upper(t[0]) || is_digit(t[0]) || c >= 0x80 || t[0] == '"' || t[0] == '(' || t[0] == '[' || t[0] == '\'';
 }
 
-struct Value {
-  float cost = std::numeric_limits<float>::infinity();
-  double count = 0;
-};
-constexpr float kSame = 1e-3F;
-const Value kZero{};
-const Value kOne{0.0F, 1.0};
-
-/// The counts of a sentence's regions by their keys (never 0): a table of open addressing whose size doubles as it fills
-/// past half, so that a lookup is a few probes of one array.
-class Memo {
- public:
-  Memo() : keys_(kFirst, 0), values_(kFirst) {}
-  std::size_t size() const { return used_; }
-  const Value* find(std::uint64_t k) const {
-    for (std::size_t i = mix(k) & (keys_.size() - 1);; i = (i + 1) & (keys_.size() - 1)) {
-      if (keys_[i] == k) return &values_[i];
-      if (keys_[i] == 0) return nullptr;
-    }
-  }
-  void put(std::uint64_t k, const Value& v) {
-    if ((used_ + 1) * 2 > keys_.size()) grow();
-    place(k, v);
-    ++used_;
-  }
-
- private:
-  static constexpr std::size_t kFirst = std::size_t{1} << 12;
-  static std::size_t mix(std::uint64_t k) {
-    k ^= k >> 33;
-    k *= 0xff51afd7ed558ccdULL;
-    k ^= k >> 33;
-    return static_cast<std::size_t>(k);
-  }
-  void place(std::uint64_t k, const Value& v) {
-    std::size_t i = mix(k) & (keys_.size() - 1);
-    while (keys_[i] != 0) i = (i + 1) & (keys_.size() - 1);
-    keys_[i] = k;
-    values_[i] = v;
-  }
-  void grow() {
-    std::vector<std::uint64_t> keys(keys_.size() * 2, 0);
-    std::vector<Value> values(keys_.size() * 2);
-    keys.swap(keys_);
-    values.swap(values_);
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-      if (keys[i] != 0) place(keys[i], values[i]);
-    }
-  }
-  std::vector<std::uint64_t> keys_;
-  std::vector<Value> values_;
-  std::size_t used_ = 0;
-};
-
-Value times(const Value& a, const Value& b) {
-  if (a.count == 0 || b.count == 0) return kZero;
-  return Value{a.cost + b.cost, a.count * b.count};
-}
-Value plus(const Value& a, const Value& b) {
-  if (a.count == 0) return b;
-  if (b.count == 0) return a;
-  if (std::fabs(a.cost - b.cost) <= kSame) return Value{std::min(a.cost, b.cost), a.count + b.count};
-  return a.cost < b.cost ? a : b;
-}
-
-struct TooMuch {};
-
-/// One connector of a list of a word's connectors on one side, farthest first: what is left after it is `next`.
-struct ListNode {
-  std::uint32_t con = 0;
-  bool multi = false;
-  std::uint32_t next = 0;
-  std::uint32_t upper = 0;
-  int reach = 0;
-  int nearest = 0;  ///< the nearest word it may link: on the right the least, on the left the greatest
-};
-
-/// A connector of a disjunct while it is pruned: its number << 1 | multi, and the nearest word it may still link.
-struct Inst {
-  std::uint32_t c = 0;
-  int nearest = 0;
-};
-
-/// A disjunct while it is pruned: its connectors on each side, nearest first.
-struct Live {
-  float cost = 0;
-  std::uint32_t entry = 0;
-  std::vector<Inst> left, right;
-};
-
-struct Disjunct {
-  float cost = 0;
-  std::uint32_t entry = 0;
-  std::uint32_t left = 0;   // the list of its connectors to the left, farthest first (0: none)
-  std::uint32_t right = 0;
-};
-
-/// A disjunct while formulas are written out: its connectors on each side, nearest first, each con << 1 | multi.
-struct Draft {
-  float cost = 0;
-  std::vector<std::uint32_t> left, right;
-};
-
-struct Region {
-  int L = 0, R = 0;
-  std::uint32_t le = 0, re = 0;
-  int n = 0;
-};
-
-class Parse {
- public:
-  Parse(const GrammarParts& g, std::vector<std::vector<std::uint32_t>> entries, std::size_t max_work)
-      : g_(g), max_work_(max_work), entries_(std::move(entries)) {
-    words_ = static_cast<int>(entries_.size());
-    lists_.push_back(ListNode{});
-  }
-
-  /// Writes out the words' disjuncts and prunes them. False when some word has none (it can only be left unlinked).
-  void prepare() {
-    gather();
-    dis_.resize(static_cast<std::size_t>(words_));
-    live_.resize(static_cast<std::size_t>(words_));
-    for (int w = 0; w < words_; ++w) expand_word(w);
-    prune();
-    index();
-  }
-
-
-  /// The kept linkages: their value (least cost, how many), with the fewest null words, from `from` to `most`, that give
-  /// any; -1 nulls when none does.
-  Value solve(int& nulls, int from, int most) {
-    for (int n = from; n <= std::min(words_, most); ++n) {
-      const Value v = top(n);
-      if (v.count > 0) {
-        nulls = n;
-        return v;
-      }
-    }
-    nulls = -1;
-    return kZero;
-  }
-
-  /// Keeps the linkages with `nulls` null words that pass the grammar's checks of a whole linkage at the least cost
-  /// any passing one has, trying them cheapest first, at most `tries` of them; when none of those passes, the ones of
-  /// the least cost. Fills the sentence's entries, links and shares from them.
-  bool keep(int nulls, std::size_t tries, Sentence& out, bool fallback) {
-    root_ = Way{};
-    ways_.clear();
-    for (int F = 0; F <= std::min(nulls, words_ - 1); ++F) {
-      for (const std::uint32_t d : starts_[static_cast<std::size_t>(F)]) {
-        const Disjunct& dj = dis_[static_cast<std::size_t>(F)][d];
-        const Region r{F, words_, dj.right, 0, nulls - F};
-        if (count(r).count == 0) continue;
-        Edge e;
-        e.cost = dj.cost;
-        e.word = F;
-        e.entry = dj.entry;
-        e.tail[0] = r;
-        e.tails = 1;
-        root_.edges.push_back(e);
-      }
-    }
-    start(root_);
-    std::vector<Linkage> passing, cheapest;
-    float least = 0;
-    for (std::size_t k = 0; k < tries; ++k) {
-      if (!get(root_, k)) break;
-      const float cost = root_.found[k].cost;
-      if (!passing.empty() && cost > least + kSame) break;
-      Linkage l;
-      l.entry.assign(static_cast<std::size_t>(words_), kNoEntry);
-      collect(root_, k, l);
-      std::vector<std::pair<int, int>> ends;
-      std::vector<const LabelFacts*> labels;
-      for (const auto& [a, b, ca, cb] : l.links) {
-        ends.push_back({a, b});
-        const std::string label = link_label(g_.cons[ca], g_.cons[cb], g_.uppers);
-        auto it = facts_.find(label);
-        if (it == facts_.end()) it = facts_.emplace(label, g_.facts_of(label)).first;
-        labels.push_back(&it->second);
-      }
-      if (cheapest.empty() || cost <= root_.found[0].cost + kSame) cheapest.push_back(l);
-      const bool ok = g_.acceptable(ends, labels, words_);
-      if (ok) {
-        if (passing.empty()) least = cost;
-        passing.push_back(std::move(l));
-      }
-    }
-    if (passing.empty() && !fallback) return false;
-    out.passes = !passing.empty();
-    out.nulls = nulls;
-    const std::vector<Linkage>& kept = out.passes ? passing : cheapest;
-    out.cost = out.passes ? least : root_.found[0].cost;
-    out.linkages = static_cast<double>(kept.size());
-    const double total = static_cast<double>(kept.size());
-    std::map<std::pair<int, std::string>, double> by_name;
-    std::map<std::tuple<int, int, std::string, int>, double> links;
-    for (const Linkage& l : kept) {
-      for (int w = 0; w < words_; ++w) {
-        if (l.entry[static_cast<std::size_t>(w)] != kNoEntry) by_name[{w, g_.entries[l.entry[static_cast<std::size_t>(w)]].name}] += 1;
-      }
-      for (const auto& [a, b, ca, cb] : l.links) {
-        const Con& x = g_.cons[ca];
-        const Con& y = g_.cons[cb];
-        const int head = (x.hd == 'h' || y.hd == 'd') ? 1 : (x.hd == 'd' || y.hd == 'h') ? -1 : 0;
-        links[{a, b, link_label(x, y, g_.uppers), head}] += 1;
-      }
-    }
-    for (const auto& [k, c] : by_name) {
-      Word& w = out.words[static_cast<std::size_t>(k.first)];
-      w.entries.push_back(k.second);
-      w.shares.push_back(c / total);
-      w.linked += c / total;
-    }
-    for (Word& w : out.words) {
-      std::vector<std::size_t> order(w.entries.size());
-      for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-      std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return w.shares[a] > w.shares[b]; });
-      std::vector<std::string> es;
-      std::vector<double> ss;
-      for (const std::size_t i : order) {
-        es.push_back(w.entries[i]);
-        ss.push_back(w.shares[i]);
-      }
-      w.entries = std::move(es);
-      w.shares = std::move(ss);
-      w.linked = std::min(1.0, w.linked);
-    }
-    for (const auto& [k, c] : links) {
-      const auto& [L, R, label, head] = k;
-      out.links.push_back(Link{L, R, label, head, std::min(1.0, c / total)});
-    }
-    return true;
-  }
-
- private:
-  // Whether word `w` may link to the next word by the empty connector: the next word can link left by it, and `w` is
-  // not the left wall, which has its own.
-  bool takes_empty(int w) const {
-    if (g_.empty_con >= g_.cons.size() || w + 1 >= words_ || (w == 0 && !g_.left_wall.empty())) return false;
-    for (const std::uint32_t e : entries_[static_cast<std::size_t>(w) + 1]) {
-      if (g_.empty_left[e]) return true;
-    }
-    return false;
-  }
-
-  // The connectors each word's formulas hold, on each side, as bit sets over the connectors; with the empty connector
-  // of a word that takes it.
-  void gather() {
-    const std::size_t n = g_.cons.size();
-    stride_ = (n + 63) / 64;
-    plus_.assign(static_cast<std::size_t>(words_) * stride_, 0);
-    minus_.assign(static_cast<std::size_t>(words_) * stride_, 0);
-    std::vector<std::uint32_t> stack;
-    std::vector<std::uint8_t> seen(g_.nodes.size(), 0);
-    for (int w = 0; w < words_; ++w) {
-      if (takes_empty(w)) plus_[static_cast<std::size_t>(w) * stride_ + g_.empty_con / 64] |= std::uint64_t{1} << (g_.empty_con % 64);
-      std::fill(seen.begin(), seen.end(), 0);
-      for (const std::uint32_t e : entries_[static_cast<std::size_t>(w)]) stack.push_back(g_.entries[e].root);
-      while (!stack.empty()) {
-        const std::uint32_t id = stack.back();
-        stack.pop_back();
-        if (seen[id] != 0) continue;
-        seen[id] = 1;
-        const Node& nd = g_.nodes[id];
-        if (nd.type == kCon) {
-          std::vector<std::uint64_t>& bits = nd.dir == '+' ? plus_ : minus_;
-          bits[static_cast<std::size_t>(w) * stride_ + nd.con / 64] |= std::uint64_t{1} << (nd.con % 64);
-        } else {
-          for (std::uint32_t k = 0; k < nd.count; ++k) stack.push_back(g_.kids[nd.first + k]);
-        }
-      }
-    }
-  }
-
-  /// Whether a connector of word `w` could join a connector of a word in its reach on its side, by the bit sets.
-  bool viable(int w, std::uint32_t con, char dir, const std::vector<std::uint64_t>& plus, const std::vector<std::uint64_t>& minus) const {
-    const int r = g_.reach(con);
-    const std::uint64_t* row = &g_.matches[con * g_.stride];
-    if (dir == '-') {
-      for (int v = w - 1; v >= std::max(0, w - r); --v) {
-        const std::uint64_t* bits = &plus[static_cast<std::size_t>(v) * stride_];
-        for (std::size_t k = 0; k < stride_; ++k) {
-          if ((bits[k] & row[k]) != 0) return true;
-        }
-      }
-    } else {
-      for (int v = w + 1; v <= std::min(words_ - 1, w + r); ++v) {
-        const std::uint64_t* bits = &minus[static_cast<std::size_t>(v) * stride_];
-        for (std::size_t k = 0; k < stride_; ++k) {
-          if ((bits[k] & row[k]) != 0) return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  const std::vector<Draft>& expand(std::uint32_t id, int w, std::unordered_map<std::uint32_t, std::vector<Draft>>& memo,
-                                   std::unordered_map<std::uint64_t, bool>& alive) {
-    const auto found = memo.find(id);
-    if (found != memo.end()) return found->second;
-    const Node& nd = g_.nodes[id];
-    std::vector<Draft> out;
-    if (nd.type == kCon) {
-      const std::uint64_t k = (static_cast<std::uint64_t>(nd.con) << 1) | (nd.dir == '+' ? 1U : 0U);
-      auto it = alive.find(k);
-      if (it == alive.end()) it = alive.emplace(k, viable(w, nd.con, nd.dir, plus_, minus_)).first;
-      if (it->second && nd.cost <= g_.max_cost) {
-        Draft d;
-        d.cost = nd.cost;
-        (nd.dir == '+' ? d.right : d.left).push_back((nd.con << 1) | (nd.multi ? 1U : 0U));
-        out.push_back(std::move(d));
-      }
-    } else if (nd.type == kOr) {
-      for (std::uint32_t k = 0; k < nd.count; ++k) {
-        for (const Draft& d : expand(g_.kids[nd.first + k], w, memo, alive)) {
-          if (d.cost + nd.cost > g_.max_cost) continue;
-          out.push_back(d);
-          out.back().cost += nd.cost;
-        }
-      }
-    } else {
-      out.push_back(Draft{nd.cost, {}, {}});
-      for (std::uint32_t k = 0; k < nd.count && !out.empty(); ++k) {
-        const std::vector<Draft>& part = expand(g_.kids[nd.first + k], w, memo, alive);
-        std::vector<Draft> next;
-        next.reserve(out.size() * part.size());
-        for (const Draft& a : out) {
-          for (const Draft& b : part) {
-            if (a.cost + b.cost > g_.max_cost) continue;
-            Draft d;
-            d.cost = a.cost + b.cost;
-            d.left.reserve(a.left.size() + b.left.size());
-            d.left = a.left;
-            d.left.insert(d.left.end(), b.left.begin(), b.left.end());
-            d.right = a.right;
-            d.right.insert(d.right.end(), b.right.begin(), b.right.end());
-            next.push_back(std::move(d));
-          }
-        }
-        out = std::move(next);
-        if (out.size() > kMostDrafts) throw TooMuch{};
-      }
-    }
-    return memo.emplace(id, std::move(out)).first->second;
-  }
-
-  void expand_word(int w) {
-    std::unordered_map<std::uint64_t, bool> alive;
-    std::unordered_map<std::uint32_t, std::vector<Draft>> memo;
-    struct Keyed {
-      std::uint32_t entry;
-      Draft d;
-    };
-    std::vector<Keyed> all;
-    // A word followed by one that can link left by the empty connector may link to it by that connector, nearest of
-    // its connectors to the right, at no cost; not the left wall, which has its own.
-    const bool empty = takes_empty(w);
-    for (const std::uint32_t e : entries_[static_cast<std::size_t>(w)]) {
-      for (const Draft& d : expand(g_.entries[e].root, w, memo, alive)) {
-        if (empty) {
-          Draft z = d;
-          z.right.insert(z.right.begin(), g_.empty_con << 1);
-          all.push_back(Keyed{e, std::move(z)});
-        }
-        // A disjunct must link: a word whose disjunct has no connector stands apart.
-        if (d.left.empty() && d.right.empty()) continue;
-        all.push_back(Keyed{e, d});
-      }
-    }
-    std::sort(all.begin(), all.end(), [](const Keyed& a, const Keyed& b) {
-      if (a.entry != b.entry) return a.entry < b.entry;
-      if (a.d.left != b.d.left) return a.d.left < b.d.left;
-      if (a.d.right != b.d.right) return a.d.right < b.d.right;
-      return a.d.cost < b.d.cost;
-    });
-    std::vector<Live>& kept = live_[static_cast<std::size_t>(w)];
-    for (std::size_t i = 0; i < all.size(); ++i) {
-      if (i > 0 && all[i].entry == all[i - 1].entry && all[i].d.left == all[i - 1].d.left && all[i].d.right == all[i - 1].d.right) continue;
-      Live l;
-      l.cost = all[i].d.cost;
-      l.entry = all[i].entry;
-      for (const std::uint32_t c : all[i].d.left) l.left.push_back(Inst{c, w - 1});
-      for (const std::uint32_t c : all[i].d.right) l.right.push_back(Inst{c, w + 1});
-      kept.push_back(std::move(l));
-    }
-  }
-
-  // Power pruning: a connector is kept only when some word on its side, in reach of both and beyond the word the
-  // connector nearer to it links, has a connector that joins it, and the two are not both deep (not the farthest of
-  // their lists: two deep connectors that join would cross the links of the farther ones). Each connector's nearest
-  // word is narrowed as it is checked. A disjunct with a connector that cannot be kept is dropped, and so is one with a
-  // connector that a rule of the knowledge file bars; until none is.
-  struct Mark {
-    std::uint32_t con = 0;
-    bool shallow = false;
-    int nearest = 0;
-  };
-
-  void index_side(bool right_side, std::vector<std::unordered_map<std::uint32_t, std::vector<Mark>>>& out) const {
-    out.assign(static_cast<std::size_t>(words_), {});
-    for (int v = 0; v < words_; ++v) {
-      auto& by_upper = out[static_cast<std::size_t>(v)];
-      for (const Live& d : live_[static_cast<std::size_t>(v)]) {
-        const std::vector<Inst>& side = right_side ? d.right : d.left;
-        for (std::size_t k = 0; k < side.size(); ++k) {
-          const std::uint32_t con = side[k].c >> 1;
-          const bool shallow = k + 1 == side.size();
-          std::vector<Mark>& list = by_upper[g_.cons[con].upper];
-          bool merged = false;
-          for (Mark& m : list) {
-            if (m.con == con && m.shallow == shallow) {
-              m.nearest = right_side ? std::min(m.nearest, side[k].nearest) : std::max(m.nearest, side[k].nearest);
-              merged = true;
-              break;
-            }
-          }
-          if (!merged) list.push_back(Mark{con, shallow, side[k].nearest});
-        }
-      }
-    }
-  }
-
-  // One pass over the connectors of one side of every word; true when something changed.
-  bool power_pass(bool left_side) {
-    std::vector<std::unordered_map<std::uint32_t, std::vector<Mark>>> other;
-    index_side(left_side, other);  // a left connector joins a right one, and the other way
-    bool changed = false;
-    for (int w = 0; w < words_; ++w) {
-      std::vector<Live>& ds = live_[static_cast<std::size_t>(w)];
-      std::size_t keep = 0;
-      for (std::size_t i = 0; i < ds.size(); ++i) {
-        std::vector<Inst>& side = left_side ? ds[i].left : ds[i].right;
-        int prev = w;
-        bool ok = true;
-        for (std::size_t k = 0; k < side.size() && ok; ++k) {
-          Inst& c = side[k];
-          const std::uint32_t con = c.c >> 1;
-          const bool shallow = k + 1 == side.size();
-          const int reach = g_.reach(con);
-          const std::uint32_t upper = g_.cons[con].upper;
-          int found = -1;
-          if (left_side) {
-            for (int v = std::min(c.nearest, prev - 1); v >= std::max(0, w - reach) && found < 0; --v) {
-              const auto it = other[static_cast<std::size_t>(v)].find(upper);
-              if (it == other[static_cast<std::size_t>(v)].end()) continue;
-              for (const Mark& m : it->second) {
-                if ((shallow || m.shallow) && m.nearest <= w && w - v <= g_.reach(m.con) && g_.join(m.con, con)) {
-                  found = v;
-                  break;
-                }
-              }
-            }
-            if (found >= 0 && found < c.nearest) {
-              c.nearest = found;
-              changed = true;
-            }
-          } else {
-            for (int v = std::max(c.nearest, prev + 1); v <= std::min(words_ - 1, w + reach) && found < 0; ++v) {
-              const auto it = other[static_cast<std::size_t>(v)].find(upper);
-              if (it == other[static_cast<std::size_t>(v)].end()) continue;
-              for (const Mark& m : it->second) {
-                if ((shallow || m.shallow) && m.nearest >= w && v - w <= g_.reach(m.con) && g_.join(con, m.con)) {
-                  found = v;
-                  break;
-                }
-              }
-            }
-            if (found >= 0 && found > c.nearest) {
-              c.nearest = found;
-              changed = true;
-            }
-          }
-          ok = found >= 0;
-          prev = found;
-        }
-        if (!ok) {
-          changed = true;
-          continue;
-        }
-        if (keep != i) ds[keep] = std::move(ds[i]);
-        ++keep;
-      }
-      ds.resize(keep);
-    }
-    return changed;
-  }
-
-  // The rules of the knowledge file that a link needs another (the link grammar's pruning by post-processing): a
-  // rule whose needed links no two connectors left could make, one pointing right and one left, bars the disjuncts
-  // with a connector of its trigger. A trigger with a '*' is barred only when no connector it could join has a letter
-  // where the '*' is (the link it makes is then surely of the trigger). True when a disjunct was dropped.
-  bool rule_pass() {
-    if (g_.rules.empty()) return false;
-    std::vector<std::uint64_t> plus(stride_, 0), minus(stride_, 0);
-    const auto set = [](std::vector<std::uint64_t>& bits, std::uint32_t c) { bits[c / 64] |= std::uint64_t{1} << (c % 64); };
-    const auto has = [](const std::vector<std::uint64_t>& bits, std::uint32_t c) { return ((bits[c / 64] >> (c % 64)) & 1U) != 0; };
-    for (int w = 0; w < words_; ++w) {
-      for (const Live& d : live_[static_cast<std::size_t>(w)]) {
-        for (const Inst& c : d.left) set(minus, c.c >> 1);
-        for (const Inst& c : d.right) set(plus, c.c >> 1);
-      }
-    }
-    std::vector<std::uint64_t> barred(stride_, 0);
-    bool any = false;
-    for (std::size_t r = 0; r < g_.rules.size(); ++r) {
-      bool triggered = false;
-      for (std::size_t k = 0; k < stride_ && !triggered; ++k) triggered = (g_.rule_triggers[r][k] & (plus[k] | minus[k])) != 0;
-      if (!triggered) continue;
-      bool met = false;
-      for (const auto& [a, b] : g_.rule_pairs[r]) {
-        if (has(plus, a) && has(minus, b)) {
-          met = true;
-          break;
-        }
-      }
-      if (met) continue;
-      const std::string& selector = g_.rules[r].trigger;
-      const bool wild = selector.find('*') != std::string::npos;
-      for (std::uint32_t c = 0; c < g_.cons.size(); ++c) {
-        if (!has(g_.rule_triggers[r], c) || !(has(plus, c) || has(minus, c))) continue;
-        if (wild) {
-          // The connectors it could join, pointing the other way.
-          bool unsure = false;
-          for (std::uint32_t x = 0; x < g_.cons.size() && !unsure; ++x) {
-            if (!((has(plus, c) && has(minus, x)) || (has(minus, c) && has(plus, x)))) continue;
-            if (!g_.join(c, x)) continue;
-            std::string_view name = g_.cons[x].name;
-            if (!name.empty() && is_lower(name[0])) name.remove_prefix(1);
-            for (std::size_t i = 0; i < selector.size() && !unsure; ++i) unsure = selector[i] == '*' && i < name.size() && name[i] != '*';
-          }
-          if (unsure) continue;
-        }
-        set(barred, c);
-        any = true;
-      }
-    }
-    if (!any) return false;
-    const auto bad = [&](const Inst& c) { return has(barred, c.c >> 1); };
-    bool dropped = false;
-    for (int w = 0; w < words_; ++w) {
-      std::vector<Live>& ds = live_[static_cast<std::size_t>(w)];
-      const std::size_t before = ds.size();
-      ds.erase(std::remove_if(ds.begin(), ds.end(), [&](const Live& d) {
-                 return std::any_of(d.left.begin(), d.left.end(), bad) || std::any_of(d.right.begin(), d.right.end(), bad);
-               }),
-               ds.end());
-      dropped = dropped || ds.size() != before;
-    }
-    return dropped;
-  }
-
-  // Power pruning until nothing changes, then the rules once, then power pruning again.
-  void prune() {
-    const auto power = [&]() {
-      for (int round = 0; round < 64; ++round) {
-        bool changed = power_pass(true);
-        changed = power_pass(false) || changed;
-        if (!changed) break;
-      }
-    };
-    power();
-    if (rule_pass()) power();
-  }
-
-  std::uint32_t intern(const Inst& c, std::uint32_t next) {
-    const std::uint64_t k = (static_cast<std::uint64_t>(c.c) << 40) ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.nearest)) << 24) ^ next;
-    const auto range = interned_.equal_range(k);
-    for (auto it = range.first; it != range.second; ++it) {
-      const ListNode& n = lists_[it->second];
-      if (n.con == (c.c >> 1) && n.multi == ((c.c & 1U) != 0) && n.nearest == c.nearest && n.next == next) return it->second;
-    }
-    ListNode n;
-    n.con = c.c >> 1;
-    n.multi = (c.c & 1U) != 0;
-    n.next = next;
-    n.upper = g_.cons[n.con].upper;
-    n.reach = g_.reach(n.con);
-    n.nearest = c.nearest;
-    const std::uint32_t id = static_cast<std::uint32_t>(lists_.size());
-    if (id >= (1U << 20)) throw TooMuch{};
-    lists_.push_back(n);
-    interned_.emplace(k, id);
-    return id;
-  }
-
-  // The disjuncts as lists of connectors, farthest first, and for each word those that link left (by the upper-case
-  // part of their farthest left connector), those that link right (likewise) and those that link nothing to the left.
-  void index() {
-    const std::size_t uppers = g_.uppers.size();
-    by_left_.assign(static_cast<std::size_t>(words_), std::vector<std::vector<std::uint32_t>>(uppers));
-    by_right_.assign(static_cast<std::size_t>(words_), std::vector<std::vector<std::uint32_t>>(uppers));
-    starts_.assign(static_cast<std::size_t>(words_), {});
-    for (int w = 0; w < words_; ++w) {
-      std::vector<Disjunct>& out = dis_[static_cast<std::size_t>(w)];
-      for (const Live& l : live_[static_cast<std::size_t>(w)]) {
-        Disjunct d;
-        d.cost = l.cost;
-        d.entry = l.entry;
-        for (const Inst& c : l.left) d.left = intern(c, d.left);
-        for (const Inst& c : l.right) d.right = intern(c, d.right);
-        const std::uint32_t id = static_cast<std::uint32_t>(out.size());
-        out.push_back(d);
-        if (d.left != 0) by_left_[static_cast<std::size_t>(w)][lists_[d.left].upper].push_back(id);
-        if (d.right != 0) by_right_[static_cast<std::size_t>(w)][lists_[d.right].upper].push_back(id);
-        if (d.left == 0) starts_[static_cast<std::size_t>(w)].push_back(id);
-      }
-    }
-    live_.clear();
-  }
-
-  static std::uint64_t key(const Region& r) {
-    return static_cast<std::uint64_t>(r.L) | (static_cast<std::uint64_t>(r.R) << 8) | (static_cast<std::uint64_t>(r.n) << 16) |
-           (static_cast<std::uint64_t>(r.le) << 24) | (static_cast<std::uint64_t>(r.re) << 44);
-  }
-
-  bool leaf(const Region& r) const { return r.R == r.L + 1 || (r.le == 0 && r.re == 0); }
-
-  /// Calls `f` for each way of linking a region: the word W that the farthest remaining connector of L (or else of R)
-  /// links to, its disjunct, whether it links to L, and the regions left of W and right of W that each way leads to
-  /// (several when a connector that may link more than once does), the right ones marked when W links to R too.
-  template <class F>
-  void terms(const Region& s, F&& f) {
-    const int L = s.L, R = s.R, n = s.n;
-    Region lefts[4], rights[5];
-    bool both[5];
-    const auto pairs = [&](int a, int b, std::uint32_t x, std::uint32_t y, int nn, Region* out, bool mark, bool* marks, int at) {
-      const ListNode& X = lists_[x];
-      const ListNode& Y = lists_[y];
-      int k = at;
-      const std::uint32_t xs[2] = {X.next, x};
-      const std::uint32_t ys[2] = {Y.next, y};
-      for (int i = 0; i < (X.multi ? 2 : 1); ++i) {
-        for (int j = 0; j < (Y.multi ? 2 : 1); ++j) {
-          out[k] = Region{a, b, xs[i], ys[j], nn};
-          if (marks != nullptr) marks[k] = mark;
-          ++k;
-        }
-      }
-      return k;
-    };
-    if (s.le != 0) {
-      const ListNode& A = lists_[s.le];
-      const int far = std::min(R - 1, L + A.reach);
-      for (int W = std::max(L + 1, A.nearest); W <= far; ++W) {
-        for (const std::uint32_t di : by_left_[static_cast<std::size_t>(W)][A.upper]) {
-          const Disjunct& d = dis_[static_cast<std::size_t>(W)][di];
-          const ListNode& B = lists_[d.left];
-          if (B.nearest < L || W - L > B.reach || !g_.join(A.con, B.con)) continue;
-          bool linkR = false;
-          if (s.re != 0 && d.right != 0) {
-            const ListNode& C = lists_[d.right];
-            const ListNode& E = lists_[s.re];
-            linkR = C.nearest <= R && E.nearest >= W && R - W <= C.reach && R - W <= E.reach && g_.join(C.con, E.con);
-          }
-          for (int nL = 0; nL <= std::min(n, W - L - 1); ++nL) {
-            const int nR = n - nL;
-            if (nR > R - W - 1) continue;
-            const int nl = pairs(L, W, s.le, d.left, nL, lefts, false, nullptr, 0);
-            rights[0] = Region{W, R, d.right, s.re, nR};
-            both[0] = false;
-            int nr = 1;
-            if (linkR) nr = pairs(W, R, d.right, s.re, nR, rights, true, both, 1);
-            f(W, d, true, lefts, nl, rights, both, nr);
-          }
-        }
-      }
-    } else if (s.re != 0) {
-      const ListNode& E = lists_[s.re];
-      for (int W = std::max(L + 1, R - E.reach); W <= std::min(R - 1, E.nearest); ++W) {
-        for (const std::uint32_t di : by_right_[static_cast<std::size_t>(W)][E.upper]) {
-          const Disjunct& d = dis_[static_cast<std::size_t>(W)][di];
-          const ListNode& C = lists_[d.right];
-          if (C.nearest > R || R - W > C.reach || !g_.join(C.con, E.con)) continue;
-          for (int nL = 0; nL <= std::min(n, W - L - 1); ++nL) {
-            const int nR = n - nL;
-            if (nR > R - W - 1) continue;
-            lefts[0] = Region{L, W, 0, d.left, nL};
-            const int nr = pairs(W, R, d.right, s.re, nR, rights, true, both, 0);
-            f(W, d, false, lefts, 1, rights, both, nr);
-          }
-        }
-      }
-    }
-  }
-
-  Value count(const Region& s) {
-    if (s.n < 0) return kZero;
-    if (s.R == s.L + 1) return (s.le == 0 && s.re == 0 && s.n == 0) ? kOne : kZero;
-    if (s.le == 0 && s.re == 0) return s.n == s.R - s.L - 1 ? kOne : kZero;
-    if (s.n > s.R - s.L - 1) return kZero;
-    const std::uint64_t k = key(s);
-    if (const Value* v = memo_.find(k)) return *v;
-    Value total;
-    terms(s, [&](int, const Disjunct& d, bool, const Region* lefts, int nl, const Region* rights, const bool*, int nr) {
-      Value A;
-      for (int i = 0; i < nl; ++i) A = plus(A, count(lefts[i]));
-      if (A.count == 0) return;
-      Value B;
-      for (int j = 0; j < nr; ++j) B = plus(B, count(rights[j]));
-      total = plus(total, times(Value{d.cost, 1.0}, times(A, B)));
-    });
-    if (memo_.size() >= max_work_) throw TooMuch{};
-    memo_.put(k, total);
-    return total;
-  }
-
-  Value top(int n) {
-    Value total;
-    for (int F = 0; F <= std::min(n, words_ - 1); ++F) {
-      for (const std::uint32_t d : starts_[static_cast<std::size_t>(F)]) {
-        const Disjunct& dj = dis_[static_cast<std::size_t>(F)][d];
-        total = plus(total, times(Value{dj.cost, 1.0}, count(Region{F, words_, dj.right, 0, n - F})));
-      }
-    }
-    return total;
-  }
-
-  static constexpr std::size_t kMostDrafts = 1U << 20;
-
-  const GrammarParts& g_;
-  std::size_t max_work_;
-  std::vector<std::vector<std::uint32_t>> entries_;
-  // What each link name the sentence's linkages have is to the checks of a whole linkage, worked out once.
-  std::unordered_map<std::string, LabelFacts> facts_;
-  int words_ = 0;
-  std::size_t stride_ = 0;
-  std::vector<std::uint64_t> plus_, minus_;
-  std::vector<std::vector<Live>> live_;
-  std::vector<std::vector<Disjunct>> dis_;
-  std::vector<ListNode> lists_;
-  std::unordered_multimap<std::uint64_t, std::uint32_t> interned_;
-  std::vector<std::vector<std::vector<std::uint32_t>>> by_left_, by_right_;
-  std::vector<std::vector<std::uint32_t>> starts_;
-  Memo memo_;
-  // The linkages one by one, cheapest first (lazy k-best enumeration, over the count table): each region not a
-  // leaf is a node; each way to link it (a word W, its disjunct, and one region on each side) an edge; a derivation of
-  // a node is an edge and which derivation of each region it leads to, found cheapest first as they are asked for.
-  static constexpr std::uint32_t kNoEntry = std::numeric_limits<std::uint32_t>::max();
-  struct Edge {
-    float cost = 0;
-    int word = 0;
-    std::uint32_t entry = 0;
-    Region tail[2];
-    int tails = 0;
-    int links = 0;
-    int a[2] = {0, 0}, b[2] = {0, 0};
-    std::uint32_t ca[2] = {0, 0}, cb[2] = {0, 0};
-  };
-  struct Deriv {
-    float cost = 0;
-    std::uint32_t edge = 0;
-    std::uint32_t j[2] = {0, 0};
-  };
-  struct Later {
-    bool operator()(const Deriv& x, const Deriv& y) const {
-      if (x.cost != y.cost) return x.cost > y.cost;
-      return std::tie(x.edge, x.j[0], x.j[1]) > std::tie(y.edge, y.j[0], y.j[1]);
-    }
-  };
-  /// A region's ways to be linked, and its derivations found so far.
-  struct Way {
-    std::vector<Edge> edges;
-    std::vector<Deriv> found;
-    std::priority_queue<Deriv, std::vector<Deriv>, Later> next;
-    std::unordered_set<std::uint64_t> seen;
-    bool started = false;
-    bool grown = true;  ///< whether the derivations after the last one found are among `next`
-  };
-  struct Linkage {
-    std::vector<std::uint32_t> entry;  ///< each word's entry, kNoEntry for a null word
-    std::vector<std::tuple<int, int, std::uint32_t, std::uint32_t>> links;
-  };
-  Way root_;
-  std::unordered_map<std::uint64_t, Way> ways_;
-
-  Way& way(const Region& r) {
-    Way& v = ways_[key(r)];
-    if (!v.started) {
-      terms(r, [&](int W, const Disjunct& d, bool linkL, const Region* lefts, int nl, const Region* rights, const bool* both, int nr) {
-        for (int i = 0; i < nl; ++i) {
-          if (count(lefts[i]).count == 0) continue;
-          for (int j = 0; j < nr; ++j) {
-            if (count(rights[j]).count == 0) continue;
-            Edge e;
-            e.cost = d.cost;
-            e.word = W;
-            e.entry = d.entry;
-            e.tail[0] = lefts[i];
-            e.tail[1] = rights[j];
-            e.tails = 2;
-            if (linkL) {
-              e.a[e.links] = r.L;
-              e.b[e.links] = W;
-              e.ca[e.links] = lists_[r.le].con;
-              e.cb[e.links] = lists_[d.left].con;
-              ++e.links;
-            }
-            if (both[j]) {
-              e.a[e.links] = W;
-              e.b[e.links] = r.R;
-              e.ca[e.links] = lists_[d.right].con;
-              e.cb[e.links] = lists_[r.re].con;
-              ++e.links;
-            }
-            v.edges.push_back(e);
-          }
-        }
-      });
-      start(v);
-    }
-    return v;
-  }
-  void start(Way& v) {
-    v.started = true;
-    for (std::uint32_t e = 0; e < v.edges.size(); ++e) {
-      const Edge& x = v.edges[e];
-      Deriv d;
-      d.edge = e;
-      d.cost = x.cost;
-      for (int i = 0; i < x.tails; ++i) d.cost += count(x.tail[i]).cost;
-      v.seen.insert(pack(d));
-      v.next.push(d);
-    }
-  }
-  static std::uint64_t pack(const Deriv& d) {
-    if (d.edge >= (1U << 24) || d.j[0] >= (1U << 20) || d.j[1] >= (1U << 20)) throw TooMuch{};
-    return (std::uint64_t{d.edge} << 40) | (std::uint64_t{d.j[0]} << 20) | d.j[1];
-  }
-  /// The cost of a region's k-th cheapest derivation; false when it has fewer.
-  bool nth(const Region& r, std::uint32_t k, float& cost) {
-    if (leaf(r)) {
-      cost = 0;
-      return k == 0 && count(r).count > 0;
-    }
-    if (k == 0) {
-      const Value v = count(r);
-      cost = v.cost;
-      return v.count > 0;
-    }
-    Way& v = way(r);
-    if (!get(v, k)) return false;
-    cost = v.found[k].cost;
-    return true;
-  }
-  /// Finds a node's derivations up to the k-th; false when it has fewer.
-  bool get(Way& v, std::size_t k) {
-    while (v.found.size() <= k) {
-      if (!v.grown) {
-        v.grown = true;
-        const Deriv last = v.found.back();
-        const Edge& x = v.edges[last.edge];
-        for (int i = 0; i < x.tails; ++i) {
-          Deriv d = last;
-          ++d.j[i];
-          float c = 0;
-          if (!nth(x.tail[i], d.j[i], c)) continue;
-          d.cost = x.cost;
-          for (int t = 0; t < x.tails; ++t) {
-            float ct = 0;
-            if (t == i) {
-              ct = c;
-            } else {
-              nth(x.tail[t], d.j[t], ct);
-            }
-            d.cost += ct;
-          }
-          if (v.seen.insert(pack(d)).second) v.next.push(d);
-        }
-      }
-      if (v.next.empty()) return false;
-      v.found.push_back(v.next.top());
-      v.next.pop();
-      v.grown = false;
-      if (v.found.size() + v.next.size() > max_work_) throw TooMuch{};
-    }
-    return true;
-  }
-  void collect(Way& v, std::size_t k, Linkage& out) {
-    const Deriv d = v.found[k];
-    const Edge x = v.edges[d.edge];
-    out.entry[static_cast<std::size_t>(x.word)] = x.entry;
-    for (int i = 0; i < x.links; ++i) out.links.emplace_back(x.a[i], x.b[i], x.ca[i], x.cb[i]);
-    for (int i = 0; i < x.tails; ++i) {
-      if (leaf(x.tail[i])) continue;
-      Way& t = way(x.tail[i]);
-      get(t, d.j[i]);
-      collect(t, d.j[i], out);
-    }
-  }
-};
-
 }  // namespace
 
-std::vector<Sentence> Grammar::read(std::string_view text, const Options& options) const {
-  const GrammarParts& g = *p_;
-  std::vector<Sentence> out;
+namespace {
 
+/// The sentences of a text as the grammar's tokens: a line ends a sentence, and so does a token that ends one (with the
+/// closing marks after it) when what follows may begin one.
+std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_view text) {
+  std::vector<std::vector<Tok>> found;
   // Is a token a word the grammar reads as it is (no punctuation to split off)?
   const auto known = [&](const std::string& t) {
     if (g.find(t) != nullptr) return true;
@@ -2670,144 +1788,6 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
     }
   };
 
-  // Reads a sentence's tokens. When no linkage leaves at most `max_nulls` words unlinked, the sentence is added unread
-  // (every word null) if `must`, and otherwise not added: false is returned.
-  const auto read_sentence = [&](const std::vector<Tok>& toks, bool whole, bool must) {
-    Sentence s;
-    s.start = toks.front().start;
-    s.end = toks.back().end;
-    s.whole = whole;
-    std::vector<std::vector<std::uint32_t>> entries;
-    if (!g.left_wall.empty()) {
-      s.words.push_back(Word{"LEFT-WALL", s.start, s.start, {}, {}, 0, false});
-      entries.push_back(g.left_wall);
-    }
-    // A capitalized word is read as its lower-case word too where it may be capitalized by convention: first in the
-    // sentence, or after a colon, a full stop, a question or exclamation mark, an ellipsis, a bullet or a quotation
-    // mark. Not in the dictionary, it is read by its class (a regex) where it may not be capitalized by convention, or
-    // where its lower-case word is one that may name something (a common entity) or its class marks a name.
-    const std::string* before = nullptr;
-    for (const Tok& t : toks) {
-      Word w{t.text, t.start, t.end, {}, {}, 0, false};
-      std::vector<std::uint32_t> es;
-      const auto* known = g.find(t.text);
-      if (known != nullptr) es = *known;
-      const bool capital = !t.text.empty() && is_upper(t.text[0]);
-      const auto in = [&](const std::vector<std::string>& set) { return std::find(set.begin(), set.end(), *before) != set.end(); };
-      const bool conventional = before == nullptr || *before == ":" || *before == "." || *before == "..." || *before == "\u2026" ||
-                                *before == "?" || *before == "!" || *before == "\uff1f" || *before == "\uff01" || in(g.bullets) || in(g.quotes);
-      bool lower = false;
-      if (capital && conventional) {
-        const std::string lc = lower_ascii(t.text);
-        if (const auto* e = g.find(lc)) {
-          lower = true;
-          bool common = false;
-          for (const std::uint32_t x : *e) common = common || g.common_entity[x];
-          es.insert(es.end(), e->begin(), e->end());
-          if (known == nullptr) {
-            if (const auto* c = g.word_class(t.text)) {
-              bool named = false;
-              for (const std::uint32_t x : *c) named = named || g.entity[x];
-              if (common || named) es.insert(es.end(), c->begin(), c->end());
-            }
-          }
-        }
-      }
-      if (known == nullptr && !lower) {
-        if (const auto* e = g.word_class(t.text)) {
-          es = *e;
-          w.guessed = true;
-        }
-      }
-      if (es.empty()) {
-        es = g.unknown;
-        w.guessed = true;
-      }
-      before = &t.text;
-      std::sort(es.begin(), es.end());
-      es.erase(std::unique(es.begin(), es.end()), es.end());
-      s.words.push_back(std::move(w));
-      entries.push_back(std::move(es));
-    }
-    if (!g.right_wall.empty()) {
-      s.words.push_back(Word{"RIGHT-WALL", s.end, s.end, {}, {}, 0, false});
-      entries.push_back(g.right_wall);
-    }
-    try {
-      Parse p(g, std::move(entries), options.max_work);
-      p.prepare();
-      // The fewest null words with which some linkage passes the checks of a whole linkage (each count tried with
-      // its cheapest linkages, `tries` of them at most); when none passes, the fewest with which there is a linkage.
-      const int most = static_cast<int>(std::min<std::size_t>(options.max_nulls, 255));
-      int nulls = -1;
-      p.solve(nulls, 0, most);
-      if (nulls >= 0) {
-        const int least = nulls;
-        bool kept = false;
-        for (int n = least; n >= 0; p.solve(n, n + 1, most)) {
-          if ((kept = p.keep(n, options.tries, s, false))) break;
-        }
-        if (!kept) p.keep(least, options.tries, s, true);
-      } else {
-        if (!must) return false;
-        s.nulls = static_cast<int>(s.words.size());
-      }
-    } catch (const TooMuch&) {
-      if (!must) return false;
-      s.whole = false;
-      s.nulls = static_cast<int>(s.words.size());
-      s.links.clear();
-      for (Word& w : s.words) {
-        w.entries.clear();
-        w.shares.clear();
-        w.linked = 0;
-      }
-    }
-    out.push_back(std::move(s));
-    return true;
-  };
-
-  // A sentence's tokens, read at once or, when there are more than the most a sentence may have, in parts cut after
-  // punctuation. A sentence or part that needs more than `max_nulls` unlinked words is cut in two after the punctuation
-  // nearest its middle, and each half is read the same way; one with no punctuation to cut after is left unread.
-  const std::size_t most = std::max<std::size_t>(options.max_words, 4) - 2;
-  const auto cuts_after = [](const std::string& t) { return t == "," || t == ";" || t == ":" || t == "--" || t == "\xE2\x80\x94"; };
-  const std::function<void(const std::vector<Tok>&, bool)> part = [&](const std::vector<Tok>& toks, bool whole) {
-    if (read_sentence(toks, whole, false)) return;
-    std::size_t cut = 0;
-    for (std::size_t k = 1; k < toks.size(); ++k) {
-      const auto off = [&](std::size_t x) { return x > toks.size() / 2 ? x - toks.size() / 2 : toks.size() / 2 - x; };
-      if (cuts_after(toks[k - 1].text) && (cut == 0 || off(k) < off(cut))) cut = k;
-    }
-    if (cut == 0) {
-      read_sentence(toks, whole, true);
-      return;
-    }
-    part(std::vector<Tok>(toks.begin(), toks.begin() + static_cast<long>(cut)), false);
-    part(std::vector<Tok>(toks.begin() + static_cast<long>(cut), toks.end()), false);
-  };
-  const auto sentence = [&](std::vector<Tok>& toks) {
-    if (toks.empty()) return;
-    if (toks.size() <= most) {
-      part(toks, true);
-      return;
-    }
-    std::size_t from = 0;
-    while (from < toks.size()) {
-      std::size_t to = std::min(toks.size(), from + most);
-      if (to < toks.size()) {
-        for (std::size_t k = to; k > from + most / 2; --k) {
-          if (cuts_after(toks[k - 1].text)) {
-            to = k;
-            break;
-          }
-        }
-      }
-      part(std::vector<Tok>(toks.begin() + static_cast<long>(from), toks.begin() + static_cast<long>(to)), false);
-      from = to;
-    }
-  };
-
   std::size_t at = 0;
   while (at < text.size()) {
     std::size_t end = text.find('\n', at);
@@ -2832,16 +1812,56 @@ std::vector<Sentence> Grammar::read(std::string_view text, const Options& option
       while (j < toks.size() && closes(toks[j].text)) current.push_back(toks[j++]);
       const bool initial = k > 0 && toks[k - 1].text.size() == 1 && is_upper(toks[k - 1].text[0]) && toks[k].text == ".";
       if ((j == toks.size() || may_begin(toks[j].text)) && !initial) {
-        sentence(current);
+        found.push_back(std::move(current));
         current.clear();
       }
       k = j - 1;
     }
-    sentence(current);
+    if (!current.empty()) found.push_back(std::move(current));
     at = end + 1;
+  }
+  return found;
+}
+
+
+}  // namespace
+
+std::vector<std::vector<LinkToken>> Grammar::sentences(std::string_view text) const {
+  std::vector<std::vector<LinkToken>> out;
+  for (const std::vector<Tok>& toks : sentences_of(*p_, text)) {
+    std::vector<LinkToken> s;
+    s.reserve(toks.size());
+    for (const Tok& t : toks) s.push_back(LinkToken{t.text, t.start, t.end});
+    out.push_back(std::move(s));
   }
   return out;
 }
+
+bool Grammar::acceptable(int words, const std::vector<std::pair<int, int>>& ends, const std::vector<std::string>& labels) const {
+  if (ends.size() != labels.size() || words < 0) return false;
+  for (const std::pair<int, int>& e : ends) {
+    if (e.first < 0 || e.second >= words || e.first >= e.second) return false;
+  }
+  // What each link name is to the knowledge file's checks, kept by each thread for the grammar it last checked with:
+  // a reading checks linkage after linkage with the same few names.
+  thread_local std::uint64_t kept_for = 0;
+  thread_local std::unordered_map<std::string, LabelFacts> facts;
+  if (kept_for != p_->serial || facts.size() > (std::size_t{1} << 16)) {
+    facts.clear();
+    kept_for = p_->serial;
+  }
+  std::vector<const LabelFacts*> of;
+  of.reserve(labels.size());
+  for (const std::string& l : labels) {
+    auto it = facts.find(l);
+    if (it == facts.end()) it = facts.emplace(l, p_->facts_of(l)).first;
+    of.push_back(&it->second);
+  }
+  return p_->acceptable(ends, of, words);
+}
+
+
+
 
 // --- loaded grammars ------------------------------------------------------------------------------------------------
 
@@ -2900,39 +1920,132 @@ const Grammar* installed(std::string_view name) {
   return x == nullptr ? nullptr : &x->grammar;
 }
 
-std::string pack_sentences(const std::vector<Sentence>& sentences) {
+std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences) {
   Writer w;
   w.var(sentences.size());
-  for (const Sentence& s : sentences) {
-    w.integer(static_cast<std::int64_t>(s.start));
-    w.integer(static_cast<std::int64_t>(s.end));
-    w.var(s.words.size());
-    for (const Word& x : s.words) {
-      w.text(x.form);
-      w.integer(static_cast<std::int64_t>(x.start));
-      w.integer(static_cast<std::int64_t>(x.end));
-      w.var(x.entries.size());
-      for (const std::string& e : x.entries) w.text(e);
-      w.var(x.shares.size());
-      for (const double d : x.shares) w.f64(d);
-      w.f64(x.linked);
-      w.u8(x.guessed ? 1 : 0);
+  for (const std::vector<LinkToken>& s : sentences) {
+    w.var(s.size());
+    for (const LinkToken& t : s) {
+      w.text(t.form);
+      w.integer(static_cast<std::int64_t>(t.start));
+      w.integer(static_cast<std::int64_t>(t.end));
     }
-    w.var(s.links.size());
-    for (const Link& l : s.links) {
-      w.integer(l.left);
-      w.integer(l.right);
-      w.text(l.label);
-      w.integer(l.head);
-      w.f64(l.share);
-    }
-    w.integer(s.nulls);
-    w.f64(s.cost);
-    w.f64(s.linkages);
-    w.u8(s.passes ? 1 : 0);
-    w.u8(s.whole ? 1 : 0);
   }
   return w.out;
 }
+
+
+std::string Grammar::class_of(const std::string& word) const {
+  const GrammarParts& g = *p_;
+  for (std::size_t i = 0; i < g.classes.size(); ++i) {
+    bool hit = false, barred = false;
+    for (std::size_t k = 0; k < g.classes[i].patterns.size(); ++k) {
+      if (!std::regex_search(word, g.class_patterns[i][k])) continue;
+      if (g.classes[i].patterns[k].negated) {
+        barred = true;
+      } else {
+        hit = true;
+      }
+    }
+    if (hit && !barred && g.find(g.classes[i].name) != nullptr) return g.classes[i].name;
+  }
+  return {};
+}
+
+std::string Grammar::dictionary() const {
+  const GrammarParts& g = *p_;
+  Writer w;
+  w.var(g.uppers.size());
+  for (const std::string& u : g.uppers) w.text(u);
+  w.var(g.cons.size());
+  for (const Con& c : g.cons) {
+    w.text(c.name);
+    w.integer(static_cast<std::int64_t>(c.upper));
+    w.text(c.lower);
+    w.text(c.hd == 0 ? std::string() : std::string(1, static_cast<char>(c.hd)));
+    w.integer(c.limit == kUnlimited ? -1 : static_cast<std::int64_t>(c.limit == 0 ? g.short_length : c.limit));
+  }
+  w.var(g.nodes.size());
+  for (const Node& n : g.nodes) {
+    w.integer(n.type);
+    w.integer(n.type == kCon ? (n.dir == '+' ? 1 : -1) : 0);
+    w.u8(n.multi ? 1 : 0);
+    w.f64(n.cost);
+    w.integer(n.type == kCon ? static_cast<std::int64_t>(n.con) : -1);
+    w.var(n.type == kCon ? 0 : n.count);
+    if (n.type != kCon) {
+      for (std::uint32_t i = 0; i < n.count; ++i) w.integer(static_cast<std::int64_t>(g.kids[n.first + i]));
+    }
+  }
+  w.var(g.entries.size());
+  for (const Entry& e : g.entries) {
+    w.text(e.name);
+    w.integer(static_cast<std::int64_t>(e.root));
+  }
+  std::vector<const std::pair<const std::string, std::vector<std::uint32_t>>*> words;
+  words.reserve(g.words.size());
+  for (const auto& kv : g.words) words.push_back(&kv);
+  std::sort(words.begin(), words.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+  w.var(words.size());
+  for (const auto* kv : words) {
+    w.text(kv->first);
+    w.var(kv->second.size());
+    for (const std::uint32_t e : kv->second) w.integer(static_cast<std::int64_t>(e));
+  }
+  w.var(g.classes.size());
+  for (const WordClass& k : g.classes) w.text(k.name);
+  const auto ids = [&w](const std::vector<std::uint32_t>& xs) {
+    w.var(xs.size());
+    for (const std::uint32_t x : xs) w.integer(static_cast<std::int64_t>(x));
+  };
+  ids(g.left_wall);
+  ids(g.right_wall);
+  ids(g.unknown);
+  std::vector<std::int64_t> joins;
+  for (std::size_t a = 0; a < g.cons.size(); ++a) {
+    for (std::size_t b = 0; b < g.cons.size(); ++b) {
+      if ((g.matches[a * g.stride + b / 64] >> (b % 64)) & 1U) {
+        joins.push_back(static_cast<std::int64_t>(a));
+        joins.push_back(static_cast<std::int64_t>(b));
+      }
+    }
+  }
+  w.var(joins.size());
+  for (const std::int64_t x : joins) w.integer(x);
+  w.f64(g.max_cost);
+  w.integer(g.short_length);
+  w.integer(g.empty_con >= g.cons.size() ? -1 : static_cast<std::int64_t>(g.empty_con));
+  const auto flags = [&w](const std::vector<bool>& xs, std::size_t n) {
+    w.var(n);
+    for (std::size_t i = 0; i < n; ++i) w.u8(i < xs.size() && xs[i] ? 1 : 0);
+  };
+  flags(g.empty_left, g.entries.size());
+  flags(g.common_entity, g.entries.size());
+  flags(g.entity, g.entries.size());
+  w.var(g.quotes.size());
+  for (const std::string& q : g.quotes) w.text(q);
+  w.var(g.bullets.size());
+  for (const std::string& b : g.bullets) w.text(b);
+  // The rules that a link needs another: the trigger as written, the connectors it names, and the pairs of connectors
+  // (the left word's, the right word's) that make a link it needs.
+  w.var(g.rules.size());
+  for (std::size_t r = 0; r < g.rules.size(); ++r) {
+    w.text(g.rules[r].trigger);
+    std::vector<std::int64_t> trig;
+    for (std::size_t c = 0; c < g.cons.size(); ++c) {
+      if ((g.rule_triggers[r][c / 64] >> (c % 64)) & 1U) trig.push_back(static_cast<std::int64_t>(c));
+    }
+    w.var(trig.size());
+    for (const std::int64_t c : trig) w.integer(c);
+    w.var(g.rule_pairs[r].size() * 2);
+    for (const auto& [a, b] : g.rule_pairs[r]) {
+      w.integer(static_cast<std::int64_t>(a));
+      w.integer(static_cast<std::int64_t>(b));
+    }
+  }
+  return w.out;
+}
+
+
 
 }  // namespace conforma::links

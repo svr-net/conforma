@@ -7,6 +7,8 @@
 // (src/stdlib.cpp, kLinks).
 #include "conforma/links.hpp"
 
+#include "byte_scan.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -192,6 +194,19 @@ struct LabelFacts {
   char type = 0;
 };
 
+/// The word classes from number `first` up to number `last`, their patterns looked for in one pass over a word: `of`
+/// gives, for each set of patterns found, the first of those classes the word is of (-1: none).
+struct ClassScan {
+  ByteScan scan;
+  std::vector<std::int32_t> of;
+};
+
+/// Finds a word by its spelling wherever it stands, without a copy of it.
+struct SpellingHash {
+  using is_transparent = void;
+  std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+};
+
 /// Punctuation split from the middle of a word: a string, or (group >= 0) a regex whose capture group is the punctuation.
 struct Splitter {
   std::string text;
@@ -206,7 +221,7 @@ struct GrammarParts {
   std::vector<Node> nodes;
   std::vector<std::uint32_t> kids;
   std::vector<Entry> entries;
-  std::unordered_map<std::string, std::vector<std::uint32_t>> words;
+  std::unordered_map<std::string, std::vector<std::uint32_t>, SpellingHash, std::equal_to<>> words;
   std::vector<WordClass> classes;
   std::vector<std::string> lpunc, rpunc, suffixes, prefixes;
   std::vector<Splitter> mpunc;
@@ -231,8 +246,10 @@ struct GrammarParts {
   // Made when loaded.
   std::size_t stride = 0;              // 64-bit words per row of `matches`
   std::vector<std::uint64_t> matches;  // bit b of row a: connectors a and b join
-  std::vector<std::vector<std::regex>> class_patterns;
+  std::vector<ClassScan> class_scans;  // of the classes in their order, as many together as keep the tables small
   std::vector<std::regex> mpunc_patterns;
+  ByteScan mpunc_scan;                     // says which of `mpunc_patterns` a word has before one is looked for
+  std::vector<std::size_t> mpunc_numbers;  // per pattern of it, its number in `mpunc`
   // Per entry: whether its formula has the dictionary's marker of a common noun or adjective that may name something
   // when capitalized (<marker-common-entity>, the connector XXXGIVEN), or of a name (<marker-entity>, XXXENTITY).
   std::vector<bool> common_entity, entity;
@@ -253,12 +270,19 @@ struct GrammarParts {
     const std::uint8_t l = cons[c].limit;
     return l == 0 ? short_length : l;
   }
-  const std::vector<std::uint32_t>* find(const std::string& w) const {
+  const std::vector<std::uint32_t>* find(std::string_view w) const {
     const auto it = words.find(w);
     return it == words.end() ? nullptr : &it->second;
   }
-  /// The class a word not in the dictionary is of, as the entries of the class; null when it is of none.
-  const std::vector<std::uint32_t>* word_class(const std::string& w) const;
+  /// The class a word not in the dictionary is of, as its number: the first of those with entries that has one of its
+  /// patterns in the word and none of its negated ones; -1 when there is none.
+  std::int32_t word_class(std::string_view w) const {
+    for (const ClassScan& c : class_scans) {
+      if (const std::int32_t i = c.of[c.scan.scan(w)]; i >= 0) return i;
+    }
+    return -1;
+  }
+  void scan_classes(std::size_t first, std::size_t last);
   /// What a link name is to the checks of the knowledge file.
   LabelFacts facts_of(const std::string& label) const;
   /// Whether a linkage passes the checks of the knowledge file: its links' ends, and what each link's name is to them.
@@ -1095,30 +1119,25 @@ void GrammarParts::prepare() {
       }
     }
   }
-  class_patterns.clear();
-  for (const WordClass& c : classes) {
-    std::vector<std::regex> rs;
-    for (const Pattern& p : c.patterns) {
-      try {
-        rs.emplace_back(p.text, std::regex::ECMAScript | std::regex::optimize);
-      } catch (const std::regex_error&) {
-        throw std::runtime_error("the regex of " + c.name + " is not one this reader reads: /" + p.text + "/");
-      }
-    }
-    class_patterns.push_back(std::move(rs));
-  }
+  class_scans.clear();
+  if (!classes.empty()) scan_classes(0, classes.size());
   mpunc_patterns.clear();
+  mpunc_numbers.clear();
+  mpunc_scan = ByteScan();
   for (const Splitter& s : mpunc) {
     if (s.group < 0) {
       mpunc_patterns.emplace_back();
       continue;
     }
+    mpunc_numbers.push_back(mpunc_patterns.size());
     try {
+      mpunc_scan.add(s.text);
       mpunc_patterns.emplace_back(s.text, std::regex::ECMAScript | std::regex::optimize);
-    } catch (const std::regex_error&) {
+    } catch (const std::exception&) {
       throw std::runtime_error("the regex of an MPUNC affix is not one this reader reads: /" + s.text + "/");
     }
   }
+  mpunc_scan.build();
   const auto longest_first = [](std::vector<std::string>& v) {
     std::stable_sort(v.begin(), v.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
   };
@@ -1135,22 +1154,40 @@ void GrammarParts::prepare() {
   unknown = entries_of("<UNKNOWN-WORD>");
 }
 
-const std::vector<std::uint32_t>* GrammarParts::word_class(const std::string& w) const {
-  for (std::size_t i = 0; i < classes.size(); ++i) {
-    bool hit = false, barred = false;
-    for (std::size_t k = 0; k < classes[i].patterns.size(); ++k) {
-      if (!std::regex_search(w, class_patterns[i][k])) continue;
-      if (classes[i].patterns[k].negated) {
-        barred = true;
-      } else {
-        hit = true;
+// The classes from number `first` up to number `last` as one table of states, or, where it would be a large one, as two of
+// half of them each.
+void GrammarParts::scan_classes(std::size_t first, std::size_t last) {
+  constexpr std::size_t kStates = 256, kStatesOfOne = 1U << 14;
+  ClassScan c;
+  std::vector<std::pair<std::size_t, bool>> of;  // per pattern its class, and whether it is a negated one
+  for (std::size_t i = first; i < last; ++i) {
+    for (const Pattern& p : classes[i].patterns) {
+      try {
+        c.scan.add(p.text);
+      } catch (const std::invalid_argument&) {
+        throw std::runtime_error("the regex of " + classes[i].name + " is not one this reader reads: /" + p.text + "/");
       }
-    }
-    if (hit && !barred) {
-      if (const auto* e = find(classes[i].name)) return e;
+      of.emplace_back(i, p.negated);
     }
   }
-  return nullptr;
+  try {
+    c.scan.build(last - first == 1 ? kStatesOfOne : kStates);
+  } catch (const std::length_error&) {
+    if (last - first == 1) throw std::runtime_error("the regexes of " + classes[first].name + " are too many states for this reader");
+    scan_classes(first, first + (last - first) / 2);
+    scan_classes(first + (last - first) / 2, last);
+    return;
+  }
+  for (const std::vector<std::uint32_t>& found : c.scan.found()) {
+    std::int32_t is = -1;
+    for (std::size_t k = 0; k < found.size() && is < 0; ++k) {
+      const std::size_t i = of[found[k]].first;
+      const bool barred = std::any_of(found.begin(), found.end(), [&](std::uint32_t q) { return of[q] == std::make_pair(i, true); });
+      if (!barred && find(classes[i].name) != nullptr) is = static_cast<std::int32_t>(i);
+    }
+    c.of.push_back(is);
+  }
+  class_scans.push_back(std::move(c));
 }
 
 namespace {
@@ -1590,8 +1627,9 @@ std::vector<std::string> Grammar::entries_of(const std::string& word) const {
 
 namespace {
 
+/// A token where it stands in its text.
 struct Tok {
-  std::string text;
+  std::string_view text;
   std::size_t start = 0;
   std::size_t end = 0;
 };
@@ -1600,7 +1638,7 @@ bool starts_with(std::string_view s, std::string_view p) { return s.size() >= p.
 bool ends_with(std::string_view s, std::string_view p) { return s.size() >= p.size() && s.substr(s.size() - p.size()) == p; }
 
 /// A token after which a sentence may end: one made of full stops, question and exclamation marks and ellipses.
-bool ends_sentence(const std::string& t) {
+bool ends_sentence(std::string_view t) {
   if (t.empty()) return false;
   std::size_t i = 0;
   while (i < t.size()) {
@@ -1616,7 +1654,7 @@ bool ends_sentence(const std::string& t) {
 }
 
 /// A token that closes what a sentence's end may be inside of: quotes and brackets.
-bool closes(const std::string& t) {
+bool closes(std::string_view t) {
   static const char* const kClosers[] = {")", "]", "}", "\"", "'", "\xE2\x80\x9D", "\xE2\x80\x99", "\xC2\xBB", "''"};
   for (const char* c : kClosers) {
     if (t == c) return true;
@@ -1626,7 +1664,7 @@ bool closes(const std::string& t) {
 
 /// A token a sentence may begin with: a capital letter or a digit first, an opening quote or bracket, or a letter
 /// outside ASCII.
-bool may_begin(const std::string& t) {
+bool may_begin(std::string_view t) {
   if (t.empty()) return false;
   const unsigned char c = static_cast<unsigned char>(t[0]);
   return is_upper(t[0]) || is_digit(t[0]) || c >= 0x80 || t[0] == '"' || t[0] == '(' || t[0] == '[' || t[0] == '\'';
@@ -1641,10 +1679,10 @@ namespace {
 std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_view text) {
   std::vector<std::vector<Tok>> found;
   // Is a token a word the grammar reads as it is (no punctuation to split off)?
-  const auto known = [&](const std::string& t) {
+  const auto known = [&](std::string_view t) {
     if (g.find(t) != nullptr) return true;
     if (!t.empty() && is_upper(t[0]) && g.find(lower_ascii(t)) != nullptr) return true;
-    return g.word_class(t) != nullptr;
+    return g.word_class(t) >= 0;
   };
 
   // The tokens of one run of characters without spaces.
@@ -1652,8 +1690,7 @@ std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_vi
     // Punctuation in the middle of the run splits it.
     std::vector<Tok> pieces;
     std::size_t from = 0;
-    const std::string whole(chunk);
-    if (!known(whole)) {
+    if (!known(chunk)) {
       std::size_t i = 1;
       while (i + 1 < chunk.size()) {
         std::size_t cut = 0, len = 0;
@@ -1669,22 +1706,27 @@ std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_vi
           ++i;
           continue;
         }
-        if (cut > from) pieces.push_back(Tok{std::string(chunk.substr(from, cut - from)), base + from, base + cut});
-        pieces.push_back(Tok{std::string(chunk.substr(cut, len)), base + cut, base + cut + len});
+        if (cut > from) pieces.push_back(Tok{chunk.substr(from, cut - from), base + from, base + cut});
+        pieces.push_back(Tok{chunk.substr(cut, len), base + cut, base + cut + len});
         from = cut + len;
         i = from + 1;
       }
     }
-    if (from < chunk.size()) pieces.push_back(Tok{std::string(chunk.substr(from)), base + from, base + chunk.size()});
+    if (from < chunk.size()) pieces.push_back(Tok{chunk.substr(from), base + from, base + chunk.size()});
     // Regex splitters: the capture group, inside the piece, is a token of its own.
-    for (std::size_t m = 0; m < g.mpunc.size(); ++m) {
-      if (g.mpunc[m].group < 0) continue;
+    const std::vector<std::vector<std::uint32_t>>& found = g.mpunc_scan.found();
+    for (std::size_t q = 0; q < g.mpunc_numbers.size(); ++q) {
+      const std::size_t m = g.mpunc_numbers[q];
+      const auto has = [&](std::string_view t) {
+        const std::vector<std::uint32_t>& in = found[g.mpunc_scan.scan(t)];
+        return std::find(in.begin(), in.end(), static_cast<std::uint32_t>(q)) != in.end();
+      };
       std::vector<Tok> next;
       for (const Tok& p : pieces) {
         Tok rest = p;
-        while (!known(rest.text)) {
-          std::smatch mt;
-          if (!std::regex_search(rest.text, mt, g.mpunc_patterns[m])) break;
+        while (has(rest.text) && !known(rest.text)) {
+          std::cmatch mt;
+          if (!std::regex_search(rest.text.data(), rest.text.data() + rest.text.size(), mt, g.mpunc_patterns[m])) break;
           const std::size_t gi = static_cast<std::size_t>(g.mpunc[m].group);
           if (gi >= mt.size() || !mt[gi].matched) break;
           const std::size_t s = static_cast<std::size_t>(mt.position(static_cast<long>(gi)));
@@ -1706,7 +1748,7 @@ std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_vi
         bool cut = false;
         for (const std::string& a : g.lpunc) {
           if (w.text.size() > a.size() && starts_with(w.text, a)) {
-            front.push_back(Tok{a, w.start, w.start + a.size()});
+            front.push_back(Tok{w.text.substr(0, a.size()), w.start, w.start + a.size()});
             w = Tok{w.text.substr(a.size()), w.start + a.size(), w.end};
             cut = true;
             break;
@@ -1716,7 +1758,7 @@ std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_vi
         for (const std::vector<std::string>* list : {&g.rpunc, &g.suffixes}) {
           for (const std::string& a : *list) {
             if (w.text.size() > a.size() && ends_with(w.text, a)) {
-              back.insert(back.begin(), Tok{a, w.end - a.size(), w.end});
+              back.insert(back.begin(), Tok{w.text.substr(w.text.size() - a.size()), w.end - a.size(), w.end});
               w = Tok{w.text.substr(0, w.text.size() - a.size()), w.start, w.end - a.size()};
               cut = true;
               break;
@@ -1727,7 +1769,7 @@ std::vector<std::vector<Tok>> sentences_of(const GrammarParts& g, std::string_vi
         if (cut) continue;
         for (const std::string& a : g.prefixes) {
           if (w.text.size() > a.size() && starts_with(w.text, a)) {
-            front.push_back(Tok{a, w.start, w.start + a.size()});
+            front.push_back(Tok{w.text.substr(0, a.size()), w.start, w.start + a.size()});
             w = Tok{w.text.substr(a.size()), w.start + a.size(), w.end};
             cut = true;
             break;
@@ -1784,7 +1826,7 @@ std::vector<std::vector<LinkToken>> Grammar::sentences(std::string_view text) co
   for (const std::vector<Tok>& toks : sentences_of(*p_, text)) {
     std::vector<LinkToken> s;
     s.reserve(toks.size());
-    for (const Tok& t : toks) s.push_back(LinkToken{t.text, t.start, t.end});
+    for (const Tok& t : toks) s.push_back(LinkToken{std::string(t.text), t.start, t.end});
     out.push_back(std::move(s));
   }
   return out;
@@ -1889,20 +1931,8 @@ std::string pack_tokens(const std::vector<std::vector<LinkToken>>& sentences) {
 
 
 std::string Grammar::class_of(const std::string& word) const {
-  const GrammarParts& g = *p_;
-  for (std::size_t i = 0; i < g.classes.size(); ++i) {
-    bool hit = false, barred = false;
-    for (std::size_t k = 0; k < g.classes[i].patterns.size(); ++k) {
-      if (!std::regex_search(word, g.class_patterns[i][k])) continue;
-      if (g.classes[i].patterns[k].negated) {
-        barred = true;
-      } else {
-        hit = true;
-      }
-    }
-    if (hit && !barred && g.find(g.classes[i].name) != nullptr) return g.classes[i].name;
-  }
-  return {};
+  const std::int32_t i = p_->word_class(word);
+  return i < 0 ? std::string() : p_->classes[static_cast<std::size_t>(i)].name;
 }
 
 std::string Grammar::dictionary() const {

@@ -240,6 +240,37 @@ TEST(links, a_word_the_dictionary_does_not_list_is_of_the_first_class_whose_patt
   CHECK_EQ(small().class_of(""), std::string(""));
 }
 
+TEST(links, many_classes_of_words_are_looked_for_in_their_order) {
+  // Classes whose patterns make one large table are looked for in several: the first in the file is still the word's.
+  std::map<std::string, std::string> f = small_files();
+  std::string regex = "<NONE>: /^x/\n";  // the dictionary has no entries for it: no word is of it
+  std::string dict;
+  for (char c = 'a'; c <= 'l'; ++c) {
+    const std::string name = std::string("<L") + static_cast<char>(c - 'a' + 'A') + ">";
+    regex += name + ": /" + c + ".{4}$/\n";
+    dict += name + ": <noun>;\n";
+  }
+  f["xx/4.0.regex"] = regex + "<NUMBERS>: /^[0-9]+$/\n<LA>: /^zz/\n<LA>: !/9/\n";
+  f["xx/4.0.dict"] += dict;
+  const Grammar g = Grammar::load(Grammar::compile(f, "xx").save());
+  CHECK_EQ(g.class_of("xa1234"), std::string("<LA>"));
+  CHECK_EQ(g.class_of("xl1234"), std::string("<LL>"));
+  CHECK_EQ(g.class_of("abcdefghijkl"), std::string("<LH>"));
+  CHECK_EQ(g.class_of("1234"), std::string("<NUMBERS>"));
+  CHECK_EQ(g.class_of("zz1"), std::string("<LA>"));
+  CHECK_EQ(g.class_of("zz9"), std::string(""));
+  CHECK_EQ(g.class_of("xyz"), std::string(""));
+  // One class whose patterns alone are too many states is refused.
+  f["xx/4.0.regex"] = "<NUMBERS>: /1.{15}$/\n";
+  std::string why;
+  try {
+    (void)Grammar::load(Grammar::compile(f, "xx").save());
+  } catch (const std::exception& e) {
+    why = e.what();
+  }
+  CHECK_EQ(why, std::string("the regexes of <NUMBERS> are too many states for this reader"));
+}
+
 TEST(links, the_checks_of_a_whole_linkage_pass_or_refuse_it) {
   for (const Case& c : cases()) CHECK_EQ(passes(small(), c.words, c.links), c.passes);
   // A grammar without a knowledge file passes every linkage.

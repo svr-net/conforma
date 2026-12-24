@@ -21,6 +21,7 @@
 #include "conforma/quantum.hpp"
 #include "conforma/space_file.hpp"
 #include "conforma/value.hpp"
+#include "byte_scan.hpp"
 #include "codegen.hpp"
 #include "fuse.hpp"
 #include "ir.hpp"

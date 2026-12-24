@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 3.0.1 LANGUAGES CXX)
+project(conforma VERSION 3.1.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -101,6 +101,7 @@ set(CONFORMA_TEST_SOURCES
   tests/test_spans.cpp
   tests/test_grammar.cpp
   tests/test_links.cpp
+  tests/test_byte_scan.cpp
   tests/test_cov_a1.cpp
   tests/test_cov_a2.cpp
   tests/test_cov_c_front.cpp

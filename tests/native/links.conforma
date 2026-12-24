@@ -111,6 +111,31 @@ def joins_that_differ(r: LinkReader, t: String) -> Result<Int, String> {
   return Ok(n);
 }
 
+// A small grammar in which one thing may hang from two words: "in" from the verb or from the noun before it, and "old" from
+// the noun by a link of either of two types.
+def ties() -> Map<String, String> {
+  var f: Map<String, String> = map();
+  f["yy/4.0.dict"] = "LEFT-WALL: Wd+;\n<noun>: {@A- or @AN-} & {D-} & ((Wd- & {M+} & Ss+) or ((O- or J-) & {Mp+ or Mv+}));\nthe a: D+;\ndog cat park hill: <noun>;\nbig: A+;\nold: A+ or AN+;\nsees: Ss- & {O+} & {@MV+};\nin on: (M- or MV-) & J+;\n";
+  return f;
+}
+
+// The readings of each phrase of a text: its links by their words and names.
+def readings(r: LinkReader, text: String) -> Result<Unit, String> {
+  for s in try read_links(r, text) {
+    for p in s.phrases {
+      print(str(p.first) + ".." + str(p.last), len(p.readings));
+      for one in slice(p.readings, 0, min(len(p.readings), 3)) {
+        var line = " ";
+        for l in one {
+          line = line + " " + s.words[l.left].form + "-" + l.label + "-" + s.words[l.right].form;
+        }
+        print(line);
+      }
+    }
+  }
+  return Ok();
+}
+
 def many(word: String, n: Int) -> String {
   var out = "";
   for i in 0 .. n {
@@ -239,6 +264,15 @@ def run() -> Result<Unit, String> with actor_io, io {
   // Read in parallel.
   let texts = ["the dog runs.", "the cat sees a dog.", "", "the big dog runs in the park."];
   print(par_collect(texts, fn(t: String) => link_count(again, t)));
+  // The readings of a phrase: its kept linkages whose links are the shortest in all, one for those that differ in the end
+  // of a link's name alone.
+  renew(LinkDictionary);
+  try links_load("ties", try links_compile(ties(), "yy"));
+  print(try links_space("ties"));
+  let tied = try links_reader("ties");
+  for t in ["the dog sees a cat in the park on a hill", "the dog in the park sees a cat", "an old cat sees the old dog", "in in the park", "an old cat sees the old dog in the old park on the old hill in the old park on the old hill in the old park"] {
+    try readings(tied, t);
+  }
   return Ok();
 }
 

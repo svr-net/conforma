@@ -2734,7 +2734,13 @@ the text, in bytes, its `words`, the `links` of the kept linkages of its phrases
 `phrases` by their first word, the words set `aside` (by their numbers), whether one linkage
 links every word but those (`linked`: it is then the only phrase), and whether it is a
 `whole` sentence. A `LinkPhrase` is its `first` and `last` word, its `heads` (the head in each
-kept linkage; none when it is a whole linkage) and the `cost` its kept linkages share. A
+kept linkage; none when it is a whole linkage), the `cost` its kept linkages share, and its
+`readings`: each is a list of `Link`s, those of one kept linkage. Of the kept linkages only those
+whose links are the shortest in all give one: "a cat in the park on a hill" may hang "on" from
+"cat", from "park" or from the verb at the same cost, and the reading hangs it from "park", the
+nearest. Linkages that join the same words by links of the same types - the capital letters a
+link's name begins with - are one reading, which has the links of each. What a phrase says in
+every one of its `readings` holds however it is read; of a phrase with more than 64, 64 are given. A
 `LinkedWord` is its `form` as written, its `start` and `end` (the walls take no bytes), the
 `entries` some kept linkage reads it as, and whether it was `guessed` (read by its class or as
 unknown). A `Link` joins the words `left` and `right` (their numbers in the sentence, 0 the

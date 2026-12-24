@@ -145,7 +145,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0, 3.0.0, 3.0.1, 3.1.0, 3.2.0 and 3.3.0 are released (3.3.0 by
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0, 3.0.0, 3.0.1, 3.1.0, 3.2.0, 3.3.0 and 3.4.0 are released (3.4.0 by
+  pull request 109: the readings of a phrase in `std:links`; 3.3.0 by
   pull request 107: a loop that appends the same each time round fills its lists at once; 3.2.0 by
   pull request 106: loops inside loops shared out among the threads, `threads: all`; 3.1.0 by
   pull request 105: `std:links` twice as fast, word classes found in one pass over a word's bytes; 3.0.1 by
@@ -249,6 +250,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
 | 104 | release 3.0.1: `std:links` cuts a sentence whose phrases can be made in too many ways in two at the punctuation nearest its middle, and resolves each half by itself |
+| 109 | release 3.4.0: `std:links` gives the readings of a phrase, each kept linkage by itself, those whose links are the shortest in all (`readings_of` in the module) |
 | 107 | release 3.3.0: `fill_loop` in `src/codegen.cpp` compiles a loop over a range whose every statement appends what is the same each time round to `cf::append_copies`, one step per list |
 | 106 | release 3.2.0: the loops of a compiled program (`include/conforma/kernel.hpp`) have no threads of their own: the actor pool's idle threads take their parts, also of a loop inside a part of another; `threads: all` is a thread for each processor |
 | 105 | release 3.1.0: `std:links` reads twice as fast on four threads with the same linkages; `src/byte_scan.hpp` compiles the patterns of a dictionary's word classes into tables of states |

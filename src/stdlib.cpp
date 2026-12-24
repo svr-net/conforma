@@ -4356,12 +4356,16 @@ struct Link {
 
 // A stretch of a sentence whose words, but for those set aside, all hang together: its first and
 // last word, the words it can hang from (its heads: one in each kept linkage, with links still to
-// make farther out; none when it is a whole linkage), and what its kept linkages cost.
+// make farther out; none when it is a whole linkage), what its kept linkages cost, and its readings:
+// of the kept linkages, each by its links, those whose links are the shortest in all. Linkages that
+// join the same words by links of the same types (the capital letters a name begins with) are one
+// reading, which has the links of each. Of a phrase with more than 64, 64 are given.
 struct LinkPhrase {
   first: Int,
   last: Int,
   heads: List<Int>,
   cost: Float,
+  readings: List<List<Link>>,
 }
 
 // A sentence, or a part of one, as read: where it is in the text, its words, the links of the
@@ -4682,12 +4686,24 @@ private def linkage_of(t: Tables, words: List<PWord>, entries: List<String>, par
     out.append(LinkedWord(words[w].form, words[w].start, words[w].end, names, words[w].guessed));
   }
   var phrases: List<LinkPhrase> = [];
+  var place: Map<Int, Int> = [:];
+  for i in 0 .. len(all) {
+    place[all[i]] = i;
+  }
   for k in parts {
     var heads: List<Int> = [];
     for h in k.kept.heads {
       heads.append(at[h]);
     }
-    phrases.append(LinkPhrase(at[k.first], at[k.last], heads, float(k.kept.cost) / 1000.0));
+    var readings: List<List<Link>> = [];
+    for one in k.kept.readings {
+      var ls: List<Link> = [];
+      for x in one {
+        ls.append(links[unwrap_or(get(place, x), 0)]);
+      }
+      readings.append(ls);
+    }
+    phrases.append(LinkPhrase(at[k.first], at[k.last], heads, float(k.kept.cost) / 1000.0, readings));
   }
   phrases = list.sorted_by(phrases, fn(a: LinkPhrase, b: LinkPhrase) => a.first < b.first);
   var there: Map<Int, Bool> = [:];
@@ -8313,7 +8329,8 @@ private def number_rules(b: RuleBook, s: Sent, inout c: Clauses) {
 // --- the least-cost linkages whose clauses keep the rules --------------------------------------------------------------
 // What the kept linkages of a part say: whether there are any, their cost in thousandths, the links
 // each has and those some has (as (left * 256 + right) * the number of links there are + the
-// link's), the entries words are read as (entry * 256 + word), and the heads.
+// link's), the entries words are read as (entry * 256 + word), the heads, and the readings, each
+// by its links.
 private struct Kept {
   found: Bool,
   cost: Int,
@@ -8321,6 +8338,7 @@ private struct Kept {
   some: List<Int>,
   uses: List<Int>,
   heads: List<Int>,
+  readings: List<List<Int>>,
 }
 
 // Per item, `n0` is where its nodes start; per node, `open` is what it leaves open, `cost` its
@@ -8509,10 +8527,10 @@ private def nodes_end(n: Nodes, i: Int) -> Int {
 }
 
 private def kept_none() -> Kept {
-  return Kept(false, FAR, [], [], [], []);
+  return Kept(false, FAR, [], [], [], [], []);
 }
 
-private def kept_top(q: Items, top: Int, n: Nodes) -> Kept {
+private def kept_top(t: Tables, q: Items, top: Int, n: Nodes) -> Kept {
   let last = n.n0[top];
   if (last >= nodes_end(n, top)) {
     return kept_none();
@@ -8527,8 +8545,9 @@ private def kept_top(q: Items, top: Int, n: Nodes) -> Kept {
     }
     list.sort(inout heads);
   }
-  var res = Kept(true, n.cost[last], [], [], [], heads);
+  var res = Kept(true, n.cost[last], [], [], [], heads, []);
   shared_links(n, last, inout res);
+  res.readings = readings_of(t, n, last, res.some);
   return res;
 }
 
@@ -8582,7 +8601,7 @@ private def kept_whole(r: LinkReader, s: Sent, c: Spans, first: Int, inout cl: C
   var n = nodes();
   grow(r.tables, r.rules, q, inout cl, inout n, top, 0, out, q.cost[top], false);
   if (has_node(n, top)) {
-    return kept_top(q, top, n);
+    return kept_top(r.tables, q, top, n);
   }
   var f = nodes();
   grow(r.tables, r.rules, q, inout cl, inout f, top, 0, out, q.cost[top] + WHOLE_SLACK, true);
@@ -8591,7 +8610,7 @@ private def kept_whole(r: LinkReader, s: Sent, c: Spans, first: Int, inout cl: C
   }
   n = nodes();
   grow(r.tables, r.rules, q, inout cl, inout n, top, 0, out, f.cost[f.n0[top]], false);
-  return kept_top(q, top, n);
+  return kept_top(r.tables, q, top, n);
 }
 
 // A phrase: its first and last word, and its kept linkages.
@@ -8650,7 +8669,7 @@ private def phrases_of_part(r: LinkReader, s: Sent, c: Spans, heads: Heads, from
       }
       grow(r.tables, r.rules, q, inout cl, inout n, top, 0, [], 0, false);
       if (has_node(n, top)) {
-        out.append(KeptPhrase(a, e, kept_top(q, top, n)));
+        out.append(KeptPhrase(a, e, kept_top(r.tables, q, top, n)));
       } else {
         grow(r.tables, r.rules, q, inout cl, inout f, top, PHRASE_SLACK, [], 0, true);
         if (!has_node(f, top)) {
@@ -8658,7 +8677,7 @@ private def phrases_of_part(r: LinkReader, s: Sent, c: Spans, heads: Heads, from
         }
         var m = nodes();
         grow(r.tables, r.rules, q, inout cl, inout m, top, 0, around(q, top), f.cost[f.n0[top]], false);
-        out.append(KeptPhrase(a, e, kept_top(q, top, m)));
+        out.append(KeptPhrase(a, e, kept_top(r.tables, q, top, m)));
       }
       for i in a .. s.n {
         far[i] = imax(far[i], e);
@@ -8736,6 +8755,115 @@ private def shared_links(n: Nodes, end: Int, inout res: Kept) {
   list.sort(inout all);
   res.some = all;
   res.uses = keys(uses);
+}
+
+// Per link of `some` the first of them that joins the same words by the same type: the capital letters its name begins with.
+private def by_type(t: Tables, some: List<Int>) -> Map<Int, Int> {
+  let nn = len(t.kname);
+  var out: Map<Int, Int> = [:];
+  var first: Map<String, Int> = [:];
+  for x in some {
+    let b = bytes(t.kname[x % nn]);
+    var k = 0;
+    while (k < len(b) && (b[k] >= 65 && b[k] <= 90 || b[k] == 95)) {
+      k += 1;
+    }
+    let key = str(x / nn) + slice(t.kname[x % nn], 0, k);
+    if (!has(first, key)) {
+      first[key] = x;
+    }
+    out[x] = unwrap_or(get(first, key), x);
+  }
+  return out;
+}
+
+// The most readings of a phrase that are given.
+private const MOST_READINGS: Int = 64;
+
+// The readings under a node whose linkages have the links `some`: the sets of links that are the shortest in all, each with
+// every link of `some` that is one of its own but for the rest of the name.
+private def readings_of(t: Tables, n: Nodes, end: Int, some: List<Int>) -> List<List<Int>> {
+  let nn = len(t.kname);
+  var need: List<Bool> = [];
+  for i in 0 .. end + 1 {
+    need.append(false);
+  }
+  need[end] = true;
+  var i = end;
+  while (i >= 0) {
+    if (need[i]) {
+      for d in n.m0[i] .. n.m0[i + 1] {
+        need[n.ma[d]] = true;
+        if (n.mb[d] >= 0) {
+          need[n.mb[d]] = true;
+        }
+      }
+    }
+    i -= 1;
+  }
+  let one_of = by_type(t, some);
+  // per node the least length of the links under it, and the sets that have it
+  var least: List<Int> = [];
+  var sets: List<List<List<Int>>> = [];
+  for i in 0 .. end + 1 {
+    var mine: List<List<Int>> = [];
+    var short = FAR;
+    if (need[i] && n.m0[i] == n.m0[i + 1]) {
+      mine.append([]);
+      short = 0;
+    } else if (need[i]) {
+      var long: List<Int> = [];
+      for d in n.m0[i] .. n.m0[i + 1] {
+        var k = least[n.ma[d]];
+        if (n.mb[d] >= 0) {
+          k += least[n.mb[d]];
+        }
+        if (n.mt[d] >= 0) {
+          k += n.mt[d] / nn % 256 - n.mt[d] / nn / 256;
+        }
+        long.append(k);
+        short = imin(short, k);
+      }
+      for d in n.m0[i] .. n.m0[i + 1] {
+        if (long[d - n.m0[i]] > short) {
+          continue;
+        }
+        var link: List<Int> = [];
+        if (n.mt[d] >= 0) {
+          link = [unwrap_or(get(one_of, n.mt[d]), 0)];
+        }
+        for a in sets[n.ma[d]] {
+          let left = join_sorted(a, link);
+          if (n.mb[d] < 0) {
+            add_reading(left, inout mine);
+          } else {
+            for b in sets[n.mb[d]] {
+              add_reading(join_sorted(left, b), inout mine);
+            }
+          }
+        }
+      }
+    }
+    least.append(short);
+    sets.append(mine);
+  }
+  var out: List<List<Int>> = [];
+  for one in sets[end] {
+    var links: List<Int> = [];
+    for x in some {
+      if (holds(one, unwrap_or(get(one_of, x), x))) {
+        links.append(x);
+      }
+    }
+    out.append(links);
+  }
+  return out;
+}
+
+private def add_reading(links: List<Int>, inout to: List<List<Int>>) {
+  if (len(to) < MOST_READINGS && !list.contains(to, links)) {
+    to.append(links);
+  }
 }
 
 private def meet(a: List<Int>, b: List<Int>) -> List<Int> {

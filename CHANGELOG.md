@@ -5,6 +5,16 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.4.0
+
+- `std:links`: a `LinkPhrase` has its `readings`, the links of each kept linkage by itself, so that
+  a program can read one linkage at a time where `links` holds those of all of them together. Of
+  the linkages of the least cost those give a reading whose links are the shortest in all: a word
+  hangs from the nearest word it can hang from. Linkages that differ only in the end of a link's
+  name are one reading. On 1.1 MB of web text 1,994 of 14,994 phrases have more than one, 14 at
+  most. Reading takes as long as before (233 KB on one thread: 10.1 s, where 3.3.0 takes 9.9 s,
+  the least of five runs of each in turn, which differ by a quarter among themselves).
+
 ## 3.3.0
 
 - A compiled program fills lists at once: a loop over a range whose every statement appends what is

@@ -258,6 +258,11 @@ TEST(links, the_dictionary_is_given_whole_and_the_same_by_the_same_grammar) {
   const std::string d = small().dictionary();
   CHECK(!d.empty());
   CHECK(Grammar::load(small().save()).dictionary() == d);
+  // The knowledge file's rules, a line each.
+  CHECK(d.find("needs O Ss Wi") != std::string::npos);
+  CHECK(d.find("bars Wi Ss") != std::string::npos);
+  CHECK(d.find("starts Ss MV") != std::string::npos);
+  CHECK(d.find("loop EA") != std::string::npos);
   std::map<std::string, std::string> f = small_files();
   f["xx/4.0.dict"] += "extra: A+;\n";
   CHECK(Grammar::compile(f, "xx").dictionary() != d);

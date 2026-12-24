@@ -1,21 +1,22 @@
 [W, A, D, S, O]
-73 entries in LinkDictionary
-0 true []
+58 entries in LinkDictionary
+true 0 []
   LEFT-WALL Wd dog
   the D dog
   big A dog
   dog Ss sees
   sees O cat
   a D cat
-1 true []
+true 1 []
   LEFT-WALL Wd cat
   the D cat
   cat Ss saw
   saw O dog
   a D dog
-0 true [[3]]
+true 0 [3]
   LEFT-WALL Wd dog
   the D dog
   dog Ss sees
   sees O cat
   a D cat
+true 6 17

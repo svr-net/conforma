@@ -1,0 +1,58 @@
+// Parallel loops inside the parts of others, on a pool of four threads: the threads that find
+// no part left of the outer loop take parts of the inner ones, and the program prints what the
+// interpreter prints, which runs every loop on one thread.
+import "std:list";
+
+system {
+  threads: 4,
+}
+
+def divisors(n: Int) -> Int {
+  var found = 0;
+  var d = 1;
+  while (d * d <= n) {
+    if (n % d == 0) {
+      found += 1;
+      if (d * d != n) {
+        found += 1;
+      }
+    }
+    d += 1;
+  }
+  return found;
+}
+
+// The last row is longer than all the others together.
+def row(i: Int) -> List<Int> {
+  let to = match (i) {
+    7 => 4000,
+    _ => 10 + i,
+  };
+  return par_collect(range(1, to), divisors);
+}
+
+def total(i: Int) -> Int {
+  return par_fold(range(1, 3000 * i), 0, fn(sum, n) => sum + n % 7, fn(a, b) => a + b);
+}
+
+def half(i: Int) -> Int {
+  let parts = par_collect(range(0, 4), fn(k) => 12 / (i - k));
+  return len(parts);
+}
+
+let rows = par_collect(range(0, 8), row);
+print(collect(rows, fn(r) => len(r)), collect(rows, fn(r) => largest(r)));
+print(rows[2], fold(rows[7], 0, fn(a, b) => a + b));
+print(par_collect(range(1, 9), total));
+// Three deep, each item counted once.
+let seen = atomic(0);
+
+def deeper(a: Int, seen: Atomic<Int>) -> List<Int> {
+  return par_collect(range(0, 12), fn(b) => par_fold(range(0, 1500), a, fn(sum, c) => sum + b + 0 * seen.fetch_add(1), fn(x, y) => x + y));
+}
+
+let sums = par_collect(range(0, 12), fn(a) => deeper(a, seen));
+print(seen.load(), sums[3]);
+// Of the errors of an inner loop the first is told, on whatever thread it came.
+print(par_collect(range(5, 9), half));
+print(par_collect(range(0, 9), half));

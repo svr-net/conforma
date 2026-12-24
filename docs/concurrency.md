@@ -36,7 +36,8 @@ seed gives the same interleaving, the same index and the same measurement result
 run can be repeated exactly. Time does not pass by itself: `advance(d)` moves the clock
 that idle passivation reads.
 
-**Pool (`threads: N`).** `N` worker threads run actors. An actor with waiting messages is
+**Pool (`threads: N`, or `threads: all` for a thread for each processor of the machine).**
+`N` worker threads run actors. An actor with waiting messages is
 scheduled at most once (an atomic flag), so it runs on one thread at a time; that is the
 whole of its mutual exclusion. Which of two independent senders is served first is not
 reproducible. What one client does in sequence still is: `tests/cli.sh` runs an example
@@ -60,7 +61,8 @@ and a thread that waits spins on a 32-bit word until another thread changes it.
 | the file write-ahead log | a file opened once with `O_APPEND`; a record is one `write`, which the operating system places whole at the end |
 | the in-memory snapshot store | the same kind of trie, one slot per actor; the slot's pointer to the bytes is swapped under a spin word |
 | idle workers, `run_until_idle`, a thread waiting for a reply, the idle sweep | spin on a word (`Signal`, or the reply's own state word), or on the clock |
-| the threads of the actor pool and of the kernel pool at shutdown | each counts itself out as its last step; shutdown spins until the count is 0 and then lets the threads end on their own (no join) |
+| a parallel loop (`par_collect`, `par_fold`, `par_for`) | one of 64 places, taken by compare-exchange; its items are claimed a few at a time by fetch-add |
+| the threads of the pool at shutdown | each counts itself out as its last step; shutdown spins until the count is 0 and then lets the threads end on their own (no join) |
 
 Two places spin for another thread, and both are a few instructions long: the slot of
 one actor's snapshot while one pointer is copied or swapped (the bytes are copied and
@@ -76,9 +78,8 @@ is there. A waiter that read the word before the work came sees it change, so a 
 cannot be lost, and there is nobody to wake: no system call is made
 (`common.a_signal_never_loses_a_wake_up`, `actor.a_thread_spinning_on_a_reply_sees_the_answer`).
 The price of never blocking: a thread with nothing to do keeps asking for its processor.
-An actor pool of N threads with no messages uses up to N processors, handing each back at
-once when another thread of the machine wants it; the kernel pool's threads do the same
-between loops.
+A pool of N threads with no messages uses up to N processors, handing each back at once
+when another thread of the machine wants it.
 
 Nothing in the directory, the type list or the plugin registry is ever removed, which is
 what lets a lookup run without a guard: what it found stays where it is until the system
@@ -87,6 +88,22 @@ life of the system; its actor object and state are still freed on passivation.
 
 Orders that tests and traces rely on are kept by sorting, not by the container:
 `known_actors()`, the idle sweep and shutdown visit actors in the order of their ids.
+
+## Parallel loops
+
+A compiled program's `par_collect`, `par_fold` and `par_for` have no threads of their own.
+A worker looks for an actor to run first; when none is runnable it takes one part of an open
+loop, and then looks for an actor again (`KernelPool` in `kernel.hpp`). The thread that
+started the loop takes parts as well, and when none is left it spins until the workers have
+left its loop.
+
+Loops may be open at once: several actors may each run one, and a part may start one of its
+own. Then a worker that finds no part left of the outer loop takes parts of the inner one, so
+a single long item does not leave the other threads without work
+(`kernel.a_loop_inside_a_part_is_shared_out_too`). The waits cannot be circular: a part has no
+effects, so it waits for no actor, only for the loops it starts itself, and a worker takes a
+part only when it has nothing else on its stack. With all 64 places taken, a loop runs on the
+thread that started it.
 
 ## Waiting inside a handler
 

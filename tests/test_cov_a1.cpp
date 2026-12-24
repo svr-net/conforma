@@ -137,6 +137,8 @@ TEST(cov_a_settings, quantum_math_and_system_settings) {
   CHECK_SAYS("system { store: 1 }", "the setting `store` needs the name of a directory");
   CHECK_SAYS("system { store: \"\" }", "the setting `store` needs the name of a directory");
   CHECK_SAYS("system { threads: 300 }", "out of range (0 to 256, whole numbers)");
+  CHECK_ACCEPTS("system { threads: all }");
+  CHECK_SAYS("system { threads: many }", "the setting `threads` needs a constant number");
   CHECK_SAYS("system { colour: 1 }", "is not a setting of `system`");
 }
 

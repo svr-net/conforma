@@ -172,6 +172,10 @@ TEST(cov_b_native, a_compiled_program_started_with_arguments) {
   const int status = native::run(program, 9, argv);
   CHECK_EQ(status, 0);
   CHECK_EQ(runs.load(), 1);
+  a4 = "all";  // a thread for each processor
+  argv[4] = a4.data();
+  CHECK_EQ(native::run(program, 9, argv), 0);
+  CHECK_EQ(runs.load(), 2);
   std::filesystem::remove_all(store);
 }
 

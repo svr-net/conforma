@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.2.0
+
+- A parallel loop inside a part of another - `par_collect` in the function of a `par_collect` -
+  is shared out among the threads as well; it ran on the thread it came on. A thread that finds no
+  item left of the outer loop takes items of the inner one, so one long item no longer leaves the
+  others waiting.
+- A program with `threads: N` has the N threads of its pool: those with no message to handle take
+  the parts of its loops. It had N - 1 more, only for loops, and each of the two pools kept its
+  processors busy while the other worked. The Collatz steps of 1 to 3,000,000 by `par_collect`
+  with `threads: 4` on 4 processors take 254 ms, where they took 335 ms.
+- `system { threads: all }` and `--threads all`: a pool with a thread for each processor of the
+  machine, 256 at most.
+
 ## 3.1.0
 
 - `read_links` reads in about half the time on four threads and in about two thirds on one, with

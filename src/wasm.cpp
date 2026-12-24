@@ -38,11 +38,12 @@ std::vector<Diagnostic> refusals(const ast::Program& program) {
     if (item.kind != ast::Item::Kind::Config || item.config->section != "system") continue;
     for (const ast::KeyValue& kv : item.config->props) {
       if (kv.key != "threads" || !kv.value) continue;
+      const bool all = kv.value->kind == ast::Expr::Kind::Ident && kv.value->text == "all";
       const double threads = setting(*kv.value);
-      if (!(threads >= 1.0)) continue;
+      if (!all && !(threads >= 1.0)) continue;
       Diagnostic d;
       d.code = "E0801";
-      d.message = "`threads: " + std::to_string(static_cast<unsigned>(threads)) +
+      d.message = "`threads: " + (all ? "all" : std::to_string(static_cast<unsigned>(threads))) +
                   "`: a WebAssembly program has no pool of threads";
       d.span = kv.span;
       d.hint = "with `threads: 0` the actors run on one thread, in the order the seed gives; "

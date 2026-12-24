@@ -131,8 +131,9 @@ class Ctx {
   /// The calls of a loop whose items do not depend on each other (`par_collect`): `body`
   /// runs over ranges that together cover the items [0, n), each range with the Ctx of the
   /// thread that runs it, and this returns once all have run. An error a range throws is
-  /// thrown here; of several, that of the range that comes first. Without a pool of threads,
-  /// or while the pool runs another loop: body(*this, 0, n), on this thread.
+  /// thrown here; of several, that of the range that comes first. The threads that have
+  /// nothing else to do take ranges, also of a loop started inside a range of another one.
+  /// Without a pool of threads: body(*this, 0, n), on this thread.
   virtual void parallel(std::size_t n, const std::function<void(Ctx&, std::size_t, std::size_t)>& body) = 0;
 
   /// The backend `math { backend: ... }` names, offered every fused kernel first; null for

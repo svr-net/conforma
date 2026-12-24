@@ -1,23 +1,28 @@
-// Conforma - the threads a compiled program shares the parts of one loop out among.
+// Conforma - the loops of a compiled program, shared out among its threads.
 //
 // `par_collect` of std:list calls a function once for each item of a list. In a compiled
 // program with a pool of threads (`system { threads: 4 }`) the calls run on a KernelPool:
-// the thread that starts the loop and the pool's own threads claim parts of it, a few
-// items at a time, until none is left. Each call writes the place of its own item, so the
-// result is the same list, in the same order, whichever thread ran which part.
+// the thread that starts the loop and the program's threads that have nothing else to do
+// claim parts of it, a few items at a time, until none is left. Each call writes the place
+// of its own item, so the result is the same list, in the same order, whichever thread ran
+// which part. Several loops may be open at once: those of several threads, and one started
+// from inside a part of another, so that a thread that finds no part left of the outer loop
+// takes parts of the inner one.
 //
-// No lock and no blocking: a loop takes the pool by compare-exchange, a part is claimed by
-// fetch-add, a thread with nothing to do spins on a Signal until a loop opens, the thread
-// that started a loop spins until the pool's threads have left it, and the pool is closed
-// by spinning until its threads have left, not by joining them.
+// A KernelPool has no threads of its own. The threads of the actor system (actor.hpp) that
+// find no message to handle call `help`, a part at a time, and spin on the system's Signal
+// when there is none: a program with N threads has N, not N that work and N that wait.
+//
+// No lock and no blocking: a loop takes a place by compare-exchange, a part is claimed by
+// fetch-add, and the thread that started a loop spins until the others have left it.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,52 +33,59 @@ namespace conforma {
 class KernelPool {
  public:
   /// The part of a loop that one thread runs: the items [begin, end), on thread `who` (0 is
-  /// the thread that started the loop, 1 .. threads() - 1 the pool's own).
+  /// the thread that started the loop, 1 .. helpers() those that call `help`).
   using Part = std::function<void(unsigned who, std::size_t begin, std::size_t end)>;
 
-  /// A pool for `threads` threads in all: the one that starts a loop and threads - 1 of
-  /// its own, started here.
-  explicit KernelPool(unsigned threads);
-  ~KernelPool();
+  /// Loops for `helpers` threads that call `help`, each with a number of its own from 1 on;
+  /// `wake` is raised when a loop opens.
+  KernelPool(unsigned helpers, Signal& wake);
   KernelPool(const KernelPool&) = delete;
   KernelPool& operator=(const KernelPool&) = delete;
 
-  unsigned threads() const noexcept { return threads_; }
+  unsigned helpers() const noexcept { return helpers_; }
 
   /// Runs `part` over the items [0, n), `grain` items a part (0: a size chosen here), on
-  /// the pool's threads and the calling one, and returns once every part has run.
+  /// the calling thread and those that help, and returns once every part has run. It may be
+  /// called on several threads at once, and from inside a part of another loop.
   ///
-  /// Returns false, having run nothing, when the pool has no threads of its own or is
-  /// running another loop - one started on another thread, or from inside a part: the
-  /// caller then runs the loop itself.
+  /// Returns false, having run nothing, when there are no helpers, or when as many loops are
+  /// open as there are places (kPlaces): the caller then runs the loop itself.
   ///
   /// A part that throws keeps the parts after it from starting. Once every thread has left
   /// the loop, the exception of the part that comes first is thrown here: the one the loop
   /// would have stopped at had it run on one thread.
   bool run(std::size_t n, std::size_t grain, const Part& part);
 
+  /// Runs one part of an open loop on the calling thread, helper number `who`: false when no
+  /// open loop has a part left. The places are looked at in their order, and a loop takes the
+  /// first that is free: as a rule an outer loop comes before those inside it, whose parts
+  /// are smaller.
+  bool help(unsigned who);
+
+  static constexpr std::size_t kPlaces = 64;
+
  private:
-  void serve(unsigned who);
-  void take_parts(unsigned who);
+  /// A place for a loop. The loop is written by the thread that holds the place before it
+  /// opens the loop.
+  struct alignas(64) Loop {
+    std::atomic<bool> busy{false};        ///< a loop holds the place
+    std::atomic<std::uint64_t> epoch{0};  ///< odd while the loop is open to helpers
+    std::atomic<unsigned> inside{0};      ///< the helpers in the open loop
+    Signal left;                          ///< raised when the last helper leaves
+    const Part* part = nullptr;
+    std::size_t n = 0;
+    std::size_t grain = 1;
+    std::atomic<std::size_t> next{0};  ///< the first item no thread has claimed
+    std::atomic<std::size_t> stop{0};  ///< the first item of the earliest part that threw; n while none has
+    /// For each thread, the first item of the earliest part it saw throw, and the exception.
+    std::vector<std::pair<std::size_t, std::exception_ptr>> thrown;
+  };
 
-  unsigned threads_;
-  std::vector<std::thread> workers_;
-  std::atomic<bool> busy_{false};        ///< a loop holds the pool
-  std::atomic<std::uint64_t> epoch_{0};  ///< odd while a loop is open to the pool's threads
-  std::atomic<unsigned> inside_{0};      ///< the pool's threads in the open loop
-  std::atomic<bool> quit_{false};
-  Signal wake_;  ///< raised when a loop opens, and when the pool closes
-  Signal left_;  ///< raised when the last of the pool's threads leaves a loop
-  std::atomic<unsigned> running_{0};  ///< the pool's threads that have not ended their loop
+  static bool take_part(Loop& loop, unsigned who);
 
-  // The open loop, written by the thread that holds the pool before it opens the loop.
-  const Part* part_ = nullptr;
-  std::size_t n_ = 0;
-  std::size_t grain_ = 1;
-  std::atomic<std::size_t> next_{0};  ///< the first item no thread has claimed
-  std::atomic<std::size_t> stop_{0};  ///< the first item of the earliest part that threw; n_ while none has
-  /// For each thread, the first item of the earliest part it saw throw, and the exception.
-  std::vector<std::pair<std::size_t, std::exception_ptr>> thrown_;
+  unsigned helpers_;
+  Signal& wake_;
+  std::array<Loop, kPlaces> loops_;
 };
 
 }  // namespace conforma

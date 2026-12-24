@@ -13,7 +13,7 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.1.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.2.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" aria-current="page" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
@@ -271,7 +271,7 @@ print("configured");
 <pre data-output="system.out"><code>configured
 </code></pre>
 </figure>
-<p><strong>Replay (<code>threads: 0</code>, the default).</strong> There are no threads. Messages are handled by whoever waits - <code>await</code>, <code>settle()</code>, the end of the program - one message per step, and the actor that runs next is chosen by a generator seeded from <code>system { seed }</code>. The same seed gives the same interleaving, the same index and the same measurement results. <strong>Pool (<code>threads: N</code>).</strong> N worker threads run actors; an actor with waiting messages is scheduled at most once (an atomic flag), so it runs on one thread at a time. Which of two independent senders is served first is not reproducible; messages from one sender to one receiver are handled in the order they were sent.</p>
+<p><strong>Replay (<code>threads: 0</code>, the default).</strong> There are no threads. Messages are handled by whoever waits - <code>await</code>, <code>settle()</code>, the end of the program - one message per step, and the actor that runs next is chosen by a generator seeded from <code>system { seed }</code>. The same seed gives the same interleaving, the same index and the same measurement results. <strong>Pool (<code>threads: N</code>, or <code>threads: all</code> for a thread for each processor of the machine).</strong> N worker threads run actors; an actor with waiting messages is scheduled at most once (an atomic flag), so it runs on one thread at a time. Which of two independent senders is served first is not reproducible; messages from one sender to one receiver are handled in the order they were sent.</p>
 
 <h3 id="ordering">Ordering and lifecycle</h3>
 <ul>
@@ -362,7 +362,7 @@ print(await Account("ada") ? Deposit(25));
 </div></section>
 <section class="band"><div class="in">
 <h2 id="parallel">Parallel loops and folds</h2>
-<p><code>par_collect(xs, f)</code> (<code>import "std:list";</code>) gives what <code>collect(xs, f)</code> gives, and a compiled program with a pool of threads (<code>system { threads: 4 }</code> or <code>--threads 4</code>) shares the calls out among them: each result goes to the place of its own item, so the list is the same, in the same order, whichever thread ran which call. The interpreter, a program with <code>threads: 0</code> and a WebAssembly program make the calls one after another.</p>
+<p><code>par_collect(xs, f)</code> (<code>import "std:list";</code>) gives what <code>collect(xs, f)</code> gives, and a compiled program with a pool of threads (<code>system { threads: 4 }</code> or <code>--threads 4</code>) shares the calls out among them: each result goes to the place of its own item, so the list is the same, in the same order, whichever thread ran which call. The interpreter, a program with <code>threads: 0</code> and a WebAssembly program make the calls one after another. A <code>par_collect</code> inside <code>f</code> is shared out in the same way: a thread that finds no item left of the outer list takes items of the inner one, so one long item does not keep the others waiting.</p>
 <figure class="code">
 <figcaption><a href="examples/par_collect.conforma">par_collect.conforma</a><span>conforma run par_collect.conforma</span></figcaption>
 <pre data-example="par_collect"><code>import "std:list";
@@ -549,7 +549,8 @@ p43 3 4
 <tr><td>the reply of an ask</td><td>one state word; the first answer wins by compare-exchange</td></tr>
 <tr><td>the file write-ahead log</td><td>a file opened once with <code>O_APPEND</code>; a record is one <code>write</code></td></tr>
 <tr><td>idle workers, a thread waiting for a reply</td><td>spin on a word, or on the clock</td></tr>
-<tr><td>the threads of the pools at shutdown</td><td>each counts itself out as its last step; shutdown spins until the count is 0 (no join)</td></tr>
+<tr><td>a parallel loop</td><td>one of 64 places, taken by compare-exchange; its items are claimed a few at a time by fetch-add, by the thread that started it and by the workers with no message to handle</td></tr>
+<tr><td>the threads of the pool at shutdown</td><td>each counts itself out as its last step; shutdown spins until the count is 0 (no join)</td></tr>
 </tbody></table></div>
 <p>Waiting is a spin: 64 processor pauses, then the thread gives the rest of its time slice away and looks at the word again. A waiter reads the word before it looks for work and a waker changes it after the work is there, so a wake-up cannot be lost. The price of never blocking: a thread with nothing to do keeps asking for its processor, handing it back at once when another thread of the machine wants it.</p>
 <p>A handler that awaits a reply does not block its thread: while it waits, its thread runs only the actor it waits for (and, in a pool, actors whose type promises never to wait), so a valid schedule cannot deadlock. A real cycle - A waits for B while B waits for A - ends in a timeout after <code>ask_timeout</code>, not in a hang. <code>actor Name [mailbox: N]</code> bounds the messages that may wait; a sender to a full mailbox waits for room (in a pool up to the send timeout, in replay mode by running other actors) and otherwise gets <code>MailboxFull</code>, a run-time error at the <code>!</code> or <code>?</code>.</p>
@@ -571,7 +572,7 @@ p43 3 4
 <div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
 <div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<p>Conforma 3.1.0 &middot; MIT License &middot; This site describes release 3.1.0 and the <code>main</code> branch it was made from.</p>
+<p>Conforma 3.2.0 &middot; MIT License &middot; This site describes release 3.2.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
 </div></footer>
 </body>

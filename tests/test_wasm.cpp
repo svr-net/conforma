@@ -33,6 +33,10 @@ TEST(wasm, a_pool_of_threads_is_refused_with_its_place) {
   }
   // The number may be written as arithmetic; the engine reads it the same way.
   CHECK_EQ(refused("system { threads: 1 + 1 }").size(), std::size_t{1});
+  // A thread for each processor is a pool as well.
+  const std::vector<Diagnostic> all = refused("system { threads: all }");
+  CHECK_EQ(all.size(), std::size_t{1});
+  if (!all.empty()) CHECK_MSG(all[0].message.find("`threads: all`") != std::string::npos, all[0].message);
 }
 
 TEST(wasm, a_program_on_one_thread_is_not_refused) {

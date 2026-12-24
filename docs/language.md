@@ -1771,13 +1771,14 @@ written by hand costs.
 
 `par_collect(xs, f)` gives what `collect(xs, f)` gives, and a compiled program with a pool
 of threads (`system { threads: 4 }`, or `--threads 4`) shares the calls out among them: the
-thread that comes to the call and the three of the pool take a few items at a time until
-none is left, and each result goes to the place of its own item, so the list is the same,
-in the same order, whichever thread ran which call. The interpreter, a program with
-`threads: 0` and a WebAssembly program make the calls one after another. Of calls that
-fail, the one reported is that of the first item, as on one thread. A `par_collect` that
-comes while the threads are at work on another - inside `f`, or in an actor on another
-thread - makes its calls on the thread it came on.
+thread that comes to the call and the threads of the pool that have no message to handle
+take a few items at a time until none is left, and each result goes to the place of its own
+item, so the list is the same, in the same order, whichever thread ran which call. The
+interpreter, a program with `threads: 0` and a WebAssembly program make the calls one after
+another. Of calls that fail, the one reported is that of the first item, as on one thread. A
+`par_collect` inside `f` is shared out in the same way: a thread that finds no item left of
+the outer list takes items of the inner one, so that one long item does not keep the others
+waiting.
 
 So `f` gives a value and does nothing else, and the checker sees to it (E0327): `f` is pure
 (no `with`); neither `f` nor a function it calls prints, uses qubits or calls a function
@@ -5133,7 +5134,8 @@ system {
 ```conforma
 system {
   seed: 42,          // seed of the schedule, the index seeds and the measurements
-  threads: 0,        // 0: one thread, replayed exactly by seed; N: a pool of N threads
+  threads: 0,        // 0: one thread, replayed exactly by seed; N: a pool of N threads;
+                     // all: a pool with a thread for each processor of the machine
   ask_timeout: 5s,   // how long an await waits
   entity_idle: 30s,  // idle time after which an entity is passivated
 }
@@ -5356,7 +5358,7 @@ space_mix.conforma:14:26: error[E0301]: the position is a point of the space `Im
 ## Command line
 
 ```
-conforma run <file> [--seed N] [--threads N] [--] [arguments]
+conforma run <file> [--seed N] [--threads N|all] [--] [arguments]
                                                 run a program; what follows the file are its own arguments;
                                                 one that calls C++ is built first and run compiled
 conforma build <file> [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...

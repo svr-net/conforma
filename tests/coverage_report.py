@@ -9,6 +9,12 @@ Writes into <out dir>:
   missing.txt     each file: the lines no run reached, and the functions no run called
   exclusions.txt  each GCOVR_EXCL_LINE and GCOVR_EXCL_START ... GCOVR_EXCL_STOP of src/ and include/, with its reason
 
+A function is counted once, where the sources define it (its file and first line), as a line is: it is
+called when any of what the compiler made of it ran. A template is made once for each type it is used
+with - a ParMap's code for each map of a program, a box for each struct - and a program that uses a type
+in a way its test never takes leaves those copies uncalled while the code they are made from ran; the
+copies are counted too, in summary.txt, and are not a floor.
+
 A percent is rounded down to a tenth, so that 99.96% is not shown as 100.0%.
 """
 
@@ -96,6 +102,8 @@ def main():
     missing_lines = {}
     counted_lines = {}
     uncalled = {}
+    # Each function by where the sources define it: (file, first line) -> (called, a name of it).
+    defined = {}
     for entry in full["files"]:
         name = entry["file"]
         counted = set()
@@ -106,15 +114,20 @@ def main():
             counted.add(line["line_number"])
             if line["count"] == 0:
                 missing.add(line["line_number"])
-        functions = []
         for function in entry["functions"]:
             if function.get("gcovr/excluded"):
                 continue
-            if function["execution_count"] == 0:
-                functions.append((function["lineno"], function["name"]))
+            key = (name, function["lineno"])
+            called, first = defined.get(key, (False, function["name"]))
+            defined[key] = (called or function["execution_count"] > 0, first)
         counted_lines[name] = counted_lines.get(name, set()) | counted
         missing_lines[name] = missing_lines.get(name, set()) | missing
-        uncalled.setdefault(name, []).extend(functions)
+    by_file = {}
+    for (name, lineno), (called, first) in defined.items():
+        covered, total = by_file.get(name, (0, 0))
+        by_file[name] = (covered + (1 if called else 0), total + 1)
+        if not called:
+            uncalled.setdefault(name, []).append((lineno, first))
 
     rows = []
     for f in summary["files"]:
@@ -122,16 +135,17 @@ def main():
         rows.append({
             "file": name,
             "lines": (f["line_covered"], f["line_total"]),
-            "functions": (f["function_covered"], f["function_total"]),
+            "functions": by_file.get(name, (0, 0)),
             "branches": (f["branch_covered"], f["branch_total"]),
         })
     rows.sort(key=lambda r: (-(r["lines"][1] - r["lines"][0]), -(r["functions"][1] - r["functions"][0]), r["file"]))
 
     totals = {
         "lines": (summary["line_covered"], summary["line_total"]),
-        "functions": (summary["function_covered"], summary["function_total"]),
+        "functions": (sum(c for c, _ in by_file.values()), sum(t for _, t in by_file.values())),
         "branches": (summary["branch_covered"], summary["branch_total"]),
     }
+    copies = (summary["function_covered"], summary["function_total"])
 
     with open(os.path.join(out, "totals.txt"), "w", encoding="utf-8") as f:
         for metric in ("lines", "functions", "branches"):
@@ -146,6 +160,9 @@ def main():
         for metric in ("lines", "functions", "branches"):
             covered, total = totals[metric]
             f.write("%-10s %6s%%  %6d of %6d covered, %6d missing\n" % (metric, percent(covered, total), covered, total, total - covered))
+        f.write("\nfunctions: each once, where the sources define it; called when any copy the compiler made of it ran.\n")
+        f.write("The copies, each type a template is made for on its own (measured, not a floor):\n")
+        f.write("%-10s %6s%%  %6d of %6d called,  %6d never\n" % ("copies", percent(*copies), copies[0], copies[1], copies[1] - copies[0]))
         f.write("\n%d files; %d exclusion(s) marked in the sources (exclusions.txt)\n" % (len(rows), len(marked)))
         f.write("files.txt: each file; missing.txt: the lines and functions no run reached\n\n")
 
@@ -173,7 +190,7 @@ def main():
     with open(os.path.join(out, "missing.txt"), "w", encoding="utf-8") as f:
         f.write("What no run reached in src/ and include/, by file, most lines missing first (%s)\n" % version)
         f.write("Lines: line numbers, a range a-b holds no line that ran (lines that hold no code are not counted).\n")
-        f.write("Functions: the first line, and the name.\n")
+        f.write("Functions: the first line, and a name of it (no copy of it was called).\n")
         for r in rows:
             name = r["file"]
             lines = missing_lines.get(name, set())

@@ -86,4 +86,19 @@ Err(the space LinkDictionary holds no dictionary: `links_space` puts one in, `lo
 0-19 linked true whole true | 0..7[]0 | 0-2:Wd 0-6:Xp 1-2:D 2-3:Ss 3-5:O 4-5:D 6-7:RW
    LEFT-WALL@0-0[LEFT-WALL] the@0-3[the] dog@4-7[dog] sees@8-12[sees] a@13-14[a] cat@15-18[cat.n] .@18-19[.] RIGHT-WALL@19-19[RIGHT-WALL]
 [5, 7, 0, 9]
+90
+0..11 1
+  LEFT-WALL-Wd-dog the-D-dog dog-Ss-sees sees-O-cat a-D-cat cat-Mp-in cat-Mv-in in-J-park the-D-park park-Mp-on park-Mv-on on-J-hill a-D-hill
+0..8 1
+  LEFT-WALL-Wd-dog the-D-dog dog-M-in dog-Ss-sees in-J-park the-D-park sees-O-cat a-D-cat
+0..7 4
+  LEFT-WALL-Wd-cat old-A-cat cat-Ss-sees sees-O-dog the-D-dog old-A-dog
+  LEFT-WALL-Wd-cat old-A-cat cat-Ss-sees sees-O-dog the-D-dog old-AN-dog
+  LEFT-WALL-Wd-cat old-AN-cat cat-Ss-sees sees-O-dog the-D-dog old-A-dog
+2..4 1
+  in-J-park the-D-park
+0..27 64
+  LEFT-WALL-Wd-cat old-A-cat cat-Ss-sees sees-O-dog the-D-dog old-A-dog dog-Mp-in dog-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-A-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-A-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-A-park
+  LEFT-WALL-Wd-cat old-A-cat cat-Ss-sees sees-O-dog the-D-dog old-A-dog dog-Mp-in dog-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-A-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-A-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-AN-park
+  LEFT-WALL-Wd-cat old-A-cat cat-Ss-sees sees-O-dog the-D-dog old-A-dog dog-Mp-in dog-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-A-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-A-park park-Mp-on park-Mv-on on-J-hill the-D-hill old-AN-hill hill-Mp-in hill-Mv-in in-J-park the-D-park old-A-park
 exit 0

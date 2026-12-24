@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.3.0
+
+- A compiled program fills lists at once: a loop over a range whose every statement appends what is
+  the same each time round to a list of its own (`for i in 0 .. n { xs.append(0); }`) gives each
+  list its copies in one step. `read_links`, whose tables are such lists, reads 40 KB of web text on
+  one thread in 0.71 s, where 3.2.0 takes 0.80 s (the least of 14 runs of each in turn), with the
+  same linkages.
+
 ## 3.2.0
 
 - A parallel loop inside a part of another - `par_collect` in the function of a `par_collect` -

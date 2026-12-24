@@ -1011,6 +1011,11 @@ inline std::size_t range_count(std::int64_t from, std::int64_t to) noexcept {
   const auto d = static_cast<std::int64_t>(static_cast<std::uint64_t>(to) - static_cast<std::uint64_t>(from));
   return d > 0 ? static_cast<std::size_t>(d) : 0;
 }
+/// `for i in from .. to { append(xs, x); }`: the copies of `x` go to the end of `xs` at once.
+template <class T, class U>
+inline void append_copies(std::vector<T>& xs, std::int64_t from, std::int64_t to, const U& x) {
+  if (from < to) xs.insert(xs.end(), static_cast<std::size_t>(static_cast<std::uint64_t>(to) - static_cast<std::uint64_t>(from)), static_cast<T>(x));
+}
 /// The integer number k of `from .. to`.
 inline std::int64_t range_at(std::int64_t from, std::size_t k) noexcept {
   return static_cast<std::int64_t>(static_cast<std::uint64_t>(from) + static_cast<std::uint64_t>(k));

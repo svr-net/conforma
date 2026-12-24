@@ -2595,6 +2595,7 @@ class Generator {
         break;
       }
       case Stmt::Kind::ForRange: {
+        if (fill_loop(s)) break;
         const std::string from = as(*s.value, make(K::Int)).text;
         const std::string to = as(*s.value2, make(K::Int)).text;
         const std::string name = fresh(s.name);
@@ -2797,6 +2798,67 @@ class Generator {
     std::string out = std::string(is_static ? "static " : "") + ctype(sig.ret) + " " + name + "(cf::Ctx& ctx";
     for (std::size_t i = 0; i < fn.params.size(); ++i) out += ", " + param_decl(sig.params[i].second, first_name(fn.params[i].name), sig.lends(i));
     return out + ")";
+  }
+
+  /// The variable a place starts at when the way to it is fields only (`xs`, `t.rows`), else "".
+  static std::string field_root(const Expr& place) {
+    if (place.kind == Expr::Kind::Ident) return place.text;
+    return place.kind == Expr::Kind::Field ? field_root(*place.args[0]) : std::string();
+  }
+
+  /// Is `e` the same each time round a loop that writes only `written` and whose name is `name`: a number, a Bool, a
+  /// variable that holds one, a conversion of one to an integer type, or an empty list? None can fail or do anything.
+  bool same_each_time(const Expr& e, const std::string& name, const std::set<std::string>& written) const {
+    switch (e.kind) {
+      case Expr::Kind::Int:
+      case Expr::Kind::Float:
+      case Expr::Kind::Bool: return true;
+      case Expr::Kind::List: return e.args.empty();
+      case Expr::Kind::Ident: {
+        if (e.text == name || written.count(e.text) != 0 || lookup(e.text) == nullptr) return false;
+        const Type t = type_of(e);
+        return t.integral() || t.floating() || t.is(K::Bool);
+      }
+      case Expr::Kind::Unary: return e.text == "-" && (e.args[0]->kind == Expr::Kind::Int || e.args[0]->kind == Expr::Kind::Float);
+      case Expr::Kind::Call: {
+        static const std::set<std::string> widths = {"u8", "u16", "u32", "u64", "i8", "i16", "i32"};
+        return e.args.size() == 1 && widths.count(e.text) != 0 && info_.funcs.count(e.text) == 0 && lookup(e.text) == nullptr &&
+               type_of(*e.args[0]).integral() && same_each_time(*e.args[0], name, written);
+      }
+      default: return false;
+    }
+  }
+
+  /// `for i in from .. to { append(xs, 0); append(t.rows, x); }`: every statement of the body appends what is the same each
+  /// time round to a list of its own. Each list then gets its copies at once (cf::append_copies). False, having written
+  /// nothing, for any other loop.
+  bool fill_loop(const Stmt& s) {
+    if (s.body->stmts.empty()) return false;
+    std::set<std::string> written;
+    written_roots(*s.body, written);
+    std::set<std::string> places;
+    for (const auto& inner : s.body->stmts) {
+      if (inner->kind != Stmt::Kind::ExprStmt || !inner->value || inner->value->kind != Expr::Kind::Call) return false;
+      const Expr& add = *inner->value;
+      if (add.text != "append" || add.args.size() != 2) return false;
+      const std::string root = field_root(*add.args[0]);
+      if (root.empty() || root == s.name || lookup(root) == nullptr || !same_each_time(*add.args[1], s.name, written)) return false;
+      const PlaceCode p = build_place(*add.args[0], add.span);
+      if (p.checked || !p.prelude.empty() || !is_vector(ctype(p.type)) || !places.insert(p.text).second) return false;
+    }
+    const std::string from = temp("from");
+    const std::string to = temp("to");
+    line("{");
+    ++indent_;
+    line("const std::int64_t " + from + " = " + as(*s.value, make(K::Int)).text + ", " + to + " = " + as(*s.value2, make(K::Int)).text + ";");
+    for (const auto& inner : s.body->stmts) {
+      const Expr& add = *inner->value;
+      const PlaceCode p = build_place(*add.args[0], add.span);
+      line("cf::append_copies(" + p.text + ", " + from + ", " + to + ", " + as(*add.args[1], elem_of(p.type)).text + ");");
+    }
+    --indent_;
+    line("}");
+    return true;
   }
 
   /// The body of an instance of a kernel of std:list (par_collect, par_fold, par_for and their

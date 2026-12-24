@@ -3272,6 +3272,11 @@ changes `s` or `m`, the loop walks a copy of the string, or of the map's keys or
 made before it starts, as the language says. Writing the same document went from 177-199
 ms to 154-172 ms with this.
 
+A loop over a range whose every statement appends what is the same each time round - a number,
+a `Bool`, a variable that holds one, an empty list - to a list of its own (`for i in 0 .. n {
+xs.append(0); t.rows.append(-1); }`) gives each list its copies at once, with room made for all of
+them, instead of asking for room one item at a time.
+
 The compiler needs a C++20 compiler on the machine that builds (`--cxx`, `$CXX` or
 `c++`) and the runtime (`--runtime DIR`, `$CONFORMA_HOME`, or beside the `conforma`
 binary). The machine that runs the executable needs neither. Conforma does not emit

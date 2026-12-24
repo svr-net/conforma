@@ -145,7 +145,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0 and 3.0.0 are released (3.0.0 by
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0, 3.0.0 and 3.0.1 are released (3.0.1 by
+  pull request 104: a sentence of too many ways resolved part by part; 3.0.0 by
   pull request 103: link grammars read from compiled templates, phrase by phrase; 2.0.0 by
   pull request 101: the link grammars read from a space by a parser in Conforma; 1.5.0 by
   pull request 100: the link grammars of pull request 99; 1.4.0 by
@@ -244,6 +245,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 36 | `export def`: functions C and JavaScript call; `conforma build --lib` builds a static library and a C header, or with `--target wasm` a module and its JavaScript loader (`conformaLoad()`); E0330 (item 7 below, part one) |
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
+| 104 | release 3.0.1: `std:links` cuts a sentence whose phrases can be made in too many ways in two at the punctuation nearest its middle, and resolves each half by itself |
 | 103 | release 3.0.0: `std:links` compiles each definition into a template kept in `LinkDictionary`, reads a sentence from its shortest stretches up into the least-cost linkages that keep the rules, else into its largest phrases, and in stretches that grow on either side (`link_span`, `join_spans`, `read_span`) |
 | 101 | release 2.0.0: `std:links` reads the dictionary from the space `LinkDictionary` (`links_space`, `links_reader`) with a parser written in Conforma, every least-cost linkage kept with no count or order; the C++ search and `links_read` removed; `list.par_collect` runs on the program's threads |
 | 100 | release 1.5.0: the version number and the section `## 1.5.0` of `CHANGELOG.md` (pull request 99); the website describes 1.5.0 |

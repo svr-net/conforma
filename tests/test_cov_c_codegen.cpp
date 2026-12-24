@@ -124,3 +124,26 @@ TEST(cov_codegen, the_javascript_of_a_library_reads_and_gives_every_kind_of_list
   CHECK_MSG(contains(js, "a1 ? 1 : 0"), js);
   CHECK_MSG(contains(js, "new Float64Array(result(r * 8).buffer)"), js);
 }
+
+TEST(cov_codegen, a_loop_that_appends_the_same_each_time_round_gives_each_list_its_copies_at_once) {
+  const std::string cpp = cpp_of(
+      "struct T { rows: List<Int>, wide: List<U64> }\n"
+      "def filled(n: Int, x: U64, y: Float) -> T {\n  var t = T([], []);\n  var ys: List<Float> = [];\n  var cells: List<List<Int>> = [];\n"
+      "  var seen: List<Bool> = [];\n  var small: List<U8> = [];\n"
+      "  for i in 0 .. n {\n    t.rows.append(-1);\n    t.wide.append(x);\n    ys.append(y);\n    cells.append([]);\n    seen.append(false);\n"
+      "    small.append(u8(n));\n  }\n  return t;\n}\nprint(filled(2, u64(1), 0.5));\n");
+  std::size_t copies = 0;
+  for (std::size_t at = 0; (at = cpp.find("cf::append_copies(", at)) != std::string::npos; ++at) ++copies;
+  CHECK_MSG(copies == 6, cpp);
+}
+
+TEST(cov_codegen, a_loop_that_appends_what_can_change_is_left_a_loop) {
+  const std::string start = "def f(n: Int, s: String) {\n  var xs: List<Int> = [];\n  var ys: List<Int> = [];\n  var zs: List<List<Int>> = [[]];\n"
+                            "  var ss: List<String> = [];\n  var k = 0;\n  for i in 0 .. n {\n";
+  const std::string end = "  }\n  print(xs, ys, zs, ss, k);\n}\nf(3, \"a\");\n";
+  for (const char* body : {"xs.append(i);", "xs.append(k + 1);", "xs.append(k); k += 1;", "xs.append(0); xs.append(1);", "zs[0].append(1);", "ys.append(len(xs));",
+                           "ss.append(s);", "zs.append([1]);", "xs.append(-k);", "", "k = 1;", "print(1);", "xs.append(abs(n));"}) {
+    const std::string cpp = cpp_of(start + body + "\n" + end);
+    CHECK_MSG(!cpp.empty() && !contains(cpp, "cf::append_copies("), body << " in:\n" << cpp);
+  }
+}

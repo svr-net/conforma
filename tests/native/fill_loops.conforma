@@ -1,0 +1,67 @@
+// Loops that append what is the same each time round: a compiled program gives each list its copies
+// at once, and the lists are those the loop would have made.
+struct Table {
+  rows: List<Int>,
+  wide: List<U64>,
+  seen: List<Bool>,
+  cells: List<List<Int>>,
+}
+
+def table(n: Int, first: Int) -> Table {
+  let zero = u64(0);
+  var t = Table([], [], [], []);
+  for i in 0 .. n {
+    t.rows.append(-1);
+    t.wide.append(zero);
+    t.seen.append(false);
+    t.cells.append([]);
+  }
+  for i in first .. n * 2 {
+    t.rows.append(first);
+    t.wide.append(u64(first));
+  }
+  return t;
+}
+
+def grown(inout xs: List<Int>, from: Int, to: Int) {
+  for i in from .. to {
+    xs.append(7);
+  }
+}
+
+let t = table(3, 2);
+print(t.rows, t.wide, t.seen, t.cells);
+print(table(0, 0), len(table(1000, 5).rows));
+// ranges that hold nothing, and one that starts below 0
+var xs: List<Int> = [1, 2];
+grown(inout xs, 3, 3);
+grown(inout xs, 3, -3);
+print(xs);
+grown(inout xs, -2, 1);
+print(xs);
+// bytes, numbers and a list of numbers
+var data: List<U8> = [];
+var marks: Vec = [];
+var halves: List<Float> = [];
+for i in 0 .. 4 {
+  data.append(65);
+  marks.append(0.5);
+  halves.append(2);
+}
+print(text(data), marks, halves);
+// what is not the same each time round, or goes to one list twice, is appended item by item
+var mixed: List<Int> = [];
+for i in 0 .. 3 {
+  mixed.append(0);
+  mixed.append(1);
+}
+var sizes: List<Int> = [];
+for i in 0 .. 3 {
+  sizes.append(len(sizes));
+}
+var steps: List<Int> = [];
+for i in 0 .. 3 {
+  steps.append(i);
+  xs.append(0);
+}
+print(mixed, sizes, steps, xs);

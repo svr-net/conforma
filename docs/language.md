@@ -2679,9 +2679,9 @@ Reading is a function of the reader and the text: `read_links` may run in `par_c
 The English dictionary of the Link Grammar project (release 5.12.5: 80,699 words in 102,874
 entries) compiled to 3.15 MB in 153 ms. `links_space` put it into 143,270 entries in 29 to
 42 s (74 s while another program used every core); those saved to 39.5 MB, which loaded in
-0.65 s. On 102 sentences of English web text (FineWeb-Edu, 13.7 KB), reading took 6.7 to 8.3
-s on four threads; on 100 KB of it (831 sentences) 58 to 62 s on four threads and 155 s on
-one, where the project's own parser took 87 s on one thread. That parser checks a random
+0.65 s. On 102 sentences of English web text (FineWeb-Edu, 13.7 KB), reading took 5.1 to 5.5
+s on four threads; on 100 KB of it (831 sentences) 35 to 44 s on four threads and 121 to 122 s
+on one, where the project's own parser took 87 s on one thread. That parser checks a random
 1,000 of a sentence's linkages when it has more (486 of the 831 did); this reader keeps
 every linkage of the least cost, and checked all of them in all but 5 sentences. Of the 906
 sentences and parts of sentences it read there, 213 had no kept linkage that passes the

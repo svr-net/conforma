@@ -36,7 +36,8 @@ Link grammars (`std:links`) are read from a space, by a parser written in Confor
   23.6 s instead of 39.8 s the first time, with the same linkages.
 - A function of `std:list` reached by a name of its own (`list.par_collect`) runs on the
   program's threads, as it does under a plain `import`; it ran on one.
-- 102 sentences of web text read in 6.7 to 8.3 s on four threads, 100 KB of it in 58 to 62 s.
+- 102 sentences of web text read in 5.1 to 5.5 s on four threads, 100 KB of it in 35 to 44 s
+  (121 to 122 s on one thread).
 
 ### Test coverage: a function counted once, where the sources define it
 

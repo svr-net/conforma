@@ -1616,7 +1616,7 @@ match (links_compile(f, "xx")) {
         match (read_links(r, "the dog runs\n12 dog runs")) {
           Ok(found) => {
             for s in found {
-              print(s.start, s.end, s.left_out, s.cost, s.read, s.passes, s.checked, s.whole);
+              print(s.start, s.end, len(s.phrases), s.phrases[0].cost, s.aside, s.linked, s.whole);
               for w in s.words {
                 print(w.form, w.start, w.end, w.entries, w.guessed);
               }
@@ -1654,8 +1654,8 @@ print(links_compile(f, "xx"));
                 "true Err(no link grammar is loaded under the name `lib-links-none`)",
                 "Err(the space LinkDictionary holds no dictionary: `links_space` puts one in, `load_bytes` a saved one)",
                 "Err(no link grammar is loaded under the name `lib-links-none`)",
-                "Ok(42)",
-                "0 12 [] 0 true true true true",
+                "Ok(45)",
+                "0 12 1 0 [] true true",
                 "LEFT-WALL 0 0 [LEFT-WALL] false",
                 "the 0 3 [the] false",
                 "dog 4 7 [dog] false",
@@ -1663,7 +1663,7 @@ print(links_compile(f, "xx"));
                 "0 2 Wd 0 true",
                 "1 2 D 0 true",
                 "2 3 Ss 0 true",
-                "13 24 [] 0 true true true true",
+                "13 24 1 0 [] true true",
                 "LEFT-WALL 13 13 [LEFT-WALL] false",
                 "12 13 15 [<NUMBERS>] true",
                 "dog 16 19 [dog] false",

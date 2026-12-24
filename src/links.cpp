@@ -213,7 +213,7 @@ struct GrammarParts {
   // The affix file's quotation marks and bullets, one character each: a capitalized word after one may be capitalized
   // by convention (and so is read as its lower-case word too).
   std::vector<std::string> quotes, bullets;
-  // The knowledge file (read_knowledge): the rules that a link needs another (also used to prune), the rules that it
+  // The knowledge file (read_knowledge): the rules that a link needs another, the rules that it
   // bars others, the links that must lie on a cycle, the domains, and the domain types that must be bounded.
   std::vector<Rule> rules, bars;
   std::vector<std::vector<std::string>> cycles;
@@ -237,9 +237,6 @@ struct GrammarParts {
   // when capitalized (<marker-common-entity>, the connector XXXGIVEN), or of a name (<marker-entity>, XXXENTITY).
   std::vector<bool> common_entity, entity;
   std::vector<std::uint32_t> left_wall, right_wall, unknown;
-  std::vector<std::vector<std::uint64_t>> rule_triggers;  // per rule: the connectors its trigger names, as bits
-  // Per rule: the pairs of connectors (the left word's, the right word's) that join into a link the rule needs.
-  std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> rule_pairs;
 
   // Names this grammar apart from every other made while the program runs, for what a thread keeps of it.
   const std::uint64_t serial = next_serial();
@@ -281,19 +278,6 @@ bool connectors_join(const Con& a, const Con& b) {
     if (a.lower[i] != '*' && b.lower[i] != '*' && a.lower[i] != b.lower[i]) return false;
   }
   return true;
-}
-
-/// The name of the link two connectors make: the upper-case part, then the subscripts merged (where one is '*' or
-/// missing, the other's letter).
-std::string link_label(const Con& a, const Con& b, const std::vector<std::string>& uppers) {
-  std::string out = uppers[a.upper];
-  const std::size_t n = std::max(a.lower.size(), b.lower.size());
-  for (std::size_t i = 0; i < n; ++i) {
-    const char x = i < a.lower.size() ? a.lower[i] : '*';
-    const char y = i < b.lower.size() ? b.lower[i] : '*';
-    out.push_back(x == '*' ? y : x);
-  }
-  return out;
 }
 
 /// Whether a connector or link name is of a rule's pattern: the upper-case parts are the same, and each letter of the
@@ -1081,37 +1065,6 @@ void GrammarParts::prepare() {
     for (const std::uint32_t a : group) {
       for (const std::uint32_t b : group) {
         if (connectors_join(cons[a], cons[b])) matches[a * stride + b / 64] |= std::uint64_t{1} << (b % 64);
-      }
-    }
-  }
-  rule_triggers.assign(rules.size(), std::vector<std::uint64_t>(stride, 0));
-  rule_pairs.assign(rules.size(), {});
-  std::map<std::string, std::vector<std::pair<std::size_t, const std::string*>>> needs_by_upper;
-  for (std::size_t r = 0; r < rules.size(); ++r) {
-    for (std::uint32_t c = 0; c < n; ++c) {
-      if (of_pattern(rules[r].trigger, cons[c].name)) rule_triggers[r][c / 64] |= std::uint64_t{1} << (c % 64);
-    }
-    for (const std::string& q : rules[r].required) {
-      std::size_t k = 0;
-      while (k < q.size() && is_upper(q[k])) ++k;
-      needs_by_upper[q.substr(0, k)].push_back({r, &q});
-    }
-  }
-  for (const std::vector<std::uint32_t>& group : by_upper) {
-    if (group.empty()) continue;
-    const auto needs = needs_by_upper.find(uppers[cons[group[0]].upper]);
-    if (needs == needs_by_upper.end()) continue;
-    for (const std::uint32_t a : group) {
-      for (const std::uint32_t b : group) {
-        if (!connectors_join(cons[a], cons[b])) continue;
-        const std::string label = link_label(cons[a], cons[b], uppers);
-        std::size_t last = rules.size();
-        for (const auto& [r, q] : needs->second) {
-          if (r != last && of_pattern(*q, label)) {
-            rule_pairs[r].push_back({a, b});
-            last = r;
-          }
-        }
       }
     }
   }
@@ -1992,8 +1945,6 @@ std::string Grammar::dictionary() const {
     w.var(kv->second.size());
     for (const std::uint32_t e : kv->second) w.integer(static_cast<std::int64_t>(e));
   }
-  w.var(g.classes.size());
-  for (const WordClass& k : g.classes) w.text(k.name);
   const auto ids = [&w](const std::vector<std::uint32_t>& xs) {
     w.var(xs.size());
     for (const std::uint32_t x : xs) w.integer(static_cast<std::int64_t>(x));
@@ -2013,7 +1964,6 @@ std::string Grammar::dictionary() const {
   w.var(joins.size());
   for (const std::int64_t x : joins) w.integer(x);
   w.f64(g.max_cost);
-  w.integer(g.short_length);
   w.integer(g.empty_con >= g.cons.size() ? -1 : static_cast<std::int64_t>(g.empty_con));
   const auto flags = [&w](const std::vector<bool>& xs, std::size_t n) {
     w.var(n);
@@ -2026,23 +1976,34 @@ std::string Grammar::dictionary() const {
   for (const std::string& q : g.quotes) w.text(q);
   w.var(g.bullets.size());
   for (const std::string& b : g.bullets) w.text(b);
-  // The rules that a link needs another: the trigger as written, the connectors it names, and the pairs of connectors
-  // (the left word's, the right word's) that make a link it needs.
-  w.var(g.rules.size());
-  for (std::size_t r = 0; r < g.rules.size(); ++r) {
-    w.text(g.rules[r].trigger);
-    std::vector<std::int64_t> trig;
-    for (std::size_t c = 0; c < g.cons.size(); ++c) {
-      if ((g.rule_triggers[r][c / 64] >> (c % 64)) & 1U) trig.push_back(static_cast<std::int64_t>(c));
-    }
-    w.var(trig.size());
-    for (const std::int64_t c : trig) w.integer(c);
-    w.var(g.rule_pairs[r].size() * 2);
-    for (const auto& [a, b] : g.rule_pairs[r]) {
-      w.integer(static_cast<std::int64_t>(a));
-      w.integer(static_cast<std::int64_t>(b));
-    }
+  // The knowledge file's rules, each a line: what it is, then the names of links it is of.
+  std::vector<std::string> rules;
+  const auto line = [&rules](std::string what, const std::vector<std::string>& names) {
+    for (const std::string& x : names) what += " " + x;
+    rules.push_back(std::move(what));
+  };
+  for (const Rule& r : g.rules) line("needs " + r.trigger, r.required);
+  for (const Rule& r : g.bars) line("bars " + r.trigger, r.required);
+  line("starts", g.starters);
+  line("holds", g.urfl_starters);
+  line("between", g.urfl_only_starters);
+  line("left", g.left_starters);
+  line("inside", g.contained);
+  line("ignored", g.ignored);
+  std::vector<std::string> names;
+  for (const std::vector<std::string>& c : g.cycles) names.insert(names.end(), c.begin(), c.end());
+  line("loop", names);
+  names.clear();
+  for (const auto& [pattern, type] : g.domain_types) {
+    names.push_back(pattern);
+    names.emplace_back(1, type);
   }
+  line("types", names);
+  names.clear();
+  for (const char type : g.bounded) names.emplace_back(1, type);
+  line("bounded", names);
+  w.var(rules.size());
+  for (const std::string& x : rules) w.text(x);
   return w.out;
 }
 

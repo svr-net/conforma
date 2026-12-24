@@ -1,6 +1,7 @@
 // A link grammar compiled from a small dictionary, loaded under a name, put into the space LinkDictionary, and text
-// read from that space: every linkage of the least cost, the links all of them have and those some have, and the sets
-// of words left out. The compiled program prints what the interpreter prints.
+// read from that space: every linkage of the least cost whose clauses keep the rules, the links all of them have and
+// those some have, and where no linkage links every word the largest phrases and the words set aside. Stretches of a
+// text read on their own and joined read as the whole. The compiled program prints what the interpreter prints.
 import "std:links";
 import "std:list";
 
@@ -19,10 +20,17 @@ def files() -> Map<String, String> {
   return f;
 }
 
-// A sentence as one line: where it is, whether it was read, passes the checks, was checked whole and is whole, its
-// cost, its links ("*" after one some kept linkage lacks) and the sets of words left out.
+// A sentence as one line: where it is, whether one linkage links its words and it is whole, its phrases (first and last
+// word, heads and cost), the words set aside, and its links ("*" after one some kept linkage lacks).
 def shown(s: Linkage) -> String {
-  var out = str(s.start) + "-" + str(s.end) + " read " + str(s.read) + " passes " + str(s.passes) + " checked " + str(s.checked) + " whole " + str(s.whole) + " cost " + str(s.cost) + " |";
+  var out = str(s.start) + "-" + str(s.end) + " linked " + str(s.linked) + " whole " + str(s.whole) + " |";
+  for p in s.phrases {
+    out = out + " " + str(p.first) + ".." + str(p.last) + str(p.heads) + str(p.cost);
+  }
+  if (len(s.aside) > 0) {
+    out = out + " aside " + str(s.aside);
+  }
+  out = out + " |";
   for l in s.links {
     out = out + " " + str(l.left) + "-" + str(l.right) + ":" + l.label;
     if (l.head != 0) {
@@ -31,9 +39,6 @@ def shown(s: Linkage) -> String {
     if (!l.sure) {
       out = out + "*";
     }
-  }
-  if (len(s.left_out) > 0) {
-    out = out + " | out " + str(s.left_out);
   }
   return out;
 }
@@ -55,6 +60,63 @@ def show(r: LinkReader, text: String) -> Result<Unit, String> {
     print(" ", words(s));
   }
   return Ok();
+}
+
+// Whether the only linkage of a sentence is one the grammar accepts.
+def accepted(s: Linkage) -> Bool {
+  var lefts: List<Int> = [];
+  var rights: List<Int> = [];
+  var labels: List<String> = [];
+  for l in s.links {
+    lefts.append(l.left);
+    rights.append(l.right);
+    labels.append(l.label);
+  }
+  return unwrap_or(links_acceptable("small", len(s.words), lefts, rights, labels), false);
+}
+
+// How many readings of a text differ from the whole when it is read in two stretches cut at each blank, and grown word by
+// word from its last one.
+def joins_that_differ(r: LinkReader, t: String) -> Result<Int, String> {
+  let want = shown(read_span(r, try link_span(r, t, true)));
+  let b = bytes(t);
+  var n = 0;
+  var cuts: List<Int> = [];
+  for i in 0 .. len(b) {
+    if (b[i] == 32) {
+      cuts.append(i);
+      let left = try link_span(r, text(slice(b, 0, i)), true);
+      let right = try link_span(r, text(slice(b, i, len(b))), false);
+      if (shown(read_span(r, try join_spans(r, left, right))) != want) {
+        n += 1;
+      }
+    }
+  }
+  var at = len(b);
+  var grown: List<LinkSpan> = [];
+  cuts = reversed(cuts);
+  cuts.append(0);
+  for i in cuts {
+    let word = try link_span(r, text(slice(b, i, at)), i == 0);
+    if (len(grown) == 0) {
+      grown.append(word);
+    } else {
+      grown[0] = try join_spans(r, word, grown[0]);
+    }
+    at = i;
+  }
+  if (shown(read_span(r, grown[0])) != want) {
+    n += 1;
+  }
+  return Ok(n);
+}
+
+def many(word: String, n: Int) -> String {
+  var out = "";
+  for i in 0 .. n {
+    out = out + word;
+  }
+  return out;
 }
 
 def link_count(r: LinkReader, text: String) -> Int {
@@ -81,7 +143,6 @@ def run() -> Result<Unit, String> with actor_io, io {
   print(links_space("small"));
   print(links_reader("other"));
   let r = try links_reader("small");
-  print("work:", r.work);
   // A reader of a grammar the space does not hold reads nothing.
   var stray = r;
   stray.name = "other";
@@ -119,13 +180,55 @@ def run() -> Result<Unit, String> with actor_io, io {
   try show(r, "the very tall dog runs.");
   try show(r, "the dog says \"");
   try show(r, "the very tall dog runs: the cat runs.");
-  // A sentence that takes more work than the reader allows is cut at the punctuation nearest its middle.
-  var little = r;
-  little.work = 32;
-  try show(little, "the big dog sees the cat: the dog runs in the park.");
-  little.work = 16;
-  try show(little, "the big dog sees the cat: the dog runs in the park.");
-  try show(little, "the big dog sees the cat in the park");
+  // No linkage of every word: the largest phrases, and the words that hang together with nothing set aside.
+  try show(r, "the dog sees in the park a cat runs.");
+  try show(r, "in in in");
+  try show(r, "the the");
+  // The same as a stretch of a text, whose places are its own, and as stretches joined.
+  print(shown(read_span(r, try link_span(r, "the dog sees a cat.", true))));
+  for t in ["the dog sees a cat.", "the big dog runs in the park.", "the dog sees in the park a cat runs.", "the very tall dog runs.", "Cat runs in the park.", "the dog sees \"the cat\"."] {
+    print(joins_that_differ(r, t));
+  }
+  print(words(read_span(r, try join_spans(r, try link_span(r, "the dog", true), try link_span(r, " sees a cat.", false)))));
+  match (link_span(r, "  ", true)) {
+    Ok(_) => {
+      print("read");
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  match (link_span(r, many("dog ", 253), true)) {
+    Ok(_) => {
+      print("read");
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  let half = try link_span(r, many("in ", 127), true);
+  match (join_spans(r, half, half)) {
+    Ok(_) => {
+      print("joined");
+    }
+    Err(e) => {
+      print(e);
+    }
+  }
+  // A sentence of more words than one is read whole with is cut at the punctuation nearest its middle, else in the
+  // middle.
+  for t in [many("in ", 90) + "the dog runs, " + many("in ", 170), many("in ", 260)] {
+    var line = "";
+    for s in try read_links(r, t) {
+      line = line + " " + str(s.start) + "-" + str(s.end) + ":" + str(len(s.words)) + " whole " + str(s.whole) + " phrases " + str(len(s.phrases)) + " aside " + str(len(s.aside));
+    }
+    print(line);
+  }
+  // Every reading of a sentence with one linkage is one the grammar accepts.
+  for t in ["the dog sees a cat.", "the big dog runs in the park.", "see the cat", "the dog says \"", "the dog sees \"the cat\"."] {
+    let found = try read_links(r, t);
+    print(accepted(found[0]));
+  }
   // The space saved, emptied and loaded: the same readings.
   let saved = save_bytes(LinkDictionary);
   renew(LinkDictionary);

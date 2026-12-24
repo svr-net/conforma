@@ -2646,13 +2646,17 @@ The dictionary is read from a space. `links_space(name)` puts the dictionary of 
 of `name` into the space `LinkDictionary`, which the module declares: each kind of word (the
 words with the same entries) and each kind of link a sphere; each word and each end of a
 connector a point inside its kind; each two connectors that join a pair, tagged with the
-name of the link they make; each part of a formula a point, with edges to its parts and its
-cost as a tag; and the dictionary's settings and the knowledge file's rules points, with
-edges to what they name. It gives the number of entries it put in, and puts them in a few
-hundred at a time, so that each call is answered well within the program's ask timeout. The
-space is saved and loaded as any space is (`save_bytes`, `load_bytes`), so a program puts
-the dictionary in once. `links_reader(name)` reads the parser's tables back from the space
-alone; it fails when the space holds no dictionary, or that of another grammar.
+name of the link they make; each definition (a formula, which many entries share) a point,
+with edges to the ends of connectors it links by; and each rule of the knowledge file a
+point, with edges to the kinds of link it names. A definition is compiled as it is put in:
+its formula becomes a template of two small automata, one that takes the links to the left,
+the nearest first, and one that takes those to the right, and which end of the one goes with
+which end of the other at what cost. The template is a tag of the definition's point, so what
+is read is a program made once from the dictionary, and a sentence's words only say which of
+its parts run. `links_space` gives the number of entries it put in. The space is saved and
+loaded as any space is (`save_bytes`, `load_bytes`), so a program puts the dictionary in
+once. `links_reader(name)` reads the parser's tables back from the space alone; it fails when
+the space holds no dictionary, or that of another grammar.
 
 `read_links(reader, text)` splits the text into sentences (at the end of a line, and after a
 full stop, a question or exclamation mark or an ellipsis, before a word that may begin a
@@ -2660,34 +2664,43 @@ sentence) and each sentence into words by the affix file, and reads the sentence
 thread of the program. Each word is given its entries: the dictionary's, or its class's when
 the dictionary does not list it, or those of `<UNKNOWN-WORD>`; a capitalized word where
 capitals are a convention (first, or after a full stop, a colon or a quotation mark) is read
-as its lower-case word too. Connectors that no word in reach could join are dropped, again
-until none is, before a formula is written out; what a formula gives for the words around
-it is kept, shared by every thread, for the sentences to come. A sentence is read into every
-linkage of the least cost, none put before another and none left out by a count: when some
-link every word, those; else, for each set of words left out that holds no other such set,
-the linkages that leave out just it, at the least cost of doing so. Each kept linkage is
-checked by the knowledge file; when some pass, those are kept, and when none does, all of
-them are, and the `Linkage` says so. Link Grammar's own parser then reads with one more word
-left out; this one does not yet. A part of a sentence that many of its linkages share is
-read once for all of them. A sentence that takes more work than the reader's `work` (the
-regions of the search and the sets of words it holds; `LINKS_WORK`, 262,144, unless the
-program changes it) or has more than 254 words is cut in two at the punctuation (a comma,
-semicolon, colon or dash) nearest its middle, and each part is read the same way; a part
-with no punctuation to cut at is left unread. The same text gives the same linkages.
-Reading is a function of the reader and the text: `read_links` may run in `par_collect`.
+as its lower-case word too. The words' templates are trimmed to the links some other word
+could take, and the sentence is read from its shortest stretches up: what a stretch of words
+can link depends on them alone, so a longer one is made from shorter ones, each worked out
+once. The knowledge file's rules are of clauses (the links that hang together from where a
+clause starts), and are checked in the stretch where a clause closes, so a sentence is read
+into every linkage of the least cost among those that keep the rules: none is put before
+another, and none is left out by a count. Such a linkage may cost up to 8 more than the least
+there is when rules are left aside, and a phrase's up to 3; past that the sentence is read as
+phrases, or the phrase as smaller ones.
+
+Where no linkage links every word, the sentence is read as its largest phrases. A phrase is
+a stretch of words that all hang together from one of them, its head, which alone may have
+links still to make farther out; none lies inside another, though two may share words where
+the sentence can be read both ways. A word that hangs together with nothing next to it is
+set aside, and the others are read again as if it were not there: first those next to a
+phrase, since what lies behind one may hang on once it is gone. A sentence of more than 252
+tokens is cut in two at the punctuation (a comma, semicolon, colon or dash) nearest its
+middle, or at its middle, and each part is read the same way. The same text gives the same
+linkages. Reading is a function of the reader and the text: `read_links` may run in
+`par_collect`.
+
+A text need not come whole. `link_span(reader, text, opens)` reads a stretch of a text and
+keeps what each run of its words can link; `join_spans(reader, a, b)` makes one of two that
+follow each other, in which what lies in either is kept and only what spans the seam is
+worked out; and `read_span(reader, span)` reads the stretch as a sentence. So a stretch
+grows on either side, by a word or by another stretch, and however it was put together it is
+read as the whole is. The texts are cut at blanks; `opens` says whether a stretch's first
+word may be capitalized because of where it stands.
 
 The English dictionary of the Link Grammar project (release 5.12.5: 80,699 words in 102,874
-entries) compiled to 3.15 MB in 153 ms. `links_space` put it into 143,270 entries in 29 to
-42 s (74 s while another program used every core); those saved to 39.5 MB, which loaded in
-0.65 s. On 102 sentences of English web text (FineWeb-Edu, 13.7 KB), reading took 5.1 to 5.5
-s on four threads; on 100 KB of it (831 sentences) 35 to 44 s on four threads and 121 to 122 s
-on one, where the project's own parser took 87 s on one thread. That parser checks a random
-1,000 of a sentence's linkages when it has more (486 of the 831 did); this reader keeps
-every linkage of the least cost, and checked all of them in all but 5 sentences. Of the 906
-sentences and parts of sentences it read there, 213 had no kept linkage that passes the
-knowledge file's checks. (All in docker, on the machine these lines were written on.)
-Reading by a link grammar is a search among a sentence's linkages, and its cost grows with
-the cube of a sentence's length.
+entries) compiled to 3.15 MB in 153 ms. `links_space` put it into 100,933 entries in 46 s;
+those saved to 33.1 MB, which loaded in 0.5 to 0.7 s. On 100 KB of English web text
+(FineWeb-Edu), reading took 3.6 to 5.6 s on one thread and 1.6 to 2.1 s on four, with the same
+linkages. Of its 832 sentences and parts, 619 are linked by linkages that keep the knowledge
+file's rules, and of all 20,243 words, 121 are set aside. A sentence of 252 words with no
+punctuation took 6.4 s: what stretches can link grows with the cube of a sentence's length.
+(All in docker, on the machine these lines were written on.)
 
 | Function | Gives |
 |---|---|
@@ -2698,25 +2711,27 @@ the cube of a sentence's length.
 | `links_space(name)` | puts the dictionary of the grammar of `name` into the space `LinkDictionary`: the number of entries (the effect `actor_io`) |
 | `links_reader(name)` | a `LinkReader` of the dictionary in `LinkDictionary`, which must be that of `name` (the effect `actor_io`) |
 | `read_links(reader, text)` | the `Linkage`s of the sentences of a text, or of their parts |
+| `link_span(reader, text, opens)` | a `LinkSpan`: a stretch of a text with what its words can link, to be joined with others |
+| `join_spans(reader, a, b)` | two stretches, the second right after the first, as one |
+| `read_span(reader, span)` | the stretch as a sentence: its `Linkage`, its places those in the stretch |
 | `links_sentences(name, text)` | the sentences of a text as tokens, packed: what `read_links` reads |
 | `links_class(name, word)` | the first word class of the dictionary whose patterns a word matches, "" when none does |
 | `links_acceptable(name, words, lefts, rights, labels)` | whether a linkage of a sentence of `words` words passes the knowledge file's checks |
 | `links_dictionary(name)` | the whole dictionary, packed: what `links_space` puts into the space |
 
 A `Linkage` is one sentence, or one part of a sentence that was cut: its `start` and `end` in
-the text, in bytes, its `words` and the `links` of its kept linkages, the sets of words they
-leave out (`left_out`, each by the words' numbers; none when they link every word), the
-`cost` they share, whether it was `read` (false when it took more work than allowed and had
-no punctuation to cut at: its words are then the text's, without walls, and it has no
-links), whether its kept linkages pass the knowledge file's checks (`passes`), whether every
-one was `checked` (false when there were too many to walk one by one within `work`), and
-whether it is a `whole` sentence. A `LinkedWord` is its `form` as written, its `start` and
-`end` (the walls take no bytes), the `entries` some kept linkage reads it as, and whether it
-was `guessed` (read by its class or as unknown). A `Link` joins the words `left` and `right`
-(their numbers in the sentence, 0 the first) with its `label` ("Ss", "MVp"), says which end
-is the `head` when its connectors mark one (1 the left word, -1 the right, 0 unmarked), and
-whether every kept linkage has it (`sure`) or only some do. A `LinkReader` is the grammar's
-`name` and the `work` a sentence may take; what it holds besides is the module's.
+the text, in bytes, its `words`, the `links` of the kept linkages of its phrases, its
+`phrases` by their first word, the words set `aside` (by their numbers), whether one linkage
+links every word but those (`linked`: it is then the only phrase), and whether it is a
+`whole` sentence. A `LinkPhrase` is its `first` and `last` word, its `heads` (the head in each
+kept linkage; none when it is a whole linkage) and the `cost` its kept linkages share. A
+`LinkedWord` is its `form` as written, its `start` and `end` (the walls take no bytes), the
+`entries` some kept linkage reads it as, and whether it was `guessed` (read by its class or as
+unknown). A `Link` joins the words `left` and `right` (their numbers in the sentence, 0 the
+first) with its `label` ("Ss", "MVp"), says which end is the `head` when its connectors mark
+one (1 the left word, -1 the right, 0 unmarked), and whether every kept linkage of the
+phrases around it has it (`sure`) or only some do. A `LinkReader` is the grammar's `name`;
+what it holds besides is the module's, as is what a `LinkSpan` holds.
 
 ```conforma
 import "std:links";
@@ -2730,7 +2745,7 @@ def run() -> Result<Unit, String> with actor_io, io {
   print(try links_space("tiny"), "entries in LinkDictionary");
   let reader = try links_reader("tiny");
   for s in try read_links(reader, "the big dog sees a cat\nthe cat saw a dog\nthe dog the sees a cat") {
-    print(s.cost, s.passes, s.left_out);
+    print(s.linked, s.phrases[0].cost, s.aside);
     for l in s.links {
       var mark = "";
       if (!l.sure) {
@@ -2739,6 +2754,11 @@ def run() -> Result<Unit, String> with actor_io, io {
       print("  " + s.words[l.left].form + " " + l.label + " " + s.words[l.right].form + mark);
     }
   }
+  // a stretch read, and grown by the one after it
+  let left = try link_span(reader, "the big dog", true);
+  let right = try link_span(reader, " sees a cat", false);
+  let both = read_span(reader, try join_spans(reader, left, right));
+  print(both.linked, len(both.links), both.words[5].start);
   return Ok();
 }
 
@@ -2759,26 +2779,27 @@ prints
 
 ```
 [W, A, D, S, O]
-73 entries in LinkDictionary
-0 true []
+58 entries in LinkDictionary
+true 0 []
   LEFT-WALL Wd dog
   the D dog
   big A dog
   dog Ss sees
   sees O cat
   a D cat
-1 true []
+true 1 []
   LEFT-WALL Wd cat
   the D cat
   cat Ss saw
   saw O dog
   a D dog
-0 true [[3]]
+true 0 [3]
   LEFT-WALL Wd dog
   the D dog
   dog Ss sees
   sees O cat
   a D cat
+true 6 17
 ```
 
 The names of a module are the program's names once it is imported with a plain

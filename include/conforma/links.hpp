@@ -81,8 +81,9 @@ class Grammar {
   std::vector<std::string> entries_of(const std::string& word) const;
 
   /// The whole dictionary, packed for `unpack` into `Dictionary` of std:links: its upper parts, its connectors, its
-  /// formulas as nodes, its entries, its words (by spelling) with their entries, its word classes with theirs, the
-  /// entries of the walls and of an unknown word, and the pairs of connectors that join.
+  /// formulas as nodes, its entries, its words (by spelling) with their entries, the entries of the walls and of an
+  /// unknown word, the pairs of connectors that join, and the knowledge file's rules, a line each: what a line is of
+  /// ("needs", "bars", "starts", "loop", ..), then the names of links it says it of.
   std::string dictionary() const;
   /// The name of the first word class of the dictionary whose patterns a word not in the dictionary matches
   /// ("<CAPITALIZED-WORDS>"), its entries being those the dictionary lists under that name; "" when it matches none.

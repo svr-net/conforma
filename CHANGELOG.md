@@ -5,6 +5,32 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.0.0
+
+Link grammars (`std:links`) are read from compiled templates, phrase by phrase, about 25 times as
+fast, and by linkages that keep the dictionary's rules.
+
+- `links_space(name)` compiles each definition of the dictionary into a template, two small
+  automata for the links to its left and to its right, and keeps it as a tag of the definition's
+  point; the parts of formulas are no entries any more (100,933 entries where there were 143,270,
+  saved to 33.1 MB where it was 39.5 MB). A space saved by 2.0.0 is not read: put the dictionary
+  in again.
+- `read_links` reads a sentence from its shortest stretches up. 100 KB of web text reads in 3.6 to
+  5.6 s on one thread, where it took 121 to 122 s, and in 1.6 to 2.1 s on four, where it took 35
+  to 44 s.
+- The knowledge file's rules are checked in the stretch where a clause closes, so what is kept are
+  the linkages of the least cost among those that keep the rules. 2.0.0 took the least cost first
+  and found 213 of 906 sentences and parts with no linkage that passes.
+- Where no linkage links every word, a sentence is read as its largest phrases, and a word that
+  hangs together with nothing is set aside: nothing is chosen by a count of words left out.
+- A text need not come whole: `link_span` reads a stretch, `join_spans` makes one of two that
+  follow each other by working out only what spans the seam, and `read_span` reads it as a
+  sentence, with the same linkages as the whole.
+- Breaking: a `Linkage` has `phrases` (each a `LinkPhrase` with its `first` and `last` word, its
+  `heads` and its `cost`), `aside` and `linked`; `left_out`, `cost`, `read`, `passes` and `checked`
+  are gone. `LinkReader.work` and `LINKS_WORK` are gone: no sentence is given up on for the work it
+  takes, and one of more than 252 tokens is cut in two.
+
 ## 2.0.0
 
 Link grammars (`std:links`) are read from a space, by a parser written in Conforma.

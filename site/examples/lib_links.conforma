@@ -9,7 +9,7 @@ def run() -> Result<Unit, String> with actor_io, io {
   print(try links_space("tiny"), "entries in LinkDictionary");
   let reader = try links_reader("tiny");
   for s in try read_links(reader, "the big dog sees a cat\nthe cat saw a dog\nthe dog the sees a cat") {
-    print(s.cost, s.passes, s.left_out);
+    print(s.linked, s.phrases[0].cost, s.aside);
     for l in s.links {
       var mark = "";
       if (!l.sure) {
@@ -18,6 +18,11 @@ def run() -> Result<Unit, String> with actor_io, io {
       print("  " + s.words[l.left].form + " " + l.label + " " + s.words[l.right].form + mark);
     }
   }
+  // a stretch read, and grown by the one after it
+  let left = try link_span(reader, "the big dog", true);
+  let right = try link_span(reader, " sees a cat", false);
+  let both = read_span(reader, try join_spans(reader, left, right));
+  print(both.linked, len(both.links), both.words[5].start);
   return Ok();
 }
 

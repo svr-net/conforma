@@ -5,6 +5,22 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.1.0
+
+- `read_links` reads in about half the time on four threads and in about two thirds on one, with
+  the same linkages: 100 KB of web text in 0.9 to 1.2 s on four threads, where it took 1.8 to
+  1.9 s, and in 3.3 to 3.8 s on one, where it took 4.3 to 6.0 s. On 4 MB of web text every
+  linkage is the one 3.0.1 gives. A grammar and a saved dictionary of 3.0.1 are read as before.
+- The classes of the words a dictionary does not list are looked for in one pass over a word's
+  bytes, all of them at once: their patterns are compiled into tables of states when a grammar is
+  compiled or loaded. Splitting 1 MB of web text into tokens takes 0.1 s, where it took 2.6 s;
+  loading the English dictionary's grammar takes 0.16 s, where it took 0.10 s.
+- In a pattern of `4.0.regex`, `\X` is one character of UTF-8, as the Link Grammar project's
+  dictionaries mean it (it was read as the letter X).
+- Breaking for a dictionary that uses them: a pattern of `4.0.regex` may not look around itself
+  (`(?=`, `(?!`, `\b`) or refer back to a group (`\1`); it is refused, with the class it is of.
+  None of the 17 dictionaries of the Link Grammar project's release 5.12.5 does either.
+
 ## 3.0.1
 
 - `read_links` resolves a sentence part by part where its largest phrases can be made in too many

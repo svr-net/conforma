@@ -2631,7 +2631,9 @@ subscripts agree letter by letter. Entries may name macros (`<noun>`), word file
 (`/en/words/words.n.1`) and idioms (`kind_of`); `#define`, `UNLIMITED-CONNECTORS` and
 `LENGTH-LIMIT-n` are read too. Beside it, when given: `4.0.affix` (the punctuation and
 suffixes split off words, quotation marks and bullets), `4.0.regex` (the classes of the
-words the dictionary does not list: numbers, capitalized words, words ending in "-ing"),
+words the dictionary does not list: numbers, capitalized words, words ending in "-ing"; the
+patterns are those of ECMAScript without what looks around itself or back to a group, and `\X`
+is one character of UTF-8),
 `4.0.dialect` (the costs of the named brackets) and `4.0.knowledge` (the checks of a whole
 linkage: which links start a domain, and the links a domain must hold, may not hold, must
 close in a cycle or may not reach past). What is wrong is said with the file and the line.
@@ -2662,7 +2664,8 @@ the space holds no dictionary, or that of another grammar.
 full stop, a question or exclamation mark or an ellipsis, before a word that may begin a
 sentence) and each sentence into words by the affix file, and reads the sentences on every
 thread of the program. Each word is given its entries: the dictionary's, or its class's when
-the dictionary does not list it, or those of `<UNKNOWN-WORD>`; a capitalized word where
+the dictionary does not list it, or those of `<UNKNOWN-WORD>` (the patterns of all classes are
+looked for at once, in one pass over the word's bytes); a capitalized word where
 capitals are a convention (first, or after a full stop, a colon or a quotation mark) is read
 as its lower-case word too. The words' templates are trimmed to the links some other word
 could take, and the sentence is read from its shortest stretches up: what a stretch of words
@@ -2698,13 +2701,13 @@ read as the whole is. The texts are cut at blanks; `opens` says whether a stretc
 word may be capitalized because of where it stands.
 
 The English dictionary of the Link Grammar project (release 5.12.5: 80,699 words in 102,874
-entries) compiled to 3.15 MB in 153 ms. `links_space` put it into 100,933 entries in 46 s;
+entries) compiled to 3.15 MB in 0.2 s. `links_space` put it into 100,933 entries in 46 s;
 those saved to 33.1 MB, which loaded in 0.5 to 0.7 s. On 100 KB of English web text
-(FineWeb-Edu), reading took 3.6 to 5.6 s on one thread and 1.6 to 2.1 s on four, with the same
+(FineWeb-Edu), reading took 3.3 to 3.8 s on one thread and 0.9 to 1.2 s on four, with the same
 linkages. Of its 832 sentences and parts, 619 are linked by linkages that keep the knowledge
-file's rules, and of all 20,243 words, 121 are set aside. A sentence of 252 words with no
-punctuation took 6.4 s: what stretches can link grows with the cube of a sentence's length.
-A heading of 231 words, nearly all capitalized, took 12.2 s and 595 MiB, loading the
+file's rules, and of all 20,243 words, 121 are set aside. A sentence of 250 words with no
+punctuation took 0.9 s: what stretches can link grows with the cube of a sentence's length.
+A heading of 231 words, nearly all capitalized, took 11.6 s and 594 MiB, loading the
 dictionary included.
 (All in docker, on the machine these lines were written on.)
 

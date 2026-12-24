@@ -4591,7 +4591,11 @@ private def phrases_in(r: LinkReader, x: LinkSpan, tried: Bool, whole: Bool, ino
           return linkage_of(r.tables, x.words, x.entries, [KeptPhrase(1, s.n - 1, k)], at, true, whole);
         }
       }
-      parts = kept_phrases(r, s, p, inout c);
+      var stops: List<Bool> = [false];
+      for i in 1 .. s.n {
+        stops.append(cuts_after(x.words[at[i]].form));
+      }
+      parts = kept_phrases(r, s, p, stops, inout c);
       var held: List<Bool> = [];
       for i in 0 .. s.n + 1 {
         held.append(false);
@@ -8390,6 +8394,10 @@ private def has_node(n: Nodes, i: Int) -> Bool {
 // How much more than the least a linkage may cost for the rules to be kept, in thousandths: a whole one, and a phrase.
 private const WHOLE_SLACK: Int = 8000;
 private const PHRASE_SLACK: Int = 3000;
+// The most that is worked out while the phrases of a part of a sentence are sought, in ways a part of one is made. The
+// sentences of four megabytes of web pages take less than half of it each; a heading of two hundred capitalized words, any
+// of which may hang together, takes seventeen times it.
+private const MOST_WORK: Int = 2097152;
 
 // The least-cost linkages of a whole sentence, from its word `first`, whose clauses keep the rules: first those of the
 // least cost of all; when none of them does, the least cost at which one does is sought, and all of that cost are kept.
@@ -8425,26 +8433,46 @@ private struct KeptPhrase {
 
 // The largest phrases of a sentence whose clauses keep the rules, for a sentence whose first word is an empty one: a
 // phrase is a stretch of words that all hang together from one of them, its head, which alone may have links still
-// open. None lies inside another.
-private def kept_phrases(r: LinkReader, s: Sent, c: Spans, inout cl: Clauses) -> List<KeptPhrase> {
+// open. None lies inside another. `stops`: the words after which a part that takes too much is cut.
+private def kept_phrases(r: LinkReader, s: Sent, c: Spans, stops: List<Bool>, inout cl: Clauses) -> List<KeptPhrase> {
   var out: List<KeptPhrase> = [];
   let rights = rights_of(s, c);
   number_rules(r.rules, s, inout cl);
-  var q = items_of(s);
-  // the nodes of the least cost, and what the least cost that keeps the rules is made of: phrases share them
-  var n = nodes();
-  var f = nodes();
   // per first word the last word of the farthest phrase that starts there or before
   var far: List<Int> = [];
   for i in 0 .. s.n + 1 {
     far.append(0);
   }
-  var long = s.n - 1;
+  phrases_between(r, s, c, rights, stops, 1, s.n - 1, inout cl, inout far, inout out);
+  return out;
+}
+
+// Those from word `from` to word `to`, resolved part by part: where a part takes too much it is cut in two and each half is
+// read by itself, cut again if it has to be. No phrase reaches over a cut.
+private def phrases_between(r: LinkReader, s: Sent, c: Spans, rights: List<List<Int>>, stops: List<Bool>, from: Int, to: Int, inout cl: Clauses, inout far: List<Int>, inout out: List<KeptPhrase>) {
+  let resolved = phrases_of_part(r, s, c, rights, from, to, inout cl, inout far, inout out);
+  if (!resolved) {
+    let cut = middle_stop(stops, from, to);
+    phrases_between(r, s, c, rights, stops, from, cut, inout cl, inout far, inout out);
+    phrases_between(r, s, c, rights, stops, cut + 1, to, inout cl, inout far, inout out);
+  }
+}
+
+// The largest phrases of a part, from the longest down: false when that takes more than MOST_WORK, with those found so far.
+private def phrases_of_part(r: LinkReader, s: Sent, c: Spans, rights: List<List<Int>>, from: Int, to: Int, inout cl: Clauses, inout far: List<Int>, inout out: List<KeptPhrase>) -> Bool {
+  var q = items_of(s);
+  // the nodes of the least cost, and what the least cost that keeps the rules is made of: phrases share them
+  var n = nodes();
+  var f = nodes();
+  var long = to - from + 1;
   while (long >= 1) {
-    for a in 1 .. s.n - long + 1 {
+    for a in from .. to - long + 2 {
       let e = a + long - 1;
       if (far[a] >= e) {
         continue;
+      }
+      if (long > 1 && len(q.da) + len(n.ma) + len(f.ma) > MOST_WORK) {
+        return false;
       }
       let top = phrase_part(r.tables, r.templates, s, c, inout q, a, e, rights);
       if (top < 0) {
@@ -8468,7 +8496,21 @@ private def kept_phrases(r: LinkReader, s: Sent, c: Spans, inout cl: Clauses) ->
     }
     long -= 1;
   }
-  return out;
+  return true;
+}
+
+// The word after which the part from `from` to `to` is cut: the punctuation nearest its middle, or its middle where none
+// stands in the half around it.
+private def middle_stop(stops: List<Bool>, from: Int, to: Int) -> Int {
+  var cut = (from + to) / 2;
+  var off = (to - from) / 2;
+  for k in from .. to {
+    if (stops[k] && abs(2 * k - from - to) < off) {
+      off = abs(2 * k - from - to);
+      cut = k;
+    }
+  }
+  return cut;
 }
 
 // The links of every linkage under a node, those of some, and the entries their words are read as.

@@ -1,0 +1,44 @@
+// A sentence whose words can hang together in more ways than are worked out at once is resolved part by part: it is cut at
+// the punctuation nearest its middle, here inside the numbers, and each half is read by itself. The words before the
+// numbers have millions of ways, all but one of them dearer; the interpreter takes minutes over them, so only the
+// compiled program runs.
+import "std:links";
+
+def files() -> Map<String, String> {
+  var f: Map<String, String> = map();
+  f["xx/4.0.dict"] = "<UNKNOWN-WORD>: {A-} & {[@B-]0.5} & {[@C-]0.5} & {[@D-]0.5} & {[@E-]0.5} & {A+} & {[@B+]0.5} & {[@C+]0.5} & {[@D+]0.5} & {[@E+]0.5};\n<NUMBERS>: {N-} & {N+};\n<CAPITALIZED-WORDS>: {P-} & {P+};\n\",\": {N-} & {N+};\nLEFT-WALL: W+;\nRIGHT-WALL: V-;\n";
+  f["xx/4.0.affix"] = "\",\": RPUNC+;\n";
+  f["xx/4.0.regex"] = "<NUMBERS>: /^[0-9]+$/\n<CAPITALIZED-WORDS>: /^[A-Z][a-z]+$/\n";
+  return f;
+}
+
+def many(word: String, n: Int) -> String {
+  var out = "";
+  for i in 0 .. n {
+    out = out + word;
+  }
+  return out;
+}
+
+def run() -> Result<Unit, String> with actor_io, io {
+  try links_load("lists", try links_compile(files(), "xx"));
+  try links_space("lists");
+  let r = try links_reader("lists");
+  for s in try read_links(r, many("oak ", 100) + many("7 ", 20) + "7, " + many("7 ", 60) + many("Rome ", 50)) {
+    print("linked", s.linked, "whole", s.whole, "words", len(s.words), "links", len(s.links), "aside", s.aside);
+    for p in s.phrases {
+      print(" ", p.first, p.last, len(p.heads), p.cost);
+    }
+  }
+  return Ok();
+}
+
+def main() with actor_io, io {
+  match (run()) {
+    Ok() => {
+    }
+    Err(e) => {
+      print("error:", e);
+    }
+  }
+}

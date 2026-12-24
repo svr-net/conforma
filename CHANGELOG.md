@@ -5,6 +5,14 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.0.1
+
+- `read_links` resolves a sentence part by part where its largest phrases can be made in too many
+  ways: it is cut in two at the punctuation nearest its middle, and each half is read by itself,
+  cut again if it has to be. A heading of 231 words, nearly all capitalized, reads in 12.2 s and
+  595 MiB, loading the dictionary included, where it took 68.5 s and 1,728 MiB; the other 40,881
+  sentences of 4.3 MB of web text read as before.
+
 ## 3.0.0
 
 Link grammars (`std:links`) are read from compiled templates, phrase by phrase, about 25 times as

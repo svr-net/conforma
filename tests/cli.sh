@@ -65,6 +65,8 @@ has "E0300" "$tmp/repl.txt" "repl: an error does not end the session"
 
 "$bin" run --threads 2 "$examples/semantic_search.conforma" > "$tmp/out.txt" 2>&1 || fail "run --threads 2"
 if cmp -s "$tmp/out.txt" "$examples/semantic_search.expected"; then echo "ok    run --threads 2 prints the same"; else fail "run --threads 2 printed something else"; fi
+"$bin" run --threads all "$examples/semantic_search.conforma" > "$tmp/out.txt" 2>&1 || fail "run --threads all"
+if cmp -s "$tmp/out.txt" "$examples/semantic_search.expected"; then echo "ok    run --threads all prints the same"; else fail "run --threads all printed something else"; fi
 
 "$bin" run --seed 1 "$examples/quantum.conforma" > "$tmp/a.txt" 2>&1
 "$bin" run --seed 1 "$examples/quantum.conforma" > "$tmp/b.txt" 2>&1
@@ -457,6 +459,7 @@ options() {
 }
 options "--seed needs a number" run --seed x f.conforma
 options "--seed needs a number" run --seed
+options "--threads needs a number" run --threads some f.conforma
 options "-o needs a file name" build f.conforma -o
 options "--store needs a directory" run --store
 options "--cxx needs a value" build --cxx

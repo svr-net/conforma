@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -151,11 +152,57 @@ TEST(common, a_spin_word_admits_one_thread_at_a_time) {
   CHECK_EQ(plain, 200000ll);
 }
 
+TEST(common, the_processors_are_counted_from_one_to_256) {
+  CHECK(conforma::processors() >= 1u);
+  CHECK(conforma::processors() <= 256u);
+}
+
 // --- the threads a loop is shared out among (KernelPool) ---------------------------------
 
+namespace {
+
+/// Threads that do nothing but help with loops, as the idle threads of an actor system do.
+struct Helpers {
+  conforma::Signal wake;
+  conforma::KernelPool pool;
+  std::atomic<bool> quit{false};
+  std::vector<std::thread> threads;
+
+  explicit Helpers(unsigned n) : pool(n, wake) {
+    for (unsigned who = 1; who <= n; ++who) {
+      threads.emplace_back([this, who] {
+        for (;;) {
+          const std::uint32_t seen = wake.seen();
+          if (pool.help(who)) continue;
+          if (quit.load(std::memory_order_acquire)) return;
+          wake.wait(seen);
+        }
+      });
+    }
+  }
+  ~Helpers() {
+    quit.store(true, std::memory_order_release);
+    wake.raise();
+    for (std::thread& thread : threads) thread.join();
+  }
+};
+
+/// Waits until `count` is `wanted`, at most 60 s: whether it came to that.
+bool comes_to(const std::atomic<int>& count, int wanted) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (count.load(std::memory_order_acquire) < wanted) {
+    if (std::chrono::steady_clock::now() > end) return false;
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+}  // namespace
+
 TEST(kernel, a_loop_is_shared_out_and_each_item_runs_once) {
-  conforma::KernelPool pool(4);
-  CHECK_EQ(pool.threads(), 4u);
+  Helpers three(3);
+  conforma::KernelPool& pool = three.pool;
+  CHECK_EQ(pool.helpers(), 3u);
   for (int round = 0; round < 200; ++round) {
     const std::size_t n = 1000 + static_cast<std::size_t>(round) * 37;
     std::vector<std::atomic<int>> hits(n);
@@ -172,7 +219,8 @@ TEST(kernel, a_loop_is_shared_out_and_each_item_runs_once) {
 }
 
 TEST(kernel, the_error_told_is_that_of_the_first_part_that_throws) {
-  conforma::KernelPool pool(4);
+  Helpers three(3);
+  conforma::KernelPool& pool = three.pool;
   for (int round = 0; round < 50; ++round) {
     std::vector<std::atomic<int>> done(4000);
     std::string told;
@@ -199,32 +247,84 @@ TEST(kernel, the_error_told_is_that_of_the_first_part_that_throws) {
   CHECK_EQ(sum.load(), 4950L);
 }
 
-TEST(kernel, a_loop_started_while_the_pool_is_busy_runs_on_its_caller) {
-  conforma::KernelPool pool(3);
-  // From inside a part: the pool is taken, so the inner loop is left to its caller.
-  std::atomic<int> left_to_caller{0};
-  CHECK(pool.run(64, 1, [&](unsigned, std::size_t, std::size_t) {
-    if (!pool.run(10, 1, [](unsigned, std::size_t, std::size_t) {})) left_to_caller.fetch_add(1, std::memory_order_relaxed);
+TEST(kernel, a_loop_inside_a_part_is_shared_out_too) {
+  Helpers three(3);
+  conforma::KernelPool& pool = three.pool;
+  // One part, and in it a loop of four parts that wait for each other: it ends only when four
+  // threads are in it at once, the one the outer part runs on and the three helpers.
+  std::atomic<int> met{0};
+  std::atomic<int> together{0};
+  CHECK(pool.run(1, 1, [&](unsigned, std::size_t, std::size_t) {
+    CHECK(pool.run(4, 1, [&](unsigned, std::size_t, std::size_t) {
+      met.fetch_add(1, std::memory_order_acq_rel);
+      if (comes_to(met, 4)) together.fetch_add(1, std::memory_order_relaxed);
+    }));
   }));
-  CHECK_EQ(left_to_caller.load(), 64);
-  // From several threads at once: each loop runs, on the pool or on the thread that started it.
+  CHECK_EQ(together.load(), 4);
+  // Loops three deep, each item once.
+  std::atomic<long> sum{0};
+  CHECK(pool.run(20, 1, [&](unsigned, std::size_t a, std::size_t) {
+    CHECK(pool.run(20, 1, [&](unsigned, std::size_t b, std::size_t) {
+      CHECK(pool.run(20, 3, [&](unsigned, std::size_t begin, std::size_t end) {
+        for (std::size_t c = begin; c < end; ++c) sum.fetch_add(static_cast<long>(a * 400 + b * 20 + c), std::memory_order_relaxed);
+      }));
+    }));
+  }));
+  CHECK_EQ(sum.load(), 8000L * 7999 / 2);
+  // What a part of the inner loop throws comes out of the outer one, of the first part that throws.
+  std::string told;
+  try {
+    (void)pool.run(8, 1, [&](unsigned, std::size_t a, std::size_t) {
+      (void)pool.run(8, 1, [&](unsigned, std::size_t b, std::size_t) {
+        if (a >= 2 && b >= 3) throw std::runtime_error(std::to_string(a) + "." + std::to_string(b));
+      });
+    });
+  } catch (const std::runtime_error& e) {
+    told = e.what();
+  }
+  CHECK_EQ(told, std::string("2.3"));
+}
+
+TEST(kernel, loops_of_several_threads_are_open_at_once) {
+  Helpers two(2);
+  conforma::KernelPool& pool = two.pool;
   std::atomic<long> sum{0};
   std::vector<std::thread> callers;
   for (int t = 0; t < 4; ++t) {
     callers.emplace_back([&pool, &sum] {
       for (int k = 0; k < 100; ++k) {
         std::atomic<long> local{0};
-        const conforma::KernelPool::Part part = [&local](unsigned, std::size_t begin, std::size_t end) {
+        CHECK(pool.run(1000, 0, [&local](unsigned, std::size_t begin, std::size_t end) {
           for (std::size_t i = begin; i < end; ++i) local.fetch_add(static_cast<long>(i), std::memory_order_relaxed);
-        };
-        if (!pool.run(1000, 0, part)) part(0, 0, 1000);
+        }));
         sum.fetch_add(local.load(), std::memory_order_relaxed);
       }
     });
   }
   for (std::thread& caller : callers) caller.join();
   CHECK_EQ(sum.load(), 4L * 100 * 499500);
-  // A pool of one thread has none of its own: every loop is left to its caller.
-  conforma::KernelPool one(1);
-  CHECK(!one.run(10, 0, [](unsigned, std::size_t, std::size_t) {}));
+}
+
+TEST(kernel, a_loop_without_a_place_or_a_helper_is_left_to_its_caller) {
+  // Loops one inside the other until every place is taken: the next is left to its caller.
+  Helpers one(1);
+  int open = 0;
+  const std::function<void()> deeper = [&] {
+    if (one.pool.run(1, 1, [&](unsigned, std::size_t, std::size_t) {
+          ++open;
+          deeper();
+        })) {
+      return;
+    }
+    CHECK_EQ(open, static_cast<int>(conforma::KernelPool::kPlaces));
+  };
+  deeper();
+  CHECK_EQ(open, static_cast<int>(conforma::KernelPool::kPlaces));
+  // The places are free again.
+  CHECK(one.pool.run(10, 0, [](unsigned, std::size_t, std::size_t) {}));
+  // Without helpers every loop is left to its caller, and there is nothing to help with.
+  conforma::Signal wake;
+  conforma::KernelPool none(0, wake);
+  CHECK(!none.run(10, 0, [](unsigned, std::size_t, std::size_t) {}));
+  CHECK(!none.help(0));
 }

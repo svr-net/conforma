@@ -13,6 +13,7 @@
 //    lanes once more; a producer that pushed in between either sees the flag
 //    still set (the consumer will find the message) or wins the flag itself.
 #include "conforma/actor.hpp"
+#include "conforma/kernel.hpp"
 #include "conforma/space_file.hpp"
 #include "id_trie.hpp"
 
@@ -1299,11 +1300,12 @@ struct ActorSystem::Impl {
 
   std::unique_ptr<RunQueue> ring;
   std::vector<std::thread> workers;
+  std::unique_ptr<KernelPool> loops;  ///< what the workers take parts of while no actor is runnable
   std::thread sweeper;
   /// The threads of the pool (workers and the sweeper) that have not left yet: shutdown
   /// spins until it is 0 instead of joining them.
   std::atomic<unsigned> running{0};
-  Signal wake;  ///< moved when a cell enters the run queue: idle workers spin on it
+  Signal wake;  ///< moved when a cell enters the run queue or a loop opens: idle workers spin on it
   Signal idle;  ///< moved when the last pending message is done: run_until_idle spins on it
   std::atomic<bool> stopping{false};
   std::atomic<bool> shut{false};
@@ -1535,11 +1537,13 @@ struct ActorSystem::Impl {
     return step();
   }
 
-  void worker_loop() {
+  /// Worker number `who`, from 1 on. Actors come before the parts of loops: after each part it
+  /// looks for a message first.
+  void worker_loop(unsigned who) {
     tl_pool_of = this;
     for (;;) {
       const std::uint32_t seen = wake.seen();
-      if (help_one()) continue;
+      if (help_one() || loops->help(who)) continue;
       if (stopping.load(std::memory_order_acquire)) break;
       wake.wait(seen);
     }
@@ -1970,12 +1974,15 @@ ActorSystem::ActorSystem(SystemConfig config) : config_(std::move(config)), impl
     impl_->workers.reserve(threads);
     const bool sweeps = config_.sweep_interval.count() > 0;
     impl_->running.store(threads + (sweeps ? 1u : 0u), std::memory_order_release);
-    for (unsigned i = 0; i < threads; ++i) impl_->workers.emplace_back([impl = impl_.get()] { impl->worker_loop(); });
+    impl_->loops = std::make_unique<KernelPool>(threads, impl_->wake);
+    for (unsigned who = 1; who <= threads; ++who) impl_->workers.emplace_back([impl = impl_.get(), who] { impl->worker_loop(who); });
     if (sweeps) impl_->sweeper = std::thread([impl = impl_.get()] { impl->sweeper_loop(); });
   }
 }
 
 ActorSystem::~ActorSystem() { shutdown(); }
+
+KernelPool* ActorSystem::loops() const noexcept { return impl_->loops.get(); }
 
 void ActorSystem::register_virtual_actor(std::string type, ActorFactory factory, ActorOptions options) {
   if (!factory) throw ActorError("the actor type " + type + " needs a factory");

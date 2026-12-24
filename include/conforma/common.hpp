@@ -17,7 +17,7 @@
 
 namespace conforma {
 
-inline constexpr const char* kVersion = "3.1.0";
+inline constexpr const char* kVersion = "3.2.0";
 
 /// xoshiro256** seeded through SplitMix64. Not cryptographic.
 class Rng {
@@ -44,6 +44,9 @@ class Rng {
  private:
   std::array<std::uint64_t, 4> s_{};
 };
+
+/// The processors this process may run on, 1 to 256: the threads of `threads: all`.
+unsigned processors() noexcept;
 
 // --- waiting without locks and without blocking -----------------------------------
 // The library holds no mutex, no condition variable and no lock of the standard

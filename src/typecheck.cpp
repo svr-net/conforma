@@ -1397,7 +1397,8 @@ struct Checker::Impl {
         if (kv.key == "seed") {
           check_number_setting(kv, 0, 9e15, true);
         } else if (kv.key == "threads") {
-          check_number_setting(kv, 0, 256, true);
+          // a number, or `all`: a thread for each processor of the machine
+          if (kv.value->kind != Expr::Kind::Ident || kv.value->text != "all") check_number_setting(kv, 0, 256, true);
         } else if (kv.key == "ask_timeout" || kv.key == "sweep" || kv.key == "entity_idle") {
           check_duration_setting(kv);
         } else if (kv.key == "store") {

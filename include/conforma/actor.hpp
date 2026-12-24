@@ -61,6 +61,8 @@
 
 namespace conforma {
 
+class KernelPool;
+
 /// A typed message: a type name plus argument values, optionally with an
 /// immutable structured payload.
 struct ActorMessage {
@@ -429,6 +431,9 @@ class ActorSystem {
   /// Requests passivation of every actor idle for at least its idle_timeout.
   /// Returns the number of requests issued.
   std::size_t sweep_idle();
+  /// The loops the threads of the pool take parts of while they have no message to handle
+  /// (kernel.hpp); null in deterministic mode, which has no threads.
+  KernelPool* loops() const noexcept;
   /// Advances the clock used for idleness (the whole clock in deterministic
   /// mode, an offset on top of the steady clock in threaded mode).
   void advance_time(std::chrono::nanoseconds delta);

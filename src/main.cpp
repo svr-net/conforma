@@ -1,9 +1,9 @@
 // conforma - command-line driver.
 //
-//   conforma run <file> [--seed N] [--threads N] [--store DIR] [--verbose] [--] [the program's arguments]
+//   conforma run <file> [--seed N] [--threads N|all] [--store DIR] [--verbose] [--] [the program's arguments]
 //   conforma check <file> [--json]
 //   conforma fmt <file> [--write | --check]
-//   conforma explain <file> [--ir] [--json] [--seed N] [--threads N] [--store DIR]
+//   conforma explain <file> [--ir] [--json] [--seed N] [--threads N|all] [--store DIR]
 //   conforma export-qasm <file> [-o out.qasm] [--seed N] [--store DIR]
 //   conforma build <file> [-o program] [--target wasm] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]... [--lib]
 //   conforma emit-cpp <file> [-o out.cpp] [--lib]
@@ -41,7 +41,7 @@ using conforma::Diagnostic;
 const char* const kUsage =
     "usage: conforma <command> [arguments]\n"
     "\n"
-    "  run <file> [--seed N] [--threads N] [--store DIR] [--verbose] [--] [arguments]\n"
+    "  run <file> [--seed N] [--threads N|all] [--store DIR] [--verbose] [--] [arguments]\n"
     "                                            run a program (threads 0, the default, replays by seed); what\n"
     "                                            follows the file, or `--`, are the program's own arguments;\n"
     "                                            DIR keeps the state of its actors (as `system { store }`); a\n"
@@ -145,7 +145,12 @@ Args parse_args(int argc, char** argv) {
     } else if (arg == "--seed") {
       if (number(value)) args.seed = value;
     } else if (arg == "--threads") {
-      if (number(value)) args.threads = static_cast<unsigned>(value > 256 ? 256 : value);
+      if (i + 1 < argc && std::string_view(argv[i + 1]) == "all") {
+        args.threads = conforma::processors();
+        ++i;
+      } else if (number(value)) {
+        args.threads = static_cast<unsigned>(value > 256 ? 256 : value);
+      }
     } else if (arg == "--n") {
       if (number(value)) args.n = static_cast<std::size_t>(value);
     } else if (arg == "--dim") {

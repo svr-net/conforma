@@ -30,6 +30,8 @@ void spin_pause() noexcept {
 #endif
 }
 
+unsigned processors() noexcept { return std::clamp(std::thread::hardware_concurrency(), 1u, 256u); }
+
 void Backoff::pause() noexcept {
   if (spins_ < 64) {
     ++spins_;

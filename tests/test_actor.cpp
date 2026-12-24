@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "conforma/actor.hpp"
+#include "conforma/kernel.hpp"
 #include "conforma/space_file.hpp"
 #include "test_framework.hpp"
 
@@ -142,6 +143,26 @@ TEST(actor, ask_propagates_the_handler_exception) {
   }
   CHECK_EQ(what, std::string("boom"));
   CHECK_EQ(system.stats(id).failures, std::uint64_t{1});
+}
+
+TEST(actor, idle_threads_of_the_pool_take_parts_of_loops) {
+  // Without threads there is no one to help.
+  ActorSystem alone(det());
+  CHECK(alone.loops() == nullptr);
+  // Four parts that wait for each other: this thread and the three of the pool are in them at
+  // the same moment, or the loop does not end before the time is over.
+  ActorSystem sys(pool(3));
+  CHECK(sys.loops() != nullptr);
+  CHECK_EQ(sys.loops()->helpers(), 3u);
+  std::atomic<int> met{0};
+  std::atomic<int> together{0};
+  CHECK(sys.loops()->run(4, 1, [&](unsigned, std::size_t, std::size_t) {
+    met.fetch_add(1, std::memory_order_acq_rel);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (met.load(std::memory_order_acquire) < 4 && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+    if (met.load(std::memory_order_acquire) == 4) together.fetch_add(1, std::memory_order_relaxed);
+  }));
+  CHECK_EQ(together.load(), 4);
 }
 
 TEST(actor, unknown_type_is_refused) {

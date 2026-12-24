@@ -13,7 +13,7 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.1.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.2.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" aria-current="page" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
@@ -24,9 +24,9 @@
 <section class="band b2"><div class="in">
 <h2 id="install">Install a release</h2>
 <p>Each release from 0.2.1 on carries a build for Linux x86_64 beside the source (releases 0.1.0 and 0.2.0 are the source alone): <code>conforma-&lt;version&gt;-linux-x86_64.tar.gz</code> and its checksum <code>conforma-&lt;version&gt;-linux-x86_64.tar.gz.sha256</code>. Download both from the page of the <a href="https://github.com/svr-net/conforma/releases/tag/v1.5.0">release 1.5.0</a>, then, in the directory they are in:</p>
-<pre data-lang="sh"><code>sha256sum -c conforma-3.1.0-linux-x86_64.tar.gz.sha256
-tar -xzf conforma-3.1.0-linux-x86_64.tar.gz
-export PATH="$PWD/conforma-3.1.0/bin:$PATH"
+<pre data-lang="sh"><code>sha256sum -c conforma-3.2.0-linux-x86_64.tar.gz.sha256
+tar -xzf conforma-3.2.0-linux-x86_64.tar.gz
+export PATH="$PWD/conforma-3.2.0/bin:$PATH"
 conforma --version
 </code></pre>
 <p>The tree is used from wherever it is unpacked, and a link to <code>bin/conforma</code> from a directory of the <code>PATH</code> does as well: <code>conforma build</code> finds its headers (<code>include/</code>) and its library (<code>lib/libconforma.a</code>) from the place of the binary itself. The tarball also holds the README, the changelog, the license and <code>docs/language.md</code>.</p>
@@ -93,7 +93,7 @@ node first.js Ada Grace
 </div></section>
 <section class="band"><div class="in">
 <h2 id="commands">The commands</h2>
-<pre data-lang="text"><code>conforma run &lt;file&gt; [--seed N] [--threads N] [--store DIR] [--verbose] [--] [arguments]
+<pre data-lang="text"><code>conforma run &lt;file&gt; [--seed N] [--threads N|all] [--store DIR] [--verbose] [--] [arguments]
 conforma build &lt;file&gt; [-o program] [--runtime DIR] [--cxx COMPILER] [--keep-cpp] [--link ARG]...
 conforma build --target wasm &lt;file&gt; [-o program]
 conforma build --lib &lt;file&gt; [-o name] [--target wasm]
@@ -110,7 +110,7 @@ conforma version
 <div class="table-wrap"><table>
 <thead><tr><th>Command</th><th>What it does</th></tr></thead>
 <tbody>
-<tr><td><code>run</code></td><td>Runs a program in the interpreter. <code>--seed N</code> replays a run, <code>--threads N</code> runs the actors on a pool of N threads (0, the default, replays by seed), <code>--store DIR</code> keeps the state of its actors in DIR (as <code>system { store }</code>), <code>--verbose</code> prints afterwards, on standard error, the level its math backend ran at. A program that calls C++ (<code>extern</code>) is built first and run compiled. The file may be <code>-</code> for standard input.</td></tr>
+<tr><td><code>run</code></td><td>Runs a program in the interpreter. <code>--seed N</code> replays a run, <code>--threads N</code> runs the actors on a pool of N threads (0, the default, replays by seed; <code>all</code>: one for each processor), <code>--store DIR</code> keeps the state of its actors in DIR (as <code>system { store }</code>), <code>--verbose</code> prints afterwards, on standard error, the level its math backend ran at. A program that calls C++ (<code>extern</code>) is built first and run compiled. The file may be <code>-</code> for standard input.</td></tr>
 <tr><td><code>build</code></td><td>Compiles ahead of time: a native executable, WebAssembly with <code>--target wasm</code>, or a library with <code>--lib</code>.</td></tr>
 <tr><td><code>emit-cpp</code></td><td>Prints the C++ translation unit <code>build</code> compiles.</td></tr>
 <tr><td><code>check</code></td><td>Reports problems (syntax, types, spaces, effects, qubit use); nothing runs. <code>--json</code> prints one JSON object per diagnostic.</td></tr>
@@ -167,7 +167,7 @@ docker build --target cli -o out .    # out/conforma
 <div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
 <div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
 </div>
-<p>Conforma 3.1.0 &middot; MIT License &middot; This site describes release 3.1.0 and the <code>main</code> branch it was made from.</p>
+<p>Conforma 3.2.0 &middot; MIT License &middot; This site describes release 3.2.0 and the <code>main</code> branch it was made from.</p>
 <p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
 </div></footer>
 </body>

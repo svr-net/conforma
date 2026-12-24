@@ -477,8 +477,9 @@ struct Shared {
   std::map<std::string, Code> funcs;
   std::map<std::string, Manifold> manifolds;
   bool trace = false;
-  /// The threads a compiled program shares a kernel's loop out among (`par_collect`); none
-  /// without a pool of threads, and in the interpreter, which runs each loop on one thread.
+  /// What a compiled program shares a kernel's loop out by (`par_collect`), among the threads
+  /// of the actor system; none without a pool of threads, and in the interpreter, which runs
+  /// each loop on one thread.
   KernelPool* kernels = nullptr;
   double dt = 1e-9;  ///< seconds per `dt` (quantum { dt: ... })
   /// The backend `math { backend: ... }` names; null for `cpu`, the compiled loops (and, in
@@ -4671,7 +4672,7 @@ class NativeCtx final : public native::Ctx {
 
   const math::Backend* math_backend() const override { return shared_.math; }
 
-  /// Each thread of the pool runs its ranges with a NativeCtx of its own, made on that thread
+  /// Each thread that helps runs its ranges with a NativeCtx of its own, made on that thread
   /// (its stack is the one `stack_limit` guards) the first time it gets a range of this loop.
   void parallel(std::size_t n, const std::function<void(native::Ctx&, std::size_t, std::size_t)>& body) override {
     KernelPool* pool = shared_.kernels;
@@ -4679,7 +4680,7 @@ class NativeCtx final : public native::Ctx {
       body(*this, 0, n);
       return;
     }
-    std::vector<std::unique_ptr<NativeCtx>> own(pool->threads());
+    std::vector<std::unique_ptr<NativeCtx>> own(std::size_t{pool->helpers()} + 1);
     const bool shared_out = pool->run(n, 0, [&](unsigned who, std::size_t begin, std::size_t end) {
       if (who == 0) {
         body(*this, begin, end);
@@ -4941,7 +4942,6 @@ struct Engine::Impl {
   EngineOptions options;
   Checker checker;
   Shared shared;
-  std::unique_ptr<KernelPool> kernels;  ///< see Shared::kernels; it outlives the actors, which may use it
   std::map<std::string, RuntimeValue> globals;
   std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
   std::shared_ptr<const ModuleNames> names;  ///< and the names of the session that not every file knows
@@ -4975,7 +4975,8 @@ struct Engine::Impl {
       if (kv.key == "seed") {
         seed = static_cast<std::uint64_t>(const_number(*kv.value));
       } else if (kv.key == "threads") {
-        threads = static_cast<unsigned>(const_number(*kv.value));
+        // `all`: a thread for each processor
+        threads = kv.value->kind == ast::Expr::Kind::Ident ? processors() : static_cast<unsigned>(const_number(*kv.value));
         threads_span = kv.span;
       } else if (kv.key == "ask_timeout") {
         ask_timeout = const_duration(*kv.value, 1e-9);
@@ -5453,10 +5454,7 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
   validate(declarations);
   declare(declarations);
   // The program's threads also share out the loops of its kernels (`par_collect`).
-  if (threads > 1 && !kernels) {
-    kernels = std::make_unique<KernelPool>(threads);
-    shared.kernels = kernels.get();
-  }
+  if (threads > 1) shared.kernels = system->loops();
   for (const ast::Item& item : declarations.items) {
     if (item.kind != ast::Item::Kind::Actor) continue;
     const std::string& name = item.actor->name;
@@ -5623,7 +5621,8 @@ int run(const Program& program, int argc, char** argv) {
     if (arg == "--seed" && has_value) {
       options.seed = std::strtoull(argv[++i], nullptr, 10);
     } else if (arg == "--threads" && has_value) {
-      options.threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+      const std::string threads = argv[++i];
+      options.threads = threads == "all" ? processors() : static_cast<unsigned>(std::strtoul(threads.c_str(), nullptr, 10));
     } else if (arg == "--store" && has_value) {
       options.store = argv[++i];
     } else {

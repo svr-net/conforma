@@ -5887,11 +5887,12 @@ struct Checker::Impl {
     }
     if (fn == "fit_caps") {
       need(kActorIo, &e, e.span, "`fit_caps`");
-      if (!arity(e, 5, 5) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      if (!arity(e, 5, 6) || !space_arg(arg(0), space, fn)) return make(K::Error);
       expect_type(arg(1), list_of(make(K::String)), "the entity names");
       expect_type(arg(2), list_of(make(K::Vec)), "the centres");
       expect_type(arg(3), list_of(make(K::Float)), "the radii");
       expect_type(arg(4), list_of(list_of(make(K::String))), "the spheres each lies in");
+      if (e.args.size() == 6) expect_type(arg(5), list_of(list_of(make(K::String))), "the tags of each");
       return list_of(list_of(make(K::String)));
     }
     if (fn == "remove_all") {
@@ -6014,6 +6015,14 @@ struct Checker::Impl {
       need(kActorIo, &e, e.span, "`edges_of`");
       if (!arity(e, 2, 2) || !space_arg(arg(0), space, fn)) return make(K::Error);
       expect_type(arg(1), make(K::String), "the entity name");
+      return list_of(list_of(make(K::String)));
+    }
+    if (fn == "edges_within") {
+      need(kActorIo, &e, e.span, "`edges_within`");
+      if (!arity(e, 4, 4) || !space_arg(arg(0), space, fn)) return make(K::Error);
+      expect_type(arg(1), make(K::String), "the name the edges come from");
+      expect_type(arg(2), make(K::String), "the tag");
+      expect_type(arg(3), make(K::String), "the name the edges go to");
       return list_of(list_of(make(K::String)));
     }
     if (fn == "edges_out" || fn == "edges_in") {

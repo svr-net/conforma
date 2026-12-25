@@ -687,6 +687,88 @@ TEST(channels, fitting_a_sphere_checks_what_it_is_given) {
   CHECK(sound(index));
 }
 
+TEST(channels, many_fitted_points_lie_where_each_is_fitted_alone_on_any_number_of_threads) {
+  // Eight spheres that cross each other in the upper half, and 600 points proposed all over: in one, in two or in three of
+  // them, some on one spot, some in none.
+  const auto spheres = [](EcHnsw& index) {
+    for (int i = 0; i < 8; ++i) index.insert_sphere(static_cast<Label>(i + 1), polar(0.5, i * kPi / 4.0), 0.45, static_cast<std::uint64_t>(i));
+    index.insert_sphere(9, kSouth, 0.2, 9);
+  };
+  constexpr std::size_t kPoints = 600;
+  Labels labels;
+  std::vector<Vec> centres;
+  std::vector<Labels> withins;
+  std::vector<std::uint64_t> keys;
+  std::vector<std::vector<std::string>> tags;
+  for (std::size_t i = 0; i < kPoints; ++i) {
+    labels.push_back(100 + i);
+    // Every seventh where the one before it is: one of the two has to go elsewhere.
+    centres.push_back(i % 7 == 6 ? centres.back() : polar(0.1 + 0.0013 * static_cast<double>(i), 0.37 * static_cast<double>(i)));
+    const Label one = 1 + i % 8;
+    withins.push_back(i % 7 == 6 ? withins.back() : i % 3 == 0 ? Labels{one} : i % 3 == 1 ? Labels{one, 1 + (i + 1) % 8} : Labels{one, 1 + (i + 1) % 8, 9});
+    keys.push_back(i * 7919);
+    tags.push_back(i % 2 == 0 ? std::vector<std::string>{"even", "all"} : std::vector<std::string>{"all"});
+  }
+  EcHnsw alone(space_of(Model::Spherical), channel_params());
+  spheres(alone);
+  std::vector<Labels> lies_alone;
+  for (std::size_t i = 0; i < kPoints; ++i) lies_alone.push_back(alone.fit_sphere(labels[i], centres[i], 0.0, withins[i], keys[i], tags[i]));
+  for (const unsigned threads : {1U, 4U}) {
+    EcHnsw index(space_of(Model::Spherical), channel_params());
+    spheres(index);
+    const std::vector<Labels> lies = index.fit_points(labels, centres, withins, keys, tags, threads);
+    CHECK_EQ(lies.size(), kPoints);
+    CHECK(lies == lies_alone);
+    std::size_t same_place = 0;
+    for (std::size_t i = 0; i < kPoints; ++i) {
+      CHECK(!lies[i].empty());
+      CHECK(index.grade_of(labels[i]) == Grade::Point);
+      CHECK(index.meets(labels[i], Meet::Inside) == alone.meets(labels[i], Meet::Inside));
+      Vec a, b;
+      CHECK(index.point_of(labels[i], a));
+      CHECK(alone.point_of(labels[i], b));
+      if (a == b) ++same_place;
+    }
+    CHECK_EQ(same_place, kPoints);
+    CHECK_EQ(index.size(), alone.size());
+    CHECK(index.tags_of(100) == (std::vector<std::string>{"even", "all"}));
+    CHECK(sound(index));
+  }
+  // The same in an index that keeps to a limit of memory.
+  HnswParams few = channel_params();
+  few.memory = 1;  // a byte: every span not in use goes out
+  EcHnsw small(space_of(Model::Spherical), few);
+  spheres(small);
+  CHECK(small.fit_points(labels, centres, withins, keys, {}, 4) == lies_alone);
+  CHECK(small.tags_of(100).empty());
+  CHECK(sound(small));
+}
+
+TEST(channels, a_fitted_point_that_fits_nowhere_is_not_put_in_and_what_is_given_is_checked) {
+  // On a circle: a, covered by two arcs that cross it. A point in a lies in one of them, which it may not.
+  EcHnsw index(space_of(Model::Spherical, 2), channel_params());
+  const auto at = [](double angle) { return Vec{std::cos(angle), std::sin(angle)}; };
+  index.insert_sphere(1, at(0.0), 0.5, 1);
+  index.insert_sphere(2, at(-0.2), 0.6, 2);
+  index.insert_sphere(3, at(0.2), 0.6, 3);
+  CHECK(index.fit_points({10, 11}, {at(0.0), at(0.1)}, {{1}, {1, 2, 3}}, {1, 2}) == (std::vector<Labels>{{}, {1, 2, 3}}));
+  CHECK(index.grade_of(10) == Grade::None);
+  CHECK(index.grade_of(11) == Grade::Point);
+  CHECK(index.fit_points({}, {}, {}, {}).empty());
+  const std::size_t before = index.size();
+  CHECK_THROWS(index.fit_points({20}, {}, {{1}}, {1}));                                      // a centre short
+  CHECK_THROWS(index.fit_points({20}, {at(0.0)}, {}, {1}));                                  // a list short
+  CHECK_THROWS(index.fit_points({20}, {at(0.0)}, {{1}}, {}));                                // a key short
+  CHECK_THROWS(index.fit_points({20}, {at(0.0)}, {{1}}, {1}, {{"a"}, {"b"}}));               // a list of tags too many
+  CHECK_THROWS(index.fit_points({20, 20}, {at(0.0), at(0.1)}, {{1, 2, 3}, {1, 2, 3}}, {1, 2}));  // a label twice
+  CHECK_THROWS(index.fit_points({20, 11}, {at(0.0), at(0.1)}, {{1, 2, 3}, {1, 2, 3}}, {1, 2}));  // a label it holds
+  CHECK_THROWS(index.fit_points({20, 21}, {at(0.0), at(0.1)}, {{1, 2, 3}, {11}}, {1, 2}));       // within a point
+  CHECK_EQ(index.size(), before);                                                            // nothing was put in
+  EcHnsw plain(space_of(Model::Spherical, 2), HnswParams{});
+  CHECK_THROWS(plain.fit_points({1}, {at(0.0)}, {{1}}, {1}));                                // no channels
+  CHECK(sound(index));
+}
+
 TEST(channels, a_removed_sphere_gives_nothing_to_a_holder_over_another_holder) {
   EcHnsw index(space_of(Model::Spherical), channel_params());
   index.insert_sphere(20, kNorth, 1.5, 1);              // holds both below
@@ -1256,6 +1338,75 @@ TEST(edges, made_walked_and_removed_in_a_space_with_or_without_channels) {
     CHECK(index.edges_out(4).empty());
     CHECK(sound(index));
   }
+}
+
+TEST(edges, found_by_what_their_ends_lie_in_and_by_their_tag) {
+  EcHnsw index(space_of(Model::Spherical), channel_params());
+  index.insert_sphere(1, kNorth, 0.5, 1);            // the north, with 10 and 11 in it, 11 in a smaller sphere of it
+  index.insert_sphere(2, polar(0.2, 0.0), 0.1, 2);
+  index.insert_sphere(3, kSouth, 0.5, 3);            // the south, with 12 in it
+  index.insert_point(10, polar(0.3, 2.0), 4);
+  index.insert_point(11, polar(0.2, 0.0), 5);
+  index.insert_point(12, kSouth, 6);
+  index.insert_point(13, polar(kPi / 2.0, 0.0), 7);  // in neither
+  index.insert_edge(11, 12, "road");
+  index.insert_edge(10, 12, "ferry");
+  index.insert_edge(10, 13, "road");
+  index.insert_edge(12, 10, "road");
+  index.insert_edge(13, 12, "rail");
+  using Found = std::vector<std::tuple<Label, std::string, Label>>;
+  using Tags = std::vector<std::string>;
+  const auto within = [&](Label from, const Tags* tags, Label to) {  // 0: any
+    Found out;
+    for (const EcHnsw::Edge& e : index.edges_within(from == 0 ? nullptr : &from, tags, to == 0 ? nullptr : &to)) {
+      out.emplace_back(e.from, index.tag_name(e.tag), e.to);
+    }
+    return out;
+  };
+  const Tags road{"road"}, both{"rail", "ferry"}, some{"road", "none such"}, none{"none such"};
+  // By the entry each comes from, then the one it goes to.
+  CHECK(within(1, nullptr, 0) == (Found{{10, "ferry", 12}, {10, "road", 13}, {11, "road", 12}}));
+  CHECK(within(2, nullptr, 0) == (Found{{11, "road", 12}}));
+  CHECK(within(0, nullptr, 3) == (Found{{10, "ferry", 12}, {11, "road", 12}, {13, "rail", 12}}));
+  CHECK(within(0, nullptr, 12) == within(0, nullptr, 3));
+  CHECK(within(1, &road, 3) == (Found{{11, "road", 12}}));
+  CHECK(within(3, nullptr, 1) == (Found{{12, "road", 10}}));
+  CHECK(within(1, nullptr, 2).empty());
+  CHECK(within(0, &road, 0) == (Found{{10, "road", 13}, {11, "road", 12}, {12, "road", 10}}));
+  CHECK(within(0, &both, 0) == (Found{{10, "ferry", 12}, {13, "rail", 12}}));
+  CHECK(within(0, &some, 0) == within(0, &road, 0));
+  CHECK(within(0, &none, 0).empty());
+  CHECK_EQ(within(0, nullptr, 0).size(), std::size_t{5});
+  const Label nobody = 99;
+  CHECK_THROWS(index.edges_within(&nobody, nullptr, nullptr));
+  // The edges of a tag are kept as edges are made and removed, and after the entries are renumbered.
+  CHECK(sound(index));
+  index.insert_edge(13, 11, "canal");  // a tag of its own
+  const Tags canal{"canal"};
+  CHECK(within(0, &canal, 0) == (Found{{13, "canal", 11}}));
+  CHECK(within(0, &canal, 1) == (Found{{13, "canal", 11}}));
+  CHECK(within(0, &canal, 3).empty());
+  CHECK_EQ(index.insert_edges({10, 11}, {11, 13}, {"canal", "lane"}), std::size_t{2});
+  CHECK(within(1, &canal, 0) == (Found{{10, "canal", 11}}));
+  CHECK_EQ(index.remove_edge(10, 13, "road"), std::size_t{1});
+  CHECK(within(0, &road, 0) == (Found{{11, "road", 12}, {12, "road", 10}}));
+  CHECK(sound(index));
+  const std::uint64_t bytes = index.memory_bytes();
+  CHECK(index.remove(10));
+  CHECK(index.compact() > 0);
+  CHECK(index.memory_bytes() < bytes);
+  CHECK(within(0, &road, 0) == (Found{{11, "road", 12}}));
+  CHECK(within(0, &canal, 0) == (Found{{13, "canal", 11}}));
+  CHECK(within(1, nullptr, 0) == (Found{{11, "road", 12}, {11, "lane", 13}}));
+  CHECK(sound(index));
+  // Without channels an end is the entry itself.
+  EcHnsw plain(space_of(Model::Spherical), HnswParams{});
+  plain.insert(1, kNorth);
+  plain.insert(2, kSouth);
+  plain.insert_edge(1, 2, "road");
+  const Label one = 1, two = 2;
+  CHECK_EQ(plain.edges_within(&one, &road, &two).size(), std::size_t{1});
+  CHECK(plain.edges_within(&two, nullptr, nullptr).empty());
 }
 
 TEST(edges, saved_whole_and_in_parts_and_loaded) {

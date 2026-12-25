@@ -92,5 +92,14 @@ def main() -> Result<Unit, String> with io, actor_io, approx_route {
 
   // A radius of 0 fits a point: in the lens of near and side, on no entry.
   print(fit_caps(S, ["spot"], [[0.0, 1.0, 0.0]], [0.0], [["near", "side"]]), grade(S, "spot"), meets(S, "spot", "inside"));
+
+  // Points with tags, two proposed on one spot.
+  print(fit_caps(S, ["one", "two"], [[0.0, 0.3, 1.0], [0.0, 0.3, 1.0]], [0.0, 0.0], [["near"], ["near"]], [["town"], ["town", "port"]]));
+  print(tags(S, "one"), tags(S, "two"), names_of(exact_where(S, [0.0, 0.3, 1.0], 5, "town")));
+
+  // Edges found by what their ends lie in and by their tag; a tag that is an entry's name stands for all that lies in it.
+  print(insert_edges(S, ["one", "two", "w"], ["w", "s", "one"], ["road", "pole", "road"]));
+  print(edges_within(S, "near", "", "w"), edges_within(S, "", "road", "near"));
+  print(edges_within(S, "", "small", ""), edges_within(S, "near", "road", "w"), edges_within(S, "", "bridge", ""));
   return Ok();
 }

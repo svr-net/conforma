@@ -28,4 +28,9 @@ Ok(16) 3 1 2
 Ok(16)
 [pole, s, w, n]
 [[near, side]] 1 [near, side]
+[[near], [near]]
+[town] [town, port] [one, two]
+3
+[[one, road, w]] [[n, road, e], [w, road, e], [w, road, one], [pole, road, e], [s, road, e], [one, road, w]]
+[] [[one, road, w]] []
 exit 0

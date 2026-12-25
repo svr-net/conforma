@@ -169,19 +169,18 @@ inline void prefetch(const void* p, std::size_t bytes) noexcept {
 
 /// out[r] = the sum of rows[r][i] * u[i], i < n, for each r < count: the SUM kernel of one column
 /// whose item is a product (a matrix by a vector, the dot products of a batch of distances),
-/// with grid's digits, one row after another, the rows a few ahead asked into the cache.
-inline void dot_rows(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
-  constexpr std::size_t kAhead = 4;
-  const std::size_t ahead_bytes = std::min<std::size_t>(n, 64) * sizeof(double);
-  for (std::size_t r = 0; r < count && r < kAhead; ++r) prefetch(rows[r], ahead_bytes);
-  for (std::size_t r = 0; r < count; ++r) {
-    if (r + kAhead < count) prefetch(rows[r + kAhead], ahead_bytes);
-    const double* v = rows[r];
-    double total = 0.0;
-    for (std::size_t b = 0; b < n; b += kBlock) total += dot_block(v + b, u + b, std::min(kBlock, n - b));
-    out[r] = total;
-  }
-}
+/// with grid's digits, one row after another, the rows a few ahead asked into the cache. The
+/// eight lanes are one vector, in registers as wide as the processor it runs on has (AVX-512,
+/// AVX2, or what the build is for): the order of the sums is the lanes', so the digits are the
+/// same on each.
+void dot_rows(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept;
+using RowsFn = void (*)(const double*, std::size_t, const double* const*, std::size_t, double*) noexcept;
+/// The forms of dot_rows that the processor can run, the widest last: the one dot_rows takes.
+struct RowForms {
+  RowsFn form[3];
+  std::size_t count;
+};
+RowForms row_forms() noexcept;
 
 /// Calls body(first, last) for ranges of the blocks [0, blocks): `split` runs them on
 /// threads (split(count, body) must call body over ranges covering [0, count)).

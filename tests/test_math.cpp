@@ -202,6 +202,16 @@ TEST(math, dot_rows_gives_the_digits_of_the_described_dot_products) {
     bool same = true;
     for (std::size_t r = 0; r < rows; ++r) same = same && same_bits(described[r], fast[r]);
     CHECK_MSG(same, "n = " << n);
+    // Each width of registers the processor has gives them, the one dot_rows takes among them.
+    const math::RowForms forms = math::row_forms();
+    CHECK(forms.count >= 1);
+    for (std::size_t f = 0; f < forms.count; ++f) {
+      std::fill(fast.begin(), fast.end(), 0.0);
+      forms.form[f](u.data(), n, pm.data(), rows, fast.data());
+      same = true;
+      for (std::size_t r = 0; r < rows; ++r) same = same && same_bits(described[r], fast[r]);
+      CHECK_MSG(same, "n = " << n << ", form " << f);
+    }
   }
 }
 

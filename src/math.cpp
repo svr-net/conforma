@@ -38,6 +38,62 @@ const Backend& described_backend() {
   return shared;
 }
 
+// dot_rows, its lanes one vector of the compiler's, which it keeps in the registers of the
+// function it is part of: the same source is compiled for each width.
+#if defined(__GNUC__) || defined(__clang__)
+#define CONFORMA_ALWAYS_INLINE __attribute__((always_inline)) inline
+typedef double RowLanes __attribute__((vector_size(kLanes * sizeof(double))));
+typedef double RowItems __attribute__((vector_size(kLanes * sizeof(double)), aligned(sizeof(double)), may_alias));
+
+CONFORMA_ALWAYS_INLINE void rows_of_lanes(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
+  constexpr std::size_t kAhead = 4;
+  const std::size_t ahead_bytes = (n < 64 ? n : std::size_t{64}) * sizeof(double);
+  for (std::size_t r = 0; r < count && r < kAhead; ++r) prefetch(rows[r], ahead_bytes);
+  for (std::size_t r = 0; r < count; ++r) {
+    if (r + kAhead < count) prefetch(rows[r + kAhead], ahead_bytes);
+    const double* v = rows[r];
+    double total = 0.0;
+    for (std::size_t b = 0; b < n; b += kBlock) {
+      const std::size_t end = b + kBlock < n ? b + kBlock : n;
+      RowLanes l = {};
+      std::size_t i = b;
+      for (; i + kLanes <= end; i += kLanes) l += *reinterpret_cast<const RowItems*>(v + i) * *reinterpret_cast<const RowItems*>(u + i);
+      if (i < end) {  // the last items, as dot_block takes them: those past the end count as +0.0
+        double t[kLanes] = {};
+        for (std::size_t k = 0; i + k < end; ++k) t[k] = v[i + k] * u[i + k];
+        l += *reinterpret_cast<const RowItems*>(t);
+      }
+      total += ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]));
+    }
+    out[r] = total;
+  }
+}
+
+void rows_as_built(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
+  rows_of_lanes(u, n, rows, count, out);
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx2"))) void rows_avx2(const double* u, std::size_t n, const double* const* rows, std::size_t count,
+                                               double* out) noexcept {
+  rows_of_lanes(u, n, rows, count, out);
+}
+
+__attribute__((target("avx512f"))) void rows_avx512(const double* u, std::size_t n, const double* const* rows, std::size_t count,
+                                                    double* out) noexcept {
+  rows_of_lanes(u, n, rows, count, out);
+}
+#endif
+#else
+void rows_as_built(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
+  for (std::size_t r = 0; r < count; ++r) {
+    double total = 0.0;
+    for (std::size_t b = 0; b < n; b += kBlock) total += dot_block(rows[r] + b, u + b, n - b < kBlock ? n - b : kBlock);
+    out[r] = total;
+  }
+}
+#endif
+
 /// One value on the stack of a description: kTile items, or one scalar.
 struct Slot {
   const double* items = nullptr;
@@ -473,6 +529,28 @@ void run_described(const conforma_math_kernel& k, double* out) {
       }
     }
   }
+}
+
+RowForms row_forms() noexcept {
+  RowForms forms{{rows_as_built, nullptr, nullptr}, 1};
+#if defined(CONFORMA_ALWAYS_INLINE) && defined(__x86_64__)
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("avx2")) forms.form[forms.count++] = rows_avx2;
+  if (__builtin_cpu_supports("avx512f")) forms.form[forms.count++] = rows_avx512;
+#endif
+  return forms;
+}
+
+void dot_rows(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
+  // Chosen once: threads that ask at the same time choose the same.
+  static std::atomic<RowsFn> chosen{nullptr};
+  RowsFn run = chosen.load(std::memory_order_relaxed);
+  if (run == nullptr) {
+    const RowForms forms = row_forms();
+    run = forms.form[forms.count - 1];
+    chosen.store(run, std::memory_order_relaxed);
+  }
+  run(u, n, rows, count, out);
 }
 
 bool offer(const Backend* backend, const conforma_math_kernel& k, double* out) {

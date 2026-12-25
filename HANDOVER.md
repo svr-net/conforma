@@ -208,7 +208,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 
 ## Where the work stands
 
-`main` is at the merge of pull request 101 once it is merged (100 before it). Merged so far:
+`main` is at the merge of pull request 111 once it is merged (110 before it). Merged so far:
 
 | Pull request | What it brought |
 |---|---|
@@ -251,6 +251,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
 | 104 | release 3.0.1: `std:links` cuts a sentence whose phrases can be made in too many ways in two at the punctuation nearest its middle, and resolves each half by itself |
+| 111 | the website's page of spaces shows `fit_caps`, edges with `edges_within`, and `memory: N`, each with a program its tests run; the times of placing entries and of a limit on memory on the page of performance |
 | 110 | release 3.5.0: the edges of a space found by what their ends and their tags lie in (`edges_within`), each tag's edges in a list of its own; the points of a `fit_caps` fitted on every thread, with tags; the walks over spheres ask 64 distances at a time in the fused kernels; dot products in AVX-512 or AVX2 registers |
 | 109 | release 3.4.0: `std:links` gives the readings of a phrase, each kept linkage by itself, those whose links are the shortest in all (`readings_of` in the module) |
 | 107 | release 3.3.0: `fill_loop` in `src/codegen.cpp` compiles a loop over a range whose every statement appends what is the same each time round to `cf::append_copies`, one step per list |

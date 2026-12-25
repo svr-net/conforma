@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Spaces and the EC-HNSW index — Conforma</title>
-<meta name="description" content="Curved similarity spaces in Conforma: elliptic and spherical manifolds, the conformal field, EC-HNSW search, concepts as caps, tags, graph walks, batches, saving and loading.">
+<meta name="description" content="Curved similarity spaces in Conforma: elliptic and spherical manifolds, the conformal field, EC-HNSW search, concepts as caps, tags, spheres placed where they fit, edges, graph walks, batches, saving and loading, spaces larger than memory.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 <script>document.documentElement.className += ' js';</script>
@@ -19,7 +19,7 @@
 <section class="band"><div class="in">
 <h1>Spaces and EC-HNSW search</h1>
 <p class="lede">A space is a declared manifold - elliptic or spherical, with a conformal field on it - and an index over its points: an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; that is checked when the program is compiled.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#declare">Declaring a space</a><a href="#points">Points, distances and the conformal field</a><a href="#search">Searching</a><a href="#entities">Entities</a><a href="#tags">Tags and filtered search</a><a href="#caps">Concepts as caps</a><a href="#channels">Channels by grade</a><a href="#graph">Walking the graph</a><a href="#batches">Batches</a><a href="#save-load">Saving and loading</a><a href="#whole-program">A whole program</a></nav>
+<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#declare">Declaring a space</a><a href="#points">Points, distances and the conformal field</a><a href="#search">Searching</a><a href="#entities">Entities</a><a href="#tags">Tags and filtered search</a><a href="#caps">Concepts as caps</a><a href="#channels">Channels by grade</a><a href="#fit">Placed where they fit</a><a href="#edges">Edges</a><a href="#graph">Walking the graph</a><a href="#batches">Batches</a><a href="#save-load">Saving and loading</a><a href="#memory">A space larger than memory</a><a href="#whole-program">A whole program</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="declare">Declaring a space</h2>
@@ -344,8 +344,65 @@ true [near]
 <tr><td><code>level_down(S, name)</code></td><td>Gives the entry's links one level below its top (none on level 0).</td></tr>
 </tbody></table></div>
 <p>In a space with channels, <code>insert</code> makes a point and <code>insert_cap</code> a sphere; <code>nearest</code> goes through the points' channel. A space with channels is saved and loaded like any other, and loading it into a space declared without them is an error that says so.</p>
+<h3 id="fit">Placed where they fit</h3>
+<p>A program that knows what an entry is to lie in, and not where, leaves the place to <code>fit_caps(S, names, centres, radii, within, tags)</code>. Each sphere goes in with its list of the spheres that are to hold it: at the centre and radius proposed when it fits and lies in all of them there, else where as many of them as can hold it together cross, about the point deepest inside them. It lies in no sphere but those of its list and the spheres that hold them, and it holds no entry. A radius of 0 fits a point in the same way. The answer gives, for each name, the spheres of its list it lies in; a name with no place is not put in. The points of a batch are fitted on the space's threads, and where each goes is the same on any number of them.</p>
+<figure class="code">
+<figcaption><a href="examples/fit.conforma">fit.conforma</a><span>conforma run fit.conforma</span></figcaption>
+<pre data-example="fit"><code>space Areas { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+insert_caps(Areas, ["farmland", "floodplain"], [[0.3, 0.0, 1.0], [-0.3, 0.0, 1.0]], [0.5, 0.5]);
+print(meets(Areas, "farmland", "overlaps"));
+
+// "meadow" lies in both, wherever it is proposed; a radius of 0 is a point.
+print(fit_caps(Areas, ["meadow", "barn", "ford"],
+               [[0.9, 0.2, 0.9], [0.6, 0.1, 1.0], [0.0, 0.1, 1.0]], [0.1, 0.0, 0.0],
+               [["farmland", "floodplain"], ["farmland"], ["meadow"]],
+               [["grass"], ["built"], ["water"]]));
+print(meets(Areas, "meadow", "inside"), meets(Areas, "barn", "inside"), meets(Areas, "ford", "inside"));
+print(grade(Areas, "meadow"), grade(Areas, "ford"), tags(Areas, "ford"));
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="fit.out"><code>[floodplain]
+[[farmland, floodplain], [farmland], [meadow]]
+[farmland, floodplain] [farmland] [meadow]
+4 1 [water]
+</code></pre>
+</figure>
 </div></section>
 <section class="band"><div class="in">
+<h2 id="edges">Edges</h2>
+<p>An edge goes from one entry to another and carries a tag. It has no place of its own in the search graph, so it costs a few bytes at each of its ends, and it joins entries of any grade. <code>insert_edges</code> and <code>remove_edges</code> take many at once; <code>edges_out</code> and <code>edges_in</code> find the other ends from either side, and <code>edges_of</code> lists every edge of an entry. An entry that is removed takes its edges with it, and a saved space keeps them.</p>
+<p><code>edges_within(S, from, tag, to)</code> asks of edges what the spheres ask of entries: which go from what lies in one entry to what lies in another. In a space with channels an entry stands for all that lies in it, and so does a tag that is an entry's name, so that kinds of edge put in the space as spheres and points are asked for at any level; <code>""</code> stands for any. The space goes along the shortest of three lists: the entries of the one end, those of the other, or the edges of the tags.</p>
+<figure class="code">
+<figcaption><a href="examples/edges.conforma">edges.conforma</a><span>conforma run edges.conforma</span></figcaption>
+<pre data-example="edges"><code>space Map { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+// Two countries, and two kinds of way: every rail is a way.
+insert_caps(Map, ["north", "south", "way", "rail"],
+            [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [0.5, 0.5, 0.5, 0.2]);
+fit_caps(Map, ["Ayr", "Barr", "Crail", "road", "tram"],
+         [[0.1, 0.0, 1.0], [0.0, 0.2, 1.0], [0.0, 0.0, -1.0], [1.0, 0.4, 0.0], [1.0, 0.0, 0.1]],
+         [0.0, 0.0, 0.0, 0.0, 0.0], [["north"], ["north"], ["south"], ["way"], ["rail"]]);
+print(insert_edges(Map, ["Ayr", "Barr", "Crail", "Ayr"], ["Barr", "Crail", "Ayr", "Crail"],
+                   ["road", "tram", "road", "ferry"]));
+
+print(edges_out(Map, "Ayr", "road"), edges_in(Map, "Crail", "ferry"));
+print(edges_of(Map, "Barr"));
+print(edges_within(Map, "north", "", "south"));   // from anything in north to anything in south
+print(edges_within(Map, "", "rail", ""));         // by any kind of rail
+print(edges_within(Map, "north", "way", ""));     // by any way: a road, a tram, no ferry
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="edges.out"><code>4
+[Barr] [Ayr]
+[[Barr, tram, Crail], [Ayr, road, Barr]]
+[[Ayr, ferry, Crail], [Barr, tram, Crail]]
+[[Barr, tram, Crail]]
+[[Ayr, road, Barr], [Barr, tram, Crail]]
+</code></pre>
+</figure>
+</div></section>
+<section class="band b2"><div class="in">
 <h2 id="graph">Walking the graph</h2>
 <p>The index is a graph, and a reasoning engine can walk it: <code>neighbors(S, name, layer)</code> gives the entry's links on a layer, <code>expand(S, name, hops, limit)</code> a breadth-first walk of layer 0 as one call, and <code>graph_path(S, from, to, max_hops)</code> the fewest links between two entries.</p>
 <figure class="code">
@@ -378,7 +435,7 @@ p10 p150 true [p10]
 </code></pre>
 </figure>
 </div></section>
-<section class="band b2"><div class="in">
+<section class="band"><div class="in">
 <h2 id="batches">Batches</h2>
 <p><code>insert_all(S, names, positions)</code> inserts many entries in one message, and <code>nearest_all(S, queries, k)</code> answers many queries. Both share their work out among the program's threads; each list of links is changed by one thread at a time, and no thread waits on a lock: the others spin until the last one is done. What they give does not depend on the number of threads.</p>
 <figure class="code">
@@ -410,7 +467,7 @@ true
 </code></pre>
 </figure>
 </div></section>
-<section class="band"><div class="in">
+<section class="band b2"><div class="in">
 <h2 id="save-load">Saving and loading</h2>
 <p><code>save(S, path)</code> writes the space to a binary file - its settings, its field, every entry with its links, tags, radius and removal, and the names - and <code>load(S, path)</code> reads it into an empty space, whose searches give the same hits with the same digits. Both need <code>io</code> and give a <code>Result</code>.</p>
 <figure class="code">
@@ -449,6 +506,41 @@ true true
 </code></pre>
 </figure>
 <p>The format is described on the <a href="binary.html#space-files">binary data</a> page: records with a CRC-32 each, a commit record at the end of each save, appends of only what changed, and a load that holds one record at a time.</p>
+</div></section>
+<section class="band"><div class="in">
+<h2 id="memory">A space larger than memory</h2>
+<p>A space keeps its entries in spans of 256, each with their points, links and edges. With <code>memory: N</code> it keeps at most about N MiB of spans in memory: those used least lately are written to a file of the space's own, gone with the program, and a span is read back when an entry of it is needed, with no lock. The space answers as the same space without a limit, to the bit. <code>space_spans(S)</code> says how many spans there are, how many are in memory, and how many were written out and read back.</p>
+<figure class="code">
+<figcaption><a href="examples/memory.conforma">memory.conforma</a><span>conforma run memory.conforma</span></figcaption>
+<pre data-example="memory"><code>space Big { dim: 8, seed: 1, memory: 1 }   // at most about 1 MiB of entries in memory
+space Free { dim: 8, seed: 1 }
+
+var names: List&lt;String&gt; = [];
+var points: List&lt;Vec&gt; = [];
+for i in 0 .. 5000 {
+  let t = float(i);
+  names.append("p" + str(i));
+  points.append([sin(t), cos(t), sin(t * 1.7), cos(t * 1.7), sin(t * 0.3), cos(t * 0.3), sin(t * 2.9), cos(t * 2.9)]);
+}
+print(insert_all(Big, names, points), insert_all(Free, names, points));
+
+let spans = space_spans(Big);              // [spans, in memory, written out, read back]
+print(spans[1] &lt; spans[0], spans[2] &gt; 0, space_spans(Free)[2]);
+let a = nearest(Big, lookup(Big, "p7"), 5);
+let b = nearest(Free, lookup(Free, "p7"), 5);
+var same = true;
+for i in 0 .. 5 {
+  same = same &amp;&amp; a[i].name == b[i].name &amp;&amp; a[i].dist == b[i].dist;
+}
+print(a[0].name, same, space_spans(Big)[3] &gt; spans[3]);
+</code></pre>
+<div class="code-label">prints</div>
+<pre data-output="memory.out"><code>5000 5000
+true true 0
+p7 true true
+</code></pre>
+</figure>
+<p>What stays in memory whatever the limit is each entry's name, the tags, and the edges of each tag once <code>edges_within</code> has asked for one. A limit is paid for in time: how much is on <a href="performance.html#spaces">performance</a>.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="whole-program">A whole program</h2>

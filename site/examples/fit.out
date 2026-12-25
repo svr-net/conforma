@@ -1,0 +1,4 @@
+[floodplain]
+[[farmland, floodplain], [farmland], [meadow]]
+[farmland, floodplain] [farmland] [meadow]
+4 1 [water]

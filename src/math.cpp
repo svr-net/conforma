@@ -42,7 +42,9 @@ const Backend& described_backend() {
 // function it is part of: the same source is compiled for each width.
 #if defined(__GNUC__) || defined(__clang__)
 #define CONFORMA_ALWAYS_INLINE __attribute__((always_inline)) inline
-typedef double RowLanes __attribute__((vector_size(kLanes * sizeof(double))));
+// Aligned as a double is: rows start anywhere, and a lane vector kept on the stack (a build that
+// is not optimised) must not need more, since GCC does not align one to 64 bytes under its
+// address sanitizer.
 typedef double RowItems __attribute__((vector_size(kLanes * sizeof(double)), aligned(sizeof(double)), may_alias));
 
 CONFORMA_ALWAYS_INLINE void rows_of_lanes(const double* u, std::size_t n, const double* const* rows, std::size_t count, double* out) noexcept {
@@ -55,7 +57,7 @@ CONFORMA_ALWAYS_INLINE void rows_of_lanes(const double* u, std::size_t n, const 
     double total = 0.0;
     for (std::size_t b = 0; b < n; b += kBlock) {
       const std::size_t end = b + kBlock < n ? b + kBlock : n;
-      RowLanes l = {};
+      RowItems l = {};
       std::size_t i = b;
       for (; i + kLanes <= end; i += kLanes) l += *reinterpret_cast<const RowItems*>(v + i) * *reinterpret_cast<const RowItems*>(u + i);
       if (i < end) {  // the last items, as dot_block takes them: those past the end count as +0.0

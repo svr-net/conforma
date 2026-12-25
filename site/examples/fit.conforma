@@ -1,0 +1,12 @@
+space Areas { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+insert_caps(Areas, ["farmland", "floodplain"], [[0.3, 0.0, 1.0], [-0.3, 0.0, 1.0]], [0.5, 0.5]);
+print(meets(Areas, "farmland", "overlaps"));
+
+// "meadow" lies in both, wherever it is proposed; a radius of 0 is a point.
+print(fit_caps(Areas, ["meadow", "barn", "ford"],
+               [[0.9, 0.2, 0.9], [0.6, 0.1, 1.0], [0.0, 0.1, 1.0]], [0.1, 0.0, 0.0],
+               [["farmland", "floodplain"], ["farmland"], ["meadow"]],
+               [["grass"], ["built"], ["water"]]));
+print(meets(Areas, "meadow", "inside"), meets(Areas, "barn", "inside"), meets(Areas, "ford", "inside"));
+print(grade(Areas, "meadow"), grade(Areas, "ford"), tags(Areas, "ford"));

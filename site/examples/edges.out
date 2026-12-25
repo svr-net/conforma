@@ -1,0 +1,6 @@
+4
+[Barr] [Ayr]
+[[Barr, tram, Crail], [Ayr, road, Barr]]
+[[Ayr, ferry, Crail], [Barr, tram, Crail]]
+[[Barr, tram, Crail]]
+[[Ayr, road, Barr], [Barr, tram, Crail]]

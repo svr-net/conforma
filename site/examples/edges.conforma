@@ -1,0 +1,16 @@
+space Map { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+// Two countries, and two kinds of way: every rail is a way.
+insert_caps(Map, ["north", "south", "way", "rail"],
+            [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [0.5, 0.5, 0.5, 0.2]);
+fit_caps(Map, ["Ayr", "Barr", "Crail", "road", "tram"],
+         [[0.1, 0.0, 1.0], [0.0, 0.2, 1.0], [0.0, 0.0, -1.0], [1.0, 0.4, 0.0], [1.0, 0.0, 0.1]],
+         [0.0, 0.0, 0.0, 0.0, 0.0], [["north"], ["north"], ["south"], ["way"], ["rail"]]);
+print(insert_edges(Map, ["Ayr", "Barr", "Crail", "Ayr"], ["Barr", "Crail", "Ayr", "Crail"],
+                   ["road", "tram", "road", "ferry"]));
+
+print(edges_out(Map, "Ayr", "road"), edges_in(Map, "Crail", "ferry"));
+print(edges_of(Map, "Barr"));
+print(edges_within(Map, "north", "", "south"));   // from anything in north to anything in south
+print(edges_within(Map, "", "rail", ""));         // by any kind of rail
+print(edges_within(Map, "north", "way", ""));     // by any way: a road, a tram, no ferry

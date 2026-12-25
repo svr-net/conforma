@@ -21,7 +21,7 @@
 
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
-html { scroll-padding-top: 64px; scroll-behavior: smooth; }
+html { scroll-padding-top: 96px; scroll-behavior: smooth; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); overflow-x: clip; }
 
 .band { padding-block: clamp(28px, 4vw, 56px); padding-left: max(5vw, 16px); padding-right: max(5vw, 16px); }

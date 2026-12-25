@@ -5,6 +5,24 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.5.0
+
+- `edges_within(S, from, tag, to)`: the edges of a space found by what their ends lie in and by their tag. Each end is
+  an entry, which stands for all that lies in it, or `""` for any; a tag that is an entry's name stands for the tags
+  that lie in it, so that kinds of edge put in the space as spheres and points are asked for at any level. The space
+  keeps the edges of each tag in a list of its own, so those of one tag are found without a walk of the rest.
+- `fit_caps` takes a list of tags for each name, and fits the points of a batch on the space's
+  threads; where each goes is the same on any number of them.
+- The walks over a space's spheres (`insert_caps`, `fit_caps`, `insert_all` into a space with
+  channels) ask how far the entries they come to are 64 at a time, in one pass of the fused kernels
+  a search uses, so on the program's math backend; a fitted entry is put in with what the walk that
+  found its place learnt. 16,160 spheres (dimension 16) go in in 0.30 s, where 3.4.0 takes 0.58 s,
+  and 40,000 points, each fitted into one of them, in 1.0 s, where it takes 1.75 s (4 threads, the
+  middle of three runs of each in turn).
+- The dot products of a batch of distances run in registers as wide as the processor has (AVX-512,
+  AVX2), chosen when the program starts, with the same digits on each: one of dimension 128 takes
+  20 ns with AVX-512, where it took 83 ns.
+
 ## 3.4.0
 
 - `std:links`: a `LinkPhrase` has its `readings`, the links of each kept linkage by itself, so that

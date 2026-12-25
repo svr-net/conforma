@@ -1140,6 +1140,7 @@ class LayerRouterActor final : public Actor {
       const ValueList& radii = std::get<ValueList>(m.args.at(2).v);
       const ValueList& withins = std::get<ValueList>(m.args.at(3).v);
       const ValueList& names = std::get<ValueList>(m.args.at(4).v);
+      const ValueList& tags = std::get<ValueList>(m.args.at(5).v);  // none, or one list for each
       std::set<Label> batch;
       for (std::size_t i = 0; i < labels.size(); ++i) {
         for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
@@ -1149,20 +1150,50 @@ class LayerRouterActor final : public Actor {
         }
         batch.insert(label_of(labels[i]));
       }
-      ValueList out;
-      out.reserve(labels.size());
-      for (std::size_t i = 0; i < labels.size(); ++i) {
+      std::vector<std::vector<Label>> lies(labels.size());
+      const auto within_of = [&](std::size_t i) {
         std::vector<Label> within;
         for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
           const Label label = label_of(w);
           if (index.grade_of(label) == Grade::Sphere) within.push_back(label);
         }
-        ValueList held;
-        if (!within.empty()) {
-          for (const Label label : index.fit_sphere(label_of(labels[i]), to_vec(vs[i]), to_double(radii[i]), within, Rng::hash(to_text(names[i])))) {
-            held.emplace_back(static_cast<std::int64_t>(label));
+        return within;
+      };
+      for (std::size_t i = 0; i < labels.size();) {
+        if (to_double(radii[i]) > 0.0) {
+          const std::vector<Label> within = within_of(i);
+          if (!within.empty()) {
+            lies[i] = index.fit_sphere(label_of(labels[i]), to_vec(vs[i]), to_double(radii[i]), within, Rng::hash(to_text(names[i])),
+                                       tags.empty() ? std::vector<std::string>{} : texts_of(tags[i]));
           }
+          ++i;
+          continue;
         }
+        // The points up to the next sphere, together: none holds another, so they look for their places on the threads.
+        std::vector<std::size_t> which;
+        std::vector<Label> ids;
+        std::vector<Vec> centres;
+        std::vector<std::vector<Label>> in;
+        std::vector<std::uint64_t> keys;
+        std::vector<std::vector<std::string>> its;
+        for (; i < labels.size() && to_double(radii[i]) <= 0.0; ++i) {
+          std::vector<Label> within = within_of(i);
+          if (within.empty()) continue;
+          which.push_back(i);
+          ids.push_back(label_of(labels[i]));
+          centres.push_back(to_vec(vs[i]));
+          in.push_back(std::move(within));
+          keys.push_back(Rng::hash(to_text(names[i])));
+          if (!tags.empty()) its.push_back(texts_of(tags[i]));
+        }
+        std::vector<std::vector<Label>> got = index.fit_points(ids, centres, in, keys, its, threads_);
+        for (std::size_t k = 0; k < which.size(); ++k) lies[which[k]] = std::move(got[k]);
+      }
+      ValueList out;
+      out.reserve(labels.size());
+      for (const std::vector<Label>& one : lies) {
+        ValueList held;
+        for (const Label label : one) held.emplace_back(static_cast<std::int64_t>(label));
         out.emplace_back(std::move(held));
       }
       return out;
@@ -1239,6 +1270,20 @@ class LayerRouterActor final : public Actor {
       }
       for (const auto& [other, tag] : index.edges_in(label)) {
         out.emplace_back(ValueList{static_cast<std::int64_t>(other), index.tag_name(tag), static_cast<std::int64_t>(label)});
+      }
+      return out;
+    }
+    if (t == "EdgesWithin") {
+      // Each [from, tag, to]: an end not given is -1, tags not given are Unit.
+      const std::int64_t a = to_int(m.args.at(0));
+      const std::int64_t b = to_int(m.args.at(2));
+      const Label from = a < 0 ? 0 : label_of(m.args.at(0));
+      const Label to = b < 0 ? 0 : label_of(m.args.at(2));
+      const bool tagged = m.args.at(1).is<ValueList>();
+      const std::vector<std::string> tags = tagged ? texts_of(m.args.at(1)) : std::vector<std::string>{};
+      ValueList out;
+      for (const EcHnsw::Edge& e : index.edges_within(a < 0 ? nullptr : &from, tagged ? &tags : nullptr, b < 0 ? nullptr : &to)) {
+        out.emplace_back(ValueList{static_cast<std::int64_t>(e.from), index.tag_name(e.tag), static_cast<std::int64_t>(e.to)});
       }
       return out;
     }
@@ -2966,7 +3011,7 @@ class Vm {
         "cap_depth",   "cap_lens",     "caps_containing", "caps_over",        "caps_under",    "caps_overlapping",
         "caps_disjoint", "neighbors",  "expand",          "graph_path",       "space_bytes",   "save",
         "load",        "insert_pair",  "insert_circle",   "insert_pairs",     "insert_circles", "ends",
-        "insert_edges", "remove_edges", "edges_of",       "edges_out",        "edges_in",      "edge_count",
+        "insert_edges", "remove_edges", "edges_of",       "edges_within",  "edges_out",        "edges_in",      "edge_count",
         "space_spans",
         "grade",       "meets",        "over",
         "under",       "nearest_grade", "nearest_across", "level_up",         "level_down",    "save_bytes",
@@ -3085,12 +3130,18 @@ class Vm {
       for (const RuntimeValue& within : withins) {
         if (std::get<ValueList>(within.v).empty()) throw RuntimeError("`fit_caps` fits each sphere within one sphere at least", span);
       }
+      const RuntimeValue tags = a.size() > 5 ? a.at(5) : RuntimeValue(ValueList{});
+      if (a.size() > 5 && std::get<ValueList>(tags.v).size() != names.size()) {
+        throw RuntimeError("`fit_caps` needs one list of tags for each name: " + std::to_string(names.size()) + " names, " +
+                               std::to_string(std::get<ValueList>(tags.v).size()) + " lists of tags",
+                           span);
+      }
       const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
       RuntimeValue held;
       try {
         // Each sphere to lie in by its label: a name of the batch is reserved already.
         const RuntimeValue within_labels = request(sys_, coordinator, "LabelsOf", {a.at(4)});
-        held = request(sys_, router, "FitCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), within_labels, a.at(1)});
+        held = request(sys_, router, "FitCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), within_labels, a.at(1), tags});
       } catch (...) {
         (void)request(sys_, coordinator, "UnreserveAll", {a.at(1)});
         throw;
@@ -3267,8 +3318,30 @@ class Vm {
       const ValueList& lists = std::get<ValueList>(ends.v);
       return request(sys_, router, "InsertEdges", {lists.at(0), lists.at(1), a.at(3)});
     }
-    if (fn == "edges_of") {
-      const RuntimeValue edges = request(sys_, router, "EdgesOf", {label(1)});
+    if (fn == "edges_of" || fn == "edges_within") {
+      RuntimeValue edges;
+      if (fn == "edges_of") {
+        edges = request(sys_, router, "EdgesOf", {label(1)});
+      } else {
+        // An end given as "" may be any; a tag that is an entry's name stands for it and all that lies in it.
+        const auto end = [&](std::size_t i) { return to_text(a.at(i)).empty() ? RuntimeValue(std::int64_t{-1}) : label(i); };
+        const RuntimeValue from = end(1);
+        const RuntimeValue to = end(3);
+        RuntimeValue tags{UnitV{}};
+        if (!to_text(a.at(2)).empty()) {
+          ValueList its{a.at(2)};
+          const RuntimeValue id = request(sys_, coordinator, "Find", {a.at(2)});
+          if (to_int(id) >= 0 && to_int(request(sys_, router, "Grade", {id})) > 0) {
+            const RuntimeValue in = request(sys_, router, "Under", {id});
+            ValueList labels;
+            for (const Hit& hit : opaque_as<RoutePayload>(in).hits) labels.emplace_back(static_cast<std::int64_t>(hit.label));
+            const RuntimeValue names = names_of(RuntimeValue(std::move(labels)));
+            for (const RuntimeValue& name : std::get<ValueList>(names.v)) its.push_back(name);
+          }
+          tags = RuntimeValue(std::move(its));
+        }
+        edges = request(sys_, router, "EdgesWithin", {from, tags, to});
+      }
       ValueList labels;
       for (const RuntimeValue& e : std::get<ValueList>(edges.v)) {
         labels.push_back(std::get<ValueList>(e.v).at(0));

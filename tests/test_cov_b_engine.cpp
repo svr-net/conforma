@@ -203,6 +203,22 @@ TEST(cov_b_engine, edges_made_walked_saved_and_removed) {
   expect_error(towns + "print(edges_of(S, \"nobody\"));\n", "E0900", 4, "the space `S` holds no entity named \"nobody\"");
 }
 
+TEST(cov_b_engine, edges_found_by_what_their_ends_lie_in_and_by_a_tag_or_what_lies_in_it) {
+  // Two regions with a town or two in each, and a region of the kinds of way: a tag that is the name of an entry stands for
+  // that entry and all that lies in it.
+  const std::string regions =
+      "space R { dim: 3, model: spherical, channels: grade, seed: 1 }\n"
+      "insert_caps(R, [\"north\", \"south\", \"by land\", \"a\", \"b\", \"c\", \"road\", \"rail\"], [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], "
+      "[0.1, 0.0, 1.0], [0.0, 0.1, 1.0], [0.0, 0.0, -1.0], [1.0, 0.1, 0.0], [1.0, 0.0, 0.1]], [0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);\n"
+      "insert_edges(R, [\"a\", \"b\", \"c\", \"a\"], [\"c\", \"c\", \"a\", \"b\"], [\"road\", \"ferry\", \"rail\", \"road\"]);\n";
+  expect_out(regions +
+                 "print(edges_within(R, \"north\", \"\", \"south\"));\nprint(edges_within(R, \"\", \"by land\", \"\"));\n"
+                 "print(edges_within(R, \"north\", \"by land\", \"south\"), edges_within(R, \"\", \"ferry\", \"\"));\n"
+                 "print(edges_within(R, \"\", \"canal\", \"\"), edges_within(R, \"a\", \"\", \"north\"), len(edges_within(R, \"\", \"\", \"\")));\n",
+             "[[a, road, c], [b, ferry, c]]\n[[a, road, b], [a, road, c], [c, rail, a]]\n[[a, road, c]] [[b, ferry, c]]\n[] [[a, road, b]] 4\n");
+  expect_error(regions + "print(edges_within(R, \"nobody\", \"\", \"\"));\n", "E0900", 4, "the space `R` holds no entity named \"nobody\"");
+}
+
 TEST(cov_b_engine, spheres_fitted_in_batches) {
   // On a circle: a, and q1 and q2, which cross it and between them cover it. x fits nowhere in a alone and is let go; y
   // is to lie in x, of the batch, which found no place, and in a: it finds none either; z lies in all three.
@@ -217,6 +233,14 @@ TEST(cov_b_engine, spheres_fitted_in_batches) {
                  "[[\"a\"], [\"x\", \"a\"], [\"a\", \"q1\", \"q2\"]]), size(C));\n"
                  "print(insert_cap(C, \"x\", [-1.0, 0.0], 0.1) >= 0, size(C), meets(C, \"z\", \"inside\"));\n",
              "[[], [], [a, q1, q2]] 5\ntrue 6 [a, q1, q2]\n");
+  // With tags, for spheres and for points; a point whose only sphere found no place is let go with it.
+  expect_out(circle +
+                 "print(fit_caps(C, [\"x\", \"z\", \"p\", \"q\"], [[1.0, 0.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 0.0]], [0.25, 0.1, 0.0, 0.0], "
+                 "[[\"a\"], [\"a\", \"q1\", \"q2\"], [\"a\", \"q1\", \"q2\"], [\"x\"]], [[\"arc\"], [\"arc\", \"lens\"], [\"dot\"], [\"dot\"]]));\n"
+                 "print(tags(C, \"z\"), tags(C, \"p\"), grade(C, \"p\"), grade(C, \"q\"), size(C));\n",
+             "[[], [a, q1, q2], [a, q1, q2], []]\n[arc, lens] [dot] 1 0 6\n");
+  expect_error(circle + "print(fit_caps(C, [\"x\"], [[1.0, 0.0]], [0.1], [[\"a\"]], [[\"b\"], [\"c\"]]));\n", "E0900", 6,
+               "`fit_caps` needs one list of tags for each name: 1 names, 2 lists of tags");
   expect_error(circle + "let n: List<String> = [\"x\", \"y\"];\nlet c: List<Vec> = [[1.0, 0.0], [1.0, 0.0]];\nlet r: List<Float> = [0.1, 0.1];\n"
                         "let w: List<List<String>> = [[\"a\"]];\nprint(fit_caps(C, n, c, r, w));\n",
                "E0900", 10, "`fit_caps` needs one centre, one radius and one list of spheres to lie in for each name: 2 names, 2 centres, 2 radii, 1 lists");

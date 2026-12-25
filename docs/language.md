@@ -4084,7 +4084,7 @@ contains inside overlaps disjoint
 | `caps_overlapping(S, name)` | the caps that cross the entry without either holding the other, the deepest lens first (`.dist` is `d - ra - rb`, below 0) |
 | `caps_disjoint(S, name, k)` | the `k` caps nearest the entry that do not meet it, the smallest gap first (`.dist` is the gap) |
 | `insert_caps(S, names, centres, radii)` | many caps in one message, inserted in the order given as `insert_cap` inserts each (a radius of 0 is a point); every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number inserted |
-| `fit_caps(S, names, centres, radii, within)` | many spheres in one message, each put where it fits, in the order given, with channels only, crossing no sphere past its centre: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together, the list taken as a set (the sphere that meets the fewest of the rest left out first). Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. See below A radius of 0 fits a point the same way |
+| `fit_caps(S, names, centres, radii, within[, tags])` | many spheres in one message, each put where it fits, in the order given, with channels only, crossing no sphere past its centre: at its centre and radius when that fits and lies in every sphere of its list `within`; else in the lens of as many of them as can hold it together, the list taken as a set (the sphere that meets the fewest of the rest left out first). Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. A radius of 0 fits a point the same way; the points that follow each other in the lists look for their places on the space's threads, and find the same ones on any number. `tags` gives each a list of tags. See below |
 | `remove_all(S, names)` | the entries of those names removed in one message, as `remove` removes each; a name the space does not hold is left out. Gives the number removed |
 
 `insert_caps` and `remove_all` are for many entries at once: each `insert_cap` or `remove` is
@@ -4245,6 +4245,7 @@ true [near]
 | `remove_edges(S, froms, tos, tags)` | removes every edge `froms[i]` → `tos[i]` with the tag `tags[i]`: the number removed |
 | `edges_out(S, name, tag)`, `edges_in(S, name, tag)` | the other ends of the entry's edges with the tag, out of it or into it, in the order made |
 | `edges_of(S, name)` | every edge of the entry as `[from, tag, to]`: those out of it, then those into it, each in the order made |
+| `edges_within(S, from, tag, to)` | every edge as `[from, tag, to]` that comes from the entry `from` or one that lies in it, goes to `to` or one that lies in it, and has the tag; `""` for any. A tag that is the name of an entry stands for it and for every tag that is the name of an entry that lies in it. By the entry it comes from, then the one it goes to, in the order they were put in |
 | `edge_count(S)` | the number of edges |
 | `space_spans(S)` | `[spans, in memory, written out, read back]`: how the space's entries are kept (see [A space larger than memory](#a-space-larger-than-memory)) |
 | `grade(S, name)` | 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold |
@@ -4327,6 +4328,37 @@ prints
 true 1 [[Dunoon, road, Ayr]]
 ```
 
+`edges_within` asks of edges what the spheres ask of entries: which go from what lies in one
+entry to what lies in another. In a space with channels, an entry stands for all that lies in
+it (`under`), and so does a tag that is an entry's name: kinds of edge put in the space as
+spheres and points, each tag in the kinds it is of, are asked for at any level.
+The space keeps the edges of each tag in a list, from the first time a tag is asked for, and
+goes along the least of the three: the entries of the one end, those of the other, the edges
+of the tags:
+
+```conforma
+space Roads { dim: 3, model: spherical, channels: grade, seed: 1 }
+
+insert_caps(Roads, ["north", "south", "way", "rail"], [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [0.5, 0.5, 0.5, 0.2]);
+print(fit_caps(Roads, ["Ayr", "Barr", "Crail", "road", "tram"],
+               [[0.1, 0.0, 1.0], [0.0, 0.2, 1.0], [0.0, 0.0, -1.0], [1.0, 0.4, 0.0], [1.0, 0.0, 0.1]], [0.0, 0.0, 0.0, 0.0, 0.0],
+               [["north"], ["north"], ["south"], ["way"], ["rail"]], [["port"], [], ["port"], [], []]));
+print(insert_edges(Roads, ["Ayr", "Barr", "Crail", "Ayr"], ["Barr", "Crail", "Ayr", "Crail"], ["road", "tram", "road", "ferry"]));
+print(edges_within(Roads, "north", "", "south"));
+print(edges_within(Roads, "", "rail", ""), edges_within(Roads, "", "way", "Barr"));
+print(edges_within(Roads, "Crail", "road", "north"), edges_within(Roads, "south", "rail", ""));
+```
+
+prints
+
+```
+[[north], [north], [south], [way], [rail]]
+4
+[[Ayr, ferry, Crail], [Barr, tram, Crail]]
+[[Barr, tram, Crail]] [[Ayr, road, Barr]]
+[[Crail, road, Ayr]] []
+```
+
 ### A space larger than memory
 
 A space keeps its entries in spans of 256: each entry's point, links, meets and edges lie in
@@ -4336,7 +4368,8 @@ used least lately are written out to a file of the space's own, made in `TMPDIR`
 with the program, and a span is read back when an entry of it is needed, by whichever
 thread needs it first, with no lock. The limit is the only reason a span leaves memory, and
 the space answers as the same space without one, to the bit. What stays in memory whatever
-the limit: each entry's name and where its span is, and the tags.
+the limit: each entry's name and where its span is, the tags, and the edges of each tag once
+`edges_within` has been asked for one (8 bytes an edge).
 
 `insert_edges` puts in a batch span by span: the spans it needs next are read back ahead on
 the space's threads, so a span is read once a batch, not once an edge. A search walks the

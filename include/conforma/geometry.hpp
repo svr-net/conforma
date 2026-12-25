@@ -581,6 +581,13 @@ class EcHnsw {
   /// sphere, and not on an entry.
   std::vector<Label> fit_sphere(Label label, const Vec& centre, double radius, const std::vector<Label>& within, std::uint64_t key,
                                 const std::vector<std::string>& tags = {});
+  /// Many points put where they fit, each as fit_sphere puts one of radius 0, in the order given: labels[i] about centres[i]
+  /// in spheres of withins[i], its level from keys[i], with tags[i] (no tags at all: an empty list). Their places are found
+  /// and linked on up to `threads` threads (as insert_batch), and are the same on any number. Which of its spheres each lies
+  /// in; none for one that fits nowhere, which is not put in.
+  std::vector<std::vector<Label>> fit_points(const std::vector<Label>& labels, const std::vector<Vec>& centres,
+                                             const std::vector<std::vector<Label>>& withins, const std::vector<std::uint64_t>& keys,
+                                             const std::vector<std::vector<std::string>>& tags = {}, unsigned threads = 0);
   /// The pair of the points a and b (grade 2), routed at the middle of the arc between them;
   /// its radius is half the arc. In an elliptic space b is taken on a's side.
   int insert_pair(Label label, Label a, Label b, std::uint64_t key, const std::vector<std::string>& tags = {});
@@ -632,6 +639,17 @@ class EcHnsw {
   /// tag's id (tag_name), in the order they were made. None for a label the index does not hold.
   std::vector<std::pair<Label, std::uint32_t>> edges_out(Label label) const;
   std::vector<std::pair<Label, std::uint32_t>> edges_in(Label label) const;
+  /// An edge: its two ends' labels and its tag's id.
+  struct Edge {
+    Label from = 0;
+    std::uint32_t tag = 0;
+    Label to = 0;
+  };
+  /// The edges that come from `from` or an entry that lies in it (under), go to `to` or an entry that lies in it, and carry
+  /// one of `tags`; an end or tags not given (null) may be any. By the entry each comes from, then the one it goes to, in the
+  /// order they were put in, then the tag, in the order of first use. Goes along whichever is least: the edges out of the
+  /// entries of one end, those into the entries of the other, or those of the tags.
+  std::vector<Edge> edges_within(const Label* from, const std::vector<std::string>* tags, const Label* to);
   /// The number of edges.
   std::size_t edge_count() const noexcept { return edge_count_; }
   /// The name of a tag by its id.
@@ -849,6 +867,9 @@ class EcHnsw {
   static void parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body);
   /// One new entry of a batch: what the parallel phase found for it on each layer.
   struct Found;
+  /// insert_batch, with what holds each new point (the smallest spheres, sorted) when that is known: null, it is searched for.
+  std::size_t insert_batch(const std::vector<Label>& labels, const std::vector<Vec>& vs, const std::vector<std::uint64_t>& keys,
+                           const std::vector<std::vector<std::uint32_t>>* held_by, unsigned threads);
   void find_for(std::uint32_t id, Found& out) const;
   // What changed since the last save, for the next incremental save.
   enum Dirty : std::uint8_t { kDirtyLinks = 1, kDirtyMeta = 2, kDirtyNode = 4, kDirtyMeets = 8 };
@@ -888,6 +909,19 @@ class EcHnsw {
     std::uint32_t tag = 0;
   };
   std::size_t edge_count_ = 0;
+  /// The edges of each tag, by its id: the channel edges_within goes along when it is given a tag. Made the first time it is
+  /// asked for one and kept from then on; made again after the entries' ids have changed (compact, load).
+  struct EdgeEnds {
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+    bool operator==(const EdgeEnds&) const = default;
+  };
+  std::vector<std::vector<EdgeEnds>> tag_edges_;
+  bool tag_edges_known_ = false;
+  void know_tag_edges();
+  void forget_tag_edges();
+  /// An edge made or removed, in the list of its tag, when the lists are known.
+  void note_tag_edge(std::uint32_t from, std::uint32_t to, std::uint32_t tag, bool removed);
   /// An edge made or removed since the last save, in order: what the next save appends.
   struct EdgeOp {
     std::uint32_t from = 0;
@@ -913,6 +947,7 @@ class EcHnsw {
   struct MeetRef {
     std::uint32_t id = 0;
     Meet how = Meet::Inside;
+    Grade grade = Grade::None;  ///< the grade of `id`; None: not known here (link_grade asks)
   };
   /// A pair or a circle: the points it was made from and its geometry. A pair keeps no
   /// coordinates of its own while its points are where they were when it was made: it reads
@@ -946,6 +981,8 @@ class EcHnsw {
   IdSet free_;   ///< live points, pairs and circles that no sphere holds
   inline int channel_of(std::uint32_t id) const;
   inline Grade grade_at(std::uint32_t id) const;
+  /// The grade of what a link leads to, without a look at the entry when the link carries it.
+  inline Grade link_grade(const MeetRef& link) const;
   inline const std::vector<MeetRef>& meet_list(std::uint32_t id) const;
   inline std::vector<MeetRef>& meet_list_w(std::uint32_t id);
   inline const std::vector<EdgeRef>& out_list(std::uint32_t id) const;
@@ -964,21 +1001,60 @@ class EcHnsw {
   bool holds_at(const double* centre, double r, std::uint32_t x, bool older, bool* on) const;
   /// Whether the sphere s holds the closed ball about c of radius r (a ball not yet put in).
   bool holds_ball(std::uint32_t s, const double* c, double r) const;
+  /// What the walk that found a ball to fit learnt, so that putting it in asks nothing again:
+  /// the smallest spheres that hold it (holders_of), and the spheres it meets that are not
+  /// among them, with how far away their centres are.
+  struct Fit {
+    std::vector<std::uint32_t> holders;
+    std::vector<Cand> met;
+  };
   /// Whether the ball about c of radius r fits (fit_sphere): it lies in `first`, every smallest
-  /// sphere that holds it is in `allowed` (sorted), and it holds no entry.
-  bool ball_fits(const Vec& c, double r, std::uint32_t first, const std::vector<std::uint32_t>& allowed) const;
+  /// sphere that holds it is in `allowed` (sorted), and it holds no entry. What it learnt in
+  /// *fit, when it fits.
+  bool ball_fits(const Vec& c, double r, std::uint32_t first, const std::vector<std::uint32_t>& allowed, Fit* fit) const;
   /// The point deepest inside the spheres `in`, from `start`: where the least of r_s - d(x, c_s)
   /// is greatest, that least in *depth (0 or less: they have no lens).
   Vec deepest_point(const std::vector<std::uint32_t>& in, const Vec& start, double* depth) const;
+  /// Where a ball of radius r0 (0: a point) fits, and which of the spheres it was to lie in hold it there, by label (none:
+  /// it fits nowhere).
+  struct Place {
+    Vec at;
+    double radius = 0.0;
+    std::vector<Label> lies;
+    Fit fit;
+  };
+  /// insert_sphere of a ball that was found to fit: nothing is asked again.
+  int insert_sphere(Label label, const Vec& centre, double radius, std::uint64_t key, const std::vector<std::string>& tags, const Fit* fit);
+  /// The spheres of `within` a new entry is fitted in, each once; throws as fit_sphere does.
+  std::vector<std::uint32_t> fit_within(Label label, const Vec& centre, const std::vector<Label>& within) const;
+  /// fit_sphere's search for a place, which changes nothing.
+  Place find_place(std::uint64_t seed, const Vec& centre, double r0, const std::vector<std::uint32_t>& in) const;
   /// A ball that fits (ball_fits) in the lens of the spheres `in`: about the point deepest
   /// inside them, then about it in directions of the tangent space drawn from `seed` and along
-  /// each axis, nearer and smaller in turn. False when none fits.
+  /// each axis, nearer and smaller in turn; what is known of it in *fit. False when none fits.
   bool fit_in(const std::vector<std::uint32_t>& in, const Vec& start, double radius, std::uint32_t first,
-              const std::vector<std::uint32_t>& allowed, std::uint64_t seed, Vec* centre, double* r) const;
-  /// Whether the closed balls of two spheres meet.
-  bool balls_meet(std::uint32_t s, std::uint32_t t) const;
-  /// Whether two spheres cross: they share more than a point and neither holds the other.
-  bool balls_cross(std::uint32_t s, std::uint32_t t) const;
+              const std::vector<std::uint32_t>& allowed, std::uint64_t seed, Vec* centre, double* r, Fit* fit) const;
+  /// Whether two spheres cross, their centres d apart: they share more than a point and neither
+  /// holds the other.
+  bool balls_cross(std::uint32_t s, std::uint32_t t, double d) const;
+  /// The points and spheres one step of a walk asks about: how far each is from one centre is
+  /// one pass of the fused kernels (measure), on whatever backend the space has. `reach` is as
+  /// far as the walk needs to know: what is surely further comes out at +infinity.
+  struct Step {
+    static constexpr std::size_t kMost = 64;
+    std::size_t n = 0;
+    std::uint32_t ids[kMost];
+    bool point[kMost];
+    double radius[kMost];  ///< 0 for a point
+    double reach[kMost];
+    const double* rows[kMost];
+    double d[kMost];
+  };
+  /// `id`, a point or a sphere, asked about in the step, as far as `reach` more than its own
+  /// radius (a sphere that holds the whole space: however far).
+  void step_add(Step& step, std::uint32_t id, double reach) const;
+  /// The distance of each from `centre`, into step.d.
+  void step_measure(Step& step, const double* centre) const;
   /// Whether the point p lies on the circle c.
   bool on_circle(std::uint32_t c, const double* p) const;
   /// The ends of the pair x into a and b: its copies, or the rows of its points (in an
@@ -1003,13 +1079,16 @@ class EcHnsw {
   std::vector<std::uint32_t> holders_linked(std::uint32_t x) const;
   /// What the new sphere s now holds directly, linked, and the links it makes indirect dropped;
   /// in `met` (when given), the spheres the walk passed through that s does not hold (they
-  /// meet s), and in `start` the holder it started from (kNone: from the roots).
+  /// meet s) and how far from s each is, and in `start` the holder it started from (kNone: from
+  /// the roots).
   void gather_inside(std::uint32_t s, const std::vector<std::uint32_t>& holders,
-                     std::vector<std::uint32_t>* met = nullptr, std::uint32_t* start = nullptr);
+                     std::vector<Cand>* met = nullptr, std::uint32_t* start = nullptr);
   /// The spheres the new sphere s crosses, linked: those the walk of gather_inside passed
   /// through (`met`), and those that cross the holder it started from (a sphere that crosses
   /// s and is not inside that holder crosses the holder).
-  void cross_new(std::uint32_t s, std::uint32_t start, const std::vector<std::uint32_t>& met);
+  void cross_new(std::uint32_t s, std::uint32_t start, std::vector<Cand> met);
+  /// The spheres of `met` that s crosses, linked.
+  void link_crossed(std::uint32_t s, const std::vector<Cand>& met);
   /// Everything the new node x meets, linked (the node is linked in its channel already).
   void meet_new(std::uint32_t x);
   /// What x meets, unlinked: what a sphere held goes to the spheres that held it. With

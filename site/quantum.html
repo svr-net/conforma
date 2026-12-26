@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" aria-current="page" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html" aria-current="page">Quantum</a>
+<ul class="sections"><li><a href="#gates">Qubits, gates and measurement</a></li><li><a href="#affine">Qubits are affine</a></li><li><a href="#timing">Timing</a></li><li><a href="#noise">Noise</a></li><li><a href="#kernels">Quantum kernels</a></li><li><a href="#qasm">Exporting OpenQASM 3</a></li><li><a href="#whole-program">A whole program</a></li></ul></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Quantum operations</h1>
 <p class="lede">Qubits, gates, modifiers, measurement that steers what follows, timing and noise, in the style of OpenQASM 3, on built-in simulators; the circuit that ran can be written out as OpenQASM 3.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#gates">Qubits, gates and measurement</a><a href="#affine">Qubits are affine</a><a href="#timing">Timing</a><a href="#noise">Noise</a><a href="#kernels">Quantum kernels</a><a href="#qasm">Exporting OpenQASM 3</a><a href="#whole-program">A whole program</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="gates">Qubits, gates and measurement</h2>
@@ -51,11 +84,11 @@ pow(0.5) @ x t;
 ctrl(2) @ z c, t, pair[0];       // two controls
 print(round(prob(t), 6));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="quantum_gates.out"><code>1 1 0.5
 true
 0
-</code></pre>
+</code></pre></div>
 </figure>
 <ul>
 <li><code>qubit()</code> and <code>qreg(n)</code> give qubits in state 0, released at the end of their scope.</li>
@@ -96,7 +129,7 @@ if (bit == 1) {
 }
 h d;
 </code></pre>
-<div class="code-label"><code>conforma check qubit_reuse.conforma</code> rejects it</div>
+<div class="prints"><div class="code-label"><code>conforma check qubit_reuse.conforma</code> rejects it</div>
 <pre data-output="qubit_reuse.diag"><code>qubit_reuse.conforma:5:3: error[E0501]: `q` was measured and not reset, so the gate `x` cannot use it
  5 | x q;
    |   ^
@@ -112,7 +145,7 @@ qubit_reuse.conforma:15:3: error[E0505]: `d` may have been measured on another p
  15 | h d;
     |   ^
     = hint: add `reset d;` before this, or keep the measurement for last
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -135,10 +168,10 @@ delay[100ns] q;
 barrier q, p;
 print("scheduled");
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="timing.out"><code>30ns 330ns
 scheduled
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Statements are scheduled as soon as possible per qubit: 50 ns for one qubit, 300 for two, 600 for three, 1 us for measure and reset, unless a <code>defcal</code> says otherwise. <code>delay[d] q;</code> idles, <code>barrier</code> aligns, <code>box [duration: d] { }</code> fixes a length, a <code>Stretch</code> taking up the slack, and <code>durationof({ ... })</code> measures a block without running it. Pulses are not simulated.</p>
 </div></section>
@@ -164,10 +197,10 @@ delay[20us] r;
 channel amplitude_damping(0.1) r[0];
 print(expect("ZZ", r) &lt; 0.9);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="noise.out"><code>true
 true
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>channel name(p) q;</code> applies <code>depolarizing</code>, <code>amplitude_damping</code> or <code>phase_damping</code>. The statevector backend holds pure states only and refuses them (E0604). A <code>defcal</code> can give one gate its own noise: <code>defcal cx(a, b) [duration: 220ns, depolarizing: 0.02];</code>.</p>
 <p>The repository's <code>examples/noise_program.conforma</code>:</p>
@@ -227,7 +260,7 @@ for shot in 0 .. 2000 {
 print("|0&gt; read as 1:", zero_as_one, "of 2000 (readout_p01 = 0.02)");
 print("|1&gt; read as 0:", one_as_zero, "of 2000 (readout_p10 = 0.06 plus the gate noise of x)");
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="noise_program.out"><code>Bell pair with gate noise: &lt;ZZ&gt; = 0.9474 &lt;XX&gt; = 0.9474
 after 20us of idling:      &lt;ZZ&gt; = 0.5033 &lt;XX&gt; = 0.4117
 after x: P(1) = 0.9867
@@ -236,7 +269,7 @@ after h and phase_damping(0.5): &lt;X&gt; = -0.2625
 after depolarizing(0.75): &lt;X&gt; = 0 P(1) = 0.5
 |0&gt; read as 1: 35 of 2000 (readout_p01 = 0.02)
 |1&gt; read as 0: 153 of 2000 (readout_p10 = 0.06 plus the gate noise of x)
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -251,9 +284,9 @@ let v = point(S, [0.6, 0.0, 0.7, 0.3]);
 let estimate = q_swap_kernel(u, v, S);
 print(abs(estimate - cos(dist(u, v)) * cos(dist(u, v))) &lt; 0.1);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="quantum_kernel.out"><code>true
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>q_swap_kernel(u, v, S)</code> estimates the overlap <code>|&lt;u|v&gt;|^2</code> of two points with a swap test: in an elliptic space <code>cos^2</code> of their distance. <code>q_angle_sim(a, b)</code> does it for two registers. <code>shots: 0</code> gives the exact probability, <code>shots: N</code> an estimate. Vectors of <code>d</code> numbers take <code>2 * ceil(log2 d) + 1</code> qubits.</p>
 <p>A hybrid query: the index proposes candidates (classical, approximate) and a quantum kernel re-ranks them (stochastic). This is the repository's <code>examples/hybrid_kernel.conforma</code>:</p>
@@ -321,7 +354,7 @@ z b[0];
 ry(-80deg) b[0];
 print("after turning one of them:", round(q_angle_sim(a, b), 2));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="hybrid_kernel.out"><code>north-east - conformal distance 0.277 kernel 0.92 exact cos^2 0.93
 north - conformal distance 0.5046 kernel 0.76 exact cos^2 0.77
 east - conformal distance 1.058 kernel 0.24 exact cos^2 0.24
@@ -330,7 +363,7 @@ re-ranked best: north-east
 kernel(q, -q) = 1 and dist(q, -q) = 0
 equal states: 1
 after turning one of them: 0.43
-</code></pre>
+</code></pre></div>
 </figure>
 <p>The math backend <code>qpu</code> is another thing: it runs the sums of the <a href="math.html#chains">fused kernels</a> as Hadamard-test circuits on a simulated QPU.</p>
 </div></section>
@@ -359,7 +392,7 @@ if (bits[0] == 1) {
 }
 print(bits[0] == bits[1]);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="bell_qasm.out"><code>true
 </code></pre>
 <div class="code-label"><code>conforma export-qasm bell_qasm.conforma -o bell_qasm.qasm</code> writes</div>
@@ -377,7 +410,7 @@ inv @ s q[2];
 c[0] = measure q[0];
 c[1] = measure q[1];
 x q[2];
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -483,7 +516,7 @@ box [duration: 400ns] {
 delay[100ns] d, t;
 print("after the box: P(d = 1) =", round(prob(d), 9));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="quantum_program.out"><code>Bell pair: &lt;ZZ&gt; = 1 &lt;XX&gt; = 1 &lt;ZI&gt; = 0
 measured: 00 - the two bits agree: true
 ctrl @ x with the control at 1: P(t = 1) = 1
@@ -496,7 +529,7 @@ teleported ry(180deg): P(1) = 1
 ry(60deg), 400 shots: 82 ones (expected about 100)
 h takes 30ns and h then cx takes 250ns
 after the box: P(d = 1) = 0.5
-</code></pre>
+</code></pre></div>
 </figure>
 <p class="note">Quantum results are draws: a seed repeats a run, and an estimate from <code>N</code> shots has a standard error of about <code>1/sqrt(N)</code>.</p>
 </div></section>

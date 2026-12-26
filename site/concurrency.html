@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" aria-current="page" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html" aria-current="page">Concurrency</a>
+<ul class="sections"><li><a href="#the-rule">The rule</a></li><li><a href="#actors">Actors</a></li><li><a href="#supervision">Failure and supervision</a></li><li><a href="#two-ways">Two ways to run</a></li><li><a href="#ordering">Ordering and lifecycle</a></li><li><a href="#store">State that outlasts the program</a></li><li><a href="#log">The write-ahead log</a></li><li><a href="#parallel">Parallel loops and folds</a></li><li><a href="#atomics">Atomics</a></li><li><a href="#parmap">ParMap, ParSet and ParIndex</a></li><li><a href="#no-locks">How the runtime works without locks</a></li></ul></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Concurrency without locks</h1>
 <p class="lede">Actors share no state, and the runtime holds no lock: threads meet by compare-exchange and spin-wait only.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#the-rule">The rule</a><a href="#actors">Actors</a><a href="#supervision">Failure and supervision</a><a href="#two-ways">Two ways to run</a><a href="#ordering">Ordering and lifecycle</a><a href="#store">State that outlasts the program</a><a href="#log">The write-ahead log</a><a href="#parallel">Parallel loops and folds</a><a href="#atomics">Atomics</a><a href="#parmap">ParMap, ParSet and ParIndex</a><a href="#no-locks">How the runtime works without locks</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="the-rule">The rule</h2>
@@ -62,11 +95,11 @@ let left = await Teller("desk") ? Move(alice, Account("bob"), 30);   // ask: wai
 settle();                                    // let every sent message be handled
 print(left, await Account("bob") ? Deposit(0));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="actors.out"><code>  activated alice
   activated bob
 70 30
-</code></pre>
+</code></pre></div>
 </figure>
 <ul>
 <li><code>Name("key")</code> is the actor of type <code>Name</code> with that key. It always exists: made by its first message, removed when it is passivated, its <code>state</code> kept as a snapshot between.</li>
@@ -116,11 +149,11 @@ clerk ! Work(-1);
 settle();
 print(state_of(clerk), await Office("main") ? Seen());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="supervision.out"><code>5
 1 6
 stopped 3
-</code></pre>
+</code></pre></div>
 </figure>
 <p><a href="reference.html#actors">The built-ins about actors</a> tell and change their life. A longer program, with idle passivation and reactivation from a snapshot:</p>
 <figure class="code">
@@ -231,7 +264,7 @@ clerk ! Work(-1);
 settle();
 print("after three failures the office stopped it:", state_of(clerk), "- failures seen:", await Office("main") ? Failures());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="actors_lifecycle.out"><code>alice exists before any message: false
 tell, then ask:
   [alice activated, balance 0]
@@ -252,7 +285,7 @@ after the failure the clerk was restarted 1 time(s) and remembers 6
   [office: Clerk/c1 failed: line 58: assertion failed: negative work]
   [office: Clerk/c1 failed: line 58: assertion failed: negative work]
 after three failures the office stopped it: stopped - failures seen: 3
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="two-ways">Two ways to run</h3>
@@ -267,9 +300,9 @@ after three failures the office stopped it: stopped - failures seen: 3
 
 print("configured");
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="system.out"><code>configured
-</code></pre>
+</code></pre></div>
 </figure>
 <p><strong>Replay (<code>threads: 0</code>, the default):</strong> no threads; the next actor to run is chosen by a generator seeded from <code>system { seed }</code>, so the same seed gives the same interleaving, index and measurements. <strong>Pool (<code>threads: N</code> or <code>all</code>):</strong> N worker threads; which of two senders is served first is not reproducible, and messages from one sender to one receiver keep their order.</p>
 
@@ -314,14 +347,14 @@ let t = Tally("main");
 print(await t ? Note("pear"), await t ? Note("fig"));
 print(await t ? Words());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="store_tally.out"><code>1 2
 {pear: 1, fig: 1}
 </code></pre>
 <div class="code-label">run again in the same directory, it starts where the first run ended</div>
 <pre data-output="store_tally.out2"><code>3 4
 {pear: 2, fig: 2}
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="log">The write-ahead log</h3>
@@ -354,9 +387,9 @@ actor Account {
 // The answer comes back once the change is on the device.
 print(await Account("ada") ? Deposit(25));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="store_sync.out"><code>25
-</code></pre>
+</code></pre></div>
 </figure>
 <p>The files of a store are described in <a href="binary.html#store-files">binary data and file formats</a>; what the log costs is <a href="performance.html#log">measured</a>.</p>
 </div></section>
@@ -386,10 +419,10 @@ let limit = 100;
 print(largest(counts), count(counts, fn(c) =&gt; c &gt; limit));
 print(par_collect(range(1, 6), fn(n) =&gt; steps(n) * limit), par_collect(["a", "bb"], fn(s) =&gt; len(s) + limit));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="par_collect.out"><code>Some(261) 3748
 [0, 100, 700, 200, 500] [101, 102]
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>f</code> is pure, and the checker sees to it (E0327). What the calls change together is an <code>Atomic</code>.</p>
 <p><code>par_fold(xs, init, step, combine)</code> folds in parts decided by the number of items alone, so the value is the same on any number of threads, Floats included. <code>range(a, b)</code> makes no list.</p>
@@ -412,11 +445,11 @@ print(str(harmonic, 17));
 let marks = par_fold(range(0, 3000), "", fn(s, i) =&gt; s + ".", fn(a, b) =&gt; a + "|" + b);
 print(len(marks), slice(marks, 1020, 1030));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="par_fold.out"><code>333332833333500000
 14.392726722865737
 3002 ....|.....
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="atomics">Atomics</h3>
@@ -449,9 +482,9 @@ let down = atomic(u64(0));
 down.fetch_sub(1);
 print(hits.load(), best.load(), hits, down.load(), down.exchange(7), down.compare_exchange(7, 8), down);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="atomics.out"><code>1001 1000 Atomic(1001) 18446744073709551615 18446744073709551615 7 Atomic(8)
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -473,7 +506,7 @@ stock.walk_between("b", "g", fn(name, n) {
 });
 print(by_count.pop_first(), stock.has("apple"), stock.remove("fig"), stock);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="par_map.out"><code>None None None Some(3) false
 ParMap{apple: 7, fig: 30, pear: 12} ParIndex{apple: 7, pear: 12, fig: 30} Some(30) Some(apple) [pear, fig]
 fig 30
@@ -481,7 +514,7 @@ pear 12
 apple 7
 between fig 30
 Some(7) false Some(30) ParMap{pear: 12}
-</code></pre>
+</code></pre></div>
 </figure>
 <div class="table-wrap"><table>
 <thead><tr><th>Operation</th><th>Gives</th></tr></thead>
@@ -527,13 +560,13 @@ par_for(range(0, 1000), fn(i) {
 });
 print(places.size(), by_name.first_key(), by_name.last_key(), grid.pop_last(), places.size(), found_none.load(), one.size());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="par_set_threads.out"><code>p32 2 3
 p33 3 3
 p42 2 4
 p43 3 4
 100 Some(Place(name: p0, at: At(x: 0, y: 0))) Some(Place(name: p99, at: At(x: 9, y: 9))) Some(Place(name: p99, at: At(x: 9, y: 9))) 99 1 1
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Each order is sorted chunks of up to 64 keys under a lock-free skip list, changed by one compare-exchange each; an entry taken out is freed once no thread can still read it.</p>
 </div></section>

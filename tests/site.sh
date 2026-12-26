@@ -34,7 +34,8 @@
 #                                                       program (listed at the end of the run)
 # The text between <code> and </code></pre>, with its entities read (&lt; &gt; &quot; &#39;
 # &amp;), is compared. Every program and every output file is shown on some page, every
-# internal link and anchor resolves, and nothing is loaded from another site.
+# internal link and anchor resolves, the menu is the same on every page and lists the open
+# page's sections, and nothing is loaded from another site.
 set -u
 bin=$1
 site=$2
@@ -258,6 +259,36 @@ for css in "$site"/assets/*.css "$site"/assets/*.js; do
     fail "$(basename "$css") refers to another site"
   fi
 done
+
+# --- the menu ---------------------------------------------------------------------------
+# The menu at the side is the same on every page but for the mark on the open page and the list
+# of its sections: every page is in it, the open one is marked, and each of its sections (each
+# <h2 id="...">, where it has more than one) is in the list. An id is on a page once.
+menu_of=""
+for page in "$site"/*.html; do
+  pname=$(basename "$page")
+  sed -n '/<nav class="menu"/,/<\/nav>/p' "$page" > "$tmp/menu.txt"
+  grep -q "<a href=\"$pname\" aria-current=\"page\">" "$tmp/menu.txt" || fail "$pname is not marked as the open page in its menu"
+  sed -e '/<ul class="sections">/d' -e 's/ aria-current="page"//' -e 's/<\/li>$//' "$tmp/menu.txt" > "$tmp/menu-plain.txt"
+  if [ -z "$menu_of" ]; then
+    menu_of=$pname
+    cp "$tmp/menu-plain.txt" "$tmp/menu-first.txt"
+  elif ! cmp -s "$tmp/menu-first.txt" "$tmp/menu-plain.txt"; then
+    fail "the menu of $pname is not the menu of $menu_of"
+    diff "$tmp/menu-first.txt" "$tmp/menu-plain.txt" | head -n 5
+  fi
+  grep -q "<a href=\"$pname\"" "$tmp/menu-first.txt" || fail "the menu has no link to $pname"
+  sed 's/^<h2 id="\([^"]*\)".*/\1/;t;d' "$page" > "$tmp/sections.txt"
+  if [ "$(wc -l < "$tmp/sections.txt")" -gt 1 ]; then
+    while read -r id; do
+      grep -q "<a href=\"#$id\">" "$tmp/menu.txt" || fail "the menu of $pname has no link to its section #$id"
+    done < "$tmp/sections.txt"
+  fi
+  for id in $(grep -oE '<[a-zA-Z][^>]*>' "$page" | grep -oE ' id="[^"]*"' | sort | uniq -d | sed -e 's/^ id="//' -e 's/"$//'); do
+    fail "$pname has the id \"$id\" twice"
+  done
+done
+echo "ok    one menu on every page, with the sections of the open one"
 
 # --- site/reference.html: every function, and nothing else ------------------------------
 reference=0

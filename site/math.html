@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" aria-current="page" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html" aria-current="page">Math</a>
+<ul class="sections"><li><a href="#kernels">Fused kernels</a></li><li><a href="#sum-order">The order of a sum is part of the language</a></li><li><a href="#backends">Backends</a></li><li><a href="#chains">The chains gpu and qpu</a></li><li><a href="#geometric-algebra">Geometric algebra</a></li><li><a href="#ga-builtins">The built-ins</a></li><li><a href="#ga-objects">Objects and relations</a></li><li><a href="#ga-maps">Conformal maps, exp and log</a></li></ul></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Math and geometric algebra</h1>
 <p class="lede">Vectors, matrices, the geometry of spaces and geometric algebra run as fused kernels, summed in an order the language defines, on a backend the program picks: the CPU, a GPU, a QPU, or one registered by name.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#kernels">Fused kernels</a><a href="#sum-order">The order of a sum is part of the language</a><a href="#backends">Backends</a><a href="#chains">The chains gpu and qpu</a><a href="#geometric-algebra">Geometric algebra</a><a href="#ga-builtins">The built-ins</a><a href="#ga-objects">Objects and relations</a><a href="#ga-maps">Conformal maps, exp and log</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="kernels">Fused kernels</h2>
@@ -33,11 +66,11 @@ let m = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 1.0, 1.0]];
 print(matvec(m, a), distances([[0.0, 0.0], [3.0, 4.0]], [0.0, 0.0]));
 print(dots(m, [a, b]));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="vectors.out"><code>[2, 0, 11] [0.25, 0.5, 0.75] 10.5 5
 [1, 4, 6] [0, 5]
 [[1, 0.5], [4, -2], [6, 3.5]]
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>abs</code>, <code>sqrt</code>, <code>exp</code>, <code>acos</code> and <code>asin</code> of a <code>Vec</code> are part of the kernel too: <code>sqrt(abs(a - b) * 0.5)</code> is one.</p>
 <figure class="code">
@@ -46,10 +79,10 @@ print(dots(m, [a, b]));
 print(exp(d * 0.0), sqrt(abs([-4.0, 9.0])), abs(d - [1.0, 1.0, 1.0]));
 print(acos([1.0, 2.0, -3.0]), asin([1.5, 0.0]));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="vector_functions.out"><code>[1, 1, 1] [2, 3] [1, 0, 1]
 [0, 0, 3.14159] [1.5708, 0]
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Vectors of different sizes are an error where they are joined (E0900). On the CPU a kernel is a compiled loop of eight lanes, a matrix kernel is tiled, and one of 65,536 items or more is shared out among the threads.</p>
 
@@ -62,9 +95,9 @@ print(acos([1.0, 2.0, -3.0]), asin([1.5, 0.0]));
 let ones = [1.0, 1.0, 1.0];
 print(dot(x, ones), dot_accurate(x, ones), norm_accurate([3.0, 4.0]));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="accurate_sum.out"><code>0 1 5
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -83,9 +116,9 @@ int conforma_math_cpu(const conforma_math_kernel* kernel, double* out);
 
 print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), [1.0, 2.0] * 3.0);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="backend_shared.out"><code>32 [3, 6]
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="chains">The chains gpu and qpu</h3>
@@ -115,10 +148,10 @@ math {
 print(norm([3.0, 4.0]), distances([[0.0, 0.0], [3.0, 4.0]], [0.0, 0.0]), [1.0, 2.0] * 2.0);
 print(starts_with(math_backend(), "qpu simulated on the gpu"));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="backend_qpu.out"><code>5 [0, 5] [2, 4]
 true
-</code></pre>
+</code></pre></div>
 </figure>
 <p class="note">CI runs the Vulkan level on Mesa's lavapipe and WebGPU in Chromium on SwiftShader, both GPUs in software.</p>
 <p>The host may choose in place of the program: <code>conforma_math_choose(name)</code> in C, the variable <code>CONFORMA_MATH</code>, or <code>conformaLoad({ math: name })</code>.</p>
@@ -142,14 +175,14 @@ print(ga_inner(ga_point([0.0, 1.0, 0.0]), unit_sphere)[0], ga_inner(ga_point([0.
 let a = ga_point([1.0, 0.0, 0.0]);
 print(ga_dist(a, ga_point([0.0, 0.0, 1.0])), ga_dist(a, ga_point([-1.0, 0.0, 0.0])));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="ga_points.out"><code>32 -3 0
 [1.5, 1, 5]
 2 4 6
 0 2 0
 0 -1.5
 1.5708 0
-</code></pre>
+</code></pre></div>
 </figure>
 <p>A product is a sparse fused kernel over the coordinates that are not 0, so a rotor applied to a point does not cost 2^(n+2) squared. <code>ga_apply_all(V, xs)</code> applies one map to a whole list in one kernel:</p>
 <figure class="code">
@@ -161,10 +194,10 @@ for m in moved {
   print(round(p[0], 9) + 0.0, round(p[1], 9) + 0.0, round(p[2], 9) + 0.0);
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="ga_apply_all.out"><code>0 2 0
 -3 0 0
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="ga-builtins">The built-ins</h3>
@@ -199,13 +232,13 @@ print(ga_kind(pair), ga_ends(pair), ga_other_end(pair, [0.0, 1.0, 0.0]));
 let line = ga_flat([[1.0, 1.0, 0.0], [1.0, 1.0, 2.0]]);
 print(ga_kind(line), ga_euclid(ga_direction(line)), ga_location(line));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="ga_objects.out"><code>inside contains overlap disjoint touching
 circle [1.5, 0, 0] 1.75 -1
 inside 1 contains
 point pair [[1, 2, 3], [0, 1, 0]] [1, 2, 3]
 line [0, 0, 2] [1, 1, 0]
-</code></pre>
+</code></pre></div>
 </figure>
 
 <h3 id="ga-maps">Conformal maps, exp and log</h3>
@@ -223,11 +256,11 @@ print(round(q[0], 9), round(q[1], 9), round(q[2], 9), round(both[0], 9), round(b
 let half = ga_interp(ga_translator([0.0, 0.0, 0.0]), ga_translator([2.0, 4.0, 6.0]), 0.5);
 print(ga_unpoint(ga_sandwich(half, ga_point([0.0, 0.0, 0.0]))), ga_log(ga_translator([2.0, 0.0, 0.0]))[9]);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="ga_maps.out"><code>[1, 2, 1.5] [1.71429, 3.42857, 0.857143]
 0 1 0.5 0 1 1.5
 [1, 2, 3] -1
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band pager-band"><div class="in">

@@ -22,6 +22,9 @@ what comes next. These are the rules that do not change.
   with the parts of the runtime it uses, and a space and a map keep the same in less memory; the
   website says the same in fewer words, a program beside what it prints, details left to the
   reference)
+- "consolidate the menu / tabs better and use page spaces more intuitive / inteligent" (settled
+  as: the website has one menu, at the side: its pages in five groups, the open page's sections
+  under it; what a program prints stands beside it where both fit, else under it)
 
 ## What belongs in Conforma (agreed with the owner)
 

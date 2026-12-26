@@ -1,5 +1,5 @@
-// The Conforma website's one script: colours for the code, and the page menu kept on this page's
-// link. Without it every page reads the same, the code as plain text.
+// The Conforma website's one script: colours for the code, and the section being read marked in the
+// menu. Without it every page reads the same, the code as plain text.
 (function () {
   'use strict';
 
@@ -149,12 +149,31 @@
     if (languages[name]) colour(blocks[k], languages[name]);
   }
 
-  // --- the page menu ------------------------------------------------------------------------
-  // On a narrow screen the menu is one row that scrolls sideways: show this page's link in it.
-  var menu = document.querySelector('nav.toc');
-  var here = menu && menu.querySelector('[aria-current="page"]');
-  if (here && menu.scrollWidth > menu.clientWidth) {
-    var left = here.getBoundingClientRect().left - menu.getBoundingClientRect().left;
-    menu.scrollLeft += left - (menu.clientWidth - here.offsetWidth) / 2;
+  // --- the menu -----------------------------------------------------------------------------
+  // The section being read is marked among the open page's sections, and kept in sight.
+  var menu = document.getElementById('menu');
+  var links = menu ? menu.querySelectorAll('.sections a') : [];
+  var marked = null;
+  function mark() {
+    var now = links[0];
+    for (var i = 0; i < links.length; i++) {
+      var at = document.getElementById(links[i].getAttribute('href').slice(1));
+      if (at && at.getBoundingClientRect().top < window.innerHeight / 3) now = links[i];
+    }
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) now = links[links.length - 1];
+    if (now === marked) return;
+    if (marked) marked.removeAttribute('aria-current');
+    marked = now;
+    now.setAttribute('aria-current', 'true');
+    var box = menu.getBoundingClientRect(), line = now.getBoundingClientRect();
+    if (line.top < box.top + 40 || line.bottom > box.bottom - 40) menu.scrollTop += line.top - box.top - box.height / 2;
   }
+  if (links.length) {
+    mark();
+    window.addEventListener('scroll', mark, { passive: true });
+  }
+  // On a narrow screen the menu lies over the page: a link in it closes it.
+  if (menu && menu.hidePopover) menu.addEventListener('click', function (e) {
+    if (e.target.closest('a') && menu.matches(':popover-open')) menu.hidePopover();
+  });
 })();

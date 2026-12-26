@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" aria-current="page" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html" aria-current="page">Every function</a>
+<ul class="sections"><li><a href="#built-in">Built in</a></li><li><a href="#options">Option and Result</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#conversions">Conversions, and numbers as text</a></li><li><a href="#bits">The bits of an integer</a></li><li><a href="#containers">Lists, strings and maps</a></li><li><a href="#packing">Packed records</a></li><li><a href="#program">The program and its surroundings</a></li><li><a href="#files">Files and directories</a></li><li><a href="#grammars">Grammars</a></li><li><a href="#link-grammars">Link grammars</a></li><li><a href="#atomics">Atomics</a></li><li><a href="#parmaps">ParMap, ParSet and ParIndex</a></li><li><a href="#parops">ParMap, ParSet and ParIndex: the methods</a></li><li><a href="#actors">Actors</a></li><li><a href="#vectors">Vectors and matrices</a></li><li><a href="#space-points">Spaces: points and distances</a></li><li><a href="#space-entries">Spaces: entries</a></li><li><a href="#space-search">Spaces: search</a></li><li><a href="#space-caps">Spaces: caps</a></li><li><a href="#space-channels">Spaces: channels by grade</a></li><li><a href="#space-graph">Spaces: the graph</a></li><li><a href="#ga">Geometric algebra: the algebra</a></li><li><a href="#ga-objects">Geometric algebra: objects and relations</a></li><li><a href="#ga-maps">Geometric algebra: conformal maps</a></li><li><a href="#quantum">Quantum</a></li><li><a href="#gates">Gates</a></li><li><a href="#library">The standard library</a></li><li><a href="#lib-list">std:list</a></li><li><a href="#lib-text">std:text</a></li><li><a href="#lib-map">std:map</a></li><li><a href="#lib-set">std:set</a></li><li><a href="#lib-num">std:num</a></li><li><a href="#lib-time">std:time</a></li><li><a href="#lib-hash">std:hash</a></li><li><a href="#lib-sign">std:sign</a></li><li><a href="#lib-deflate">std:deflate</a></li><li><a href="#lib-json">std:json</a></li><li><a href="#lib-grammar">std:grammar</a></li><li><a href="#lib-links">std:links</a></li></ul></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Every function</h1>
 <p class="lede">Each of the 279 functions built into the language, the 24 methods of its shared maps and sets, its 20 gates, and the 173 functions of the standard library: what each takes, what it gives and what it does. The pages before this one show them at work; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">the language reference</a> has the rest of the detail.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#built-in">Built in</a><a href="#options">Option and Result</a><a href="#numbers">Numbers</a><a href="#conversions">Conversions, and numbers as text</a><a href="#bits">The bits of an integer</a><a href="#containers">Lists, strings and maps</a><a href="#packing">Packed records</a><a href="#program">The program and its surroundings</a><a href="#files">Files and directories</a><a href="#grammars">Grammars</a><a href="#link-grammars">Link grammars</a><a href="#atomics">Atomics</a><a href="#parmaps">ParMap, ParSet and ParIndex</a><a href="#parops">ParMap, ParSet and ParIndex: the methods</a><a href="#actors">Actors</a><a href="#vectors">Vectors and matrices</a><a href="#space-points">Spaces: points and distances</a><a href="#space-entries">Spaces: entries</a><a href="#space-search">Spaces: search</a><a href="#space-caps">Spaces: caps</a><a href="#space-channels">Spaces: channels by grade</a><a href="#space-graph">Spaces: the graph</a><a href="#ga">Geometric algebra: the algebra</a><a href="#ga-objects">Geometric algebra: objects and relations</a><a href="#ga-maps">Geometric algebra: conformal maps</a><a href="#quantum">Quantum</a><a href="#gates">Gates</a><a href="#library">The standard library</a><a href="#lib-list">std:list</a><a href="#lib-text">std:text</a><a href="#lib-map">std:map</a><a href="#lib-set">std:set</a><a href="#lib-num">std:num</a><a href="#lib-time">std:time</a><a href="#lib-hash">std:hash</a><a href="#lib-sign">std:sign</a><a href="#lib-deflate">std:deflate</a><a href="#lib-json">std:json</a><a href="#lib-grammar">std:grammar</a><a href="#lib-links">std:links</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="built-in">Built in</h2>

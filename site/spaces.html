@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" aria-current="page" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html" aria-current="page">Spaces</a>
+<ul class="sections"><li><a href="#declare">Declaring a space</a></li><li><a href="#points">Points, distances and the conformal field</a></li><li><a href="#search">Searching</a></li><li><a href="#entities">Entities</a></li><li><a href="#tags">Tags and filtered search</a></li><li><a href="#caps">Concepts as caps</a></li><li><a href="#channels">Channels by grade</a></li><li><a href="#fit">Placed where they fit</a></li><li><a href="#edges">Edges</a></li><li><a href="#graph">Walking the graph</a></li><li><a href="#batches">Batches</a></li><li><a href="#save-load">Saving and loading</a></li><li><a href="#memory">A space larger than memory</a></li><li><a href="#whole-program">A whole program</a></li></ul></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Spaces and EC-HNSW search</h1>
 <p class="lede">A space is a declared manifold, elliptic or spherical, with a conformal field on it and an index over its points, an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; the checker sees to it.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#declare">Declaring a space</a><a href="#points">Points, distances and the conformal field</a><a href="#search">Searching</a><a href="#entities">Entities</a><a href="#tags">Tags and filtered search</a><a href="#caps">Concepts as caps</a><a href="#channels">Channels by grade</a><a href="#fit">Placed where they fit</a><a href="#edges">Edges</a><a href="#graph">Walking the graph</a><a href="#batches">Batches</a><a href="#save-load">Saving and loading</a><a href="#memory">A space larger than memory</a><a href="#whole-program">A whole program</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="declare">Declaring a space</h2>
@@ -36,10 +69,10 @@ for hit in nearest(Words, q, 2) {
   print(hit.name, round(hit.dist, 3));
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="space_words.out"><code>north 0.244
 east 1.353
-</code></pre>
+</code></pre></div>
 </figure>
 <p>A search is approximate, and the run says so: <code>conforma explain</code> prints each route through the index, with its hops and distance evaluations.</p>
 <figure class="code">
@@ -76,9 +109,9 @@ for title in ["curved space", "actor mailbox", "qubit register"] {
 }
 print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), layers(Docs) &gt;= 1);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="space_settings.out"><code>qubit register 3 true
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Also: <code>omega0</code>, <code>alpha</code>, <code>gamma</code>, <code>min_angle_deg</code>, <code>prune_mode</code>, <code>backfill</code>, <code>max_level</code>, <code>seed</code>, <code>metric</code>, <code>path_steps</code>, <code>embedding</code> and <a href="#channels"><code>channels</code></a>; the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">reference</a> says what each does.</p>
 </div></section>
@@ -103,13 +136,13 @@ print(round(a ~ b, 4), round(dist(a, b), 4));
 zoom(S, 2.0);
 print(round(a ~ b, 4));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="points.out"><code>true 0
 0.7854 45
 3 1.5824
 1.7995 0.7854
 3.599
-</code></pre>
+</code></pre></div>
 </figure>
 <ul>
 <li><code>dist(a, b)</code> is the geodesic distance: <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space, without the absolute value in a spherical one.</li>
@@ -141,11 +174,11 @@ print(coarse.layer, fine.refined, staged[0].name == found[0].name);
 
 print(len(within(S, q, 0.3)) &lt;= 200, len(arc(S, q, lookup(S, "p7"), 4, 1)) &gt;= 1);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="search.out"><code>1
 1 true true
 true true
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>nearest</code> is <code>take(refine(hop(S, q, 1), ef_search), k)</code>: a greedy descent, a beam on layer 0, the best <code>k</code>. <code>exact</code> scans every point, <code>within</code> and <code>arc</code> search a radius and along an arc: <a href="reference.html#space-search">every search</a>, <a href="reference.html#space-entries">every operation on entries</a>. Distances are worked out a batch at a time by the fused kernels, with the digits of computing each.</p>
 </div></section>
@@ -162,10 +195,10 @@ print(is_active(e));                         // nothing has been created yet
 e ! Set("colour", "red");
 print(await e ? Get("colour"), await e ? Name(), await e ? Touch(), is_active(e));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="entities.out"><code>false
 red a 1 true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -200,12 +233,12 @@ print(kept);
 print(tag(S, "p1", "rare"), tag(S, "p1", "rare"), untag(S, "p0", "rare"), tag(S, "nobody", "rare"));
 print(len(exact_where(S, q, 100, "rare")));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="tags.out"><code>5 1 [rare]
 0
 true false true false
 10
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -250,7 +283,7 @@ print(str(cap_depth(Kinds, "animal", "dog"), 6), str(cap_lens(Kinds, "mammal", "
       str(cap_gap(Kinds, "dog", "plant"), 6));
 print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kinds, "mammal", "pet"));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="caps.out"><code>contains inside overlaps disjoint
 [dog, mammal, animal]
 [dog, rex]
@@ -258,7 +291,7 @@ print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kin
 [dog, mammal, animal]
 0.450367 0.277453 0.922327
 0 true disjoint
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>caps_over</code> gives an entry's kinds, the most specific first; <a href="reference.html#space-caps">the other questions and measures</a> are exact too, each one pass over the caps.</p>
 </div></section>
@@ -306,7 +339,7 @@ print(names(nearest_grade(Shapes, 1, [0.0, 0.1, 1.0], 2)), names(nearest_grade(S
 print(names(nearest_across(Shapes, [1.0, 0.1, 1.0], 1, 3, 5)));
 print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="channels.out"><code>1 2 3 4 0
 [e, n, w, s, e-n]
 [e-n] [e, n] [near]
@@ -315,7 +348,7 @@ print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"));
 [pole, n] [near, top]
 [ring]
 true [near]
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>insert</code> makes a point, <code>insert_cap</code> a sphere, <code>insert_pair</code> and <code>insert_circle</code> the grades between; <code>nearest_grade</code> searches one channel and <code>nearest_across</code> starts in one and answers in another: <a href="reference.html#space-channels">every call</a>.</p>
 <h3 id="fit">Placed where they fit</h3>
@@ -335,12 +368,12 @@ print(fit_caps(Areas, ["meadow", "barn", "ford"],
 print(meets(Areas, "meadow", "inside"), meets(Areas, "barn", "inside"), meets(Areas, "ford", "inside"));
 print(grade(Areas, "meadow"), grade(Areas, "ford"), tags(Areas, "ford"));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="fit.out"><code>[floodplain]
 [[farmland, floodplain], [farmland], [meadow]]
 [farmland, floodplain] [farmland] [meadow]
 4 1 [water]
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -366,14 +399,14 @@ print(edges_within(Map, "north", "", "south"));   // from anything in north to a
 print(edges_within(Map, "", "rail", ""));         // by any kind of rail
 print(edges_within(Map, "north", "way", ""));     // by any way: a road, a tram, no ferry
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="edges.out"><code>4
 [Barr] [Ayr]
 [[Barr, tram, Crail], [Ayr, road, Barr]]
 [[Ayr, ferry, Crail], [Barr, tram, Crail]]
 [[Barr, tram, Crail]]
 [[Ayr, road, Barr], [Barr, tram, Crail]]
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -397,7 +430,7 @@ for h in ring {
 let path = graph_path(S, "p10", "p150", 16);
 print(path[0], path[len(path) - 1], len(path) &lt;= 17, graph_path(S, "p10", "p10", 0));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="graph.out"><code>true 0
 p51 0.196403
 p73 0.197524
@@ -406,7 +439,7 @@ p29 0.233033
 p177 0.300098
 p136 0.343319
 p10 p150 true [p10]
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -434,11 +467,11 @@ for i in 0 .. len(queries) {
 print(len(all), hits / float(len(queries)) &gt;= 0.9, all[2][0].name == nearest(S, queries[2], 1)[0].name);
 print(space_bytes(S) / size(S) &gt; 4 * 8);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="batches.out"><code>1000 1000
 3 true true
 true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -472,12 +505,12 @@ def main() -&gt; Result&lt;Unit, String&gt; with io, actor_io, approx_route {
   return remove_file(path);
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="save_load.out"><code>true true
 502 502 [concept]
 true true
 `load` needs an empty space: `Again` holds 502 entries
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -507,11 +540,11 @@ for i in 0 .. 5 {
 }
 print(a[0].name, same, space_spans(Big)[3] &gt; spans[3]);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="memory.out"><code>5000 5000
 true true 0
 p7 true true
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Names, labels and tags stay in memory whatever the limit. What a limit costs in time is on <a href="performance.html#spaces">performance</a>.</p>
 </div></section>
@@ -600,7 +633,7 @@ print("entity active before:", is_active(best.entity));
 print("its name:", await best.entity ? Name(), "- touched:", await best.entity ? Touch());
 print("entity active after:", is_active(best.entity));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="semantic_search.out"><code>documents: 12 - layers: 4
 u == -u: true - dist(u, -u): 0
 same neighbours from u and from -u: true
@@ -631,7 +664,7 @@ along the arc from actors to graphs:
 entity active before: false
 its name: conformal maps preserve angles - touched: 1
 entity active after: true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band pager-band"><div class="in">

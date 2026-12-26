@@ -13,8 +13,42 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" aria-current="page" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html" aria-current="page">Overview</a>
+<ul class="sections"><li><a href="#a-program">A program</a></li><li><a href="#what-it-is">What Conforma is</a></li><li><a href="#built-in">Three things built in</a></li><li><a href="#how-it-is-built">How it is built</a></li></ul></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Conforma</h1>
@@ -24,7 +58,6 @@
 <a class="button" href="https://github.com/svr-net/conforma/releases/tag/v3.7.0">Download 3.7.0</a>
 <a class="button" href="basics.html">Tour the language</a>
 </p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#a-program">A program</a><a href="#what-it-is">What Conforma is</a><a href="#built-in">Three things built in</a><a href="#how-it-is-built">How it is built</a><a href="#next">Where to go next</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="a-program">A program</h2>
@@ -64,10 +97,10 @@ def main() -&gt; Result&lt;Unit, String&gt; {
   return Ok();
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="hello.out"><code>[3.14159, 10, 0.785398] Some(10)
 Err(not a number: two)
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>conforma check</code> finds type errors, missing cases and unhandled results before anything runs; <code>conforma run</code> interprets; <code>conforma build</code> compiles to an executable that prints the same.</p>
 </div></section>
@@ -121,11 +154,11 @@ for hit in hits {
 }
 print("looked", await Reader("me") ? Look(hits[0].name), "time(s)");
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="tour.out"><code>conformal map - distance 0.427 - quantum kernel 0.828
 curved space - distance 1.387 - quantum kernel 0.033
 looked 1 time(s)
-</code></pre>
+</code></pre></div>
 </figure>
 <p><code>nearest</code> goes through the index, so it has the effect <code>approx_route</code>; the kernel is a swap test on the simulator; the actor <code>Reader("me")</code> exists as soon as it is named.</p>
 </div></section>
@@ -137,17 +170,6 @@ files     (syntax tree)      (types, spaces, effects,  |                        
                                                            (conforma build)                           + runtime library
 </code></pre>
 <p><code>conforma build</code> writes C++ with static types (a struct is a struct, <code>List&lt;Fact&gt;</code> a vector of them, <code>match</code> a switch) and hands it to the C++ compiler, with <code>-ffp-contract=off</code> so that each step of a Float rounds as in the interpreter. Conforma is C++20 with no dependency beyond the standard library, under the MIT License.</p>
-</div></section>
-<section class="band b2"><div class="in">
-<h2 id="next">Where to go next</h2>
-<ul class="cards">
-<li><h3><a href="start.html">Getting started</a></h3><p>Install release 3.7.0, run and compile a first program, and the commands of the <code>conforma</code> tool.</p></li>
-<li><h3><a href="basics.html">The language</a></h3><p>Values and statements, structs and enums, functions and traits, modules, effects and files.</p></li>
-<li><h3><a href="library.html">The library</a></h3><p>Twelve modules in Conforma: lists, text, maps, sets, numbers, time, hashes, Ed25519, DEFLATE, JSON, grammars.</p></li>
-<li><h3><a href="performance.html">Performance</a></h3><p>What was measured, and how: compiled against interpreted and hand-written C++, memory, the index, ParMap and the log.</p></li>
-<li><h3><a href="limits.html">Limits</a></h3><p>What the language does not do yet.</p></li>
-<li><h3><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">The language reference</a></h3><p><code>docs/language.md</code>: every feature, with programs the test suite runs in the interpreter and compiled.</p></li>
-</ul>
 </div></section>
 <section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">

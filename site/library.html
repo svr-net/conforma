@@ -13,8 +13,42 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" aria-current="page" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html">Functions</a></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html" aria-current="page">Standard library</a>
+<ul class="sections"><li><a href="#list">std:list</a></li><li><a href="#text">std:text</a></li><li><a href="#map">std:map</a></li><li><a href="#set">std:set</a></li><li><a href="#num">std:num</a></li><li><a href="#time">std:time</a></li><li><a href="#hash">std:hash</a></li><li><a href="#sign">std:sign</a></li><li><a href="#deflate">std:deflate</a></li><li><a href="#json">std:json</a></li><li><a href="#grammar">std:grammar</a></li><li><a href="#links">std:links</a></li></ul></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>The standard library</h1>
@@ -36,7 +70,6 @@
 <tr><td><a href="#grammar"><code>std:grammar</code></a></td><td>text read by a grammar learned from a treebank: words, parts of speech, lemmas and the relations between words</td></tr>
 <tr><td><a href="#links"><code>std:links</code></a></td><td>text read by a link grammar: a dictionary people write, the links between words it allows, nothing learned</td></tr>
 </tbody></table></div>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#list">std:list</a><a href="#text">std:text</a><a href="#map">std:map</a><a href="#set">std:set</a><a href="#num">std:num</a><a href="#time">std:time</a><a href="#hash">std:hash</a><a href="#sign">std:sign</a><a href="#deflate">std:deflate</a><a href="#json">std:json</a><a href="#grammar">std:grammar</a><a href="#links">std:links</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="list">std:list</h2>
@@ -78,12 +111,12 @@ print(ns, dedup(ns), binary_search(ns, 9), lower_bound(ns, 4), reversed(ns));
 let by_length = sorted_by(runs, fn(a, b) =&gt; a.km &gt; b.km);
 print(collect(by_length, fn(r) =&gt; r.name), range(0, 5), index_of(ns, 9), first(ns), last(ns));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_list.out"><code>43.6 Some(21.1) 2
 Some(Run(name: sat, km: 21.1)) false true
 [1, 3, 3, 5, 9] [1, 3, 5, 9] Some(4) 3 [9, 5, 3, 3, 1]
 [sat, thu, tue, sun] [0, 1, 2, 3, 4] Some(4) Some(1) Some(9)
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -122,10 +155,10 @@ readings.sort_by(fn(a, b) =&gt; a.level &gt; b.level);
 print(join(readings.collect(fn(r) =&gt; upper(r.place) + ":" + pad_left(r.level.str(), 3, "0")), " "));
 print(readings.collect(fn(r) =&gt; r.level).fold(0, fn(sum, n) =&gt; sum + n), readings.find(fn(r) =&gt; r.level &lt; 20).is_some());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_text.out"><code>DAM:071 LOCK:044 WEIR:018
 133 true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -151,11 +184,11 @@ limits["sluice"] = 30;
 print(get_or(limits, "weir", 50), merge(highest, limits), find_key(highest, fn(place, level) =&gt; level &lt; 20));
 print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, place, level) =&gt; sum + level));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_map.out"><code>{dam: 71, weir: 18, lock: 44} {dam: 71, lock: 44} {true: 3, false: 1}
 50 {dam: 80, weir: 18, lock: 44, sluice: 30} Some(weir)
 {a: dam, b: weir} 133
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -180,10 +213,10 @@ for step in [Cell(0, 0), Cell(0, 1), Cell(0, 0), Cell(1, 1)] {
 let walls = set_of([Cell(1, 1), Cell(2, 2)]);
 print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(walls));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_set.out"><code>back at Cell(row: 0, col: 0)
 3 [Cell(row: 1, col: 1)] false
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -200,12 +233,12 @@ let big = 9223372036854775807;
 print(big + 1, checked_add(big, 1), checked_mul(1 &lt;&lt; 31, 1 &lt;&lt; 31), checked_mul(1 &lt;&lt; 32, 1 &lt;&lt; 31));
 print(to_u8(200), to_u8(300), u8(300), to_i32(-2147483649), truncated(-2.9), truncated(1e30));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_num.out"><code>14660 4096 -1 4 12 1099511627776
 -4 1 -3 -1
 -9223372036854775808 None Some(4611686018427387904) None
 Some(200) None 44 None Some(-2) None
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -225,13 +258,13 @@ def main() with io {
   print(elapsed_ns(start) &gt;= 0, elapsed(start) &lt; 3600s, DateTime.now().unix() &lt;= unix_ms() / 1000);
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_time.out"><code>-14182940 1969-07-20T20:17:40Z 7 1970-01-01T00:00:00Z 1969-12-31T23:59:59Z
 DateTime(year: 2000, month: 2, day: 29, hour: 12, minute: 0, second: 0) 1999-12-31T23:59:59Z
 false 29 11017
 true None
 true true true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -269,12 +302,12 @@ def main() -&gt; Result&lt;Unit, String&gt; with io {
   return remove_file(path);
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_hash.out"><code>64ac91e567086f207f305f7ceece02e5c289758f 18890
 a9993e364706816aba3e25717850c26c9cd0d89d 16654208175385433931 16654208175385433931
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad true
 f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -296,11 +329,11 @@ def main() -&gt; Int {
   return 0;
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_sign.out"><code>6ee961ff5bf2b5d1e867b93c7fa50a6e634053e9a95b77294580bafa10b3abb2
 3a0ab663fb90951ef49ff7c7f8a7e79b 64
 true false
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -365,10 +398,10 @@ def main() -&gt; Int {
   return 0;
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_deflate.out"><code>22000 163 true
 6 242 22000 true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band"><div class="in">
@@ -401,7 +434,7 @@ def main() -&gt; Int {
   return 0;
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_json.out"><code>Some(1) Some(café) Some(4.5) Null
 Some(2) Some(tea) None Text(hot)
 a value expected, found `}` at line 1, column 19
@@ -410,7 +443,7 @@ a value expected, found `}` at line 1, column 19
   null,
   true
 ]
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -451,14 +484,14 @@ def main() -&gt; Int with io {
   }
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_grammar.out"><code>[nsubj, cop, det, punct]
 Tennis tennis NOUN 4 nsubj
 is be AUX 4 cop
 a a DET 4 det
 sport sport NOUN 0 root
 . . PUNCT 0 root
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -506,7 +539,7 @@ def main() -&gt; Int with actor_io, io {
   }
 }
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="lib_links.out"><code>[W, A, D, S, O]
 58 entries in LinkDictionary
 true 0 []
@@ -529,7 +562,7 @@ true 0 [3]
   sees O cat
   a D cat
 true 6 17
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2 pager-band"><div class="in">

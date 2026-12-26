@@ -13,13 +13,46 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
-<nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" aria-current="page" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
+<header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
+<button class="menu-button" type="button" popovertarget="menu">Menu</button></header>
+<nav class="menu" id="menu" aria-label="Pages" popover>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="start.html">Getting started</a></li>
+</ul>
+<p>The language</p>
+<ul>
+<li><a href="basics.html">Values and statements</a></li>
+<li><a href="types.html">Structs, enums, match</a></li>
+<li><a href="functions.html" aria-current="page">Functions</a>
+<ul class="sections"><li><a href="#def">Functions and their effects</a></li><li><a href="#inout">Changing the caller's value: inout</a></li><li><a href="#methods">Functions of a type</a></li><li><a href="#generics">Type parameters</a></li><li><a href="#generic-types">Structs and enums with type parameters</a></li><li><a href="#traits">Traits</a></li><li><a href="#handed">Functions handed to functions</a></li><li><a href="#values">Functions kept as values</a></li></ul></li>
+<li><a href="programs.html">Programs and files</a></li>
+<li><a href="concurrency.html">Concurrency</a></li>
+</ul>
+<p>Math and spaces</p>
+<ul>
+<li><a href="math.html">Math</a></li>
+<li><a href="spaces.html">Spaces</a></li>
+<li><a href="quantum.html">Quantum</a></li>
+</ul>
+<p>Libraries</p>
+<ul>
+<li><a href="library.html">Standard library</a></li>
+<li><a href="reference.html">Every function</a></li>
+<li><a href="interop.html">C, C++ and JavaScript</a></li>
+<li><a href="binary.html">Binary data</a></li>
+</ul>
+<p>This release</p>
+<ul>
+<li><a href="performance.html">Performance</a></li>
+<li><a href="limits.html">Limits</a></li>
+<li><a href="releases.html">What is new</a></li>
+</ul>
+</nav>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Functions</h1>
 <p class="lede">Functions that change the caller's value, functions of a type, type parameters with traits, and functions as values. All but the last are settled before the program runs: nothing is dispatched or boxed.</p>
-<nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#def">Functions and their effects</a><a href="#inout">Changing the caller's value: inout</a><a href="#methods">Functions of a type</a><a href="#generics">Type parameters</a><a href="#generic-types">Structs and enums with type parameters</a><a href="#traits">Traits</a><a href="#handed">Functions handed to functions</a><a href="#values">Functions kept as values</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="def">Functions and their effects</h2>
@@ -51,9 +84,9 @@ place("y", [0.0, 1.0, 0.0]);
 let p = point(Map, [0.9, 0.2, 0.0]);
 print(round(halfway(p, lookup(Map, "x")), 3), closest(p), coin() &lt; 2);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="effects_short.out"><code>0.109 x true
-</code></pre>
+</code></pre></div>
 </figure>
 <p>A function sees its parameters, its own variables, constants, spaces, functions and actors, not the variables of the top level.</p>
 </div></section>
@@ -83,10 +116,10 @@ print(seen["b"], len(seen), keys(seen), get(seen, "z"));
 let gone = erase(seen, "a");
 print(gone, has(seen, "a"));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="inout.out"><code>Tally(count: 2, names: [b, b]) 2 [b, a] None
 true false
-</code></pre>
+</code></pre></div>
 </figure>
 <p>The rules (E0320) keep one owner at a time: one call does not hold a variable twice, a call with an <code>inout</code> argument stands alone or is a statement's whole value, and messages never carry one. Reading never copies the container either.</p>
 </div></section>
@@ -140,11 +173,11 @@ book["bo"].deposit(75);
 Account.deposit(inout book["bo"], 5);
 print(book["bo"].cents.euros(), book.has("bo"), book.keys().len());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="methods.out"><code>Ok(950) Err(ada has only 950)
 9.50 false 2 [in 1250, out 300]
 0.80 true 1
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Nothing is hidden in such a call: there is no implicit receiver, no inheritance and nothing looked up while the program runs.</p>
 </div></section>
@@ -193,10 +226,10 @@ ages["ada"] = 36;
 print(words, largest(words, ""), raw[0], largest(raw, 0), largest([2.5, 9.25], 0.0));
 print(ages.get_or("ada", 0), get_or(ages, "zed", -1));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="generics.out"><code>[apple, fig, pear] pear 97 114 9.25
 36 -1
-</code></pre>
+</code></pre></div>
 </figure>
 <p>For each set of types the checker makes one ordinary function, so a compiled <code>largest&lt;U8&gt;</code> works on bytes, not on boxed values.</p>
 
@@ -262,10 +295,10 @@ let half: Pair&lt;Float, Tree&lt;Int&gt;&gt; = Pair(1, Leaf);
 print(sorted, words);
 print(table[1], table[1].second + 1, half, half.second == Leaf);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="generic_types.out"><code>[apple, fig, pear] Node(Node(Leaf, apple, Node(Leaf, fig, Leaf)), pear, Leaf)
 Pair(first: fig, second: 7) 8 Pair(first: 1, second: Leaf) true
-</code></pre>
+</code></pre></div>
 </figure>
 </div></section>
 <section class="band b2"><div class="in">
@@ -355,12 +388,12 @@ print(largest_of(ns, 0), largest_of(["pear", "apple"], ""), sum_of(ns, 0), sum_o
 let kept: Sorted&lt;Int&gt; = Sorted(ns);
 print(kept.items.len());
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="traits.out"><code>15 4
 circle of area 12 square of area 9
 9 pear 16 3.75
 3
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Four traits belong to the language:</p>
 <div class="table-wrap"><table>
@@ -458,12 +491,12 @@ readings.each(fn(r) {
 });
 print(above, places);
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="fn_handed.out"><code>[dam, lock] 1
 [weir:18, lock:44, dam:71]
 133 weir,lock,dam
 2 [lock, dam]
-</code></pre>
+</code></pre></div>
 </figure>
 <p>The checker makes one copy of the function that takes it, with every call direct, so the compiler can put it in line.</p>
 </div></section>
@@ -519,12 +552,12 @@ let even = fn(x: Int) =&gt; x % 2 == 0;
 let xs: List&lt;Int&gt; = [1, 2, 3, 4];
 print(keep(xs, even), xs.keep(fn(x) =&gt; x &gt; 2));
 </code></pre>
-<div class="code-label">prints</div>
+<div class="prints"><div class="code-label">prints</div>
 <pre data-output="fn_values.out"><code>50 4 3
 ok 4 Button(label: ok, on_click: &lt;fn&gt;)
 5 3
 [2, 4] [3, 4]
-</code></pre>
+</code></pre></div>
 </figure>
 <p>Not kept (E0325): a <code>fn</code> that changes a <code>var</code> around it, a function with <code>inout</code> parameters, one that takes a qubit or a file. A kept function is not sent, not actor state, not packed, not a key and not compared; calling it goes through a pointer.</p>
 </div></section>

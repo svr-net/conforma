@@ -3236,10 +3236,18 @@ system's C++ compiler at `-O2`, linked with the runtime library for actors, spac
 the quantum simulators. It is compiled with `-ffp-contract=off`: each `*`, `+` and `-`
 of a Float or an F32 rounds on its own, as in the interpreter, and none is fused with
 the next into one multiply-add (which rounds once, and so can give another number:
-`big * 10.0 - big * 10.0` with `big = 1e308` is not a number, but -inf fused). `conforma emit-cpp` prints the translation unit. There is no
-interpreter and no program text in the executable; it starts in `main` (or at the first
+`big * 10.0 - big * 10.0` with `big = 1e308` is not a number, but -inf fused). `conforma emit-cpp` prints the translation unit. The executable starts in `main` (or at the first
 statement), takes its arguments from the command line, and exits with the status `main`
 returns.
+
+The executable carries what the program uses. There is no compiler and no interpreter in it,
+and of the program's text only the lines a run-time error can point at. Its spaces, gates and
+settings are set up from a few bytes `build` wrote, with nothing parsed when it starts. The
+runtime comes in parts - spaces, the quantum machine, the geometric algebra, grammars, link
+dictionaries - and a program is linked with those it uses; the linker leaves out every
+function and table nothing reaches, and the names of the rest (`--keep-cpp` keeps those, for
+a debugger). A program that prints a line is 0.67 MB, and one that searches a space 1.3 MB,
+where both were 5.5 MB with everything in them (Linux on x86-64, g++ 13).
 
 A value is moved, not copied, where a variable is read for the last time. When a `let`,
 an assignment, a `return`, `append`, a list, a constructor (`Some`, `Ok`, `Err`, a
@@ -3263,8 +3271,8 @@ at its size where that is known. The arguments of a built-in are made where the 
 stands and read there, with nothing allocated to pass them (and up to six are pointed to
 from the stack); an `Array<T, N>` is held where it is declared, as the hashes of
 `std:hash` hold their schedules; `unpack` gives a list or a map, whose count it reads first,
-all its room at once - a map's table the smallest power of two that keeps it a quarter
-full, 2^ceil(log2 4n) slots for n entries - where growing one entry at a time doubles it
+all its room at once - a map's table the smallest power of two that keeps it at most half
+full, 2^ceil(log2 2n) slots for n entries - where growing one entry at a time doubles it
 and copies it each time.
 
 The program does the same either way: only copies are left out. Reading the 6.4 MB
@@ -4368,7 +4376,7 @@ used least lately are written out to a file of the space's own, made in `TMPDIR`
 with the program, and a span is read back when an entry of it is needed, by whichever
 thread needs it first, with no lock. The limit is the only reason a span leaves memory, and
 the space answers as the same space without one, to the bit. What stays in memory whatever
-the limit: each entry's name and where its span is, the tags, and the edges of each tag once
+the limit: each entry's name and label and where its span is, the tags, and the edges of each tag once
 `edges_within` has been asked for one (8 bytes an edge).
 
 `insert_edges` puts in a batch span by span: the spans it needs next are read back ahead on
@@ -4425,8 +4433,8 @@ points of 16 numbers and 5,000,000 edges, in batches of 10,000 points and 100,00
 | 256 MiB | 414 MB | 48.8 s | 32.5 s | 1,786 ms | 12,559 ms |
 | 128 MiB | 281 MB | 98.8 s | 35.4 s | 2,807 ms | 17,372 ms |
 
-Above the limit, what stays in memory: each entry's name (a map of 1,000,000 labels) and its
-slot, and the list of edges made since the last save, which is let go when it outgrows an
+Above the limit, what stays in memory: each entry's name and label, a slot for each span, the
+tags and, once the space has been saved or loaded, the list of edges made since the last save, which is let go when it outgrows an
 eighth of the limit (the next save then writes every edge).
 
 ### The graph

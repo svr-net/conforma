@@ -5,6 +5,25 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.7.0
+
+- A compiled program carries what it uses. `conforma build` finds out which parts of the runtime a program reaches - spaces,
+  the quantum machine, the geometric algebra, grammars, link dictionaries - and links those; its spaces, gates and settings
+  are set up from bytes written when it is built, where it parsed its own source again, with the library's, each time it
+  started; of its source it keeps the lines a run-time error can point at; and what nothing reaches is left out, and the
+  names (`--keep-cpp` keeps those). A program that prints a line is 0.67 MB (5.5 MB with 3.6.0), one that searches a space
+  1.3 MB (5.5); as WebAssembly 0.71 and 1.29 MB (2.67 and 2.68). An engine of 11,000 lines that uses spaces and `std:links` is
+  4.2 MB (8.2) and starts in 4 ms (82).
+- The runtime library is compiled at `-O2` where it was `-O3`: programs are an eighth smaller and, by processor time, as fast.
+- A library for WebAssembly (`--target wasm --lib`) is linked with Emscripten's optimiser on: about a seventh smaller, its
+  JavaScript half.
+- A space takes a fifth to a third less memory, and a map about 20 bytes an entry less, with the same answers, the same order
+  and the same files. Names lie one after another in one text with a table of 4-byte slots, where each was two nodes of hash maps; the
+  many short lists of an index (tags, meets, edges, the links above the lowest layer) are one pointer each until they hold
+  something; the log of edges for the next save begins with the first save or load. A slot of a table holds bits of the hash
+  beside the number of its entry, so that a table may be three quarters full and still seldom looks at an entry it does not
+  want. 20,000 points of 16 numbers with `M: 16` take 638 bytes an entry (805 before), names included.
+
 ## 3.6.0
 
 - Batches into a space (`insert_all`, `insert_caps`, `fit_caps`, `insert_edges`, `nearest_all`) take less time and build

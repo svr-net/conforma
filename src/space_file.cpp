@@ -64,7 +64,7 @@ void Out::patch_u32(std::size_t at, std::uint32_t x) {
   for (int i = 0; i < 4; ++i) b_.at(at + static_cast<std::size_t>(i)) = static_cast<std::uint8_t>(x >> (8 * i));
 }
 
-void Out::str(const std::string& s) {
+void Out::str(std::string_view s) {
   u32(static_cast<std::uint32_t>(s.size()));
   b_.insert(b_.end(), s.begin(), s.end());
 }

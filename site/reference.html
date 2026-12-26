@@ -13,7 +13,7 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" aria-current="page" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
@@ -23,7 +23,7 @@
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="built-in">Built in</h2>
-<p>A built-in function needs no import. Those that read or change the world outside the function say which effect they need; a function that calls one declares that effect (<code>def f() with io</code>), and one without effects is pure. In a signature, <code>S</code> is a space and a position is a <code>Vec</code> or a <code>Point&lt;S&gt;</code>.</p>
+<p>A built-in function needs no import. One whose signature ends <code>with io</code>, or with another effect, needs that effect: a function that calls it declares it too. <code>S</code> is a space, and a position a <code>Vec</code> or a <code>Point&lt;S&gt;</code>.</p>
 <h3 id="options">Option and Result</h3>
 <p>A value that may be missing is an <code>Option&lt;T&gt;</code>: <code>Some(x)</code> or <code>None</code>. An outcome that may fail is a <code>Result&lt;T, E&gt;</code>: <code>Ok(x)</code> or <code>Err(e)</code>. A <code>Result</code> is never dropped unread (E0316). At work: <a href="types.html">Structs, enums and match</a>.</p>
 <dl class="terms">
@@ -215,72 +215,72 @@
 <dd>Stops the program with an error that says <code>message</code> (E0900, exit status 1).</dd>
 <dt id="fn-args"><code>args() -&gt; List&lt;String&gt;</code></dt>
 <dd>The program's command-line arguments, anywhere in the program (<code>main</code> may also take them as a parameter).</dd>
-<dt id="fn-env"><code>env(name: String) -&gt; Option&lt;String&gt;</code></dt>
-<dd>The variable <code>name</code> of the environment the program was started with, or <code>None</code>. Needs the effect <code>io</code>.</dd>
-<dt id="fn-random_bytes"><code>random_bytes(n: Int) -&gt; Bytes</code></dt>
-<dd><code>n</code> bytes from the operating system's source of randomness (<code>/dev/urandom</code>), for keys and nonces; at most 1073741824 at a time. Needs the effect <code>io</code>.</dd>
-<dt id="fn-clock_ns"><code>clock_ns() -&gt; Int</code></dt>
-<dd>Nanoseconds on a clock that never goes back, counted from a start of its own: two readings say how long something took. Needs the effect <code>io</code>.</dd>
-<dt id="fn-unix_ms"><code>unix_ms() -&gt; Int</code></dt>
-<dd>The machine's time of day, in milliseconds since 1970-01-01T00:00:00Z. Whoever sets the machine's clock can set it back. Needs the effect <code>io</code>.</dd>
+<dt id="fn-env"><code>env(name: String) -&gt; Option&lt;String&gt; with io</code></dt>
+<dd>The variable <code>name</code> of the environment the program was started with, or <code>None</code>.</dd>
+<dt id="fn-random_bytes"><code>random_bytes(n: Int) -&gt; Bytes with io</code></dt>
+<dd><code>n</code> bytes from the operating system's source of randomness (<code>/dev/urandom</code>), for keys and nonces; at most 1073741824 at a time.</dd>
+<dt id="fn-clock_ns"><code>clock_ns() -&gt; Int with io</code></dt>
+<dd>Nanoseconds on a clock that never goes back, counted from a start of its own: two readings say how long something took.</dd>
+<dt id="fn-unix_ms"><code>unix_ms() -&gt; Int with io</code></dt>
+<dd>The machine's time of day, in milliseconds since 1970-01-01T00:00:00Z. Whoever sets the machine's clock can set it back.</dd>
 </dl>
 <h3 id="files">Files and directories</h3>
 <p>Each of these needs the effect <code>io</code>. A call that can fail gives a <code>Result</code> whose error is a text that says why. At work: <a href="programs.html">Modules, effects and I/O</a>.</p>
 <dl class="terms">
-<dt id="fn-open"><code>open(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
-<dd>Opens a file for reading. Needs the effect <code>io</code>.</dd>
-<dt id="fn-create"><code>create(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
-<dd>Opens a file for writing, made empty first (made if it is not there). Needs the effect <code>io</code>.</dd>
-<dt id="fn-open_append"><code>open_append(path: String) -&gt; Result&lt;File, String&gt;</code></dt>
-<dd>Opens a file for writing at its end (made if it is not there). Needs the effect <code>io</code>.</dd>
-<dt id="fn-stdin"><code>stdin() -&gt; File</code></dt>
-<dd>The program's standard input. Needs the effect <code>io</code>.</dd>
-<dt id="fn-stdout"><code>stdout() -&gt; File</code></dt>
-<dd>The program's standard output. Needs the effect <code>io</code>.</dd>
-<dt id="fn-stderr"><code>stderr() -&gt; File</code></dt>
-<dd>The program's standard error. Needs the effect <code>io</code>.</dd>
-<dt id="fn-read"><code>read(f: File, most: Int) -&gt; Result&lt;Bytes, String&gt;</code></dt>
-<dd>At most <code>most</code> bytes from the file; none at its end. Needs the effect <code>io</code>.</dd>
-<dt id="fn-read_line"><code>read_line(f: File) -&gt; Result&lt;Option&lt;String&gt;, String&gt;</code></dt>
-<dd>The next line, without its end; <code>None</code> at the end of the file. Needs the effect <code>io</code>.</dd>
-<dt id="fn-write"><code>write(f: File, data: String or Bytes) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Writes a string or bytes to the file. Needs the effect <code>io</code>.</dd>
-<dt id="fn-flush"><code>flush(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Hands what was written to the operating system. Needs the effect <code>io</code>.</dd>
-<dt id="fn-sync"><code>sync(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Forces what was written to the device. Needs the effect <code>io</code>.</dd>
-<dt id="fn-close"><code>close(f: File) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Ends the use of the file. Needs the effect <code>io</code>.</dd>
-<dt id="fn-seek"><code>seek(f: File, at: Int) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Moves to the byte <code>at</code>, counted from the start. Needs the effect <code>io</code>.</dd>
-<dt id="fn-position"><code>position(f: File) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>The byte the file is at, counted from the start. Needs the effect <code>io</code>.</dd>
-<dt id="fn-file_exists"><code>file_exists(path: String) -&gt; Bool</code></dt>
-<dd>Whether there is a file at <code>path</code>. Needs the effect <code>io</code>.</dd>
-<dt id="fn-file_size"><code>file_size(path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>The size of the file in bytes. Needs the effect <code>io</code>.</dd>
-<dt id="fn-rename_file"><code>rename_file(from: String, to: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Renames a file; within one file system it replaces <code>to</code> in one step. Needs the effect <code>io</code>.</dd>
-<dt id="fn-remove_file"><code>remove_file(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Removes a file. Needs the effect <code>io</code>.</dd>
-<dt id="fn-list_dir"><code>list_dir(path: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
-<dd>The names in a directory, without <code>.</code> and <code>..</code>, in the order of their bytes, so every machine lists a directory alike. Needs the effect <code>io</code>.</dd>
-<dt id="fn-make_dir"><code>make_dir(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Makes each directory of the path that is not there yet; one that is there is kept, a file in the way is an error. Needs the effect <code>io</code>.</dd>
-<dt id="fn-remove_dir"><code>remove_dir(path: String) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Removes an empty directory. Needs the effect <code>io</code>.</dd>
-<dt id="fn-is_dir"><code>is_dir(path: String) -&gt; Bool</code></dt>
-<dd>Whether there is a directory at <code>path</code>. Needs the effect <code>io</code>.</dd>
-<dt id="fn-modified_ms"><code>modified_ms(path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>When the file or directory was last changed, in milliseconds since 1970-01-01T00:00:00Z, as <code>unix_ms()</code> counts. Needs the effect <code>io</code>.</dd>
+<dt id="fn-open"><code>open(path: String) -&gt; Result&lt;File, String&gt; with io</code></dt>
+<dd>Opens a file for reading.</dd>
+<dt id="fn-create"><code>create(path: String) -&gt; Result&lt;File, String&gt; with io</code></dt>
+<dd>Opens a file for writing, made empty first (made if it is not there).</dd>
+<dt id="fn-open_append"><code>open_append(path: String) -&gt; Result&lt;File, String&gt; with io</code></dt>
+<dd>Opens a file for writing at its end (made if it is not there).</dd>
+<dt id="fn-stdin"><code>stdin() -&gt; File with io</code></dt>
+<dd>The program's standard input.</dd>
+<dt id="fn-stdout"><code>stdout() -&gt; File with io</code></dt>
+<dd>The program's standard output.</dd>
+<dt id="fn-stderr"><code>stderr() -&gt; File with io</code></dt>
+<dd>The program's standard error.</dd>
+<dt id="fn-read"><code>read(f: File, most: Int) -&gt; Result&lt;Bytes, String&gt; with io</code></dt>
+<dd>At most <code>most</code> bytes from the file; none at its end.</dd>
+<dt id="fn-read_line"><code>read_line(f: File) -&gt; Result&lt;Option&lt;String&gt;, String&gt; with io</code></dt>
+<dd>The next line, without its end; <code>None</code> at the end of the file.</dd>
+<dt id="fn-write"><code>write(f: File, data: String or Bytes) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Writes a string or bytes to the file.</dd>
+<dt id="fn-flush"><code>flush(f: File) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Hands what was written to the operating system.</dd>
+<dt id="fn-sync"><code>sync(f: File) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Forces what was written to the device.</dd>
+<dt id="fn-close"><code>close(f: File) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Ends the use of the file.</dd>
+<dt id="fn-seek"><code>seek(f: File, at: Int) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Moves to the byte <code>at</code>, counted from the start.</dd>
+<dt id="fn-position"><code>position(f: File) -&gt; Result&lt;Int, String&gt; with io</code></dt>
+<dd>The byte the file is at, counted from the start.</dd>
+<dt id="fn-file_exists"><code>file_exists(path: String) -&gt; Bool with io</code></dt>
+<dd>Whether there is a file at <code>path</code>.</dd>
+<dt id="fn-file_size"><code>file_size(path: String) -&gt; Result&lt;Int, String&gt; with io</code></dt>
+<dd>The size of the file in bytes.</dd>
+<dt id="fn-rename_file"><code>rename_file(from: String, to: String) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Renames a file; within one file system it replaces <code>to</code> in one step.</dd>
+<dt id="fn-remove_file"><code>remove_file(path: String) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Removes a file.</dd>
+<dt id="fn-list_dir"><code>list_dir(path: String) -&gt; Result&lt;List&lt;String&gt;, String&gt; with io</code></dt>
+<dd>The names in a directory, without <code>.</code> and <code>..</code>, in the order of their bytes, so every machine lists a directory alike.</dd>
+<dt id="fn-make_dir"><code>make_dir(path: String) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Makes each directory of the path that is not there yet; one that is there is kept, a file in the way is an error.</dd>
+<dt id="fn-remove_dir"><code>remove_dir(path: String) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Removes an empty directory.</dd>
+<dt id="fn-is_dir"><code>is_dir(path: String) -&gt; Bool with io</code></dt>
+<dd>Whether there is a directory at <code>path</code>.</dd>
+<dt id="fn-modified_ms"><code>modified_ms(path: String) -&gt; Result&lt;Int, String&gt; with io</code></dt>
+<dd>When the file or directory was last changed, in milliseconds since 1970-01-01T00:00:00Z, as <code>unix_ms()</code> counts.</dd>
 </dl>
 <h3 id="grammars">Grammars learned from treebanks</h3>
 <p>A grammar is learned from a treebank in CoNLL-U (the format of the Universal Dependencies treebanks) and is bytes, the same from the same treebank on every machine. A name holds its grammar for the rest of the program, so reading is a function of the name and the text. The module <a href="#lib-grammar"><code>std:grammar</code></a> unpacks what these give.</p>
 <dl class="terms">
 <dt id="fn-grammar_learn"><code>grammar_learn(treebank: String, text: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
 <dd>The grammar a treebank in CoNLL-U teaches: where words and sentences begin, each word's part of speech, lemma and features, and the relation from each word to its head. From the plain <code>text</code> it first learns groups of words used alike, so that a word the treebank does not show is read like the words of its group (<code>""</code> learns none); the splits' dot products run as fused kernels on the program's math backend. An error when the treebank is not CoNLL-U or holds no sentence.</dd>
-<dt id="fn-grammar_load"><code>grammar_load(name: String, grammar: Bytes) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Gives <code>name</code> the grammar of the bytes for the rest of the program. The same bytes again do nothing; other bytes under a name that holds a grammar, or bytes that are no grammar, are an error. Needs the effect <code>io</code>.</dd>
+<dt id="fn-grammar_load"><code>grammar_load(name: String, grammar: Bytes) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Gives <code>name</code> the grammar of the bytes for the rest of the program. The same bytes again do nothing; other bytes under a name that holds a grammar, or bytes that are no grammar, are an error.</dd>
 <dt id="fn-grammar_read"><code>grammar_read(name: String, text: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
 <dd>The sentences of <code>text</code> read by the grammar of <code>name</code>, packed as a <code>List&lt;Sentence&gt;</code> of <code>std:grammar</code>; an error when no grammar is loaded under the name.</dd>
 <dt id="fn-grammar_scores"><code>grammar_scores(name: String, treebank: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
@@ -295,8 +295,8 @@
 <dl class="terms">
 <dt id="fn-links_compile"><code>links_compile(files: Map&lt;String, String&gt;, language: String) -&gt; Result&lt;Bytes, String&gt;</code></dt>
 <dd>The grammar of a dictionary in the format of the Link Grammar project's: <code>files</code> maps each file's path to its text, and <code>language</code> names the dictionary's directory. Its <code>4.0.dict</code> is required; <code>4.0.affix</code>, <code>4.0.regex</code>, <code>4.0.dialect</code> and <code>4.0.knowledge</code> are read when given. An error names the file and the line of what is wrong.</dd>
-<dt id="fn-links_load"><code>links_load(name: String, grammar: Bytes) -&gt; Result&lt;Unit, String&gt;</code></dt>
-<dd>Gives <code>name</code> the grammar of the bytes for the rest of the program. The same bytes again do nothing; other bytes under a name that holds a grammar, or bytes that are no link grammar, are an error. Needs the effect <code>io</code>.</dd>
+<dt id="fn-links_load"><code>links_load(name: String, grammar: Bytes) -&gt; Result&lt;Unit, String&gt; with io</code></dt>
+<dd>Gives <code>name</code> the grammar of the bytes for the rest of the program. The same bytes again do nothing; other bytes under a name that holds a grammar, or bytes that are no link grammar, are an error.</dd>
 <dt id="fn-links_names"><code>links_names(name: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
 <dd>The upper-case parts of the links of the grammar of <code>name</code> (<code>S</code>, <code>O</code>, <code>MV</code>, ...).</dd>
 <dt id="fn-links_entries"><code>links_entries(name: String, word: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></dt>
@@ -391,26 +391,26 @@
 <h3 id="actors">Actors</h3>
 <p>About the actors of a program. Each needs the effect <code>actor_io</code>. At work: <a href="concurrency.html">Concurrency</a>.</p>
 <dl class="terms">
-<dt id="fn-is_active"><code>is_active(a) -&gt; Bool</code></dt>
-<dd>Whether the actor is in memory now (not yet created, passivated and stopped actors are not). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-state_of"><code>state_of(a) -&gt; String</code></dt>
-<dd><code>idle</code>, <code>active</code>, <code>passive</code> or <code>stopped</code>. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-activations"><code>activations(a) -&gt; Int</code></dt>
-<dd>How many times the actor has been brought into memory. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-passivations"><code>passivations(a) -&gt; Int</code></dt>
-<dd>How many times it has been passivated: its state written out and its memory let go. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-restarts"><code>restarts(a) -&gt; Int</code></dt>
-<dd>How many times it was restarted after a failure (the <code>restart</code> policy). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-passivate"><code>passivate(a) -&gt; Bool</code></dt>
-<dd>Passivates the actor now: its snapshot is taken (written to the store if there is one) and it leaves memory; the next message brings it back. Whether it was passivated: false for an actor not in memory or one that is <code>pinned</code>. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-checkpoint"><code>checkpoint()</code></dt>
-<dd>Inside a handler: takes the running actor's snapshot now (and writes it to the store), so a restart starts from here (E0705 elsewhere). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-settle"><code>settle()</code></dt>
-<dd>At the top level: runs until no message is left anywhere (E0705 elsewhere). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-sweep"><code>sweep() -&gt; Int</code></dt>
-<dd>Passivates every actor that has been idle for its idle time; how many. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-advance"><code>advance(d: Duration)</code></dt>
-<dd>Moves the clock of a deterministic run forward by <code>d</code>, so timers and idle times fall due without waiting. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-is_active"><code>is_active(a) -&gt; Bool with actor_io</code></dt>
+<dd>Whether the actor is in memory now (not yet created, passivated and stopped actors are not).</dd>
+<dt id="fn-state_of"><code>state_of(a) -&gt; String with actor_io</code></dt>
+<dd><code>idle</code>, <code>active</code>, <code>passive</code> or <code>stopped</code>.</dd>
+<dt id="fn-activations"><code>activations(a) -&gt; Int with actor_io</code></dt>
+<dd>How many times the actor has been brought into memory.</dd>
+<dt id="fn-passivations"><code>passivations(a) -&gt; Int with actor_io</code></dt>
+<dd>How many times it has been passivated: its state written out and its memory let go.</dd>
+<dt id="fn-restarts"><code>restarts(a) -&gt; Int with actor_io</code></dt>
+<dd>How many times it was restarted after a failure (the <code>restart</code> policy).</dd>
+<dt id="fn-passivate"><code>passivate(a) -&gt; Bool with actor_io</code></dt>
+<dd>Passivates the actor now: its snapshot is taken (written to the store if there is one) and it leaves memory; the next message brings it back. Whether it was passivated: false for an actor not in memory or one that is <code>pinned</code>.</dd>
+<dt id="fn-checkpoint"><code>checkpoint() with actor_io</code></dt>
+<dd>Inside a handler: takes the running actor's snapshot now (and writes it to the store), so a restart starts from here (E0705 elsewhere).</dd>
+<dt id="fn-settle"><code>settle() with actor_io</code></dt>
+<dd>At the top level: runs until no message is left anywhere (E0705 elsewhere).</dd>
+<dt id="fn-sweep"><code>sweep() -&gt; Int with actor_io</code></dt>
+<dd>Passivates every actor that has been idle for its idle time; how many.</dd>
+<dt id="fn-advance"><code>advance(d: Duration) with actor_io</code></dt>
+<dd>Moves the clock of a deterministic run forward by <code>d</code>, so timers and idle times fall due without waiting.</dd>
 </dl>
 <h3 id="vectors">Vectors and matrices</h3>
 <p>A <code>Vec</code> is a list of <code>Float</code>s; a matrix is a <code>List&lt;Vec&gt;</code> of rows. Arithmetic on vectors (<code>+ - * /</code>) and these sums are fused kernels: one pass over the items, no list in between. At work: <a href="math.html">Math and geometric algebra</a>.</p>
@@ -439,126 +439,126 @@
 <dl class="terms">
 <dt id="fn-point"><code>point(S, v: Vec) -&gt; Point&lt;S&gt;</code></dt>
 <dd>The point of the space <code>S</code> at the position <code>v</code>.</dd>
-<dt id="fn-embed"><code>embed(S, text: String) -&gt; Point&lt;S&gt;</code></dt>
-<dd>The point the space's <code>embedding</code> (<code>hash</code>, or a registered plugin) gives a text. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-embed"><code>embed(S, text: String) -&gt; Point&lt;S&gt; with actor_io</code></dt>
+<dd>The point the space's <code>embedding</code> (<code>hash</code>, or a registered plugin) gives a text.</dd>
 <dt id="fn-dist"><code>dist(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Float</code></dt>
 <dd>The geodesic distance: <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space (without the absolute value in a spherical one), from the chord where the angle is small. Exact.</dd>
 <dt id="fn-angle"><code>angle(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Angle</code></dt>
 <dd>The angle between two points, seen from the centre.</dd>
-<dt id="fn-cdist"><code>cdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Float</code></dt>
-<dd>The conformal distance, also written <code>a ~ b</code>: <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-omega"><code>omega(p: Point&lt;S&gt;) -&gt; Float</code></dt>
-<dd>The conformal scale at <code>p</code>: <code>omega0</code> plus one Gaussian bump for each anchor, times the zoom. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-pathdist"><code>pathdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;, steps: Int) -&gt; Float</code></dt>
-<dd>The conformal scale integrated along the arc from <code>a</code> to <code>b</code> in <code>steps</code> steps. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-anchor"><code>anchor(S, position, weight: Float, width: Float) -&gt; Int</code></dt>
-<dd>Adds a bump of the conformal field, <code>weight · exp(-dist² / (2 width²))</code> around <code>position</code>; its index. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-set_anchor"><code>set_anchor(S, index: Int, weight: Float, width: Float) -&gt; Bool</code></dt>
-<dd>Changes the bump <code>index</code>; false when there is none. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-zoom"><code>zoom(S, factor: Float)</code></dt>
-<dd>Scales the whole conformal field by <code>factor</code>. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-adapt"><code>adapt(S, position, target: Float, rate: Float) -&gt; Float</code></dt>
-<dd>Moves the field at <code>position</code> towards <code>target</code> by <code>rate</code>; the new value there. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-cdist"><code>cdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;) -&gt; Float with approx_route</code></dt>
+<dd>The conformal distance, also written <code>a ~ b</code>: <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>.</dd>
+<dt id="fn-omega"><code>omega(p: Point&lt;S&gt;) -&gt; Float with approx_route</code></dt>
+<dd>The conformal scale at <code>p</code>: <code>omega0</code> plus one Gaussian bump for each anchor, times the zoom.</dd>
+<dt id="fn-pathdist"><code>pathdist(a: Point&lt;S&gt;, b: Point&lt;S&gt;, steps: Int) -&gt; Float with approx_route</code></dt>
+<dd>The conformal scale integrated along the arc from <code>a</code> to <code>b</code> in <code>steps</code> steps.</dd>
+<dt id="fn-anchor"><code>anchor(S, position, weight: Float, width: Float) -&gt; Int with actor_io</code></dt>
+<dd>Adds a bump of the conformal field, <code>weight · exp(-dist² / (2 width²))</code> around <code>position</code>; its index.</dd>
+<dt id="fn-set_anchor"><code>set_anchor(S, index: Int, weight: Float, width: Float) -&gt; Bool with actor_io</code></dt>
+<dd>Changes the bump <code>index</code>; false when there is none.</dd>
+<dt id="fn-zoom"><code>zoom(S, factor: Float) with actor_io</code></dt>
+<dd>Scales the whole conformal field by <code>factor</code>.</dd>
+<dt id="fn-adapt"><code>adapt(S, position, target: Float, rate: Float) -&gt; Float with actor_io</code></dt>
+<dd>Moves the field at <code>position</code> towards <code>target</code> by <code>rate</code>; the new value there.</dd>
 </dl>
 <h3 id="space-entries">Spaces: entries</h3>
 <p>An entry is a name and a point (or a cap, a pair, a circle). Every name is also a virtual actor, reached through a hit's <code>.entity</code>. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
-<dt id="fn-insert"><code>insert(S, name: String, position) -&gt; Int; insert(S, name, position, tags: List&lt;String&gt;) -&gt; Int</code></dt>
-<dd>Puts the entry <code>name</code> at <code>position</code>, with <code>tags</code> if given; the entry's top layer in the index. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-update"><code>update(S, name: String, position) -&gt; Bool</code></dt>
-<dd>Moves the entry to a new position; false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-remove"><code>remove(S, name: String) -&gt; Bool</code></dt>
-<dd>Removes the entry (it is passed over until <code>compact</code>); false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-lookup"><code>lookup(S, name: String) -&gt; Point&lt;S&gt;</code></dt>
-<dd>The entry's point. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-size"><code>size(S) -&gt; Int</code></dt>
-<dd>How many entries the space holds. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-layers"><code>layers(S) -&gt; Int</code></dt>
-<dd>How many layers the index has: its top layer plus one. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-layer"><code>layer(S, name: String) -&gt; Int</code></dt>
-<dd>The entry's top layer. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-repair"><code>repair(S) -&gt; Int</code></dt>
-<dd>Relinks every entry that links to a removed one, through the removed one's own links; how many lists of links were rewritten. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-compact"><code>compact(S) -&gt; Int</code></dt>
-<dd><code>repair</code>, then drops the removed entries from memory; how many were dropped. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-insert_all"><code>insert_all(S, names: List&lt;String&gt;, positions: List&lt;Vec&gt;) -&gt; Int</code></dt>
-<dd>Inserts many entries in one message, shared out among the program's threads; how many. The graph is the same on one thread or many. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-tag"><code>tag(S, name: String, tag: String) -&gt; Bool</code></dt>
-<dd>Gives the entry a tag; false when it had it already or the name is unknown. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-untag"><code>untag(S, name: String, tag: String) -&gt; Bool</code></dt>
-<dd>Takes a tag off the entry; false when it did not have it or the name is unknown. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-tags"><code>tags(S, name: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The entry's tags. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-save"><code>save(S, path: String) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>Writes the space to a file, or appends to it what changed since the last save; the bytes this save wrote. <a href="#fn-load"><code>load</code></a> reads it back. Needs the effects <code>io</code> and <code>actor_io</code>.</dd>
-<dt id="fn-save_bytes"><code>save_bytes(S) -&gt; Bytes</code></dt>
-<dd>The whole space saved into bytes, with no file: the same header, records and commit a file holds, and the same bytes for the same space. <a href="#fn-load_bytes"><code>load_bytes</code></a> reads them back. The next <code>save</code> to a file writes the whole space. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-renew"><code>renew(S)</code></dt>
-<dd>Puts the space back as it was declared, empty: no entries or names, labels from 1, the declared field and the random state of its seed, so that the same steps give the same space (and the same <a href="#fn-save_bytes"><code>save_bytes</code></a>) as in a fresh program. Entities reached before are forgotten, as removed ones are. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-load_bytes"><code>load_bytes(S, data: Bytes) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>The entries of bytes <a href="#fn-save_bytes"><code>save_bytes</code></a> gave (or of a file <code>save</code> wrote), read into the empty space <code>S</code>, all or nothing; how many; an error if <code>S</code> is not empty or the bytes do not fit it. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-space_bytes"><code>space_bytes(S) -&gt; Int</code></dt>
-<dd>The bytes the index and its names hold in memory. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert"><code>insert(S, name: String, position) -&gt; Int; insert(S, name, position, tags: List&lt;String&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Puts the entry <code>name</code> at <code>position</code>, with <code>tags</code> if given; the entry's top layer in the index.</dd>
+<dt id="fn-update"><code>update(S, name: String, position) -&gt; Bool with actor_io</code></dt>
+<dd>Moves the entry to a new position; false for an unknown name.</dd>
+<dt id="fn-remove"><code>remove(S, name: String) -&gt; Bool with actor_io</code></dt>
+<dd>Removes the entry (it is passed over until <code>compact</code>); false for an unknown name.</dd>
+<dt id="fn-lookup"><code>lookup(S, name: String) -&gt; Point&lt;S&gt; with actor_io</code></dt>
+<dd>The entry's point.</dd>
+<dt id="fn-size"><code>size(S) -&gt; Int with actor_io</code></dt>
+<dd>How many entries the space holds.</dd>
+<dt id="fn-layers"><code>layers(S) -&gt; Int with actor_io</code></dt>
+<dd>How many layers the index has: its top layer plus one.</dd>
+<dt id="fn-layer"><code>layer(S, name: String) -&gt; Int with actor_io</code></dt>
+<dd>The entry's top layer.</dd>
+<dt id="fn-repair"><code>repair(S) -&gt; Int with actor_io</code></dt>
+<dd>Relinks every entry that links to a removed one, through the removed one's own links; how many lists of links were rewritten.</dd>
+<dt id="fn-compact"><code>compact(S) -&gt; Int with actor_io</code></dt>
+<dd><code>repair</code>, then drops the removed entries from memory; how many were dropped.</dd>
+<dt id="fn-insert_all"><code>insert_all(S, names: List&lt;String&gt;, positions: List&lt;Vec&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Inserts many entries in one message, shared out among the program's threads; how many. The graph is the same on one thread or many.</dd>
+<dt id="fn-tag"><code>tag(S, name: String, tag: String) -&gt; Bool with actor_io</code></dt>
+<dd>Gives the entry a tag; false when it had it already or the name is unknown.</dd>
+<dt id="fn-untag"><code>untag(S, name: String, tag: String) -&gt; Bool with actor_io</code></dt>
+<dd>Takes a tag off the entry; false when it did not have it or the name is unknown.</dd>
+<dt id="fn-tags"><code>tags(S, name: String) -&gt; List&lt;String&gt; with actor_io</code></dt>
+<dd>The entry's tags.</dd>
+<dt id="fn-save"><code>save(S, path: String) -&gt; Result&lt;Int, String&gt; with io, actor_io</code></dt>
+<dd>Writes the space to a file, or appends to it what changed since the last save; the bytes this save wrote. <a href="#fn-load"><code>load</code></a> reads it back.</dd>
+<dt id="fn-save_bytes"><code>save_bytes(S) -&gt; Bytes with actor_io</code></dt>
+<dd>The whole space saved into bytes, with no file: the same header, records and commit a file holds, and the same bytes for the same space. <a href="#fn-load_bytes"><code>load_bytes</code></a> reads them back. The next <code>save</code> to a file writes the whole space.</dd>
+<dt id="fn-renew"><code>renew(S) with actor_io</code></dt>
+<dd>Puts the space back as it was declared, empty: no entries or names, labels from 1, the declared field and the random state of its seed, so that the same steps give the same space (and the same <a href="#fn-save_bytes"><code>save_bytes</code></a>) as in a fresh program. Entities reached before are forgotten, as removed ones are.</dd>
+<dt id="fn-load_bytes"><code>load_bytes(S, data: Bytes) -&gt; Result&lt;Int, String&gt; with actor_io</code></dt>
+<dd>The entries of bytes <a href="#fn-save_bytes"><code>save_bytes</code></a> gave (or of a file <code>save</code> wrote), read into the empty space <code>S</code>, all or nothing; how many; an error if <code>S</code> is not empty or the bytes do not fit it.</dd>
+<dt id="fn-space_bytes"><code>space_bytes(S) -&gt; Int with actor_io</code></dt>
+<dd>The bytes the index and its names hold in memory.</dd>
 </dl>
 <h3 id="space-search">Spaces: search</h3>
 <p>A search gives a list of hits, nearest first: each hit has <code>.name</code>, <code>.dist</code> and <code>.entity</code>. The searches through the index are approximate; <code>exact</code> and <code>exact_where</code> scan every entry. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
-<dt id="fn-nearest"><code>nearest(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The <code>k</code> entries nearest <code>q</code> by conformal distance, found through the index: <code>take(refine(hop(S, q, 1), ef_search), k)</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-exact"><code>exact(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The same by scanning every point: exact, at the cost of a pass over the space. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-hop"><code>hop(S, q, layer: Int) -&gt; Route&lt;S&gt;</code></dt>
-<dd>A route: the greedy descent from the top layer down to <code>layer</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-refine"><code>refine(route: Route&lt;S&gt;, ef: Int) -&gt; Route&lt;S&gt;</code></dt>
-<dd>The route continued down to layer 0 with a beam of <code>ef</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-take"><code>take(route: Route&lt;S&gt;, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The best <code>k</code> hits of a route. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-within"><code>within(S, q, radius: Float) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>Every entry found within a conformal radius of <code>q</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-arc"><code>arc(S, a, b, steps: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The <code>k</code> nearest to each of <code>steps + 1</code> points along the arc from <code>a</code> to <code>b</code>, without repeats. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-nearest"><code>nearest(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The <code>k</code> entries nearest <code>q</code> by conformal distance, found through the index: <code>take(refine(hop(S, q, 1), ef_search), k)</code>.</dd>
+<dt id="fn-exact"><code>exact(S, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The same by scanning every point: exact, at the cost of a pass over the space.</dd>
+<dt id="fn-hop"><code>hop(S, q, layer: Int) -&gt; Route&lt;S&gt; with approx_route</code></dt>
+<dd>A route: the greedy descent from the top layer down to <code>layer</code>.</dd>
+<dt id="fn-refine"><code>refine(route: Route&lt;S&gt;, ef: Int) -&gt; Route&lt;S&gt; with approx_route</code></dt>
+<dd>The route continued down to layer 0 with a beam of <code>ef</code>.</dd>
+<dt id="fn-take"><code>take(route: Route&lt;S&gt;, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The best <code>k</code> hits of a route.</dd>
+<dt id="fn-within"><code>within(S, q, radius: Float) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>Every entry found within a conformal radius of <code>q</code>.</dd>
+<dt id="fn-arc"><code>arc(S, a, b, steps: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The <code>k</code> nearest to each of <code>steps + 1</code> points along the arc from <code>a</code> to <code>b</code>, without repeats.</dd>
 <dt id="fn-recall"><code>recall(found: List&lt;Hit&lt;S&gt;&gt;, truth: List&lt;Hit&lt;S&gt;&gt;) -&gt; Float</code></dt>
 <dd>The share of <code>truth</code> that is in <code>found</code>: 1 when an approximate search found every exact hit.</dd>
-<dt id="fn-nearest_where"><code>nearest_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The <code>k</code> nearest entries that carry <code>tag</code>, filtered inside the search, so <code>k</code> come back where a filter afterwards would leave few. It scans the tagged entries instead when that costs fewer distances. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-exact_where"><code>exact_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The same by scanning the entries with the tag: exact. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-nearest_all"><code>nearest_all(S, queries: List&lt;Vec&gt;, k: Int) -&gt; List&lt;List&lt;Hit&lt;S&gt;&gt;&gt;</code></dt>
-<dd><code>nearest</code> for each query, shared out among the program's threads; the same hits as one <code>nearest</code> at a time. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-nearest_where"><code>nearest_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The <code>k</code> nearest entries that carry <code>tag</code>, filtered inside the search, so <code>k</code> come back where a filter afterwards would leave few. It scans the tagged entries instead when that costs fewer distances.</dd>
+<dt id="fn-exact_where"><code>exact_where(S, q, k: Int, tag: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The same by scanning the entries with the tag: exact.</dd>
+<dt id="fn-nearest_all"><code>nearest_all(S, queries: List&lt;Vec&gt;, k: Int) -&gt; List&lt;List&lt;Hit&lt;S&gt;&gt;&gt; with approx_route</code></dt>
+<dd><code>nearest</code> for each query, shared out among the program's threads; the same hits as one <code>nearest</code> at a time.</dd>
 </dl>
 <h3 id="space-caps">Spaces: caps</h3>
 <p>A cap is a region of the sphere: a centre and an angular radius. Caps nest, so they hold concepts and their kinds: a cap inside another is a kind of it. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
-<dt id="fn-insert_cap"><code>insert_cap(S, name: String, centre, radius: Float) -&gt; Int; insert_cap(S, name, centre, radius, tags) -&gt; Int</code></dt>
-<dd>Puts a cap in the space; its top layer, as <code>insert</code> gives. A radius over the diameter is the diameter; a negative one or one not finite is an error. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-cap_radius"><code>cap_radius(S, name: String) -&gt; Float</code></dt>
-<dd>The entry's radius; 0 for a point. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-set_radius"><code>set_radius(S, name: String, r: Float) -&gt; Bool</code></dt>
-<dd>Changes the radius (0 makes a cap a point again); false for an unknown name. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-cap_relation"><code>cap_relation(S, a: String, b: String) -&gt; String</code></dt>
-<dd>How <code>a</code> meets <code>b</code>, exactly, from the distance <code>d</code> of the centres and the radii: <code>"equal"</code> (the same centre and radius), <code>"contains"</code> (<code>a</code> holds <code>b</code>: <code>b</code> is an <code>a</code>), <code>"inside"</code> (<code>b</code> holds <code>a</code>), <code>"overlaps"</code> (some <code>a</code> are <code>b</code>), <code>"touches"</code> (the boundaries meet at one point) or <code>"disjoint"</code> (no <code>a</code> is a <code>b</code>). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-cap_gap"><code>cap_gap(S, a: String, b: String) -&gt; Float</code></dt>
-<dd><code>max(0, d - ra - rb)</code>: how far apart the boundaries are. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-cap_depth"><code>cap_depth(S, a: String, b: String) -&gt; Float</code></dt>
-<dd><code>ra - d - rb</code>: at least 0 exactly when <code>a</code> contains <code>b</code>, and how deep. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-cap_lens"><code>cap_lens(S, a: String, b: String) -&gt; Float</code></dt>
-<dd>The length of the lens of two caps along the line of their centres: <code>max(0, min(ra + rb - d, 2 min(ra, rb)))</code>. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-caps_containing"><code>caps_containing(S, q) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The caps that hold the position <code>q</code>, the smallest radius first (<code>.dist</code> is the radius). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-caps_over"><code>caps_over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The caps that hold the entry, itself left out, the smallest first: its kinds, the most specific first. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-caps_under"><code>caps_under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The entries the cap holds, itself left out, nearest its centre first (<code>.dist</code> is the distance). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-caps_overlapping"><code>caps_overlapping(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The caps that cross the entry without either holding the other, the deepest lens first. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-caps_disjoint"><code>caps_disjoint(S, name: String, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The <code>k</code> caps nearest the entry that do not meet it, the smallest gap first. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-insert_caps"><code>insert_caps(S, names: List&lt;String&gt;, centres: List&lt;Vec&gt;, radii: List&lt;Float&gt;) -&gt; Int</code></dt>
-<dd>Puts many caps in the space in one message, in the order given, each as <code>insert_cap</code> puts it (a radius of 0 is a point); with channels each meets those before it. Every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number put in. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-insert_cap"><code>insert_cap(S, name: String, centre, radius: Float) -&gt; Int; insert_cap(S, name, centre, radius, tags) -&gt; Int with actor_io</code></dt>
+<dd>Puts a cap in the space; its top layer, as <code>insert</code> gives. A radius over the diameter is the diameter; a negative one or one not finite is an error.</dd>
+<dt id="fn-cap_radius"><code>cap_radius(S, name: String) -&gt; Float with actor_io</code></dt>
+<dd>The entry's radius; 0 for a point.</dd>
+<dt id="fn-set_radius"><code>set_radius(S, name: String, r: Float) -&gt; Bool with actor_io</code></dt>
+<dd>Changes the radius (0 makes a cap a point again); false for an unknown name.</dd>
+<dt id="fn-cap_relation"><code>cap_relation(S, a: String, b: String) -&gt; String with actor_io</code></dt>
+<dd>How <code>a</code> meets <code>b</code>, exactly, from the distance <code>d</code> of the centres and the radii: <code>"equal"</code> (the same centre and radius), <code>"contains"</code> (<code>a</code> holds <code>b</code>: <code>b</code> is an <code>a</code>), <code>"inside"</code> (<code>b</code> holds <code>a</code>), <code>"overlaps"</code> (some <code>a</code> are <code>b</code>), <code>"touches"</code> (the boundaries meet at one point) or <code>"disjoint"</code> (no <code>a</code> is a <code>b</code>).</dd>
+<dt id="fn-cap_gap"><code>cap_gap(S, a: String, b: String) -&gt; Float with actor_io</code></dt>
+<dd><code>max(0, d - ra - rb)</code>: how far apart the boundaries are.</dd>
+<dt id="fn-cap_depth"><code>cap_depth(S, a: String, b: String) -&gt; Float with actor_io</code></dt>
+<dd><code>ra - d - rb</code>: at least 0 exactly when <code>a</code> contains <code>b</code>, and how deep.</dd>
+<dt id="fn-cap_lens"><code>cap_lens(S, a: String, b: String) -&gt; Float with actor_io</code></dt>
+<dd>The length of the lens of two caps along the line of their centres: <code>max(0, min(ra + rb - d, 2 min(ra, rb)))</code>.</dd>
+<dt id="fn-caps_containing"><code>caps_containing(S, q) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The caps that hold the position <code>q</code>, the smallest radius first (<code>.dist</code> is the radius).</dd>
+<dt id="fn-caps_over"><code>caps_over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The caps that hold the entry, itself left out, the smallest first: its kinds, the most specific first.</dd>
+<dt id="fn-caps_under"><code>caps_under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The entries the cap holds, itself left out, nearest its centre first (<code>.dist</code> is the distance).</dd>
+<dt id="fn-caps_overlapping"><code>caps_overlapping(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The caps that cross the entry without either holding the other, the deepest lens first.</dd>
+<dt id="fn-caps_disjoint"><code>caps_disjoint(S, name: String, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>The <code>k</code> caps nearest the entry that do not meet it, the smallest gap first.</dd>
+<dt id="fn-insert_caps"><code>insert_caps(S, names: List&lt;String&gt;, centres: List&lt;Vec&gt;, radii: List&lt;Float&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Puts many caps in the space in one message, in the order given, each as <code>insert_cap</code> puts it (a radius of 0 is a point); with channels each meets those before it. Every name or none: a name the space holds, or one given twice, is an error before anything changes. Gives the number put in.</dd>
 <dt id="fn-fit_caps"><code>fit_caps(S, names: List&lt;String&gt;, centres: List&lt;Vec&gt;, radii: List&lt;Float&gt;, within: List&lt;List&lt;String&gt;&gt;) -&gt; List&lt;List&lt;String&gt;&gt;</code>, <code>fit_caps(S, names, centres, radii, within, tags: List&lt;List&lt;String&gt;&gt;) -&gt; List&lt;List&lt;String&gt;&gt;</code></dt>
 <dd>Puts many spheres in a space with channels in one message, in the order given, each where it fits: in one sphere of its list at least, in no sphere but those of the list and the spheres that hold them, holding no entry, and crossing no sphere past its centre (neither holds the centre of the other). It goes at its centre and radius when that fits and lies in every sphere of the list; else in the lens of as many of them as can hold it together, about the point deepest inside them: of the list, taken as a set, the sphere that meets the fewest of the rest is left out first, so the order of the list does not change where it goes. A sphere of a list may be one of the batch, fitted before it. A radius of 0 is a point, put in the spheres of its list in the same way: where it is proposed when it lies in each of them there, else at the point deepest inside as many of them as it can lie in together, never in another sphere and never on an entry. The points that follow each other in the lists look for their places on the space's threads, and find the same ones on any number. <code>tags</code> gives each a list of tags. Gives, for each name, the spheres of its list it lies in; none for a name it found no place for, which is not put in. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-remove_all"><code>remove_all(S, names: List&lt;String&gt;) -&gt; Int</code></dt>
-<dd>Removes the entries of those names in one message, each as <code>remove</code> removes it; a name the space does not hold is left out. Gives the number removed. Needs the effect <code>actor_io</code>.</dd>
+<dt id="fn-remove_all"><code>remove_all(S, names: List&lt;String&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Removes the entries of those names in one message, each as <code>remove</code> removes it; a name the space does not hold is left out. Gives the number removed.</dd>
 </dl>
 <h3 id="space-channels">Spaces: channels by grade</h3>
 <p>In a space declared with <code>channels: grade</code>, each grade of entry has a graph of its own: points (1), pairs (2), circles and lines (3), spheres and planes (4). An entry is linked to what it meets: inside and holds, on and through, end and joins, and two spheres that cross, overlaps. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
@@ -571,50 +571,50 @@
 <dd>Many pairs in one message: the pair <code>names[i]</code> of the points <code>as[i]</code> and <code>bs[i]</code>, with the tags <code>tags[i]</code>, in the order given. Every one or none: each is checked before any is put in, and the error names the pair that cannot be made. Gives the number inserted. Needs the effect <code>actor_io</code>.</dd>
 <dt id="fn-insert_circles"><code>insert_circles(S, names: List&lt;String&gt;, as: List&lt;String&gt;, bs: List&lt;String&gt;, cs: List&lt;String&gt;) -&gt; Int</code>, <code>insert_circles(S, names, as, bs, cs, tags: List&lt;List&lt;String&gt;&gt;) -&gt; Int</code></dt>
 <dd>Many circles in one message, the circle <code>names[i]</code> through <code>as[i]</code>, <code>bs[i]</code> and <code>cs[i]</code>, the way <code>insert_pairs</code> makes pairs. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-ends"><code>ends(S, name: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The points the pair or circle was made from, in the order given when it was made, those still in the space; none for a point or a sphere. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-insert_edges"><code>insert_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int</code></dt>
-<dd>Makes the edges <code>froms[i]</code> → <code>tos[i]</code>, each with the tag <code>tags[i]</code>, in the order given, in one message: every one or none. An edge has no name and no place in the search graph; it joins entries of any grade, in a space with channels or without, and goes when either end is removed. An edge made twice is there twice. An error for lists of different lengths, a name the space does not hold, or an edge from an entry to itself. Gives the number made. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-remove_edges"><code>remove_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int</code></dt>
-<dd>Removes every edge <code>froms[i]</code> → <code>tos[i]</code> with the tag <code>tags[i]</code>; a name the space does not hold has none. Gives the number removed. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-edges_out"><code>edges_out(S, name: String, tag: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The entries the entry's edges with the tag go to, in the order the edges were made. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-edges_in"><code>edges_in(S, name: String, tag: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The entries whose edges with the tag come to the entry, in the order the edges were made. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-edges_of"><code>edges_of(S, name: String) -&gt; List&lt;List&lt;String&gt;&gt;</code></dt>
-<dd>Every edge of the entry as <code>[from, tag, to]</code>: those out of it, then those into it, each in the order made. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-edges_within"><code>edges_within(S, from: String, tag: String, to: String) -&gt; List&lt;List&lt;String&gt;&gt;</code></dt>
-<dd>Every edge as <code>[from, tag, to]</code> that comes from the entry <code>from</code> or one that lies in it, goes to <code>to</code> or one that lies in it, and has the tag; <code>""</code> for any. A tag that is the name of an entry stands for it and for every tag that is the name of an entry that lies in it. By the entry it comes from, then the one it goes to, in the order they were put in. An error for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-edge_count"><code>edge_count(S) -&gt; Int</code></dt>
-<dd>The number of edges in the space. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-space_spans"><code>space_spans(S) -&gt; List&lt;Int&gt;</code></dt>
-<dd><code>[spans, in memory, written out, read back]</code>: the space keeps its entries in spans of 256; with the setting <code>memory: N</code> it keeps about N MiB of them in memory, writes the spans used least lately out to a file of its own and reads them back when they are needed, by whichever thread needs one first. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-grade"><code>grade(S, name: String) -&gt; Int</code></dt>
-<dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The names the entry meets as <code>how</code> (<code>"inside"</code>, <code>"holds"</code>, <code>"on"</code>, <code>"through"</code>, <code>"end"</code>, <code>"joins"</code> or <code>"overlaps"</code>: spheres that cross, sharing more than a point with neither holding the other), directly, in the order they came in. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-over"><code>over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>Every sphere that holds the entry, the smallest radius first (<code>.dist</code> is the radius). Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-under"><code>under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>Everything inside the sphere, nearest its centre first; nothing for an entry that is no sphere. Needs the effect <code>actor_io</code>.</dd>
-<dt id="fn-nearest_grade"><code>nearest_grade(S, g: Int, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The <code>k</code> entries of grade <code>g</code> nearest <code>q</code>, searched in that channel only. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-nearest_across"><code>nearest_across(S, q, from: Int, to: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>The entries of grade <code>to</code> that the entries of grade <code>from</code> nearest <code>q</code> meet, the <code>k</code> nearest <code>q</code>. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-level_up"><code>level_up(S, name: String) -&gt; String</code></dt>
-<dd>The entry of the same channel that a search for this one reaches one level above its top: the express lane over it (itself on the channel's top level). Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-level_down"><code>level_down(S, name: String) -&gt; List&lt;String&gt;</code></dt>
-<dd>The entry's links one level below its top (none on level 0). Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-ends"><code>ends(S, name: String) -&gt; List&lt;String&gt; with actor_io</code></dt>
+<dd>The points the pair or circle was made from, in the order given when it was made, those still in the space; none for a point or a sphere. An error for a name the space does not hold.</dd>
+<dt id="fn-insert_edges"><code>insert_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Makes the edges <code>froms[i]</code> → <code>tos[i]</code>, each with the tag <code>tags[i]</code>, in the order given, in one message: every one or none. An edge has no name and no place in the search graph; it joins entries of any grade, in a space with channels or without, and goes when either end is removed. An edge made twice is there twice. An error for lists of different lengths, a name the space does not hold, or an edge from an entry to itself. Gives the number made.</dd>
+<dt id="fn-remove_edges"><code>remove_edges(S, froms: List&lt;String&gt;, tos: List&lt;String&gt;, tags: List&lt;String&gt;) -&gt; Int with actor_io</code></dt>
+<dd>Removes every edge <code>froms[i]</code> → <code>tos[i]</code> with the tag <code>tags[i]</code>; a name the space does not hold has none. Gives the number removed.</dd>
+<dt id="fn-edges_out"><code>edges_out(S, name: String, tag: String) -&gt; List&lt;String&gt; with actor_io</code></dt>
+<dd>The entries the entry's edges with the tag go to, in the order the edges were made.</dd>
+<dt id="fn-edges_in"><code>edges_in(S, name: String, tag: String) -&gt; List&lt;String&gt; with actor_io</code></dt>
+<dd>The entries whose edges with the tag come to the entry, in the order the edges were made.</dd>
+<dt id="fn-edges_of"><code>edges_of(S, name: String) -&gt; List&lt;List&lt;String&gt;&gt; with actor_io</code></dt>
+<dd>Every edge of the entry as <code>[from, tag, to]</code>: those out of it, then those into it, each in the order made. An error for a name the space does not hold.</dd>
+<dt id="fn-edges_within"><code>edges_within(S, from: String, tag: String, to: String) -&gt; List&lt;List&lt;String&gt;&gt; with actor_io</code></dt>
+<dd>Every edge as <code>[from, tag, to]</code> that comes from the entry <code>from</code> or one that lies in it, goes to <code>to</code> or one that lies in it, and has the tag; <code>""</code> for any. A tag that is the name of an entry stands for it and for every tag that is the name of an entry that lies in it. By the entry it comes from, then the one it goes to, in the order they were put in. An error for a name the space does not hold.</dd>
+<dt id="fn-edge_count"><code>edge_count(S) -&gt; Int with actor_io</code></dt>
+<dd>The number of edges in the space.</dd>
+<dt id="fn-space_spans"><code>space_spans(S) -&gt; List&lt;Int&gt; with actor_io</code></dt>
+<dd><code>[spans, in memory, written out, read back]</code>: the space keeps its entries in spans of 256; with the setting <code>memory: N</code> it keeps about N MiB of them in memory, writes the spans used least lately out to a file of its own and reads them back when they are needed, by whichever thread needs one first.</dd>
+<dt id="fn-grade"><code>grade(S, name: String) -&gt; Int with actor_io</code></dt>
+<dd>1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane; 0 for a name the space does not hold.</dd>
+<dt id="fn-meets"><code>meets(S, name: String, how: String) -&gt; List&lt;String&gt; with actor_io</code></dt>
+<dd>The names the entry meets as <code>how</code> (<code>"inside"</code>, <code>"holds"</code>, <code>"on"</code>, <code>"through"</code>, <code>"end"</code>, <code>"joins"</code> or <code>"overlaps"</code>: spheres that cross, sharing more than a point with neither holding the other), directly, in the order they came in.</dd>
+<dt id="fn-over"><code>over(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>Every sphere that holds the entry, the smallest radius first (<code>.dist</code> is the radius).</dd>
+<dt id="fn-under"><code>under(S, name: String) -&gt; List&lt;Hit&lt;S&gt;&gt; with actor_io</code></dt>
+<dd>Everything inside the sphere, nearest its centre first; nothing for an entry that is no sphere.</dd>
+<dt id="fn-nearest_grade"><code>nearest_grade(S, g: Int, q, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The <code>k</code> entries of grade <code>g</code> nearest <code>q</code>, searched in that channel only.</dd>
+<dt id="fn-nearest_across"><code>nearest_across(S, q, from: Int, to: Int, k: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>The entries of grade <code>to</code> that the entries of grade <code>from</code> nearest <code>q</code> meet, the <code>k</code> nearest <code>q</code>.</dd>
+<dt id="fn-level_up"><code>level_up(S, name: String) -&gt; String with approx_route</code></dt>
+<dd>The entry of the same channel that a search for this one reaches one level above its top: the express lane over it (itself on the channel's top level).</dd>
+<dt id="fn-level_down"><code>level_down(S, name: String) -&gt; List&lt;String&gt; with approx_route</code></dt>
+<dd>The entry's links one level below its top (none on level 0).</dd>
 </dl>
 <h3 id="space-graph">Spaces: the graph</h3>
 <p>The index is a graph that a program can walk. Removed entries are passed over. At work: <a href="spaces.html">Spaces and EC-HNSW</a>.</p>
 <dl class="terms">
-<dt id="fn-neighbors"><code>neighbors(S, name: String, layer: Int) -&gt; List&lt;String&gt;</code></dt>
-<dd>The entry's links on a layer; none above its top layer. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-expand"><code>expand(S, name: String, hops: Int, limit: Int) -&gt; List&lt;Hit&lt;S&gt;&gt;</code></dt>
-<dd>A breadth-first walk of layer 0 from the entry, as one call: those one link away first, then two, each hop by its distance from the start (<code>.dist</code>), at most <code>limit</code> of them; the start left out. Needs the effect <code>approx_route</code>.</dd>
-<dt id="fn-graph_path"><code>graph_path(S, from: String, to: String, max_hops: Int) -&gt; List&lt;String&gt;</code></dt>
-<dd>The fewest links between two entries, both ends included; nothing when <code>to</code> is more than <code>max_hops</code> links away. Needs the effect <code>approx_route</code>.</dd>
+<dt id="fn-neighbors"><code>neighbors(S, name: String, layer: Int) -&gt; List&lt;String&gt; with approx_route</code></dt>
+<dd>The entry's links on a layer; none above its top layer.</dd>
+<dt id="fn-expand"><code>expand(S, name: String, hops: Int, limit: Int) -&gt; List&lt;Hit&lt;S&gt;&gt; with approx_route</code></dt>
+<dd>A breadth-first walk of layer 0 from the entry, as one call: those one link away first, then two, each hop by its distance from the start (<code>.dist</code>), at most <code>limit</code> of them; the start left out.</dd>
+<dt id="fn-graph_path"><code>graph_path(S, from: String, to: String, max_hops: Int) -&gt; List&lt;String&gt; with approx_route</code></dt>
+<dd>The fewest links between two entries, both ends included; nothing when <code>to</code> is more than <code>max_hops</code> links away.</dd>
 </dl>
 <h3 id="ga">Geometric algebra: the algebra</h3>
 <p>The conformal geometric algebra of n dimensions. A multivector is a <code>Vec</code> of its 2^(n+2) coordinates, one for each blade; a point of n dimensions is a <code>Vec</code> of n. At work: <a href="math.html">Math and geometric algebra</a>.</p>
@@ -779,14 +779,14 @@
 <dd>A new qubit in state 0, released at the end of its scope.</dd>
 <dt id="fn-qreg"><code>qreg(n: Int) -&gt; QReg</code></dt>
 <dd>A register of <code>n</code> qubits (1 to 24), each in state 0.</dd>
-<dt id="fn-prob"><code>prob(q: Qubit) -&gt; Float</code></dt>
-<dd>The probability of reading 1 from the qubit, read from the simulated state: an exact number (of a noisy state, when noise is configured). Needs the effect <code>quantum_stochastic</code>.</dd>
-<dt id="fn-expect"><code>expect(observable: String, qubits...) -&gt; Float</code></dt>
-<dd>The expectation value of a Pauli string (the letters I, X, Y and Z, one for each qubit: <code>expect("ZZ", r)</code>), read from the simulated state. Needs the effect <code>quantum_stochastic</code>.</dd>
-<dt id="fn-q_swap_kernel"><code>q_swap_kernel(u, v, S) -&gt; Float</code></dt>
-<dd>Encodes two positions of the space <code>S</code> as quantum states and estimates their overlap <code>|&lt;u|v&gt;|^2</code> with a swap test: <code>cos^2</code> of their geodesic distance in an elliptic space. With <code>shots: 0</code> (the default) the exact probability; with <code>shots: N</code> an estimate from <code>N</code> runs. Needs the effect <code>quantum_stochastic</code>.</dd>
-<dt id="fn-q_angle_sim"><code>q_angle_sim(a: QReg, b: QReg) -&gt; Float</code></dt>
-<dd>The same swap test for the states of two different registers (or qubits) of one size. Needs the effect <code>quantum_stochastic</code>.</dd>
+<dt id="fn-prob"><code>prob(q: Qubit) -&gt; Float with quantum_stochastic</code></dt>
+<dd>The probability of reading 1 from the qubit, read from the simulated state: an exact number (of a noisy state, when noise is configured).</dd>
+<dt id="fn-expect"><code>expect(observable: String, qubits...) -&gt; Float with quantum_stochastic</code></dt>
+<dd>The expectation value of a Pauli string (the letters I, X, Y and Z, one for each qubit: <code>expect("ZZ", r)</code>), read from the simulated state.</dd>
+<dt id="fn-q_swap_kernel"><code>q_swap_kernel(u, v, S) -&gt; Float with quantum_stochastic</code></dt>
+<dd>Encodes two positions of the space <code>S</code> as quantum states and estimates their overlap <code>|&lt;u|v&gt;|^2</code> with a swap test: <code>cos^2</code> of their geodesic distance in an elliptic space. With <code>shots: 0</code> (the default) the exact probability; with <code>shots: N</code> an estimate from <code>N</code> runs.</dd>
+<dt id="fn-q_angle_sim"><code>q_angle_sim(a: QReg, b: QReg) -&gt; Float with quantum_stochastic</code></dt>
+<dd>The same swap test for the states of two different registers (or qubits) of one size.</dd>
 </dl>
 <h3 id="gates">Gates</h3>
 <p>A gate is a statement, not a call: <code>h q;</code>, <code>rx(0.5) q;</code>, <code>cx a, b;</code>. It takes single qubits (<code>r[0]</code>), and the modifiers <code>ctrl @</code>, <code>ctrl(n) @</code>, <code>negctrl @</code>, <code>inv @</code> and <code>pow(k) @</code> stand before it, the controls the first operands. A program declares gates of its own with <code>gate name(parameters) qubits { ... }</code>. A state is written with 0 and 1 for the states of a qubit. At work: <a href="quantum.html">Quantum</a>.</p>
@@ -1075,10 +1075,10 @@
 <p>Two clocks are built into the language, both read with the <code>io</code> effect. <code>clock_ns()</code> counts nanoseconds from a start of its own and never goes back: it says how long something took. <code>unix_ms()</code> is the time of day, in milliseconds since 1970-01-01T00:00:00Z; whoever sets the machine's clock can set it back.</p>
 <p>The calendar needs no clock. It is arithmetic on a Unix time - seconds since 1970-01-01T00:00:00Z, negative before - in UTC, in the Gregorian calendar carried back before its start, every day 86400 seconds long (a Unix time has no leap seconds).</p>
 <dl class="terms">
-<dt id="std-time-elapsed_ns"><code>elapsed_ns(since: Int) -&gt; Int with io</code></dt>
-<dd>The nanoseconds since the reading <code>since</code> of <code>clock_ns()</code> was taken. Needs the effect <code>io</code>.</dd>
-<dt id="std-time-elapsed"><code>elapsed(since: Int) -&gt; Duration with io</code></dt>
-<dd>The same as a <code>Duration</code>: <code>elapsed(start) &gt; 2s</code>, <code>elapsed(start) / 1ms</code>. Needs the effect <code>io</code>.</dd>
+<dt id="std-time-elapsed_ns"><code>elapsed_ns(since: Int) -&gt; Int with io with io</code></dt>
+<dd>The nanoseconds since the reading <code>since</code> of <code>clock_ns()</code> was taken.</dd>
+<dt id="std-time-elapsed"><code>elapsed(since: Int) -&gt; Duration with io with io</code></dt>
+<dd>The same as a <code>Duration</code>: <code>elapsed(start) &gt; 2s</code>, <code>elapsed(start) / 1ms</code>.</dd>
 <dt id="std-time-is_leap_year"><code>is_leap_year(year: Int) -&gt; Bool</code></dt>
 <dd>Whether a year has 366 days: every fourth year, but of the years that end a century only every fourth.</dd>
 <dt id="std-time-days_in_month"><code>days_in_month(year: Int, month: Int) -&gt; Int</code></dt>
@@ -1099,8 +1099,8 @@
 <dd>The same of a Unix time.</dd>
 <dt id="std-time-DateTime-parse_iso"><code>DateTime.parse_iso(s: String) -&gt; Option&lt;DateTime&gt;</code></dt>
 <dd>The moment a text of exactly the form <code>2000-02-29T12:00:00Z</code> names: a year of four digits, whole seconds, UTC. <code>None</code> for any other text, and for a date or a time that does not exist (a 30th of February, an hour 24).</dd>
-<dt id="std-time-DateTime-now"><code>DateTime.now() -&gt; DateTime with io</code></dt>
-<dd>The moment the machine's clock shows, in UTC. Needs the effect <code>io</code>.</dd>
+<dt id="std-time-DateTime-now"><code>DateTime.now() -&gt; DateTime with io with io</code></dt>
+<dd>The moment the machine's clock shows, in UTC.</dd>
 </dl>
 <h3 id="lib-hash">std:hash - hashes of bytes.</h3>
 <p><code>fnv1a</code> and <code>crc32</code> are fast and short, for tables and checks against accidents; <code>sha1</code> is the 160-bit hash that names a content (it is no longer safe against someone who makes two contents with one hash on purpose); <code>sha256</code> and <code>sha512</code> are safe against that, and <code>hmac_sha256</code> and <code>hmac_sha512</code> sign data with a secret key. Each can take its data a piece at a time, so a file is hashed without holding it.</p>
@@ -1239,10 +1239,10 @@
 <p>The dictionary is read from the space <code>LinkDictionary</code>, which the module declares: kinds of word and of link are spheres, words and connector ends points inside them, connectors that join pairs tagged with their link, definitions points with edges to the ends they link by and their formula as a compiled template, and the dictionary's rules points too. It is saved and loaded as any space is (<code>save_bytes</code>, <code>load_bytes</code>). A sentence is read from its shortest stretches up into every linkage of the least cost that keeps the rules, none put before another; where none links every word, into its largest phrases. A sentence of more than 252 tokens is cut in two.</p>
 <p>A <code>Linkage</code> is one sentence, or one part of a cut sentence: its <code>start</code> and <code>end</code> in bytes, its <code>words</code>, the <code>links</code> of the kept linkages of its phrases, its <code>phrases</code>, the words set <code>aside</code>, whether one linkage links every other word (<code>linked</code>), and whether it is a <code>whole</code> sentence. A <code>LinkPhrase</code> is its <code>first</code> and <code>last</code> word, its <code>heads</code> (none when it is a whole linkage), the <code>cost</code> its kept linkages share, and its <code>readings</code>: the links of each kept linkage whose links are the shortest in all, one for those that differ only in what follows the capital letters of a link's name (64 at most). A <code>LinkedWord</code> is its <code>form</code>, its <code>start</code> and <code>end</code>, the <code>entries</code> some kept linkage reads it as, and whether it was <code>guessed</code> (the dictionary does not list it). A <code>Link</code> joins the words <code>left</code> and <code>right</code> with its <code>label</code>, says which end is the <code>head</code> when its connectors mark one (1 left, -1 right, 0 unmarked), and whether every kept linkage of the phrases around it has it (<code>sure</code>). A <code>LinkReader</code> is the grammar's <code>name</code>; what it and a <code>LinkSpan</code> hold besides is the module's.</p>
 <dl class="terms">
-<dt id="std-links-links_space"><code>links_space(name: String) -&gt; Result&lt;Int, String&gt;</code></dt>
-<dd>Puts the dictionary of the grammar loaded under <code>name</code> into the space <code>LinkDictionary</code>, a few hundred entries at a time; the number of entries. An error when the space holds a dictionary already. Needs the effect <code>actor_io</code>.</dd>
-<dt id="std-links-links_reader"><code>links_reader(name: String) -&gt; Result&lt;LinkReader, String&gt;</code></dt>
-<dd>A reader of the dictionary in <code>LinkDictionary</code>, its tables read back from the space alone; an error when the space holds no dictionary, or that of another grammar. Needs the effect <code>actor_io</code>.</dd>
+<dt id="std-links-links_space"><code>links_space(name: String) -&gt; Result&lt;Int, String&gt; with actor_io</code></dt>
+<dd>Puts the dictionary of the grammar loaded under <code>name</code> into the space <code>LinkDictionary</code>, a few hundred entries at a time; the number of entries. An error when the space holds a dictionary already.</dd>
+<dt id="std-links-links_reader"><code>links_reader(name: String) -&gt; Result&lt;LinkReader, String&gt; with actor_io</code></dt>
+<dd>A reader of the dictionary in <code>LinkDictionary</code>, its tables read back from the space alone; an error when the space holds no dictionary, or that of another grammar.</dd>
 <dt id="std-links-read_links"><code>read_links(reader: LinkReader, text: String) -&gt; Result&lt;List&lt;Linkage&gt;, String&gt;</code></dt>
 <dd>The sentences of <code>text</code>, read on every thread of the program. Pure: it may run in <code>par_collect</code>.</dd>
 <dt id="std-links-link_span"><code>link_span(reader: LinkReader, text: String, opens: Bool) -&gt; Result&lt;LinkSpan, String&gt;</code></dt>
@@ -1261,16 +1261,7 @@
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html" aria-current="page">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

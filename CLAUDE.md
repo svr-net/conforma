@@ -17,6 +17,11 @@ what comes next. These are the rules that do not change.
   defined rules of engagement, so Confirma provides the most optimum space for meaning
   programs." (A direction, not a task: a grammar is held as a space, `std:links` the first;
   the runtime meets the machine on the other side; and each side keeps to the border below.)
+- "Can we make conforma more compact now that we know more about space it operates and fused
+  kernels required. As well make pages more compact." (settled as: a compiled program is linked
+  with the parts of the runtime it uses, and a space and a map keep the same in less memory; the
+  website says the same in fewer words, a program beside what it prints, details left to the
+  reference)
 
 ## What belongs in Conforma (agreed with the owner)
 

@@ -145,7 +145,8 @@ results, and do not stop to ask what the order of work is: it is the order below
   if that version has no release yet. To release: in one pull request, change `kVersion`
   and the version in `CMakeLists.txt` to the new number and rename `## Unreleased` in
   `CHANGELOG.md` to `## <version>` (leave a new empty `## Unreleased` above it). Versions
-  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0, 3.0.0, 3.0.1, 3.1.0, 3.2.0, 3.3.0, 3.4.0, 3.5.0 and 3.6.0 are released (3.6.0 by
+  0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.4.0, 0.5.0, 0.6.0, 0.7.0, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 2.0.0, 3.0.0, 3.0.1, 3.1.0, 3.2.0, 3.3.0, 3.4.0, 3.5.0, 3.6.0 and 3.7.0 are released (3.7.0 by
+  pull request 113: a program linked with the parts of the runtime it uses, spaces and maps in less memory; 3.6.0 by
   pull request 112: batches on the program's own threads, handed over in one piece; 3.5.0 by
   pull request 110: `edges_within`, and `fit_caps` on every thread and with tags; 3.4.0 by
   pull request 109: the readings of a phrase in `std:links`; 3.3.0 by
@@ -252,6 +253,7 @@ results, and do not stop to ask what the order of work is: it is the order below
 | 37 | the docker target `browser`: the WebAssembly library of `tests/native/exported/` called from a page in Chromium's headless shell (item 7 (a) below); each docker stage installs only what it uses (clang only for the `clang` target) |
 | 38 | release 0.3.0: the version number and the section `## 0.3.0` of `CHANGELOG.md`; nothing in the runtime blocks (spin-wait and compare-exchange only); arithmetic on vectors and matrices on fused kernels, with backends registered by name (item 10 below, part one) |
 | 104 | release 3.0.1: `std:links` cuts a sentence whose phrases can be made in too many ways in two at the punctuation nearest its middle, and resolves each half by itself |
+| 113 | release 3.7.0: a compiled program carries what it uses - the parts of the runtime (`native::Parts`), its declarations as bytes (`src/declared.cpp`), the source lines an error can be at - and the library is compiled at `-O2`; `SlotTable`, `NameTable` and `ShortList` in `include/conforma/map.hpp` under maps and spaces; the website in fewer words. The same answers and the same space files. Left: the operations of a space are one part, so that a program that only searches also carries fitting and edges |
 | 112 | release 3.6.0: the batches of a space on the program's own threads (`EcHnsw::set_loops`), handed to its actors and back as typed payloads (`EntryBatch`, `EdgeBatch`, `Names`, `Labels` in `src/engine.cpp`), the best few kept without sorting all, the directory of names a hash table; the names of built-ins compared as views; a list not read again moved into its box. The same space, byte for byte. Left: `fit_sphere` places spheres one after another (each has to clear those before it), and a boxed value is 128 bytes |
 | 111 | the website's page of spaces shows `fit_caps`, edges with `edges_within`, and `memory: N`, each with a program its tests run; the times of placing entries and of a limit on memory on the page of performance |
 | 110 | release 3.5.0: the edges of a space found by what their ends and their tags lie in (`edges_within`), each tag's edges in a list of its own; the points of a `fit_caps` fitted on every thread, with tags; the walks over spheres ask 64 distances at a time in the fused kernels; dot products in AVX-512 or AVX2 registers |
@@ -829,11 +831,7 @@ As it was built in pull request 17:
     the manifest and its line.
 - `load_program`:
   - each pending file carries its package (-1 for the program's own);
-  - `name:path` resolves against that package's own name or its needs;
-  - the resolved imports go into `SourceFile::packages` (wanted text and file index).
-  `parse_sources`, which a compiled program runs at start-up, reads that table first,
-  so no manifest is needed then. `codegen.cpp` writes the table into the generated
-  `SourceFile{name, text, {{"geometry:lib", 2}}}`.
+  - `name:path` resolves against that package's own name or its needs.
 - Nested names, in the Namer:
   - `module_in_front` follows a chain of `.`s through `ModuleNames::aliases` of each
     file; `nested()` refuses an alias in `ModuleNames::hidden` (a `private import`).
@@ -1769,6 +1767,22 @@ Conforma has, and turn each gap into a language item here before porting code th
 - `src/ir.cpp`, `src/engine.cpp`: the IR and the interpreter. `src/codegen.cpp`,
   `include/conforma/native.hpp`: generated C++ and what it calls. A new construct is
   added to both back ends and compared by the `native` target.
+- What a compiled program carries (`native::Program`): the parts of the runtime it uses, its
+  declarations and the source lines an error can be at.
+  - A part (`native::spaces`, `qubits`, `algebra`, `grammars`, `links` in `engine.cpp`) sets
+    the pointers of `native::Parts` to its operations; nothing else in the runtime names
+    them, so the linker (`--gc-sections`) leaves the code of a part out of a program that
+    does not list it. `Generator::parts_used` finds the parts from the built-ins and the
+    declarations. The interpreter has every part. A new group of built-ins that is large and
+    that few programs use is a new part; what the rest of the engine calls directly is in
+    every program.
+  - `src/declared.cpp` writes the settings, spaces, gates, calibrations and actors' options
+    as bytes and reads them back when the program starts. A new field of those declarations
+    that the runtime reads is written there too.
+  - `Generator::span` notes each line that it writes into the code; the others are left empty.
+- `include/conforma/map.hpp`: `OrderedMap` (the language's maps), `NameTable` (names and their
+  labels: a space's directory, the tags), both on `SlotTable`, and `ShortList`, the lists an
+  index keeps for each entry.
 - `src/stdlib.cpp`: the library, as Conforma text. `src/actor.cpp`: the actor runtime.
 - Tests: `tests/test_*.cpp` (`TEST(group, name)`, `CHECK`, `CHECK_EQ`, `CHECK_MSG`,
   `CHECK_REJECTS(source, "E0311")`, `CHECK_ACCEPTS(source)`, `formatted(source)`; engine

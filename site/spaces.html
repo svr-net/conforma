@@ -13,17 +13,17 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" aria-current="page" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Spaces and EC-HNSW search</h1>
-<p class="lede">A space is a declared manifold - elliptic or spherical, with a conformal field on it - and an index over its points: an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; that is checked when the program is compiled.</p>
+<p class="lede">A space is a declared manifold, elliptic or spherical, with a conformal field on it and an index over its points, an elliptic conformal HNSW graph (EC-HNSW). Points of two spaces never mix; the checker sees to it.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#declare">Declaring a space</a><a href="#points">Points, distances and the conformal field</a><a href="#search">Searching</a><a href="#entities">Entities</a><a href="#tags">Tags and filtered search</a><a href="#caps">Concepts as caps</a><a href="#channels">Channels by grade</a><a href="#fit">Placed where they fit</a><a href="#edges">Edges</a><a href="#graph">Walking the graph</a><a href="#batches">Batches</a><a href="#save-load">Saving and loading</a><a href="#memory">A space larger than memory</a><a href="#whole-program">A whole program</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="declare">Declaring a space</h2>
-<p>A <code>space</code> declaration gives the number of coordinates and the geometry, and the settings of its index. Its entries are inserted by name and searched by distance:</p>
+<p>A space has a number of coordinates and a geometry. Entries go in by name and are found by distance:</p>
 <figure class="code">
 <figcaption><a href="examples/space_words.conforma">space_words.conforma</a><span>conforma run space_words.conforma</span></figcaption>
 <pre data-example="space_words"><code>space Words { dim: 3, model: elliptic }
@@ -41,7 +41,7 @@ for hit in nearest(Words, q, 2) {
 east 1.353
 </code></pre>
 </figure>
-<p>A search is approximate, and the run says so: <code>conforma explain</code> prints the trace of a run, the actors activated, each route through the index with its hops and distance evaluations, and what was printed.</p>
+<p>A search is approximate, and the run says so: <code>conforma explain</code> prints each route through the index, with its hops and distance evaluations.</p>
 <figure class="code">
 <figcaption><code>conforma explain space_words.conforma</code> prints</figcaption>
 <pre data-output="space_words.explain"><code>    2  actor    QuantumExecutor/main         activated
@@ -80,7 +80,7 @@ print(nearest(Docs, embed(Docs, "Qubit Registers"), 1)[0].name, size(Docs), laye
 <pre data-output="space_settings.out"><code>qubit register 3 true
 </code></pre>
 </figure>
-<p>The full list: <code>dim</code>, <code>kappa</code>, <code>model</code>, <code>omega0</code>, <code>M</code>, <code>M_max</code> (links on layer 0), <code>ef_construction</code>, <code>ef_search</code>, <code>alpha</code> (how strongly a large conformal scale lifts a point to upper layers), <code>gamma</code>, <code>min_angle_deg</code>, <code>prune_mode</code> (<code>point</code> or <code>edge</code>) and <code>backfill</code> (neighbour selection), <code>max_level</code>, <code>seed</code>, <code>metric</code> (<code>midpoint</code>, <code>path</code>, or a registered plugin), <code>path_steps</code>, <code>embedding</code> (<code>hash</code> or a registered plugin), and <code>channels</code> (<code>one</code>, the default, or <code>grade</code>: see <a href="#channels">channels by grade</a>).</p>
+<p>Also: <code>omega0</code>, <code>alpha</code>, <code>gamma</code>, <code>min_angle_deg</code>, <code>prune_mode</code>, <code>backfill</code>, <code>max_level</code>, <code>seed</code>, <code>metric</code>, <code>path_steps</code>, <code>embedding</code> and <a href="#channels"><code>channels</code></a>; the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">reference</a> says what each does.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="points">Points, distances and the conformal field</h2>
@@ -112,10 +112,10 @@ print(round(a ~ b, 4));
 </code></pre>
 </figure>
 <ul>
-<li><code>dist(a, b)</code> is the geodesic distance, <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space (without the absolute value in a spherical one). An angle under about 2.6 degrees is taken from the chord, where <code>acos</code> would lose half of its digits.</li>
+<li><code>dist(a, b)</code> is the geodesic distance: <code>acos(|&lt;a, b&gt;|) / sqrt(kappa)</code> in an elliptic space, without the absolute value in a spherical one.</li>
 <li><code>omega(p)</code> is the conformal scale at <code>p</code>: <code>omega0</code> plus one Gaussian bump per anchor, times the zoom.</li>
-<li><code>a ~ b</code>, also written <code>cdist(a, b)</code>, is the conformal distance <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>; <code>pathdist(a, b, steps)</code> integrates the scale along the arc instead. Neither is a metric (the repository's <code>docs/tradeoffs.md</code> says what that costs).</li>
-<li><code>anchor(S, position, weight, width)</code> adds a bump; <code>set_anchor</code> changes it, <code>zoom(S, factor)</code> scales the whole field, and <code>adapt(S, position, target, rate)</code> moves the field at a position towards a target value.</li>
+<li><code>a ~ b</code>, or <code>cdist(a, b)</code>, is the conformal distance <code>(omega(a) + omega(b)) / 2 * dist(a, b)</code>; <code>pathdist(a, b, steps)</code> integrates the scale along the arc. Neither is a metric (<a href="https://github.com/svr-net/conforma/blob/main/docs/tradeoffs.md">what that costs</a>).</li>
+<li><code>anchor</code> adds a bump, <code>set_anchor</code> changes it, <code>zoom</code> scales the whole field, and <code>adapt</code> moves it at a position towards a target.</li>
 </ul>
 </div></section>
 <section class="band b2"><div class="in">
@@ -147,23 +147,11 @@ print(len(within(S, q, 0.3)) &lt;= 200, len(arc(S, q, lookup(S, "p7"), 4, 1)) &g
 true true
 </code></pre>
 </figure>
-<div class="table-wrap"><table>
-<thead><tr><th>Call</th><th>Result</th></tr></thead>
-<tbody>
-<tr><td><code>nearest(S, q, k)</code></td><td>the <code>k</code> nearest by conformal distance, found through the index: approximate</td></tr>
-<tr><td><code>exact(S, q, k)</code></td><td>the same by scanning every point: exact, and costs a pass over the space</td></tr>
-<tr><td><code>hop(S, q, layer)</code></td><td>a <code>Route</code>: greedy descent from the top layer down to <code>layer</code></td></tr>
-<tr><td><code>refine(route, ef)</code></td><td>the route continued down to layer 0 with a beam of <code>ef</code></td></tr>
-<tr><td><code>take(route, k)</code></td><td>the best <code>k</code> hits of a route</td></tr>
-<tr><td><code>within(S, q, radius)</code></td><td>every point found within a conformal radius</td></tr>
-<tr><td><code>arc(S, a, b, steps, k)</code></td><td>the <code>k</code> nearest to each of <code>steps + 1</code> points along the arc from <code>a</code> to <code>b</code>, without repeats</td></tr>
-<tr><td><code>recall(found, truth)</code></td><td>the share of <code>truth</code> that is in <code>found</code></td></tr>
-</tbody></table></div>
-<p><code>nearest(S, q, k)</code> is <code>take(refine(hop(S, q, 1), ef_search), k)</code>. Entries are managed with <code>insert</code>, <code>update</code>, <code>remove</code>, <code>lookup</code>, <code>size</code>, <code>layers</code> and <code>layer</code>; <code>repair(S)</code> relinks around removed entries and <code>compact(S)</code> drops them. The index keeps the points side by side in one block of memory, and a search takes the distances to the neighbours it has not seen in one batch: one kernel of dot products, then one of the distances, with a lower bound that passes over a neighbour that cannot enter the beam without taking its <code>acos</code>. The hits, their digits and the graph are those of computing every distance.</p>
+<p><code>nearest</code> is <code>take(refine(hop(S, q, 1), ef_search), k)</code>: a greedy descent, a beam on layer 0, the best <code>k</code>. <code>exact</code> scans every point, <code>within</code> and <code>arc</code> search a radius and along an arc: <a href="reference.html#space-search">every search</a>, <a href="reference.html#space-entries">every operation on entries</a>. Distances are worked out a batch at a time by the fused kernels, with the digits of computing each.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="entities">Entities</h2>
-<p>Every inserted name is also a virtual actor, reached through a hit's <code>.entity</code>. It answers <code>Vector()</code>, <code>Name()</code>, <code>Space()</code>, <code>Touch()</code>, <code>Set(key, value)</code> and <code>Get(key)</code>; it is created by its first message, passivated when idle (<code>system { entity_idle: 30s }</code>) and restored with its data by the next message.</p>
+<p>Every name in a space is also a virtual actor, reached through a hit's <code>.entity</code>: made by its first message, passivated when idle, and restored with its data by the next.</p>
 <figure class="code">
 <figcaption><a href="examples/entities.conforma">entities.conforma</a><span>conforma run entities.conforma</span></figcaption>
 <pre data-example="entities"><code>space S { dim: 3 }
@@ -182,7 +170,7 @@ red a 1 true
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="tags">Tags and filtered search</h2>
-<p>An entry can carry tags, given at insert or later (<code>tag</code>, <code>untag</code>). <code>nearest_where(S, q, k, tag)</code> filters inside the search, so <code>k</code> matches come back where a filter on the hits afterwards would leave few or none. It takes whichever of two ways evaluates fewer distances: the beam on layer 0, filling its results only with tagged entries (approximate), or a scan of the list of entries with the tag (exact, the hits of <code>exact_where</code>).</p>
+<p><code>nearest_where(S, q, k, tag)</code> filters inside the search, so <code>k</code> matches come back where a filter afterwards would leave few. It takes the cheaper of two ways: the beam, keeping only tagged entries, or a scan of the entries with the tag.</p>
 <figure class="code">
 <figcaption><a href="examples/tags.conforma">tags.conforma</a><span>conforma run tags.conforma</span></figcaption>
 <pre data-example="tags"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
@@ -222,7 +210,7 @@ true false true false
 </div></section>
 <section class="band"><div class="in">
 <h2 id="caps">Concepts as caps</h2>
-<p><code>insert_cap(S, name, centre, radius)</code> inserts a cap: the closed ball of the space around <code>centre</code> whose geodesic radius is the concept's scope. A cap is an entry like a point (a point is a cap of radius 0). How two entries meet is read from the distance between their centres and their radii, and is exact:</p>
+<p><code>insert_cap(S, name, centre, radius)</code> puts in a closed ball, a concept with its scope. How two entries meet is read from their centres and radii, exactly:</p>
 <div class="table-wrap"><table>
 <thead><tr><th><code>cap_relation(S, a, b)</code></th><th>When</th></tr></thead>
 <tbody>
@@ -272,20 +260,20 @@ print(cap_radius(Kinds, "rex"), set_radius(Kinds, "pet", 0.01), cap_relation(Kin
 0 true disjoint
 </code></pre>
 </figure>
-<p>The queries <code>caps_containing</code>, <code>caps_over</code> (an entry's kinds, the most specific first), <code>caps_under</code>, <code>caps_overlapping</code> and <code>caps_disjoint</code>, and the measures <code>cap_gap</code>, <code>cap_depth</code> and <code>cap_lens</code>, are exact: each is one pass over the caps, its distances worked out in batches by the kernels.</p>
+<p><code>caps_over</code> gives an entry's kinds, the most specific first; <a href="reference.html#space-caps">the other questions and measures</a> are exact too, each one pass over the caps.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="channels">Channels by grade</h2>
-<p>With <code>channels: grade</code> a space keeps a router channel for each grade of entry, the round objects of conformal geometric algebra: points (grade 1), point pairs (2), circles and lines (3), spheres and planes (4). Each channel is a graph of its own, with its own entry point and its own levels, and an entry's level comes from a hash of its name, so the same names give the same levels in any order. Where entries meet they are linked across the channels, found exactly when an entry comes in:</p>
+<p>With <code>channels: grade</code> each grade of entry has a graph of its own: points (1), pairs of points (2), circles and lines (3), spheres and planes (4). Where entries meet they are linked across the channels, exactly, when an entry comes in:</p>
 <div class="table-wrap"><table>
 <thead><tr><th>How <code>a</code> meets <code>b</code></th><th>When</th></tr></thead>
 <tbody>
-<tr><td><code>"inside"</code> / <code>"holds"</code></td><td><code>a</code> is in the closed ball of the sphere <code>b</code>: a point, a pair (both its points), a circle (all of it), a sphere (<code>d + ra &lt;= rb</code>)</td></tr>
-<tr><td><code>"on"</code> / <code>"through"</code></td><td><code>a</code> is a point on the sphere <code>b</code>'s boundary or on the circle <code>b</code>, or a pair whose points are both on the circle <code>b</code></td></tr>
+<tr><td><code>"inside"</code> / <code>"holds"</code></td><td>all of <code>a</code> is in the closed ball of the sphere <code>b</code></td></tr>
+<tr><td><code>"on"</code> / <code>"through"</code></td><td><code>a</code> is on the boundary of the sphere <code>b</code>, or on the circle <code>b</code></td></tr>
 <tr><td><code>"end"</code> / <code>"joins"</code></td><td><code>a</code> is one of the two points the pair <code>b</code> was made from</td></tr>
-<tr><td><code>"overlaps"</code></td><td><code>a</code> and <code>b</code> are spheres that cross: they share more than a point and neither holds the other (some <code>a</code> are <code>b</code>)</td></tr>
+<tr><td><code>"overlaps"</code></td><td>the spheres <code>a</code> and <code>b</code> cross, and neither holds the other</td></tr>
 </tbody></table></div>
-<p>An entry links to the smallest spheres that hold it, and a sphere to what it holds directly, so <code>over</code> and <code>under</code> walk the links instead of scanning the space. A sphere put between two takes what it holds from the outer one; a removed sphere gives what it held back. Spheres that cross are linked to each other when one comes in, found down the links from a sphere that holds it, or among the spheres that cross that one, without a scan: a conformal map keeps what holds what, but it cannot keep every pair of spheres apart, and a space says which ones cross.</p>
+<p>An entry links to the smallest spheres that hold it, and a sphere to what it holds directly and to those it crosses, so <code>over</code>, <code>under</code> and <code>meets</code> walk links and scan nothing. A sphere put between two takes over what it holds; one removed gives it back.</p>
 <figure class="code">
 <figcaption><a href="examples/channels.conforma">channels.conforma</a><span>conforma run channels.conforma</span></figcaption>
 <pre data-example="channels"><code>space Shapes { dim: 3, model: spherical, channels: grade, seed: 1 }
@@ -329,23 +317,9 @@ print(remove(Shapes, "top"), meets(Shapes, "pole", "inside"));
 true [near]
 </code></pre>
 </figure>
-<div class="table-wrap"><table>
-<thead><tr><th>Call</th><th>What it does</th></tr></thead>
-<tbody>
-<tr><td><code>insert_pair(S, name, a, b)</code></td><td>Makes the pair of the points <code>a</code> and <code>b</code> an entry, routed at the middle of the arc between them. An error when either is no point, when they are one point, or when they are antipodal.</td></tr>
-<tr><td><code>insert_circle(S, name, a, b, c)</code></td><td>Makes the circle through three points an entry, routed at its centre on the sphere (a line, a great circle, at its first point). Every point on it, and every pair whose points are on it, is linked to it.</td></tr>
-<tr><td><code>grade(S, name)</code></td><td>Gives 1 for a point, 2 a pair, 3 a circle or a line, 4 a sphere or a plane, and 0 for a name the space does not hold.</td></tr>
-<tr><td><code>meets(S, name, how)</code></td><td>Gives the names the entry meets as <code>how</code>, directly, in the order they came in.</td></tr>
-<tr><td><code>over(S, name)</code></td><td>Gives every sphere that holds the entry, the smallest first; <code>.dist</code> is the radius.</td></tr>
-<tr><td><code>under(S, name)</code></td><td>Gives everything inside a sphere, nearest its centre first; nothing for an entry that is no sphere.</td></tr>
-<tr><td><code>nearest_grade(S, g, q, k)</code></td><td>Searches one channel: the <code>k</code> entries of grade <code>g</code> nearest <code>q</code>.</td></tr>
-<tr><td><code>nearest_across(S, q, from, to, k)</code></td><td>Starts in one grade and answers in another: the entries of grade <code>to</code> that the entries of grade <code>from</code> nearest <code>q</code> meet, the <code>k</code> nearest <code>q</code>.</td></tr>
-<tr><td><code>level_up(S, name)</code></td><td>Gives the entry of the same channel one level above this one's top: the express lane over it (itself on its channel's top level).</td></tr>
-<tr><td><code>level_down(S, name)</code></td><td>Gives the entry's links one level below its top (none on level 0).</td></tr>
-</tbody></table></div>
-<p>In a space with channels, <code>insert</code> makes a point and <code>insert_cap</code> a sphere; <code>nearest</code> goes through the points' channel. A space with channels is saved and loaded like any other, and loading it into a space declared without them is an error that says so.</p>
+<p><code>insert</code> makes a point, <code>insert_cap</code> a sphere, <code>insert_pair</code> and <code>insert_circle</code> the grades between; <code>nearest_grade</code> searches one channel and <code>nearest_across</code> starts in one and answers in another: <a href="reference.html#space-channels">every call</a>.</p>
 <h3 id="fit">Placed where they fit</h3>
-<p>A program that knows what an entry is to lie in, and not where, leaves the place to <code>fit_caps(S, names, centres, radii, within, tags)</code>. Each sphere goes in with its list of the spheres that are to hold it: at the centre and radius proposed when it fits and lies in all of them there, else where as many of them as can hold it together cross, about the point deepest inside them. It lies in no sphere but those of its list and the spheres that hold them, and it holds no entry. A radius of 0 fits a point in the same way. The answer gives, for each name, the spheres of its list it lies in; a name with no place is not put in. The points of a batch are fitted on the space's threads, and where each goes is the same on any number of them.</p>
+<p><code>fit_caps(S, names, centres, radii, within, tags)</code> finds the place of an entry of which a program knows only what it is to lie in: where it is proposed, if it fits there, else where as many of the spheres of its list as can hold it together cross. It lies in no other sphere. A radius of 0 fits a point. The answer names the spheres each lies in, the same on any number of threads.</p>
 <figure class="code">
 <figcaption><a href="examples/fit.conforma">fit.conforma</a><span>conforma run fit.conforma</span></figcaption>
 <pre data-example="fit"><code>space Areas { dim: 3, model: spherical, channels: grade, seed: 1 }
@@ -371,8 +345,8 @@ print(grade(Areas, "meadow"), grade(Areas, "ford"), tags(Areas, "ford"));
 </div></section>
 <section class="band"><div class="in">
 <h2 id="edges">Edges</h2>
-<p>An edge goes from one entry to another and carries a tag. It has no place of its own in the search graph, so it costs a few bytes at each of its ends, and it joins entries of any grade. <code>insert_edges</code> and <code>remove_edges</code> take many at once; <code>edges_out</code> and <code>edges_in</code> find the other ends from either side, and <code>edges_of</code> lists every edge of an entry. An entry that is removed takes its edges with it, and a saved space keeps them.</p>
-<p><code>edges_within(S, from, tag, to)</code> asks of edges what the spheres ask of entries: which go from what lies in one entry to what lies in another. In a space with channels an entry stands for all that lies in it, and so does a tag that is an entry's name, so that kinds of edge put in the space as spheres and points are asked for at any level; <code>""</code> stands for any. The space goes along the shortest of three lists: the entries of the one end, those of the other, or the edges of the tags.</p>
+<p>An edge goes from one entry to another and carries a tag; it has no place in the search graph and joins entries of any grade. <code>edges_out</code> and <code>edges_in</code> find the other ends from either side. A removed entry takes its edges with it.</p>
+<p><code>edges_within(S, from, tag, to)</code> gives the edges from what lies in one entry to what lies in another. A tag that is an entry's name stands for all that lies in that entry, so kinds of edge are asked for at any level; <code>""</code> stands for any.</p>
 <figure class="code">
 <figcaption><a href="examples/edges.conforma">edges.conforma</a><span>conforma run edges.conforma</span></figcaption>
 <pre data-example="edges"><code>space Map { dim: 3, model: spherical, channels: grade, seed: 1 }
@@ -404,7 +378,7 @@ print(edges_within(Map, "north", "way", ""));     // by any way: a road, a tram,
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="graph">Walking the graph</h2>
-<p>The index is a graph, and a reasoning engine can walk it: <code>neighbors(S, name, layer)</code> gives the entry's links on a layer, <code>expand(S, name, hops, limit)</code> a breadth-first walk of layer 0 as one call, and <code>graph_path(S, from, to, max_hops)</code> the fewest links between two entries.</p>
+<p>The index can be walked: <code>neighbors</code> gives an entry's links on a layer, <code>expand</code> a breadth-first walk of layer 0, <code>graph_path</code> the fewest links between two entries.</p>
 <figure class="code">
 <figcaption><a href="examples/graph.conforma">graph.conforma</a><span>conforma run graph.conforma</span></figcaption>
 <pre data-example="graph"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
@@ -437,7 +411,7 @@ p10 p150 true [p10]
 </div></section>
 <section class="band"><div class="in">
 <h2 id="batches">Batches</h2>
-<p><code>insert_all(S, names, positions)</code> inserts many entries in one message, and <code>nearest_all(S, queries, k)</code> answers many queries. Both share their work out among the program's threads, those that have no message to handle meanwhile; each list of links is changed by one thread at a time, and no thread waits on a lock: the others spin until the last one is done. What they give does not depend on the number of threads.</p>
+<p><code>insert_all</code> puts in many entries in one message, <code>nearest_all</code> answers many queries, both on the program's threads. What they give does not depend on how many there are.</p>
 <figure class="code">
 <figcaption><a href="examples/batches.conforma">batches.conforma</a><span>conforma run batches.conforma</span></figcaption>
 <pre data-example="batches"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
@@ -469,7 +443,7 @@ true
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="save-load">Saving and loading</h2>
-<p><code>save(S, path)</code> writes the space to a binary file - its settings, its field, every entry with its links, tags, radius and removal, and the names - and <code>load(S, path)</code> reads it into an empty space, whose searches give the same hits with the same digits. Both need <code>io</code> and give a <code>Result</code>.</p>
+<p><code>save(S, path)</code> writes the space to a <a href="binary.html#space-files">binary file</a>, later only what changed, and <code>load(S, path)</code> reads it into an empty space, whose searches give the same hits with the same digits.</p>
 <figure class="code">
 <figcaption><a href="examples/save_load.conforma">save_load.conforma</a><span>conforma run save_load.conforma</span></figcaption>
 <pre data-example="save_load"><code>space S { dim: 4, M: 6, ef_search: 24, seed: 5 }
@@ -505,11 +479,10 @@ true true
 `load` needs an empty space: `Again` holds 502 entries
 </code></pre>
 </figure>
-<p>The format is described on the <a href="binary.html#space-files">binary data</a> page: records with a CRC-32 each, a commit record at the end of each save, appends of only what changed, and a load that holds one record at a time.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="memory">A space larger than memory</h2>
-<p>A space keeps its entries in spans of 256, each with their points, links and edges. With <code>memory: N</code> it keeps at most about N MiB of spans in memory: those used least lately are written to a file of the space's own, gone with the program, and a span is read back when an entry of it is needed, with no lock. The space answers as the same space without a limit, to the bit. <code>space_spans(S)</code> says how many spans there are, how many are in memory, and how many were written out and read back.</p>
+<p>With <code>memory: N</code> a space keeps at most about N MiB of its entries in memory, in spans of 256. Those used least lately go to a file of the space's own and come back when they are needed, with no lock; the answers are the same to the bit.</p>
 <figure class="code">
 <figcaption><a href="examples/memory.conforma">memory.conforma</a><span>conforma run memory.conforma</span></figcaption>
 <pre data-example="memory"><code>space Big { dim: 8, seed: 1, memory: 1 }   // at most about 1 MiB of entries in memory
@@ -540,11 +513,11 @@ true true 0
 p7 true true
 </code></pre>
 </figure>
-<p>What stays in memory whatever the limit is each entry's name, the tags, and the edges of each tag once <code>edges_within</code> has asked for one. A limit is paid for in time: how much is on <a href="performance.html#spaces">performance</a>.</p>
+<p>Names, labels and tags stay in memory whatever the limit. What a limit costs in time is on <a href="performance.html#spaces">performance</a>.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="whole-program">A whole program</h2>
-<p>The repository's <code>examples/semantic_search.conforma</code> puts these together: antipodes, a route stage by stage, the exact scan, the field, <code>within</code>, <code>arc</code> and an entity.</p>
+<p><code>examples/semantic_search.conforma</code> puts these together:</p>
 <figure class="code">
 <figcaption><a href="examples/semantic_search.conforma">semantic_search.conforma</a><span>conforma run semantic_search.conforma</span></figcaption>
 <pre data-example="semantic_search"><code>// Semantic search in an elliptic conformal space.
@@ -669,16 +642,7 @@ entity active after: true
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html" aria-current="page">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

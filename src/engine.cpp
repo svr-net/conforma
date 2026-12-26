@@ -71,6 +71,40 @@
 
 namespace conforma {
 
+namespace {
+class Args;
+class Vm;
+struct Shared;
+/// What the actors of a part are started with.
+struct Start {
+  ActorOptions leaf;  ///< an actor that never waits for another
+  unsigned threads = 0;
+  std::chrono::nanoseconds entity_idle{0};
+  bool trace = false;
+  bool record_quantum = false;
+};
+using BuiltIn = RuntimeValue (Vm::*)(const std::string& name, const Args& args, Span span);
+}  // namespace
+
+/// The operations of the runtime's parts, each reached only through its pointer here. The interpreter has them all
+/// (`every_part`). A compiled program sets those of the parts it uses (native.hpp): nothing else names the code of the
+/// others, so the linker leaves it out.
+struct native::Parts {
+  BuiltIn algebra = nullptr;   ///< `ga_...`: conformal geometric algebra
+  BuiltIn grammars = nullptr;  ///< `grammar_...`
+  BuiltIn links = nullptr;     ///< `links_...`
+  BuiltIn boxed_maps = nullptr;  ///< ParMap, ParSet and ParIndex of boxed values: a compiled program has its own, by type
+  // Spaces: their built-ins and queries, their actors, and what declares one.
+  BuiltIn spaces = nullptr;
+  RuntimeValue (Vm::*route)(const ir::RoutePlan& plan, const std::vector<RuntimeValue>& args) = nullptr;
+  void (*start_spaces)(ActorSystem& system, const Start& with) = nullptr;
+  void (*create_space)(Shared& shared, ActorSystem& system, std::uint64_t seed, const ast::SpaceDecl& decl) = nullptr;
+  // The quantum machine: its actor, and the gates and calibrations a program declares.
+  void (*start_quantum)(ActorSystem& system, const Start& with) = nullptr;
+  void (*define_gate)(ActorSystem& system, const ast::GateDecl& decl) = nullptr;
+  void (*calibrate)(ActorSystem& system, const ast::DefcalDecl& decl, double dt) = nullptr;
+};
+
 std::string to_json(const TraceEvent& event) {
   return "{\"seq\":" + std::to_string(event.seq) + ",\"kind\":\"" + json_escape(event.kind) + "\",\"actor\":\"" +
          json_escape(event.actor) + "\",\"text\":\"" + json_escape(event.text) + "\"}";
@@ -542,6 +576,7 @@ std::string qubits_text(const std::vector<std::uint32_t>& qubits) {
 
 // --- shared, read-only after load -----------------------------------------------------
 struct Shared {
+  native::Parts parts;  ///< set before the actor system starts
   std::vector<std::unique_ptr<ast::Program>> programs;  ///< kept alive: the checker's info points into them
   std::vector<std::unique_ptr<ir::Module>> modules;
   struct Code {
@@ -718,11 +753,6 @@ ConformalField decode_field(spacefile::In& in, std::size_t dim) {
 /// SpaceCoordinator/<space>: the conformal field, the entity directory and
 /// the embedding of one space. Never waits.
 /// The hash of a name, the same for a string and for a piece of a longer text.
-struct NameHash {
-  using is_transparent = void;
-  std::size_t operator()(std::string_view name) const noexcept { return std::hash<std::string_view>{}(name); }
-};
-
 class SpaceCoordinatorActor final : public Actor {
  public:
   explicit SpaceCoordinatorActor(std::string name) : name_(std::move(name)), router_(router_of(name_)) {}
@@ -732,8 +762,6 @@ class SpaceCoordinatorActor final : public Actor {
   }
 
  private:
-  using ByName = std::unordered_map<std::string, Label, NameHash, std::equal_to<>>;
-
   Vec checked(const RuntimeValue& value) const {
     Vec v = to_vec(value);
     if (v.size() != space_.manifold.dim) throw std::runtime_error("the vector has " + std::to_string(v.size()) + " coordinates, but the space `" + name_ + "` has dim " + std::to_string(space_.manifold.dim));
@@ -746,13 +774,8 @@ class SpaceCoordinatorActor final : public Actor {
     (void)ctx.tell(router_, msg("SetField", {}, std::move(payload)));
   }
 
-  ActorId entity_of(const std::string& entity) const { return ActorId{kEntity, name_ + "/" + entity}; }
+  ActorId entity_of(std::string_view entity) const { return ActorId{kEntity, name_ + "/" + std::string(entity)}; }
 
-  void hold(std::string_view entity, Label label) { by_label_[label] = &by_name_.emplace(entity, label).first->first; }
-  void let_go(ByName::iterator it) {
-    by_label_.erase(it->second);
-    by_name_.erase(it);
-  }
 
   RuntimeValue handle(ActorContext& ctx, const ActorMessage& m) {
     const std::string& t = m.type;
@@ -774,11 +797,11 @@ class SpaceCoordinatorActor final : public Actor {
     if (t == "Reserve") {
       const std::string& entity = to_text(m.args.at(0));
       (void)checked(m.args.at(1));
-      if (by_name_.count(entity) != 0) {
+      if (names_.find(entity) != NameTable::kNone) {
         throw std::runtime_error("the space `" + name_ + "` already holds an entity named \"" + entity + "\"");
       }
       const Label label = next_++;
-      hold(entity, label);
+      names_.add(entity, label);
       note(true, label, entity);
       return static_cast<std::int64_t>(label);
     }
@@ -787,7 +810,7 @@ class SpaceCoordinatorActor final : public Actor {
       std::unordered_set<std::string_view> seen;
       seen.reserve(names.size());
       for (std::size_t i = 0; i < names.size(); ++i) {
-        if (by_name_.find(names[i]) != by_name_.end() || !seen.insert(names[i]).second) {
+        if (names_.find(names[i]) != NameTable::kNone || !seen.insert(names[i]).second) {
           throw std::runtime_error("the space `" + name_ + "` already holds an entity named \"" + std::string(names[i]) + "\"");
         }
       }
@@ -795,7 +818,7 @@ class SpaceCoordinatorActor final : public Actor {
       labels->all.reserve(names.size());
       for (std::size_t i = 0; i < names.size(); ++i) {
         const Label label = next_++;
-        hold(names[i], label);
+        names_.add(names[i], label);
         if (journaling_) note(true, label, std::string(names[i]));
         labels->all.push_back(label);
       }
@@ -805,34 +828,30 @@ class SpaceCoordinatorActor final : public Actor {
       const Names& names = payload_of<Names>(m);
       auto labels = std::make_shared<Labels>();
       for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto it = by_name_.find(names[i]);
-        if (it == by_name_.end()) continue;
-        if (ctx.system().is_active(entity_of(it->first))) (void)ctx.tell(entity_of(it->first), msg("Forget"));
-        labels->all.push_back(it->second);
-        note(false, it->second, {});
-        let_go(it);
+        const std::size_t at = names_.find(names[i]);
+        if (at == NameTable::kNone) continue;
+        if (ctx.system().is_active(entity_of(names[i]))) (void)ctx.tell(entity_of(names[i]), msg("Forget"));
+        labels->all.push_back(names_.label_at(at));
+        note(false, names_.label_at(at), {});
+        names_.remove(at);
       }
       return OpaqueV{std::move(labels)};
     }
     if (t == "UnreserveAll") {  // the names fit_caps found no place for, or a batch the router failed
       const Names& names = payload_of<Names>(m);
       for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto it = by_name_.find(names[i]);
-        if (it == by_name_.end()) continue;  // GCOVR_EXCL_LINE: every name sent was reserved
-        note(false, it->second, {});
-        let_go(it);
+        const std::size_t at = names_.find(names[i]);
+        if (at == NameTable::kNone) continue;  // GCOVR_EXCL_LINE: every name sent was reserved
+        note(false, names_.label_at(at), {});
+        names_.remove(at);
       }
       return UnitV{};
     }
     if (t == "Renew") {  // the space as declared, empty: no names, labels from 1, the declared field, nothing journaled
-      std::vector<std::pair<Label, const std::string*>> active;
-      for (const auto& [entity, label] : by_name_) {
-        if (ctx.system().is_active(entity_of(entity))) active.emplace_back(label, &entity);
-      }
-      std::sort(active.begin(), active.end());
-      for (const auto& [label, entity] : active) (void)ctx.tell(entity_of(*entity), msg("Forget"));
-      by_name_.clear();
-      by_label_.clear();
+      names_.each([&](std::string_view entity, Label) {
+        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
+      });
+      names_.clear();
       next_ = 1;
       space_.field = ConformalField(omega0_);
       journal_.clear();
@@ -852,7 +871,7 @@ class SpaceCoordinatorActor final : public Actor {
       const auto entries = static_cast<std::uint64_t>(to_int(m.args.at(2)));
       const auto digest = static_cast<std::uint64_t>(to_int(m.args.at(3)));
       // The router refused a space that is not empty before it read anything.
-      if (!by_name_.empty()) throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(by_name_.size()) + " entities");
+      if (!names_.empty()) throw std::runtime_error("`load` needs an empty space: `" + name_ + "` holds " + std::to_string(names_.size()) + " entities");
       spacefile::Reader in;
       std::string why;
       if (t == "LoadNames") {
@@ -865,31 +884,24 @@ class SpaceCoordinatorActor final : public Actor {
       return load_names(ctx, in, "the data", limit, entries, digest);
     }
     if (t == "Bytes") {
-      // Two map nodes for each name (its hash, name and label; its label and where the name is), each with the one
-      // after it and a place in its table, and the name's own allocation when it does not fit in the string.
-      std::uint64_t bytes = 0;
-      for (const auto& [entity, label] : by_name_) {
-        (void)label;
-        const std::uint64_t heap = entity.capacity() > 15 ? entity.capacity() + 1 : 0;
-        bytes += (4 * sizeof(void*) + sizeof(std::string) + sizeof(Label)) + (3 * sizeof(void*) + sizeof(Label)) + heap;
-      }
+      std::uint64_t bytes = names_.bytes();
       for (const NameOp& op : journal_) bytes += sizeof(NameOp) + (op.name.capacity() > 15 ? op.name.capacity() + 1 : 0);
       return static_cast<std::int64_t>(bytes);
     }
     if (t == "Unreserve" || t == "Remove" || t == "Moved" || t == "Find" || t == "Label") {
       const std::string& entity = to_text(m.args.at(0));
-      const auto it = by_name_.find(entity);
-      if (it == by_name_.end()) {
+      const std::size_t at = names_.find(entity);
+      if (at == NameTable::kNone) {
         if (t == "Label") throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + entity + "\"");
         return std::int64_t{-1};
       }
-      const Label label = it->second;
+      const Label label = names_.label_at(at);
       if (t == "Moved") {
         if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Moved", {m.args.at(1)}));
       } else if (t == "Remove" || t == "Unreserve") {
         if (t == "Remove" && ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
         note(false, label, {});
-        let_go(it);
+        names_.remove(at);
       }
       return static_cast<std::int64_t>(label);
     }
@@ -899,23 +911,23 @@ class SpaceCoordinatorActor final : public Actor {
       auto labels = std::make_shared<Labels>();
       labels->all.reserve(names.size());
       for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto it = by_name_.find(names[i]);
-        if (it == by_name_.end() && t == "LabelsOf") {
+        const std::size_t at = names_.find(names[i]);
+        if (at == NameTable::kNone && t == "LabelsOf") {
           throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + std::string(names[i]) + "\"");
         }
-        labels->all.push_back(it == by_name_.end() ? kNoLabel : it->second);
+        labels->all.push_back(at == NameTable::kNone ? kNoLabel : names_.label_at(at));
       }
       return OpaqueV{std::move(labels)};
     }
     if (t == "Names") {
       auto names = std::make_shared<Names>();
       for (const Label label : payload_of<Labels>(m).all) {
-        const auto it = by_label_.find(label);
-        names->add(it != by_label_.end() ? std::string_view(*it->second) : std::string_view("?"));
+        const std::size_t at = names_.place_of(label);
+        names->add(at != NameTable::kNone ? names_.name_at(at) : std::string_view("?"));
       }
       return OpaqueV{std::move(names)};
     }
-    if (t == "Size") return static_cast<std::int64_t>(by_name_.size());
+    if (t == "Size") return static_cast<std::int64_t>(names_.size());
     if (t == "Anchor") {
       Anchor anchor;
       anchor.a = checked(m.args.at(0));
@@ -1004,7 +1016,7 @@ class SpaceCoordinatorActor final : public Actor {
       p.patch_u32(0, count);
       (void)w.record(spacefile::kNames, p);
     };
-    const auto add = [&](bool added, Label label, const std::string& entity) {
+    const auto add = [&](bool added, Label label, std::string_view entity) {
       p.u8(added ? 1 : 0);
       p.u64(label);
       if (added) p.str(entity);
@@ -1015,10 +1027,7 @@ class SpaceCoordinatorActor final : public Actor {
     };
     start();
     if (full) {
-      // In the order of the labels, so that the same names make the same file.
-      std::vector<std::pair<Label, const std::string*>> all(by_label_.begin(), by_label_.end());
-      std::sort(all.begin(), all.end());
-      for (const auto& [label, entity] : all) add(true, label, *entity);
+      names_.each([&](std::string_view entity, Label label) { add(true, label, entity); });
     } else {
       for (const NameOp& op : journal_) add(op.add, op.label, op.name);
     }
@@ -1043,8 +1052,7 @@ class SpaceCoordinatorActor final : public Actor {
     std::vector<std::uint8_t> payload;
     bool have_field = false;
     ConformalField field;
-    ByName by_name;
-    std::unordered_map<Label, const std::string*> by_label;
+    std::map<Label, std::string> read;  // releases before 3.6 wrote the names in no order
     Label next = next_;
     while (in.offset() < limit) {
       if (in.next(type, payload) != spacefile::Reader::Next::Record) throw std::runtime_error(path + " changed while it was loaded");
@@ -1060,34 +1068,27 @@ class SpaceCoordinatorActor final : public Actor {
           const std::uint8_t op = r.u8();
           const Label label = r.u64();
           if (op == 1) {
-            std::string entity = r.str();
-            const auto [at, fresh] = by_name.emplace(std::move(entity), label);
-            if (!fresh || !by_label.emplace(label, &at->first).second) {
-              throw std::runtime_error(path + " does not fit: a name or a label used twice");
-            }
-          } else {
-            const auto it = by_label.find(label);
-            if (op != 0 || it == by_label.end()) throw std::runtime_error(path + " does not fit: a removed name that was not there");
-            const auto name = by_name.find(*it->second);
-            by_label.erase(it);
-            by_name.erase(name);
+            if (!read.emplace(label, r.str()).second) throw std::runtime_error(path + " does not fit: a name or a label used twice");
+          } else if (op != 0 || read.erase(label) == 0) {
+            throw std::runtime_error(path + " does not fit: a removed name that was not there");
           }
         }
         if (!r.done()) throw std::runtime_error(path + " does not fit: a record longer than its contents");
       }
     }
     std::uint64_t sum = 0;
-    for (const auto& [label, entity] : by_label) {
-      (void)entity;
+    NameTable names;
+    for (const auto& [label, entity] : read) {
       if (label >= next) throw std::runtime_error(path + " does not fit: a label beyond the next one");
+      if (names.find(entity) != NameTable::kNone) throw std::runtime_error(path + " does not fit: a name or a label used twice");
+      names.add(entity, label);
       sum += Rng::mix(label, 0);
     }
-    if (by_label.size() != entries || sum != digest) {
-      throw std::runtime_error(path + " does not fit: its " + std::to_string(by_label.size()) + " names are not the labels of its " +
+    if (names.size() != entries || sum != digest) {
+      throw std::runtime_error(path + " does not fit: its " + std::to_string(names.size()) + " names are not the labels of its " +
                                std::to_string(entries) + " entries");
     }
-    by_name_ = std::move(by_name);
-    by_label_ = std::move(by_label);
+    names_ = std::move(names);
     next_ = next;
     if (have_field) {
       space_.field = field;
@@ -1096,7 +1097,7 @@ class SpaceCoordinatorActor final : public Actor {
     journal_.clear();
     journaling_ = true;
     field_saved_ = space_.field.version();
-    return static_cast<std::int64_t>(by_name_.size());
+    return static_cast<std::int64_t>(names_.size());
   }
 
   std::string name_;
@@ -1104,9 +1105,7 @@ class SpaceCoordinatorActor final : public Actor {
   bool created_ = false;
   Space space_;
   std::optional<interop::EmbeddingFn> embedding_;
-  // The names, each once: by_label_ points at the name by_name_ holds, which stays where it is until it is erased.
-  ByName by_name_;
-  std::unordered_map<Label, const std::string*> by_label_;
+  NameTable names_;
   Label next_ = 1;
   double omega0_ = 1.0;  // the declared field's, which renew puts back
   std::vector<NameOp> journal_;
@@ -1322,10 +1321,10 @@ class LayerRouterActor final : public Actor {
       const Label label = label_of(m.args.at(0));
       ValueList out;
       for (const auto& [other, tag] : index.edges_out(label)) {
-        out.emplace_back(ValueList{static_cast<std::int64_t>(label), index.tag_name(tag), static_cast<std::int64_t>(other)});
+        out.emplace_back(ValueList{static_cast<std::int64_t>(label), std::string(index.tag_name(tag)), static_cast<std::int64_t>(other)});
       }
       for (const auto& [other, tag] : index.edges_in(label)) {
-        out.emplace_back(ValueList{static_cast<std::int64_t>(other), index.tag_name(tag), static_cast<std::int64_t>(label)});
+        out.emplace_back(ValueList{static_cast<std::int64_t>(other), std::string(index.tag_name(tag)), static_cast<std::int64_t>(label)});
       }
       return out;
     }
@@ -1339,7 +1338,7 @@ class LayerRouterActor final : public Actor {
       const std::vector<std::string> tags = tagged ? texts_of(m.args.at(1)) : std::vector<std::string>{};
       ValueList out;
       for (const EcHnsw::Edge& e : index.edges_within(a < 0 ? nullptr : &from, tagged ? &tags : nullptr, b < 0 ? nullptr : &to)) {
-        out.emplace_back(ValueList{static_cast<std::int64_t>(e.from), index.tag_name(e.tag), static_cast<std::int64_t>(e.to)});
+        out.emplace_back(ValueList{static_cast<std::int64_t>(e.from), std::string(index.tag_name(e.tag)), static_cast<std::int64_t>(e.to)});
       }
       return out;
     }
@@ -2909,7 +2908,8 @@ class Vm {
 
   /// `ParMap.put`, `ParSet.walk`, `ParIndex.pop_first`, ...: the operation after the dot, on
   /// the store (and the order of it) in the first argument, as a compiled program does it (cf::ParOf).
-  RuntimeValue par_op(const std::string& fn, const Args& a) {
+  RuntimeValue par_op(const std::string& fn, const Args& a, Span) {
+    if (fn == "par_map" || fn == "par_set") return make_par(fn == "par_map");
     using Entry = par::ValueStore::Entry;
     const std::string op = fn.substr(fn.find('.') + 1);
     const OpaqueV* opaque = std::get_if<OpaqueV>(&a.at(0).v);
@@ -3054,6 +3054,13 @@ class Vm {
     std::uint64_t seen = arg(1);
     cell.bits.compare_exchange_strong(seen, arg(2), std::memory_order_seq_cst);
     return give(seen);
+  }
+
+  /// The built-ins of spaces: these and the ones of space_basis.
+  static bool space_builtin(const std::string& fn) {
+    static const std::set<std::string> others = {"point",  "dist",   "angle", "recall",     "omega", "cdist", "pathdist", "insert",  "update", "remove", "lookup",
+                                                 "layer",  "anchor", "set_anchor", "zoom",  "adapt", "repair",   "compact", "size",   "layers", "embed"};
+    return others.count(fn) != 0 || space_basis(fn, 0);
   }
 
   /// The built-ins that make a space a basis for meaning engines: entries with tags and a
@@ -3532,7 +3539,8 @@ class Vm {
 
   // The built-ins of std:grammar (include/conforma/grammar.hpp). A grammar's groups of words are split by fused
   // kernels on the program's math backend.
-  static RuntimeValue grammar_builtin(const std::string& fn, const Args& a, const math::Backend* backend) {
+  RuntimeValue grammar_builtin(const std::string& fn, const Args& a, Span) {
+    const math::Backend* const backend = shared_.math;
     const auto bytes_of = [](const std::string& s) { return RuntimeValue(BytesV{std::vector<std::uint8_t>(s.begin(), s.end())}); };
     const auto loaded = [&a]() -> const grammar::Grammar* { return grammar::installed(to_text(a.at(0))); };
     const auto none = [&a]() { return result_err("no grammar is loaded under the name `" + to_text(a.at(0)) + "`"); };
@@ -3567,7 +3575,7 @@ class Vm {
   }
 
   // The built-ins of std:links (include/conforma/links.hpp): grammars written as rules, compiled from a dictionary's files.
-  static RuntimeValue links_builtin(const std::string& fn, const Args& a) {
+  RuntimeValue links_builtin(const std::string& fn, const Args& a, Span) {
     const auto bytes_of = [](const std::string& s) { return RuntimeValue(BytesV{std::vector<std::uint8_t>(s.begin(), s.end())}); };
     if (fn == "links_compile") {
       std::map<std::string, std::string> files;
@@ -3609,6 +3617,88 @@ class Vm {
     return result_ok(RuntimeValue(std::move(names)));
   }
 
+  /// The built-ins of spaces that take one entry, a point or the field; space_basis_call has the others.
+  RuntimeValue space_call(const std::string& fn, const Args& a, Span span) {
+    // exact geometry of the manifold: local, the manifold never changes
+    if (fn == "point") return PointV{to_text(a.at(0)), position(to_text(a.at(0)), a.at(1))};
+    if (fn == "dist") {
+      const PointV& p = same_space(a.at(0), a.at(1));
+      return manifold(p.space).geodesic(p.v, point(a[1]).v);
+    }
+    if (fn == "angle") {
+      const PointV& p = same_space(a.at(0), a.at(1));
+      return AngleV{manifold(p.space).angle(p.v, point(a[1]).v)};
+    }
+    if (fn == "recall") {
+      const ValueList& found = std::get<ValueList>(a.at(0).v);
+      const ValueList& truth = std::get<ValueList>(a.at(1).v);
+      if (truth.empty()) return 1.0;
+      std::set<Label> labels;
+      for (const RuntimeValue& h : found) labels.insert(h.as<HitV>().label);
+      std::size_t hit = 0;
+      for (const RuntimeValue& h : truth) hit += labels.count(h.as<HitV>().label);
+      return static_cast<double>(hit) / static_cast<double>(truth.size());
+    }
+
+    // the conformal field: owned by the coordinator
+    if (fn == "omega") {
+      const PointV& p = point(a.at(0));
+      return request(sys_, coordinator_of(p.space), "Omega", {RuntimeValue(p.v)});
+    }
+    if (fn == "cdist" || fn == "pathdist") {
+      const PointV& p = same_space(a.at(0), a.at(1));
+      std::vector<RuntimeValue> args = {RuntimeValue(p.v), RuntimeValue(point(a[1]).v)};
+      if (fn == "pathdist") args.push_back(a.at(2));
+      return request(sys_, coordinator_of(p.space), fn == "cdist" ? "Cdist" : "PathDist", std::move(args));
+    }
+
+    // the first argument is the space's name
+    if (space_basis(fn, a.size())) return space_basis_call(fn, a, span);
+    const std::string& space = to_text(a.at(0));
+    const ActorId coordinator = coordinator_of(space);
+    const ActorId router = router_of(space);
+    if (fn == "insert") {
+      const Vec v = position(space, a.at(2));
+      const RuntimeValue label = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
+      try {
+        return request(sys_, router, "Insert", {label, RuntimeValue(v), a.at(1)});
+      } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
+        (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
+        throw;
+      }  // GCOVR_EXCL_STOP
+    }
+    if (fn == "update") {
+      const Vec v = position(space, a.at(2));
+      const RuntimeValue label = request(sys_, coordinator, "Moved", {a.at(1), RuntimeValue(v)});
+      if (to_int(label) < 0) return false;
+      return request(sys_, router, "Update", {label, RuntimeValue(v)});
+    }
+    if (fn == "remove") {
+      const RuntimeValue label = request(sys_, coordinator, "Remove", {a.at(1)});
+      if (to_int(label) < 0) return false;
+      return request(sys_, router, "Remove", {label});
+    }
+    if (fn == "lookup" || fn == "layer") {
+      const RuntimeValue label = request(sys_, coordinator, "Label", {a.at(1)});
+      if (fn == "layer") return request(sys_, router, "Level", {label});
+      return PointV{space, to_vec(request(sys_, router, "Vector", {label}))};
+    }
+    if (fn == "anchor") return request(sys_, coordinator, "Anchor", {RuntimeValue(position(space, a.at(1))), a.at(2), a.at(3)});
+    if (fn == "set_anchor") return request(sys_, coordinator, "SetAnchor", {a.at(1), a.at(2), a.at(3)});
+    if (fn == "zoom") return request(sys_, coordinator, "Zoom", {a.at(1)});
+    if (fn == "adapt") return request(sys_, coordinator, "Adapt", {RuntimeValue(position(space, a.at(1))), a.at(2), a.at(3)});
+    if (fn == "size") return request(sys_, coordinator, "Size");
+    if (fn == "embed") return PointV{space, to_vec(request(sys_, coordinator, "Embed", {a.at(1)}))};
+    if (fn == "layers") return request(sys_, router, "Layers");
+    return request(sys_, router, fn == "repair" ? "Repair" : "Compact");
+  }
+
+  /// Calls a built-in of a part of the runtime (native::Parts).
+  RuntimeValue of_part(BuiltIn operation, const std::string& fn, const Args& a, Span span) {
+    if (operation == nullptr) throw std::runtime_error("the program was built without the part of the runtime that has `" + fn + "`");
+    return (this->*operation)(fn, a, span);
+  }
+
   RuntimeValue builtin(const std::string& called, const Args& a, Span span) {
     // As a view, a comparison with a name of another length is one of two numbers, with no call.
     const std::string_view fn(called);
@@ -3617,8 +3707,9 @@ class Vm {
     // shares, as the compiled program does it (cf::Atomic).
     // ParMap, ParSet and ParIndex: the operations are methods, settled by the checker as
     // `ParMap.put` and the like.
-    if (fn == "par_map" || fn == "par_set") return make_par(fn == "par_map");
-    if (fn.size() > 4 && fn.compare(0, 3, "Par") == 0 && fn.find('.') != std::string::npos) return par_op(called, a);
+    if (fn == "par_map" || fn == "par_set" || (fn.size() > 4 && fn.compare(0, 3, "Par") == 0 && fn.find('.') != std::string::npos)) {
+      return of_part(shared_.parts.boxed_maps, called, a, span);
+    }
     if (fn == "atomic") {
       const bool is_unsigned = a.at(0).is<std::uint64_t>();
       return OpaqueV{std::make_shared<const AtomicCell>(static_cast<std::uint64_t>(to_int(a.at(0))), is_unsigned)};
@@ -3640,7 +3731,7 @@ class Vm {
         return run_kernel(k, {&a[0]}, shared_.math);
       }
     }
-    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) return geometric_algebra(called, a, span);
+    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) return of_part(shared_.parts.algebra, called, a, span);
     // math
     if (fn == "sqrt") return std::sqrt(num(0));
     if (fn == "sin") return std::sin(num(0));
@@ -3804,11 +3895,11 @@ class Vm {
     // bytes, text, slices
     if (fn == "grammar_learn" || fn == "grammar_load" || fn == "grammar_read" || fn == "grammar_scores" || fn == "grammar_relations" ||
         fn == "grammar_tags") {
-      return grammar_builtin(called, a, shared_.math);
+      return of_part(shared_.parts.grammars, called, a, span);
     }
     if (fn == "links_compile" || fn == "links_load" || fn == "links_names" || fn == "links_entries" || fn == "links_sentences" ||
         fn == "links_acceptable" || fn == "links_dictionary" || fn == "links_class") {
-      return links_builtin(called, a);
+      return of_part(shared_.parts.links, called, a, span);
     }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
@@ -4139,82 +4230,8 @@ class Vm {
       return UnitV{};
     }
 
-    // exact geometry of the manifold: local, the manifold never changes
-    if (fn == "point") return PointV{to_text(a.at(0)), position(to_text(a.at(0)), a.at(1))};
-    if (fn == "dist") {
-      const PointV& p = same_space(a.at(0), a.at(1));
-      return manifold(p.space).geodesic(p.v, point(a[1]).v);
-    }
-    if (fn == "angle") {
-      const PointV& p = same_space(a.at(0), a.at(1));
-      return AngleV{manifold(p.space).angle(p.v, point(a[1]).v)};
-    }
-    if (fn == "recall") {
-      const ValueList& found = std::get<ValueList>(a.at(0).v);
-      const ValueList& truth = std::get<ValueList>(a.at(1).v);
-      if (truth.empty()) return 1.0;
-      std::set<Label> labels;
-      for (const RuntimeValue& h : found) labels.insert(h.as<HitV>().label);
-      std::size_t hit = 0;
-      for (const RuntimeValue& h : truth) hit += labels.count(h.as<HitV>().label);
-      return static_cast<double>(hit) / static_cast<double>(truth.size());
-    }
-
-    // the conformal field: owned by the coordinator
-    if (fn == "omega") {
-      const PointV& p = point(a.at(0));
-      return request(sys_, coordinator_of(p.space), "Omega", {RuntimeValue(p.v)});
-    }
-    if (fn == "cdist" || fn == "pathdist") {
-      const PointV& p = same_space(a.at(0), a.at(1));
-      std::vector<RuntimeValue> args = {RuntimeValue(p.v), RuntimeValue(point(a[1]).v)};
-      if (fn == "pathdist") args.push_back(a.at(2));
-      return request(sys_, coordinator_of(p.space), fn == "cdist" ? "Cdist" : "PathDist", std::move(args));
-    }
-
-    // spaces: the first argument is the space's name
-    if (space_basis(called, a.size())) return space_basis_call(called, a, span);
-    if (fn == "insert" || fn == "update" || fn == "remove" || fn == "lookup" || fn == "layer" || fn == "anchor" ||
-        fn == "set_anchor" || fn == "zoom" || fn == "adapt" || fn == "repair" || fn == "compact" || fn == "size" ||
-        fn == "layers" || fn == "embed") {
-      const std::string& space = to_text(a.at(0));
-      const ActorId coordinator = coordinator_of(space);
-      const ActorId router = router_of(space);
-      if (fn == "insert") {
-        const Vec v = position(space, a.at(2));
-        const RuntimeValue label = request(sys_, coordinator, "Reserve", {a.at(1), RuntimeValue(v)});
-        try {
-          return request(sys_, router, "Insert", {label, RuntimeValue(v), a.at(1)});
-        } catch (...) {  // GCOVR_EXCL_START: the router fails after the reservation only when memory runs out
-          (void)sys_.tell(coordinator, msg("Unreserve", {a.at(1)}));
-          throw;
-        }  // GCOVR_EXCL_STOP
-      }
-      if (fn == "update") {
-        const Vec v = position(space, a.at(2));
-        const RuntimeValue label = request(sys_, coordinator, "Moved", {a.at(1), RuntimeValue(v)});
-        if (to_int(label) < 0) return false;
-        return request(sys_, router, "Update", {label, RuntimeValue(v)});
-      }
-      if (fn == "remove") {
-        const RuntimeValue label = request(sys_, coordinator, "Remove", {a.at(1)});
-        if (to_int(label) < 0) return false;
-        return request(sys_, router, "Remove", {label});
-      }
-      if (fn == "lookup" || fn == "layer") {
-        const RuntimeValue label = request(sys_, coordinator, "Label", {a.at(1)});
-        if (fn == "layer") return request(sys_, router, "Level", {label});
-        return PointV{space, to_vec(request(sys_, router, "Vector", {label}))};
-      }
-      if (fn == "anchor") return request(sys_, coordinator, "Anchor", {RuntimeValue(position(space, a.at(1))), a.at(2), a.at(3)});
-      if (fn == "set_anchor") return request(sys_, coordinator, "SetAnchor", {a.at(1), a.at(2), a.at(3)});
-      if (fn == "zoom") return request(sys_, coordinator, "Zoom", {a.at(1)});
-      if (fn == "adapt") return request(sys_, coordinator, "Adapt", {RuntimeValue(position(space, a.at(1))), a.at(2), a.at(3)});
-      if (fn == "size") return request(sys_, coordinator, "Size");
-      if (fn == "embed") return PointV{space, to_vec(request(sys_, coordinator, "Embed", {a.at(1)}))};
-      if (fn == "layers") return request(sys_, router, "Layers");
-      return request(sys_, router, fn == "repair" ? "Repair" : "Compact");
-    }
+    // spaces, their points and their queries
+    if (space_builtin(called)) return of_part(shared_.parts.spaces, called, a, span);
 
     // actors and the system
     if (fn == "passivate") {
@@ -4250,6 +4267,11 @@ class Vm {
     if (fn != "checkpoint") throw std::runtime_error("there is no built-in function named `" + called + "`");
     if (ctx_ != nullptr) ctx_->checkpoint();
     return UnitV{};
+  }
+
+  RuntimeValue query(const ir::RoutePlan& plan, const std::vector<RuntimeValue>& a) {
+    if (shared_.parts.route == nullptr) throw std::runtime_error("the program was built without the part of the runtime that has spaces");
+    return (this->*shared_.parts.route)(plan, a);
   }
 
   RuntimeValue route(const ir::RoutePlan& plan, const std::vector<RuntimeValue>& a) {
@@ -4889,7 +4911,7 @@ class NativeCtx final : public native::Ctx {
       else if (plan.source == "arc") plan.steps = {Step::Arc};
       else plan.steps = {Step::Scan, Step::Take};
       plan.approximate = plan.source != "exact";
-      return vm_.route(plan, args);
+      return vm_.query(plan, args);
     });
   }
 
@@ -5086,15 +5108,136 @@ std::chrono::nanoseconds const_duration(const ast::Expr& e, double dt) {
   return std::chrono::nanoseconds(static_cast<std::int64_t>(std::llround(ir::duration_seconds(e, dt) * 1e9)));
 }
 
+/// Declares a space: its manifold, its field's coordinator and, at its first entry, its index.
+void create_space(Shared& shared, ActorSystem& system, std::uint64_t seed, const ast::SpaceDecl& decl) {
+  auto spec = std::make_shared<SpaceSpec>();
+  spec->params.seed = Rng::mix(seed, Rng::hash(decl.name));
+  for (const ast::KeyValue& kv : decl.props) {
+    const ast::Expr& v = *kv.value;
+    const auto count = [&v] { return static_cast<std::size_t>(const_number(v)); };
+    if (kv.key == "dim") spec->manifold.dim = count();
+    else if (kv.key == "kappa") spec->manifold.kappa = const_number(v);
+    else if (kv.key == "model") spec->manifold.model = v.text == "spherical" ? Model::Spherical : Model::Elliptic;
+    else if (kv.key == "omega0") spec->omega0 = const_number(v);
+    else if (kv.key == "M") spec->params.M = count();
+    else if (kv.key == "M_max") spec->params.M_max0 = count();
+    else if (kv.key == "ef_construction") spec->params.ef_construction = count();
+    else if (kv.key == "ef_search") spec->params.ef_search = count();
+    else if (kv.key == "alpha") spec->params.alpha = const_number(v);
+    else if (kv.key == "gamma") spec->params.gamma = const_number(v);
+    else if (kv.key == "min_angle_deg") spec->params.min_angle_deg = const_number(v);
+    else if (kv.key == "prune_mode") spec->params.prune_mode = v.text == "edge" ? PruneAngleMode::EdgeAngle : PruneAngleMode::PointSeparation;
+    else if (kv.key == "backfill") spec->params.backfill = v.boolean;
+    else if (kv.key == "channels") spec->params.channels = v.text == "grade";
+    else if (kv.key == "memory") spec->params.memory = count() << 20;
+    else if (kv.key == "seed") spec->params.seed = static_cast<std::uint64_t>(const_number(v));
+    else if (kv.key == "max_level") spec->params.max_level = static_cast<int>(const_number(v));
+    else if (kv.key == "path_steps") spec->path_steps = count();
+    else if (kv.key == "metric") {
+      spec->metric = v.text;  // validate refused a metric that is not registered
+    } else if (kv.key == "embedding") {
+      spec->embedding = v.text;  // and an embedding
+    }
+  }
+  if (spec->params.M_max0 < spec->params.M) spec->params.M_max0 = 2 * spec->params.M;
+  spec->manifold.backend = shared.math;  // the geometry's kernels go to the program's math backend first
+  const Manifold manifold = spec->manifold;
+  // The coordinator refuses a space that exists or an embedding nobody registered; the
+  // checker and validate() have refused both already.
+  (void)request(system, coordinator_of(decl.name), "Create", {}, std::move(spec));
+  shared.manifolds[decl.name] = manifold;
+}
+
+void start_spaces(ActorSystem& system, const Start& with) {
+  system.register_virtual_actor(
+      kCoordinator, [](const ActorId& id) { return std::make_unique<SpaceCoordinatorActor>(id.key); }, with.leaf);
+  system.register_virtual_actor(
+      kRouter, [batch = with.threads](const ActorId& id) { return std::make_unique<LayerRouterActor>(id.key, batch); }, with.leaf);
+  ActorOptions query;  // waits for the router and the coordinator
+  system.register_virtual_actor(kQuery, [trace = with.trace](const ActorId& id) { return std::make_unique<QueryActor>(id, trace); }, query);
+  ActorOptions entity;
+  entity.idle_timeout = with.entity_idle;
+  system.register_virtual_actor(kEntity, [](const ActorId& id) { return std::make_unique<EntityActor>(id); }, entity);
+}
+
+void start_quantum(ActorSystem& system, const Start& with) {
+  system.register_virtual_actor(
+      kQuantum,
+      [trace = with.trace, record = with.record_quantum](const ActorId& id) {
+        return std::make_unique<QuantumExecutorActor>(id, trace, record);
+      },
+      with.leaf);
+}
+
+void define_gate(ActorSystem& system, const ast::GateDecl& decl) {
+  auto payload = std::make_shared<GatePayload>();
+  payload->def = ir::lower_gate(decl);
+  try {
+    (void)request(system, executor_id(), "DefineGate", {}, std::move(payload));
+  } catch (const std::exception& e) {  // a gate defined again by a later chunk
+    throw RuntimeError(e.what(), decl.span);
+  }
+}
+
+void calibrate(ActorSystem& system, const ast::DefcalDecl& decl, double dt) {
+  auto payload = std::make_shared<CalibrationPayload>();
+  payload->name = quantum::canonical_gate_name(decl.name);
+  payload->calibration = ir::lower_calibration(decl, dt);
+  (void)request(system, executor_id(), "Calibrate", {}, std::move(payload));  // replaces any calibration before it
+}
+
+/// The quantum executor of a program without qubits: it takes the settings every program sends when it starts, so
+/// that a seed gives the same order of messages whether the program is interpreted or compiled, and has no machine.
+class NoQubitsActor final : public Actor {
+ public:
+  RuntimeValue receive(ActorContext&, const ActorMessage&) override { return UnitV{}; }
+  static void start(ActorSystem& system, const Start& with) {
+    system.register_virtual_actor(kQuantum, [](const ActorId&) { return std::make_unique<NoQubitsActor>(); }, with.leaf);
+  }
+};
+
 }  // namespace
+
+// The parts, by the names a compiled program gives them (native.hpp).
+namespace native {
+
+void spaces(Parts& parts) {
+  parts.spaces = &Vm::space_call;
+  parts.route = &Vm::route;
+  parts.start_spaces = &start_spaces;
+  parts.create_space = &create_space;
+}
+void qubits(Parts& parts) {
+  parts.start_quantum = &start_quantum;
+  parts.define_gate = &define_gate;
+  parts.calibrate = &calibrate;
+}
+void algebra(Parts& parts) { parts.algebra = &Vm::geometric_algebra; }
+void grammars(Parts& parts) { parts.grammars = &Vm::grammar_builtin; }
+void links(Parts& parts) { parts.links = &Vm::links_builtin; }
+
+/// What the interpreter runs with: any program may come.
+static void every_part(Parts& parts) {
+  for (const Part part : {&spaces, &qubits, &algebra, &grammars, &links}) part(parts);
+  parts.boxed_maps = &Vm::par_op;
+}
+
+}  // namespace native
 
 // =============================================================================
 // Engine
 // =============================================================================
 
+namespace {
+/// An error of a run, as it is reported.
+Diagnostic run_time_error(const std::string& message, Span span = {}) {
+  return Diagnostic{Diagnostic::Severity::Error, "E0900", message, span, {}};
+}
+}  // namespace
+
 struct Engine::Impl {
   EngineOptions options;
-  Checker checker;
+  std::shared_ptr<Checker> checker;  ///< made by the first chunk of source: a compiled program was checked when it was built
   Shared shared;
   std::map<std::string, RuntimeValue> globals;
   std::vector<std::string> library;  ///< the library modules that chunks of this session have brought
@@ -5251,7 +5394,6 @@ struct Engine::Impl {
     leaf.pinned = true;
     leaf.never_waits = true;
     const bool trace = options.trace;
-    const bool record = options.record_quantum;
     std::function<void(std::string_view)> sink = options.out;
     std::function<void(std::string_view)> raw = options.out;  // a host that takes the lines takes the writes too
     std::function<void()> to_system;                          // and has nothing to hand over
@@ -5267,17 +5409,9 @@ struct Engine::Impl {
         kConsole, [sink, raw, to_system](const ActorId&) { return std::make_unique<ConsoleActor>(sink, raw, to_system); },
         leaf);
     system->register_virtual_actor(kTrace, [](const ActorId&) { return std::make_unique<TraceActor>(); }, leaf);
-    system->register_virtual_actor(
-        kCoordinator, [](const ActorId& id) { return std::make_unique<SpaceCoordinatorActor>(id.key); }, leaf);
-    system->register_virtual_actor(
-        kRouter, [batch = config.threads](const ActorId& id) { return std::make_unique<LayerRouterActor>(id.key, batch); }, leaf);
-    system->register_virtual_actor(
-        kQuantum, [trace, record](const ActorId& id) { return std::make_unique<QuantumExecutorActor>(id, trace, record); }, leaf);
-    ActorOptions query;  // waits for the router and the coordinator
-    system->register_virtual_actor(kQuery, [trace](const ActorId& id) { return std::make_unique<QueryActor>(id, trace); }, query);
-    ActorOptions entity;
-    entity.idle_timeout = entity_idle;
-    system->register_virtual_actor(kEntity, [](const ActorId& id) { return std::make_unique<EntityActor>(id); }, entity);
+    const Start with{leaf, config.threads, entity_idle, trace, options.record_quantum};
+    if (shared.parts.start_spaces != nullptr) shared.parts.start_spaces(*system, with);
+    (shared.parts.start_quantum != nullptr ? shared.parts.start_quantum : &NoQubitsActor::start)(*system, with);
 
     if (trace) {
       system->set_event_hook([this](const SystemEvent& event) {
@@ -5287,45 +5421,6 @@ struct Engine::Impl {
                     std::string(to_string(event.kind)) + (event.detail.empty() ? "" : ": " + event.detail));
       });
     }
-  }
-
-  void create_space(const ast::SpaceDecl& decl) {
-    auto spec = std::make_shared<SpaceSpec>();
-    spec->params.seed = Rng::mix(seed, Rng::hash(decl.name));
-    for (const ast::KeyValue& kv : decl.props) {
-      const ast::Expr& v = *kv.value;
-      const auto count = [&v] { return static_cast<std::size_t>(const_number(v)); };
-      if (kv.key == "dim") spec->manifold.dim = count();
-      else if (kv.key == "kappa") spec->manifold.kappa = const_number(v);
-      else if (kv.key == "model") spec->manifold.model = v.text == "spherical" ? Model::Spherical : Model::Elliptic;
-      else if (kv.key == "omega0") spec->omega0 = const_number(v);
-      else if (kv.key == "M") spec->params.M = count();
-      else if (kv.key == "M_max") spec->params.M_max0 = count();
-      else if (kv.key == "ef_construction") spec->params.ef_construction = count();
-      else if (kv.key == "ef_search") spec->params.ef_search = count();
-      else if (kv.key == "alpha") spec->params.alpha = const_number(v);
-      else if (kv.key == "gamma") spec->params.gamma = const_number(v);
-      else if (kv.key == "min_angle_deg") spec->params.min_angle_deg = const_number(v);
-      else if (kv.key == "prune_mode") spec->params.prune_mode = v.text == "edge" ? PruneAngleMode::EdgeAngle : PruneAngleMode::PointSeparation;
-      else if (kv.key == "backfill") spec->params.backfill = v.boolean;
-      else if (kv.key == "channels") spec->params.channels = v.text == "grade";
-      else if (kv.key == "memory") spec->params.memory = count() << 20;
-      else if (kv.key == "seed") spec->params.seed = static_cast<std::uint64_t>(const_number(v));
-      else if (kv.key == "max_level") spec->params.max_level = static_cast<int>(const_number(v));
-      else if (kv.key == "path_steps") spec->path_steps = count();
-      else if (kv.key == "metric") {
-        spec->metric = v.text;  // validate refused a metric that is not registered
-      } else if (kv.key == "embedding") {
-        spec->embedding = v.text;  // and an embedding
-      }
-    }
-    if (spec->params.M_max0 < spec->params.M) spec->params.M_max0 = 2 * spec->params.M;
-    spec->manifold.backend = shared.math;  // the geometry's kernels go to the program's math backend first
-    const Manifold manifold = spec->manifold;
-    // The coordinator refuses a space that exists or an embedding nobody registered; the
-    // checker and validate() have refused both already.
-    (void)request(*system, coordinator_of(decl.name), "Create", {}, std::move(spec));
-    shared.manifolds[decl.name] = manifold;
   }
 
   ActorOptions actor_options(const ast::ActorDecl& decl) const {
@@ -5365,7 +5460,7 @@ struct Engine::Impl {
     declare(program);
     ir::LowerOptions lower_options;
     lower_options.dt = shared.dt;
-    shared.modules.push_back(std::make_unique<ir::Module>(ir::lower(program, checker.info(), lower_options)));
+    shared.modules.push_back(std::make_unique<ir::Module>(ir::lower(program, checker->info(), lower_options)));
     ir::Module* module = shared.modules.back().get();
     for (const auto& [name, fn] : module->funcs) shared.funcs[name] = Shared::Code{module, &fn};
     for (const auto& [name, code] : module->actors) register_actor(*code.decl, module, &code);
@@ -5398,27 +5493,18 @@ struct Engine::Impl {
 
     for (const ast::Item& item : program.items) {
       if (item.kind == ast::Item::Kind::Space) {
-        create_space(*item.space);
+        shared.parts.create_space(shared, *system, seed, *item.space);
       } else if (item.kind == ast::Item::Kind::Gate) {
-        auto payload = std::make_shared<GatePayload>();
-        payload->def = ir::lower_gate(*item.gate);
-        try {
-          (void)request(*system, executor_id(), "DefineGate", {}, std::move(payload));
-        } catch (const std::exception& e) {  // a gate defined again by a later chunk
-          throw RuntimeError(e.what(), item.gate->span);
-        }
+        shared.parts.define_gate(*system, *item.gate);
       } else if (item.kind == ast::Item::Kind::Defcal) {
-        auto payload = std::make_shared<CalibrationPayload>();
-        payload->name = quantum::canonical_gate_name(item.defcal->name);
-        payload->calibration = ir::lower_calibration(*item.defcal, quantum.config.timing.dt);
-        (void)request(*system, executor_id(), "Calibrate", {}, std::move(payload));  // replaces any calibration before it
+        shared.parts.calibrate(*system, *item.defcal, quantum.config.timing.dt);
       }
     }
   }
 
   /// A natively compiled program: its declarations are applied as `load` applies
-  /// them, its actors are the compiled ones, and its top level is `program.main`.
-  void run_native(const native::Program& program, const ast::Program& declarations);
+  /// them, its actors are the compiled ones, and its top level is `main`.
+  void run_native(const native::Program& program, void (*main)(native::Ctx&));
 
   /// Refuses, before anything takes effect, what would make a declaration of this
   /// chunk fail while it is loaded.
@@ -5458,7 +5544,7 @@ struct Engine::Impl {
       module = load(program);
     } catch (...) {
       // The declarations of this chunk did not load: the checker forgets the chunk.
-      checker.forget_last_program();
+      checker->forget_last_program();
       throw;
     }
 
@@ -5477,9 +5563,9 @@ struct Engine::Impl {
       // A chunk that fails while running declares no variables: the interpreter has
       // returned its qubits, and neither the checker nor the session keeps its names.
       // What it did to spaces and actors before the error has happened and stays.
-      checker.forget_last_variables();
+      checker->forget_last_variables();
       for (auto it = globals.begin(); it != globals.end();) {
-        it = checker.info().globals.count(it->first) == 0 ? globals.erase(it) : std::next(it);
+        it = checker->info().globals.count(it->first) == 0 ? globals.erase(it) : std::next(it);
       }
       throw;
     }
@@ -5564,7 +5650,11 @@ bool Engine::run(std::string_view source, std::vector<Diagnostic>& diagnostics) 
 
 bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>& diagnostics) {
   std::vector<Diagnostic> found;
-  (void)impl_->checker.check(*program, found);
+  if (!impl_->checker) {
+    impl_->checker = std::make_shared<Checker>();
+    native::every_part(impl_->shared.parts);
+  }
+  (void)impl_->checker->check(*program, found);
   // A function written in C++ is compiled with the program: the interpreter has no C++ to call.
   for (const ast::Item& item : program->items) {
     if (has_errors(found)) break;
@@ -5577,13 +5667,7 @@ bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>&
     found.push_back(std::move(d));
   }
   if (!has_errors(found)) {
-    const auto runtime_error = [&found](const std::string& message, Span span) {
-      Diagnostic d;
-      d.code = "E0900";
-      d.message = message;
-      d.span = span;
-      found.push_back(std::move(d));
-    };
+    const auto runtime_error = [&found](const std::string& message, Span span) { found.push_back(run_time_error(message, span)); };
     try {
       impl_->load_and_run(std::move(program));
     } catch (const RuntimeError& e) {
@@ -5604,7 +5688,10 @@ bool Engine::run(std::unique_ptr<ast::Program> program, std::vector<Diagnostic>&
   return ok;
 }
 
-void Engine::Impl::run_native(const native::Program& program, const ast::Program& declarations) {
+void Engine::Impl::run_native(const native::Program& program, void (*main)(native::Ctx&)) {
+  for (const native::Part part : program.parts) part(shared.parts);
+  shared.programs.push_back(unpack_declarations(program.declarations));
+  const ast::Program& declarations = *shared.programs.back();
   validate(declarations);
   declare(declarations);
   // The program's threads also share out the loops of its kernels (`par_collect`).
@@ -5629,10 +5716,10 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
         },
         actor_options(*item.actor));
   }
-  if (program.main == nullptr) return;
+  if (main == nullptr) return;
   NativeCtx ctx(shared, *system, "main", nullptr);
   try {
-    program.main(ctx);
+    main(ctx);
     ctx.flush();
   } catch (...) {
     ctx.abandon();
@@ -5641,34 +5728,28 @@ void Engine::Impl::run_native(const native::Program& program, const ast::Program
 }
 
 native::Ctx* Engine::open_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
-  std::vector<Diagnostic> found;
-  std::unique_ptr<ast::Program> declarations = parse_sources(program.sources, found);
-  if (!has_errors(found)) {
-    try {
-      const ast::Program& kept = *declarations;
-      impl_->shared.programs.push_back(std::move(declarations));
-      native::Program setup = program;
-      setup.main = nullptr;  // the actors are registered; the statements run below, in the kept context
-      impl_->run_native(setup, kept);
-      impl_->exported = std::make_unique<NativeCtx>(impl_->shared, *impl_->system, "main", nullptr);
-      if (program.main != nullptr) {
-        try {
-          program.main(*impl_->exported);
-          impl_->exported->flush();
-        } catch (...) {
-          impl_->exported->abandon();
-          throw;
-        }
+  try {
+    impl_->run_native(program, nullptr);  // the actors are registered; the statements run below, in the kept context
+    impl_->exported = std::make_unique<NativeCtx>(impl_->shared, *impl_->system, "main", nullptr);
+    if (program.main != nullptr) {
+      try {
+        program.main(*impl_->exported);
+        impl_->exported->flush();
+      } catch (...) {
+        impl_->exported->abandon();
+        throw;
       }
-    } catch (const RuntimeError& e) {
-      found.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", e.what(), e.span, {}});
-    } catch (const std::exception& e) {
-      found.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", e.what(), Span{}, {}});
     }
+  } catch (const RuntimeError& e) {
+    diagnostics.push_back(run_time_error(e.what(), e.span));
+    impl_->exported.reset();
+    return nullptr;
+  } catch (const std::exception& e) {
+    diagnostics.push_back(run_time_error(e.what()));
+    impl_->exported.reset();
+    return nullptr;
   }
-  const bool ok = !has_errors(found) && settle_native(found);
-  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
-  if (!ok) impl_->exported.reset();
+  if (!settle_native(diagnostics)) impl_->exported.reset();
   return impl_->exported.get();
 }
 
@@ -5677,43 +5758,23 @@ bool Engine::settle_native(std::vector<Diagnostic>& diagnostics) {
   try {
     impl_->system->run_until_idle();
   } catch (const std::exception& e) {  // GCOVR_EXCL_START: run_until_idle throws only when memory runs out
-    diagnostics.push_back(Diagnostic{Diagnostic::Severity::Error, "E0900", std::string("while the actors worked: ") + e.what(), Span{}, {}});
+    diagnostics.push_back(run_time_error(std::string("while the actors worked: ") + e.what()));
     return false;
   }  // GCOVR_EXCL_STOP
   return true;
 }
 
 bool Engine::run_native(const native::Program& program, std::vector<Diagnostic>& diagnostics) {
-  std::vector<Diagnostic> found;
-  std::unique_ptr<ast::Program> declarations = parse_sources(program.sources, found);
-  if (!has_errors(found)) {
-    const auto runtime_error = [&found](const std::string& message, Span span) {
-      Diagnostic d;
-      d.code = "E0900";
-      d.message = message;
-      d.span = span;
-      found.push_back(std::move(d));
-    };
-    try {
-      const ast::Program& kept = *declarations;
-      impl_->shared.programs.push_back(std::move(declarations));
-      impl_->run_native(program, kept);
-    } catch (const RuntimeError& e) {
-      runtime_error(e.what(), e.span);
-    } catch (const std::exception& e) {
-      runtime_error(e.what(), Span{});
-    }
-    if (impl_->system) {
-      try {
-        impl_->system->run_until_idle();
-      } catch (const std::exception& e) {  // GCOVR_EXCL_START: run_until_idle throws only when memory runs out
-        runtime_error(std::string("while the actors finished: ") + e.what(), Span{});
-      }  // GCOVR_EXCL_STOP
-    }
+  bool ran = false;
+  try {
+    impl_->run_native(program, program.main);
+    ran = true;
+  } catch (const RuntimeError& e) {
+    diagnostics.push_back(run_time_error(e.what(), e.span));
+  } catch (const std::exception& e) {
+    diagnostics.push_back(run_time_error(e.what()));
   }
-  const bool ok = !has_errors(found);
-  for (Diagnostic& d : found) diagnostics.push_back(std::move(d));
-  return ok;
+  return settle_native(diagnostics) && ran;
 }
 
 // --- the library side of conforma/native.hpp ---------------------------------------------
@@ -5764,6 +5825,18 @@ double dot(const std::vector<double>& a, const std::vector<double>& b, Span wher
 }
 double norm(const std::vector<double>& a) { return conforma::norm(a); }
 
+namespace {
+/// The errors as text, each with its line of the program: the generated code carries the lines an error can point at.
+std::string rendered(const std::vector<Diagnostic>& diagnostics, const Program& program) {
+  std::string out;
+  for (const Diagnostic& d : diagnostics) {
+    const auto file = std::find_if(program.sources.begin(), program.sources.end(), [&d](const SourceText& s) { return s.file == d.span.file; });
+    out += file != program.sources.end() ? render(d, file->text, file->name) : render(d, {}, "<program>");
+  }
+  return out;
+}
+}  // namespace
+
 int run(const Program& program, int argc, char** argv) {
   // The engine's own settings come first; the first argument that is not one of them, and
   // everything after it or after `--`, is the program's.
@@ -5797,7 +5870,7 @@ int run(const Program& program, int argc, char** argv) {
   bool ok = engine.run_native(program, diagnostics);
   ok = engine.close(diagnostics) && ok;  // the actors' state is written before the run is reported
   std::fflush(stdout);
-  for (const Diagnostic& d : diagnostics) std::fprintf(stderr, "%s", render(d, program.sources).c_str());
+  std::fprintf(stderr, "%s", rendered(diagnostics, program).c_str());
   for (const RootFailure& failure : engine.root_failures()) {
     std::fprintf(stderr, "actor %s failed: %s\n", failure.actor.str().c_str(), failure.error.c_str());
   }
@@ -5823,12 +5896,6 @@ thread_local std::string export_error;
 thread_local std::vector<std::uint8_t> export_bytes;
 thread_local bool export_inside = false;  ///< this thread is in a call: one more would wait for itself
 
-std::string rendered(const std::vector<Diagnostic>& diagnostics, const SourceSet& sources) {
-  std::string out;
-  for (const Diagnostic& d : diagnostics) out += render(d, sources);
-  return out;
-}
-
 }  // namespace
 
 std::vector<std::uint8_t>& export_result() { return export_bytes; }
@@ -5852,7 +5919,7 @@ ExportCall::ExportCall(void (*build)(Program&)) {
     exported->engine = std::make_unique<Engine>(EngineOptions{});
     std::vector<Diagnostic> diagnostics;
     exported->ctx = exported->engine->open_native(exported->program, diagnostics);
-    exported->start_error = rendered(diagnostics, exported->program.sources);
+    exported->start_error = rendered(diagnostics, exported->program);
     if (exported->ctx == nullptr && exported->start_error.empty()) exported->start_error = "error: the program did not start\n";
   }
   ctx_ = exported->ctx;
@@ -5874,13 +5941,13 @@ ExportCall::~ExportCall() {
 
 void ExportCall::done() {
   std::vector<Diagnostic> diagnostics;
-  if (!exported->engine->settle_native(diagnostics)) export_error = rendered(diagnostics, exported->program.sources);
+  if (!exported->engine->settle_native(diagnostics)) export_error = rendered(diagnostics, exported->program);
 }
 
 void ExportCall::failed(const std::exception& error) {
   if (ctx_ != nullptr) static_cast<NativeCtx*>(ctx_)->abandon();
   if (const auto* failure = dynamic_cast<const Failure*>(&error)) {
-    export_error = rendered({Diagnostic{Diagnostic::Severity::Error, "E0900", failure->what(), failure->span, {}}}, exported->program.sources);
+    export_error = rendered({Diagnostic{Diagnostic::Severity::Error, "E0900", failure->what(), failure->span, {}}}, exported->program);
   } else {
     export_error = std::string("error: ") + error.what() + "\n";
   }
@@ -5920,7 +5987,7 @@ CONFORMA_EXPORT void conforma_close(void) {
   export_error.clear();
   if (exported != nullptr) {
     std::vector<conforma::Diagnostic> diagnostics;
-    if (exported->ctx != nullptr && !exported->engine->close(diagnostics)) export_error = rendered(diagnostics, exported->program.sources);
+    if (exported->ctx != nullptr && !exported->engine->close(diagnostics)) export_error = rendered(diagnostics, exported->program);
     delete exported;
     exported = nullptr;
   }

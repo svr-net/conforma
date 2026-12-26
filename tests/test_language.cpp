@@ -62,7 +62,7 @@ std::string cpp_of(const std::string& source, bool library = false) {
   CHECK_MSG(ok, "errors in: " << source);
   if (!ok) return {};
   SourceSet sources;
-  sources.files.push_back(SourceFile{"moves.conforma", source, {}});
+  sources.files.push_back(SourceFile{"moves.conforma", source});
   return codegen::emit_cpp(*program, checker.info(), sources, library);
 }
 
@@ -2010,11 +2010,6 @@ TEST(parser, a_program_of_several_files_is_one_program) {
     CHECK(checker.check(*program, diagnostics));
     CHECK_EQ(checker.info().funcs.count("twice"), 1u);
     CHECK_EQ(checker.info().consts.count("TWO"), 1u);
-    // What a compiled program does at start-up: the same program from the files it carries.
-    std::vector<Diagnostic> again;
-    const auto reparsed = parse_sources(sources, again);
-    CHECK(again.empty());
-    CHECK_EQ(format(*reparsed), format(*program));
   }
   {
     SourceSet sources;
@@ -2132,14 +2127,6 @@ TEST(checker, a_private_name_is_its_files_own_and_a_file_is_reached_by_name) {
     CHECK_EQ(info.structs.count("Circle$1"), 1u);
     CHECK_EQ(info.structs.count("Circle"), 0u);
     CHECK_EQ(plain_name("Pair$2<Int, Fact$12>.first$0"), std::string("Pair<Int, Fact>.first"));
-    // A compiled program reads its files again at start-up: the same names come out.
-    std::vector<Diagnostic> again;
-    const auto reparsed = parse_sources(sources, again);
-    CHECK(again.empty());
-    CHECK_EQ(format(*reparsed), format(*program));
-    Checker second;
-    CHECK(second.check(*reparsed, again));
-    CHECK_EQ(second.info().funcs.count("sort$1"), 1u);
   }
   CHECK_EQ(join(found_in("plain.conforma")), std::string("E0300"));
   CHECK_EQ(join(found_in("named.conforma")), std::string("E0300"));

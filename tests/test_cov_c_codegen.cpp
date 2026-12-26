@@ -23,7 +23,7 @@ std::string cpp_of(const std::string& source, bool library = false) {
   for (const Diagnostic& d : diagnostics) t::fail(__FILE__, __LINE__, render(d, source, "cov-codegen"));
   if (!ok) return {};
   SourceSet sources;
-  sources.files.push_back(SourceFile{"cov.conforma", source, {}});
+  sources.files.push_back(SourceFile{"cov.conforma", source});
   return codegen::emit_cpp(*program, checker.info(), sources, library);
 }
 
@@ -45,16 +45,17 @@ bool contains(const std::string& text, const std::string& part) { return text.fi
 TEST(cov_codegen, the_kernels_of_std_list_imported_by_name_are_shared_out_among_threads) {
   // `list.par_collect` is an instance of the library's function under a name of the program's own
   // (`par_collect$N<...>`): it is still a kernel, its calls shared out among the program's threads.
+  const FileReader read = [](const std::string&, std::string& text) {
+    text = "import \"std:list\" as list;\n\nsystem {\n  threads: 4,\n}\n\n"
+           "def sq(x: Int) -> Int {\n  return x * x;\n}\n\n"
+           "let xs: List<Int> = [1, 2, 3];\n"
+           "print(list.par_collect(xs, sq), list.par_fold(list.range(0, 4), 0, fn(a: Int, i: Int) => a + i, "
+           "fn(a: Int, b: Int) => a + b));\n";
+    return true;
+  };
   SourceSet sources;
-  sources.files.push_back(SourceFile{"main.conforma",
-                                     "import \"std:list\" as list;\n\nsystem {\n  threads: 4,\n}\n\n"
-                                     "def sq(x: Int) -> Int {\n  return x * x;\n}\n\n"
-                                     "let xs: List<Int> = [1, 2, 3];\n"
-                                     "print(list.par_collect(xs, sq), list.par_fold(list.range(0, 4), 0, fn(a: Int, i: Int) => a + i, "
-                                     "fn(a: Int, b: Int) => a + b));\n",
-                                     {}});
   std::vector<Diagnostic> diagnostics;
-  const auto program = parse_sources(sources, diagnostics);
+  const auto program = load_program("main.conforma", read, sources, diagnostics);
   Checker checker;
   const bool ok = !has_errors(diagnostics) && checker.check(*program, diagnostics);
   for (const Diagnostic& d : diagnostics) t::fail(__FILE__, __LINE__, d.message);

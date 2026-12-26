@@ -183,14 +183,19 @@ TEST(cov_load, an_import_names_a_file) {
   CHECK(has_problem(load_problems(disk, "/m/main.conforma"), "an import names a file"));
 }
 
-TEST(cov_load, a_file_named_by_an_import_that_the_sources_lack_is_not_found) {
-  // A compiled program parses its files again; a file its sources do not hold is no file.
+TEST(cov_load, a_name_of_a_file_that_is_not_there_is_a_mistake_too) {
+  const std::map<std::string, std::string> disk = {{"/m/main.conforma", "import \"gone.conforma\" as gone;\nprint(gone.f());\n"}};
+  const FileReader read = [&disk](const std::string& path, std::string& text) {
+    const auto found = disk.find(path);
+    if (found == disk.end()) return false;
+    text = found->second;
+    return true;
+  };
   SourceSet sources;
-  sources.files.push_back(SourceFile{"/m/main.conforma", "import \"gone.conforma\" as gone;\nprint(gone.f());\n", {}});
   std::vector<Diagnostic> diagnostics;
-  const auto program = parse_sources(sources, diagnostics);
+  const auto program = load_program("/m/main.conforma", read, sources, diagnostics);
   CHECK(program != nullptr);
-  CHECK(!has_errors(diagnostics));
+  CHECK(has_errors(diagnostics));
   std::vector<Diagnostic> checked;
   CHECK(!Engine::check(*program, checked));
 }

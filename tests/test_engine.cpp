@@ -2059,11 +2059,6 @@ TEST(library, a_program_of_files_holds_a_module_once_and_a_mistake_in_it_names_i
     auto program = load_program("main.conforma", read, sources, diagnostics);
     CHECK_MSG(diagnostics.empty(), "unexpected: " << (diagnostics.empty() ? std::string() : diagnostics[0].message));
     CHECK_EQ(sources.files.size(), 2u);  // the program's own files: a module is not one of them
-    // What a compiled program does at start-up: the same declarations from the files it carries.
-    std::vector<Diagnostic> again;
-    const auto reparsed = parse_sources(sources, again);
-    CHECK(again.empty());
-    CHECK_EQ(reparsed->items.size(), program->items.size());
     Sink sink;
     EngineOptions options;
     options.out = sink.fn();
@@ -2179,13 +2174,6 @@ TEST(engine, a_program_reaches_the_files_of_the_packages_it_needs) {
   bool found = false;
   for (const SourceFile& file : sources.files) found = found || file.name == "/w/app/packages/geometry/shapes.conforma";
   CHECK(found);
-  // Each import of a package keeps the file it names, so a compiled program, which reads no
-  // manifest, parses the same program again.
-  CHECK_EQ(sources.files[0].packages.size(), 2u);
-  std::vector<Diagnostic> again;
-  const auto reparsed = parse_sources(sources, again);
-  CHECK_MSG(again.empty(), "unexpected: " << (again.empty() ? std::string() : again[0].message));
-  CHECK_EQ(reparsed->items.size(), program->items.size());
   Sink sink;
   EngineOptions options;
   options.out = sink.fn();

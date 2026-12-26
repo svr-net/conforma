@@ -5,6 +5,8 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.6.0
+
 - Batches into a space (`insert_all`, `insert_caps`, `fit_caps`, `insert_edges`, `nearest_all`) take less time and build
   the same space, byte for byte. Their work runs on the program's own threads, those that have no message to handle, where
   each batch started threads of its own that shared the processors with them and began with empty search marks. Each new

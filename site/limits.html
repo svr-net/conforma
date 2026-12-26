@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Limits: what it is not yet — Conforma</title>
-<meta name="description" content="What Conforma does not do yet, from the README of release 3.6.0.">
+<meta name="description" content="What Conforma does not do yet, from the README of release 3.7.0.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 <script>document.documentElement.className += ' js';</script>
@@ -13,35 +13,35 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" aria-current="page" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>What it is not yet</h1>
-<p class="lede">The limits of release 3.6.0, as the repository's README lists them. The list is kept with the code: when a limit is removed, the README changes with it.</p>
+<p class="lede">The limits of release 3.7.0. When one is removed, this list changes with the code.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#compiler">The compiler and the targets</a><a href="#interop">Interop</a><a href="#language">The language</a><a href="#library">Modules, packages and the library</a><a href="#concurrency">Concurrency and state</a><a href="#quantum-math">Quantum, math backends and spaces</a><a href="#not-measured">Not measured</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="compiler">The compiler and the targets</h2>
 <ul>
-<li>The compiler goes through C++: <code>conforma build</code> needs a C++20 compiler on the machine that builds (Emscripten's for <code>--target wasm</code>). It does not emit machine code or WebAssembly itself.</li>
-<li>A WebAssembly program runs on one thread and under Node.js: a pool of threads (<code>threads: N</code>) is refused. A WebAssembly library (<code>--lib</code>) loads in Node.js and in a page (<code>docker build --target browser</code> calls one in Chromium); its files are in memory (no OPFS yet), its calls block the page (but where its kernels run on the browser's WebGPU: then each call gives a Promise, through JSPI), and in a worker it has not been run.</li>
-<li><code>-DCONFORMA_SIMD=ON</code> (the library built with <code>-mavx2</code>) and the CMake option <code>-DCONFORMA_WASM=ON</code> of the library exist as build options and have not been verified. (<code>--target wasm</code> does not use that option: its runtime is built by the two commands of the <code>wasm</code> docker target.)</li>
-<li>A release carries a build for Linux x86_64 only; there is no build for other processors or other operating systems. Not verified: other distributions, clang++ as the compiler of <code>conforma build</code>, a C library other than glibc.</li>
+<li><code>conforma build</code> needs a C++20 compiler on the machine that builds (Emscripten's for <code>--target wasm</code>); it emits no machine code itself.</li>
+<li>A WebAssembly program runs on one thread, under Node.js. A library also loads in a page: its files are in memory (no OPFS), and its calls block the page unless its kernels run on WebGPU. In a worker it has not been run.</li>
+<li>The build options <code>-DCONFORMA_SIMD=ON</code> and <code>-DCONFORMA_WASM=ON</code> have not been verified.</li>
+<li>Releases carry a build for Linux x86_64 only. Not verified: other distributions, clang++ for <code>conforma build</code>, a C library other than glibc.</li>
 </ul>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="interop">Interop</h2>
 <ul>
-<li>A program calls C++ (<code>extern</code>), and C and JavaScript call the functions it exports (<code>export def</code>), one call at a time; only numbers, Bool, String, Bytes, Vec, and lists (and, to C++, arrays) of them cross.</li>
+<li>Only numbers, Bool, String, Bytes, Vec and lists of them (to C++ also arrays) cross to and from C++, C and JavaScript, one call at a time.</li>
 <li>The interpreter has no C++ to call: such a program runs compiled (<code>conforma run</code> builds it first).</li>
 </ul>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="language">The language</h2>
 <ul>
-<li>A type parameter asks for traits (<code>def total&lt;T: Shape&gt;(...)</code>): the body is checked once, where it is written. A value is not kept "as a <code>Shape</code>": there is no dispatch at run time. Generics are settled before the program runs - one ordinary function, struct or enum per set of types used.</li>
-<li>A function kept as a value is a call through a pointer, with a copy of the variables the <code>fn</code> reads. A kept function does not travel in a message, is not actor state, is not packed and is not compared; a <code>fn</code> that changes a <code>var</code> around it is lent that variable for one call and is not kept.</li>
+<li>A value is not kept "as a <code>Shape</code>": generics are settled before the program runs, and there is no dispatch by trait at run time.</li>
+<li>A kept function is a call through a pointer. It is not sent in a message, not actor state, not packed and not compared, and a <code>fn</code> that changes a <code>var</code> around it is not kept.</li>
 <li><code>match</code> takes enums, <code>Option</code>, <code>Result</code>, whole numbers, strings and Bools. A case takes a value in at most 256 ways.</li>
 <li>Numbers are <code>Int</code>, <code>Float</code> (also named <code>F64</code>), <code>F32</code> and integers of a fixed width from 8 to 128 bits.</li>
 </ul>
@@ -49,18 +49,18 @@
 <section class="band"><div class="in">
 <h2 id="library">Modules, packages and the library</h2>
 <ul>
-<li>A module is a file. The packages a program needs are directories <code>packages/NAME</code> beside its manifest: nothing fetches them from a network, and a program holds one version of each.</li>
-<li>The library is twelve modules: lists, strings, maps, sets, numbers, time (UTC only: no time zones and no leap seconds), hashes, signatures (Ed25519), compression (DEFLATE, zlib, gzip), JSON, and text read by a grammar learned from a treebank or by a link grammar. There is no module yet for the network.</li>
+<li>A module is a file. Packages are directories beside the manifest: nothing fetches them, and a program holds one version of each.</li>
+<li>The library has no module for the network. <code>std:time</code> knows UTC only, with no time zones and no leap seconds.</li>
 </ul>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="concurrency">Concurrency and state</h2>
 <ul>
-<li>Loops are shared out among threads by <code>par_collect</code>, <code>par_fold</code> and <code>par_for</code>, and only in a compiled program with <code>threads</code> above 1; the interpreter runs them in order, on one thread.</li>
+<li>Loops are shared out among threads only in a compiled program with <code>threads</code> above 1.</li>
 <li>The atomics are <code>Atomic&lt;Int&gt;</code> and <code>Atomic&lt;U64&gt;</code>, every operation sequentially consistent; no narrower width, and an actor does not keep one in its state.</li>
 <li><code>ParMap</code> and <code>ParSet</code> have their indexes made before the first value goes in (at most 7), and an actor does not keep one in its state.</li>
 <li>One process. Actors are addressed by identity, but there is no network transport and no cluster.</li>
-<li>Actor state outlasts the process only when the program names a store (<code>system { store: "dir" }</code> or <code>--store DIR</code>). Its log keeps every acknowledged change through a kill, but finding what a message changed packs the actor's whole state, and a changed field is logged whole (a map that gained one entry is written again). One process at a time uses a store, and a WebAssembly program keeps no log.</li>
+<li>Actor state outlasts the process only with a store. Finding what a message changed packs the actor's whole state, and a changed field is logged whole. One process at a time uses a store, and a WebAssembly program keeps no log.</li>
 </ul>
 </div></section>
 <section class="band"><div class="in">
@@ -68,8 +68,8 @@
 <ul>
 <li>The simulators are the only quantum backends. <code>export-qasm</code> writes the instructions that ran, with the branches that were taken - not the program with its <code>if</code>s.</li>
 <li>A <code>defcal</code> sets a gate's duration and noise; pulses are not simulated.</li>
-<li>Math backends <code>gpu</code> and <code>qpu</code>: the Vulkan level has run only on Mesa's lavapipe, a Vulkan device in software on the CPU (<code>docker build --target gpu</code>); no hardware GPU, and no real QPU, is in the docker stages, so the digits of a hardware device are not verified. The QPU is a simulation of its circuit (a state vector), run on the levels of <code>gpu</code>.</li>
-<li>Router channels by grade (<code>channels: grade</code>) find what a new entry meets by testing the round objects' own coordinates (inner products on the kernels), not through the meet and outer products of the geometric algebra. A new circle looks at every point, and a new sphere that no sphere holds at every entry no sphere holds; the rest walks the links. Pairs and circles are made from points only: no tangent objects, no flat points, and no entry made where two objects meet (the circle where two spheres cross). A pair or a circle stays where it was made when its points move. <code>insert_all</code> makes points only. <code>nearest</code> routes through the points' channel; <code>nearest_grade</code> searches the others.</li>
+<li>The Vulkan level has run only on Mesa's lavapipe, a GPU in software: the digits of a hardware GPU are not verified. The QPU is a simulation of its circuit.</li>
+<li>With <code>channels: grade</code> a new circle looks at every point, and a new sphere that no sphere holds at every entry no sphere holds. Pairs and circles are made from points only, and stay where they were made when their points move. <code>insert_all</code> makes points only.</li>
 </ul>
 </div></section>
 <section class="band b2"><div class="in">
@@ -78,7 +78,7 @@
 <li>Recall after large changes to the field, message overhead per search, fairness of the pool under load.</li>
 <li>The throughput of the actor runtime before and after it lost its locks.</li>
 </ul>
-<p>The trade-offs the design makes on purpose - a conformal distance that is not a metric, elliptic spaces that identify opposite points, an approximate index, quantum results that are draws, a hash embedding that is not a language model - are explained in the repository's <a href="https://github.com/svr-net/conforma/blob/main/docs/tradeoffs.md">docs/tradeoffs.md</a>.</p>
+<p>The trade-offs made on purpose (a conformal distance that is not a metric, opposite points as one, an approximate index, quantum results that are draws) are in <a href="https://github.com/svr-net/conforma/blob/main/docs/tradeoffs.md">docs/tradeoffs.md</a>.</p>
 </div></section>
 <section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
@@ -88,16 +88,7 @@
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html" aria-current="page">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

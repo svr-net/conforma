@@ -13,12 +13,12 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" aria-current="page" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Values, types and statements</h1>
-<p class="lede">Every value is a value: assigning it, passing it to a function or sending it in a message gives the receiver its own copy, so nothing changes behind a name.</p>
+<p class="lede">Everything is a value: assigning it, passing it or sending it gives the receiver its own copy, so nothing changes behind a name.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#types">Types</a><a href="#integers">Integers of a fixed width</a><a href="#int128">128-bit integers</a><a href="#floats">Floats</a><a href="#f32">32-bit floats</a><a href="#strings">Strings and bytes</a><a href="#maps">Maps</a><a href="#arrays">Arrays of a fixed length</a><a href="#operators">Operators</a><a href="#statements">Statements</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
@@ -46,7 +46,7 @@
 <tr><td><code>Qubit</code>, <code>QReg&lt;N&gt;</code>, <code>CBit</code>, <code>CReg&lt;N&gt;</code></td><td>qubits and measured bits (see <a href="quantum.html">quantum</a>)</td></tr>
 <tr><td><code>Actor&lt;A&gt;</code>, <code>Future&lt;T&gt;</code></td><td>a reference to an actor of type <code>A</code>; the pending reply of an ask</td></tr>
 </tbody></table></div>
-<p><code>let</code> infers the type; a type may be written (<code>let n: Int = 3;</code>). A list literal whose items are all numbers is a <code>Vec</code>, and its items are <code>Float</code>, unless the place it goes to says otherwise: <code>var xs: List&lt;Int&gt; = [1, 2];</code>, or an argument of a parameter declared <code>List&lt;Int&gt;</code>.</p>
+<p><code>let</code> infers the type, or it is written: <code>let n: Int = 3;</code>. A list literal of numbers is a <code>Vec</code> of <code>Float</code>s unless its place says otherwise: <code>var xs: List&lt;Int&gt; = [1, 2];</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/values.conforma">values.conforma</a><span>conforma run values.conforma</span></figcaption>
 <pre data-example="values"><code>let quarter = 90deg;
@@ -59,11 +59,11 @@ print([1, 2, 3], len("abc"), "a" + "b", 7 / 2, 7.0 / 2, 7 % 3);
 [1, 2, 3] 3 ab 3 3.5 1
 </code></pre>
 </figure>
-<p>Dividing two angles or two durations gives a number; <code>int(d)</code> is a duration in nanoseconds. <code>print</code> writes its arguments separated by one space, numbers with six significant digits. <code>/</code> on two integers is integer division.</p>
+<p>Two angles or two durations divide to a number; <code>int(d)</code> is a duration in nanoseconds. <code>print</code> puts one space between its arguments and gives numbers six significant digits. <code>/</code> on integers is integer division.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="integers">Integers of a fixed width</h2>
-<p><code>I8 I16 I32 I64</code> and <code>U8 U16 U32 U64</code> wrap in their own width: <code>U8</code> 250 plus 10 is 4. A literal takes the type the place asks for, <code>u8(x)</code> … <code>i32(x)</code> and <code>int(x)</code> (for <code>I64</code>) convert and wrap, and two different widths do not mix without a conversion. <code>&amp; | ^ ~ &lt;&lt; &gt;&gt;</code> work on the bits; <code>&gt;&gt;</code> of a signed integer keeps the sign. Literals may be written in hexadecimal.</p>
+<p><code>I8</code> to <code>I64</code> and <code>U8</code> to <code>U64</code> wrap in their own width: <code>U8</code> 250 plus 10 is 4. A literal takes the type its place asks for; two widths do not mix without a conversion such as <code>u8(x)</code>. <code>&gt;&gt;</code> of a signed integer keeps the sign.</p>
 <figure class="code">
 <figcaption><a href="examples/integers.conforma">integers.conforma</a><span>conforma run integers.conforma</span></figcaption>
 <pre data-example="integers"><code>def fnv1a(data: Bytes) -&gt; U64 {
@@ -87,7 +87,7 @@ print(fnv1a(bytes("hello")), text(slice(bytes("conformal"), 0, 4)));
 </figure>
 
 <h3 id="int128">128-bit integers</h3>
-<p><code>I128</code> and <code>U128</code> hold exact products of two 64-bit numbers, identifiers and hashes of 128 bits; a compiled program holds them as the compiler's <code>__int128</code>. They wrap in 128 bits, take the operators, <code>min</code>, <code>max</code>, the bit functions and <code>match</code>. A literal beside one is one, up to 39 digits (or 32 hexadecimal ones); written alone, a literal of more than 64 bits is an error (E0102). <code>i128(x)</code> and <code>u128(x)</code> convert; <code>int(x)</code> and <code>u64(x)</code> keep the low 64 bits.</p>
+<p><code>I128</code> and <code>U128</code> hold exact products of two 64-bit numbers. They take the operators, <code>min</code>, <code>max</code>, the bit functions and <code>match</code>. A literal beside one may have 39 digits; alone, one of more than 64 bits is an error (E0102). <code>int(x)</code> and <code>u64(x)</code> keep the low 64 bits.</p>
 <figure class="code">
 <figcaption><a href="examples/int128.conforma">int128.conforma</a><span>conforma run int128.conforma</span></figcaption>
 <pre data-example="int128"><code>let top: U128 = 0xffffffffffffffffffffffffffffffff;
@@ -109,7 +109,7 @@ print(seen, len(pack(xs)), i128(top), u128(-2));
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="floats">Floats</h2>
-<p>A <code>Float</code> is an IEEE 754 double. Built in, with no import: <code>sqrt sin cos tan asin acos atan exp log abs floor ceil</code>, <code>round(x)</code> (an Int) and <code>round(x, decimals)</code> (a Float), <code>min max pow</code>, <code>atan2</code>, <code>hypot</code>, <code>fmod</code>, <code>log2</code>, <code>log10</code>, <code>is_finite</code>, <code>is_nan</code>. Each gives what the C library's function of that name gives, in the interpreter, compiled and in WebAssembly. The bits of a number, and a number as text and back:</p>
+<p>A <code>Float</code> is an IEEE 754 double. <a href="reference.html#numbers">The math functions</a> need no import and give what the C library's give, interpreted, compiled and in WebAssembly. The bits of a number, and a number as text and back:</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Gives</th></tr></thead>
 <tbody>
@@ -142,7 +142,7 @@ Some(-2500) None true
 </figure>
 
 <h3 id="f32">32-bit floats</h3>
-<p><code>F32</code> is the IEEE 754 single, C++'s <code>float</code> in a compiled program, half the room of a <code>Float</code> in a list, a struct or a packed record. Its arithmetic rounds to 32 bits after each step. It does not mix with a Float or an integer by itself: <code>f32(x)</code> converts, <code>float(x)</code> and <code>int(x)</code> convert back. A literal beside an F32 is an F32; the math functions give an F32 for an F32.</p>
+<p><code>F32</code> is the IEEE 754 single, half the room of a <code>Float</code>, rounded after each step. It mixes with nothing by itself: <code>f32(x)</code>, <code>float(x)</code> and <code>int(x)</code> convert.</p>
 <figure class="code">
 <figcaption><a href="examples/f32.conforma">f32.conforma</a><span>conforma run f32.conforma</span></figcaption>
 <pre data-example="f32"><code>let a: F32 = 0.1;
@@ -167,7 +167,7 @@ print(xs, len(pack(xs)), f32(1.0e-50), float(f32(0.1)) == 0.1);
 </div></section>
 <section class="band"><div class="in">
 <h2 id="strings">Strings and bytes</h2>
-<p>A string holds bytes, and <code>len</code> counts them. In a string, <code>\n</code> <code>\t</code> <code>\r</code> <code>\0</code> are a line end, a tab, a carriage return and a zero byte; <code>\\</code> and <code>\"</code> a backslash and a quote; <code>\xHH</code> is one byte given by two hexadecimal digits, and <code>\u{20AC}</code> a character given by its number, stored as UTF-8. Any other character after a backslash is an error (E0105). <code>bytes(text)</code> gives the UTF-8 bytes of a string, <code>text(bytes)</code> the string of them, <code>slice(data, from, to)</code> a part.</p>
+<p>A string holds bytes, and <code>len</code> counts them. Escapes: <code>\n</code> <code>\t</code> <code>\r</code> <code>\0</code> <code>\\</code> <code>\"</code>, <code>\xHH</code> for a byte, <code>\u{20AC}</code> for a character as UTF-8; any other is E0105. <code>bytes(text)</code> and <code>text(bytes)</code> convert, <code>slice(data, from, to)</code> gives a part.</p>
 <figure class="code">
 <figcaption><a href="examples/strings.conforma">strings.conforma</a><span>conforma run strings.conforma</span></figcaption>
 <pre data-example="strings"><code>let euro = "\u{20AC}";
@@ -187,7 +187,7 @@ ABC confo true
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="maps">Maps</h2>
-<p>A key is an integer, a <code>String</code> or a <code>Bool</code>, or a struct, an enum, an <code>Option</code>, a <code>Result</code> or a <code>List</code> made of them all the way down: it is hashed and compared part by part. A <code>Float</code> is not a key, nor anything that holds one (E0302). <code>m[k] = v</code> sets an entry, <code>m[k]</code> reads one that is there (a missing key stops the program), <code>get(m, k)</code> gives an <code>Option</code>, <code>has(m, k)</code> asks, <code>erase(m, k)</code> removes, <code>keys(m)</code> and <code>values(m)</code> are lists. Entries keep the order in which their keys were first set, so a program prints the same on every run.</p>
+<p>A key is an integer, a <code>String</code>, a <code>Bool</code>, or anything made of them all the way down, never a <code>Float</code> (E0302). <code>m[k]</code> reads an entry that is there, <code>get(m, k)</code> gives an <code>Option</code>. Entries keep the order in which their keys were first set, so a program prints the same on every run.</p>
 <figure class="code">
 <figcaption><a href="examples/maps.conforma">maps.conforma</a><span>conforma run maps.conforma</span></figcaption>
 <pre data-example="maps"><code>struct Cell {
@@ -206,11 +206,11 @@ print(ports["https"], grid[Cell(2, 1)], found, tally, len([[1: 2], [:]]));
 <pre data-output="maps.out"><code>443 goal {a: Some(1), b: None} {b: 3, a: 2, c: 0} 2
 </code></pre>
 </figure>
-<p>Lists and maps are changed where they are: <code>append(list, item)</code>, <code>pop(list)</code>, <code>clear(list or map)</code>, <code>erase(map, key)</code>, and assignment to an item, a field or an entry at any depth (<code>shelf.facts[0].weight += 10;</code>). These stand alone in their statement (E0315). A function that should change the caller's value takes it <code>inout</code> (see <a href="functions.html#inout">functions</a>). The library adds more in <a href="library.html#map"><code>std:map</code></a> and <a href="library.html#set"><code>std:set</code></a>.</p>
+<p>Lists and maps change where they are: <code>append</code>, <code>pop</code>, <code>clear</code>, <code>erase</code>, and assignment at any depth (<code>shelf.facts[0].weight += 10;</code>), each a statement of its own (E0315). A function changes the caller's value through <a href="functions.html#inout"><code>inout</code></a>. More is in <a href="library.html#map"><code>std:map</code></a> and <a href="library.html#set"><code>std:set</code></a>.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="arrays">Arrays of a fixed length</h2>
-<p><code>Array&lt;T, N&gt;</code> holds exactly <code>N</code> items, <code>N</code> a whole number or a constant known before the program runs (0 to 65536). <code>[x; N]</code> is <code>N</code> copies of <code>x</code>. An array is read as a list is and its items change where they are, but its length never does: <code>append</code>, <code>pop</code> and <code>clear</code> refuse it. An index known before the run is checked then (E0328). A compiled program holds an array where it is, as a <code>std::array</code>, with nothing allocated; <code>pack</code> writes its items with no count.</p>
+<p><code>Array&lt;T, N&gt;</code> holds exactly <code>N</code> items (0 to 65536, known before the run); <code>[x; N]</code> is <code>N</code> copies of <code>x</code>. Its items change, its length never does. An index known before the run is checked then (E0328). A compiled program allocates nothing for it.</p>
 <figure class="code">
 <figcaption><a href="examples/arrays.conforma">arrays.conforma</a><span>conforma run arrays.conforma</span></figcaption>
 <pre data-example="arrays"><code>const DIM = 3;
@@ -243,7 +243,7 @@ def main() {
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="operators">Operators</h2>
-<p>Loosest first: <code>||</code>, <code>&amp;&amp;</code>, <code>==</code> <code>!=</code>, <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code>, <code>~</code> (conformal proximity of two points), <code>|</code>, <code>^</code>, <code>&amp;</code>, <code>&lt;&lt;</code> <code>&gt;&gt;</code>, <code>+</code> <code>-</code>, <code>*</code> <code>/</code> <code>%</code>, unary <code>-</code> <code>!</code> <code>~</code> and <code>try</code>, then calls, <code>[index]</code>, <code>.field</code>, and the ask <code>actor ? Message(...)</code>. <code>&amp;&amp;</code> and <code>||</code> do not evaluate their right side when the left side decides. <code>==</code> and <code>!=</code> compare whole values: lists item by item, structs field by field, maps entry by entry.</p>
+<p>Loosest first: <code>||</code>, <code>&amp;&amp;</code>, <code>==</code> <code>!=</code>, <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code>, <code>~</code> (conformal proximity), <code>|</code>, <code>^</code>, <code>&amp;</code>, <code>&lt;&lt;</code> <code>&gt;&gt;</code>, <code>+</code> <code>-</code>, <code>*</code> <code>/</code> <code>%</code>, unary <code>-</code> <code>!</code> <code>~</code> and <code>try</code>, then calls, <code>[index]</code>, <code>.field</code> and <code>actor ? Message(...)</code>. <code>&amp;&amp;</code> and <code>||</code> stop when the left side decides. <code>==</code> compares whole values.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="statements">Statements</h2>
@@ -272,8 +272,8 @@ a
 b
 </code></pre>
 </figure>
-<p><code>if</code> and <code>while</code> take their condition in parentheses. <code>for i in a .. b</code> does not include <code>b</code>, and makes no list. A block opens a scope. <code>break</code> leaves the nearest loop, <code>continue</code> goes to its next round. <code>x += 1;</code> and the other <code>op=</code> forms (<code>-= *= /= %= &amp;= |= ^= &lt;&lt;= &gt;&gt;=</code>) change a variable, a field, an item or a map entry where it is; <code>let _ = value;</code> computes a value and drops it. A <code>for</code> over a list or a map's <code>keys</code> walks the list as it was when the loop started. Comments start with <code>//</code>. <code>match</code> is the conditional expression (see <a href="types.html#match">match</a>).</p>
-<p class="note">Two things that trip people up: an untyped list of numbers is a <code>Vec</code> of Floats (write <code>let ns: List&lt;Int&gt; = [1, 2];</code>), and functions do not see the variables of the top level, only their parameters, their own variables, constants, spaces, functions and actors.</p>
+<p><code>for i in a .. b</code> leaves out <code>b</code> and makes no list; a <code>for</code> over a list walks it as it was when the loop started. <code>break</code> leaves the nearest loop, <code>continue</code> goes to its next round. Every operator has its <code>op=</code> form, on a variable, a field, an item or an entry. <code>let _ = value;</code> drops a value. Comments start with <code>//</code>. The conditional expression is <a href="types.html#match"><code>match</code></a>.</p>
+<p class="note">Two things that trip people up: an untyped list of numbers is a <code>Vec</code> of Floats, and functions do not see the variables of the top level.</p>
 </div></section>
 <section class="band b2 pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
@@ -283,16 +283,7 @@ b
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html" aria-current="page">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

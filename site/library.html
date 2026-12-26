@@ -13,13 +13,13 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" aria-current="page" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>The standard library</h1>
-<p class="lede">Twelve modules written in Conforma itself. <code>import "std:list";</code> joins one to a program exactly as a file of the program's own would be joined: its functions are checked with the program, run by the interpreter and compiled by <code>conforma build</code> like any others. A program that imports nothing holds nothing of it.</p>
-<p><code>conforma lib</code> lists the modules, and <code>conforma lib std:list</code> prints the source of one. The full table of every function of every module is in the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md#the-library">language reference</a>; this page says what each module is for and shows each one at work.</p>
+<p class="lede">Twelve modules written in Conforma. <code>import "std:list";</code> joins one to a program like a file of its own; a program that imports nothing holds nothing of it.</p>
+<p><code>conforma lib std:list</code> prints a module's source. Every function of every module is in <a href="reference.html#library">the reference</a>; this page shows each at work.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Module</th><th>For</th></tr></thead>
 <tbody>
@@ -40,13 +40,13 @@
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="list">std:list</h2>
-<p>Every function has type parameters, so it is made for the types - and the functions - a program uses it with, and a call costs what the loop written by hand costs.</p>
+<p>Every function is made for the types it is used with, and costs what the loop written by hand costs.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Gives</th></tr></thead>
 <tbody>
 <tr><td><code>each(xs, f)</code></td><td>nothing: calls <code>f</code> with each item, first to last</td></tr>
 <tr><td><code>collect(xs, f)</code></td><td>a list of what <code>f</code> gives for each item</td></tr>
-<tr><td><code>par_collect(xs, f)</code>, <code>par_fold(xs, init, step, combine)</code>, <code>par_for(xs, f)</code></td><td>the same work shared out among a compiled program's threads (see <a href="concurrency.html#parallel">concurrency</a>); <code>par_collect_range</code>, <code>par_fold_range</code> and <code>par_for_range</code> do it over the integers <code>a .. b</code> without making a list</td></tr>
+<tr><td><code>par_collect</code>, <code>par_fold</code>, <code>par_for</code></td><td>the same shared out among <a href="concurrency.html#parallel">a compiled program's threads</a>; with <code>_range</code>, over <code>a .. b</code> without a list</td></tr>
 <tr><td><code>keep(xs, test)</code></td><td>a list of the items <code>test</code> holds for</td></tr>
 <tr><td><code>fold(xs, start, step)</code></td><td>one value: <code>step(step(start, xs[0]), xs[1])</code> and so on</td></tr>
 <tr><td><code>any</code>, <code>all</code>, <code>count</code></td><td>whether <code>test</code> holds for one item, for every item; for how many</td></tr>
@@ -88,7 +88,7 @@ Some(Run(name: sat, km: 21.1)) false true
 </div></section>
 <section class="band"><div class="in">
 <h2 id="text">std:text</h2>
-<p>Positions and lengths count bytes, as <code>len</code> and <code>slice</code> do; <code>upper</code>, <code>lower</code> and <code>trim</code> know the ASCII letters and spaces and leave other bytes alone. <code>split(s, sep)</code> gives the parts between each <code>sep</code> (<code>"a,,b"</code> gives <code>a</code>, an empty string and <code>b</code>), and <code>lines(s)</code> the lines of a text without their ends.</p>
+<p>Positions and lengths count bytes; <code>upper</code>, <code>lower</code> and <code>trim</code> know ASCII letters and spaces and leave other bytes alone.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_text.conforma">lib_text.conforma</a><span>conforma run lib_text.conforma</span></figcaption>
 <pre data-example="lib_text"><code>import "std:list";
@@ -130,7 +130,7 @@ print(readings.collect(fn(r) =&gt; r.level).fold(0, fn(sum, n) =&gt; sum + n), r
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="map">std:map</h2>
-<p>A map keeps its entries in the order their keys were first set, and these functions walk them in that order; one that gives a map back makes a new one. Where <code>std:list</code> has the plain name, the name here ends with what it works on (<code>keep_entries</code>, <code>collect_values</code>), so the two modules are imported side by side. Built in, and not in the module: <code>has</code>, <code>get</code>, <code>keys</code>, <code>values</code>, <code>len</code>, <code>erase</code> and <code>clear</code>.</p>
+<p>A map keeps its entries in the order their keys were first set. The names end with what they work on (<code>keep_entries</code>, <code>collect_values</code>), so that the module goes side by side with <code>std:list</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_map.conforma">lib_map.conforma</a><span>conforma run lib_map.conforma</span></figcaption>
 <pre data-example="lib_map"><code>import "std:list";
@@ -160,7 +160,7 @@ print(from_lists(["a", "b"], keys(highest)), fold_entries(highest, 0, fn(sum, pl
 </div></section>
 <section class="band"><div class="in">
 <h2 id="set">std:set</h2>
-<p><code>Set&lt;T&gt;</code> holds values, each once, in the order they were first added; a value is what a map's key may be. <code>Set</code> is a struct of the module whose field is private: a program makes one with <code>empty_set()</code> or <code>set_of(xs)</code> and works on it with the module's functions. Two sets are equal when they hold the same values.</p>
+<p><code>Set&lt;T&gt;</code> holds values, each once, in the order they were first added. Make one with <code>empty_set()</code> or <code>set_of(xs)</code>. Two sets are equal when they hold the same values.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_set.conforma">lib_set.conforma</a><span>conforma run lib_set.conforma</span></figcaption>
 <pre data-example="lib_set"><code>import "std:set";
@@ -188,7 +188,7 @@ print(visited.size(), visited.intersection(walls).values(), visited.is_disjoint(
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="num">std:num</h2>
-<p><code>Int</code> wraps when a result does not fit, as the integers of a fixed width do; the <code>checked_</code> functions and the <code>to_</code> conversions say so with <code>None</code> instead. A function with a type parameter is made for the number type it is used with - <code>Int</code>, <code>Float</code>, <code>F32</code> or an integer of a fixed width - and wraps in that type.</p>
+<p><code>Int</code> wraps when a result does not fit; the <code>checked_</code> functions and the <code>to_</code> conversions give <code>None</code> instead.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_num.conforma">lib_num.conforma</a><span>conforma run lib_num.conforma</span></figcaption>
 <pre data-example="lib_num"><code>import "std:num";
@@ -210,7 +210,7 @@ Some(200) None 44 None Some(-2) None
 </div></section>
 <section class="band"><div class="in">
 <h2 id="time">std:time</h2>
-<p>Two clocks are built into the language; both need the <code>io</code> effect, because a reading is not a pure function. <code>clock_ns()</code> is a clock that never goes back - two readings say how long something took - and <code>unix_ms()</code> is the machine's time of day in milliseconds since 1970. The module adds the time since a reading (<code>elapsed_ns</code>, <code>elapsed</code>) and the calendar, which needs no clock and no effect: a <code>DateTime</code> in UTC, in the Gregorian calendar, every day 86400 seconds long. This program reads the clocks but prints only comparisons with them, so what it prints is the same on every run:</p>
+<p><code>clock_ns()</code> never goes back, and <code>unix_ms()</code> is the time of day; both need <code>io</code>. The module adds the time since a reading and the calendar: a <code>DateTime</code> in UTC. This program prints only comparisons, so its output is the same every run:</p>
 <figure class="code">
 <figcaption><a href="examples/lib_time.conforma">lib_time.conforma</a><span>conforma run lib_time.conforma</span></figcaption>
 <pre data-example="lib_time"><code>import "std:time";
@@ -236,7 +236,7 @@ true true true
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="hash">std:hash</h2>
-<p><code>fnv1a</code> and <code>crc32</code> are short and fast, for tables and for checks against accidents (<code>crc32</code> is the one of zip, gzip and PNG). <code>sha1</code> is the 160-bit hash that names a content, and is no longer safe against someone who makes two contents with one hash on purpose; <code>sha256</code> and <code>sha512</code> are. <code>hmac_sha256</code> and <code>hmac_sha512</code> sign data with a secret key (RFC 2104). Every hash takes its data whole or a piece at a time, so a file is hashed without being held.</p>
+<p><code>fnv1a</code> and <code>crc32</code> are fast, for tables and accidents. <code>sha1</code> names a content but is no longer safe against someone who means harm; <code>sha256</code> and <code>sha512</code> are. <code>hmac_sha256</code> and <code>hmac_sha512</code> sign with a secret key. Each takes data whole or a piece at a time.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_hash.conforma">lib_hash.conforma</a><span>conforma run lib_hash.conforma</span></figcaption>
 <pre data-example="lib_hash"><code>import "std:hash";
@@ -279,7 +279,7 @@ f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
 </div></section>
 <section class="band"><div class="in">
 <h2 id="sign">std:sign</h2>
-<p>Ed25519 (RFC 8032). A seed is 32 secret bytes - <code>random_bytes(32)</code> makes one - and gives a public key of 32 bytes. A signature over a message is 64 bytes: only the holder of the seed makes it, and anyone with the public key checks it. The module is written in Conforma on <code>sha512</code>. Whether compiled code takes the same time for every seed has not been measured.</p>
+<p>Ed25519 (RFC 8032): a seed of 32 secret bytes gives a public key and signatures of 64 bytes that anyone with the key can check. Whether compiled code takes the same time for every seed has not been measured.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_sign.conforma">lib_sign.conforma</a><span>conforma run lib_sign.conforma</span></figcaption>
 <pre data-example="lib_sign"><code>import "std:hash";
@@ -305,8 +305,8 @@ true false
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="deflate">std:deflate</h2>
-<p>DEFLATE (RFC 1951), the compression of zip, gzip, zlib and PNG, with the zlib (RFC 1950) and gzip (RFC 1952) formats around it. <code>deflate</code> finds repeats of 3 to 258 bytes up to 32768 bytes back and writes each block with Huffman codes of its own, the fixed codes or stored, whichever is the shortest. <code>inflate</code> reads any DEFLATE stream, and whatever reads a stream takes a <code>limit</code>: a stream that would give more bytes than that is an error.</p>
-<p>Measured, as the reference reports it: on 1 MiB of generated text of common English words it gave 302,608 bytes, where zlib gives 302,107 at its default level and 297,127 at its best; compiled, it took about 195 ms to compress and 10 ms to read back (in docker, on the machine the reference was written on).</p>
+<p>DEFLATE (RFC 1951) with the zlib and gzip formats. Whatever reads a stream takes a <code>limit</code>: one that would give more bytes is an error.</p>
+<p>1 MiB of generated English words gives 302,608 bytes, where zlib gives 302,107; compiled, 195 ms to compress and 10 ms to read back.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_deflate.conforma">lib_deflate.conforma</a><span>conforma run lib_deflate.conforma</span></figcaption>
 <pre data-example="lib_deflate"><code>import "std:deflate";
@@ -373,7 +373,7 @@ def main() -&gt; Int {
 </div></section>
 <section class="band"><div class="in">
 <h2 id="json">std:json</h2>
-<p>A <code>Json</code> is <code>Null</code>, <code>Boolean(Bool)</code>, <code>Integer(Int)</code>, <code>Number(Float)</code>, <code>Text(String)</code>, <code>Array(List&lt;Json&gt;)</code> or <code>Object(Map&lt;String, Json&gt;)</code>. An object keeps its names in the order of the text. <code>parse_json</code> is strict - one value, no comments, no comma after the last item, strings in UTF-8 without control characters, nesting at most 128 deep - and its error says what is wrong and where, by line and column.</p>
+<p>An object keeps its names in the order of the text. <code>parse_json</code> is strict (one value, no comments, no comma after the last item, at most 128 deep), and its error gives line and column.</p>
 <figure class="code">
 <figcaption><a href="examples/lib_json.conforma">lib_json.conforma</a><span>conforma run lib_json.conforma</span></figcaption>
 <pre data-example="lib_json"><code>import "std:json";
@@ -415,7 +415,7 @@ a value expected, found `}` at line 1, column 19
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="grammar">std:grammar</h2>
-<p>A treebank is sentences people have read: each word with its lemma, its part of speech and the relation that joins it to the word it depends on, in CoNLL-U. <code>grammar_learn</code> learns from one how to read text, as bytes a program stores, and from plain text groups of words used alike, so that words the treebank does not show are read like the words of their group; <code>grammar_load</code> gives a name its grammar, and <code>sentences</code> reads text with it into words, each with its part of speech, lemma, head and relation (<code>nsubj</code>, <code>obj</code>, <code>appos</code>, <code>conj</code>, ...: the treebank's relations, which <code>grammar_relations</code> lists). Learned from the 12,544 sentences of the English Web Treebank, a grammar gave the right part of speech to 94.5% of the words of its 2,001 development sentences and the right head and relation to 80.7%, and read 88,800 words a second on one thread. A grammar learned from two sentences, as here, reads little: it takes the full stop for a sentence of its own.</p>
+<p><code>grammar_learn</code> learns to read text from a treebank, sentences people have read in CoNLL-U, and groups of words from plain text; <code>sentences</code> gives each word its part of speech, lemma, head and relation. From the 12,544 sentences of the English Web Treebank it gave 94.5% of the words of 2,001 others the right part of speech and 80.7% the right head and relation, 88,800 words a second on one thread. From two sentences, as here, it reads little:</p>
 <figure class="code">
 <figcaption><a href="examples/lib_grammar.conforma">lib_grammar.conforma</a><span>conforma run lib_grammar.conforma</span></figcaption>
 <pre data-example="lib_grammar"><code>import "std:grammar";
@@ -463,7 +463,7 @@ sport sport NOUN 0 root
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="links">std:links</h2>
-<p>A link grammar is a dictionary people write: for each word, the links it can make to the words on its left and on its right, and what each choice costs. <code>links_compile</code> compiles one from its files, in the format of the Link Grammar project's dictionaries, as bytes a program stores, and <code>links_load</code> gives a name its grammar. <code>links_space</code> puts the dictionary into the module's space <code>LinkDictionary</code>: kinds of word and of link as spheres, words and connector ends as points inside them, connectors that join as pairs tagged with their link, and definitions as points that carry their formula compiled into a template. The space is saved and loaded as any space is, so a program puts the dictionary in once. <code>links_reader</code> reads the parser's tables back from the space, and <code>read_links</code> reads text with it on every thread, into sentences with their words and the links between them. A sentence is read from its shortest stretches up, into every linkage of the least cost that keeps the dictionary's rules, none put before another: a link every kept linkage has is <code>sure</code>. Where no linkage links every word, the sentence is read as its largest phrases, and a word that hangs together with nothing is set aside. A text need not come whole: <code>link_span</code> reads a stretch and <code>join_spans</code> grows it on either side, with the same linkages as the whole. The labels are the dictionary's (in English, <code>S</code> subject to verb, <code>O</code> verb to object, <code>D</code> determiner to noun, ...), so the dictionary, not the program, says what kinds of relation a text holds. A dictionary of nine words, as here; in the third sentence the second "the" is set aside:</p>
+<p>A link grammar is a dictionary people write: for each word, the links it can make to its left and right, and what each choice costs. <code>links_compile</code> compiles one from files in the format of the Link Grammar project, <code>links_space</code> puts it into a space once, and <code>links_reader</code> and <code>read_links</code> read text with it on every thread. A sentence gets every linkage of the least cost, none put before another: a link they all have is <code>sure</code>. Where no linkage takes in every word, the sentence is read as its largest phrases, and a word that joins nothing is set aside. <code>link_span</code> and <code>join_spans</code> read a text that comes in pieces, with the same linkages. A dictionary of nine words, as here; in the third sentence the second "the" is set aside:</p>
 <figure class="code">
 <figcaption><a href="examples/lib_links.conforma">lib_links.conforma</a><span>conforma run lib_links.conforma</span></figcaption>
 <pre data-example="lib_links"><code>import "std:links";
@@ -540,16 +540,7 @@ true 6 17
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html" aria-current="page">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

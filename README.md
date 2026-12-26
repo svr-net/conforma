@@ -13,7 +13,7 @@ The language is built around what a data engine keeps running into:
 | Problem | What the language does about it |
 |---|---|
 | shared state behind locks | no shared state: values are values, state lives in actors, and the runtime itself holds no mutex - compare-exchange and spin-wait only ([docs/concurrency.md](docs/concurrency.md)) |
-| a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 5.0 MiB of memory ([measured](#measured)); a space with `memory: N` keeps about N MiB of its entries in memory and the rest in a file of its own, read back when needed ([docs](docs/language.md#a-space-larger-than-memory)) |
+| a document that does not fit in memory | files are streams read a piece at a time; the compiled scan of a 1 GiB file peaks at 4.4 MiB of memory ([measured](#measured)); a space with `memory: N` keeps about N MiB of its entries in memory and the rest in a file of its own, read back when needed ([docs](docs/language.md#a-space-larger-than-memory)) |
 | errors that surface far from their cause | no exceptions and no null: `Option`, `Result`, `try`; a `Result` cannot be dropped without a look |
 | untyped records passed as text | `struct` and `enum` with `match` that must cover every case; integers of a fixed width; bytes; arrays of a fixed length (`Array<Float, 32>`), held in place with nothing allocated in a compiled program; a struct or an enum is a map's key or a set's value as it is (`Map<Cell, Int>`, `Set<Edge>`), with no key made of text; `pack` and `unpack` store a record as bytes with no names and no text to parse |
 | a large program in one heap of names | a module is a file that keeps what it marks `private`, offers the files it imports by name (`geo.shapes.area(c)`), and belongs to a package that names its version and the versions of the packages it needs (`conforma.package`, `import "geometry:shapes";`) |
@@ -291,8 +291,8 @@ files     (syntax tree)      (types, spaces, effects,  |                        
 
 `conforma build` does not emit machine code itself: it writes one C++ translation unit
 with static types and hands it to the C++ compiler at `-O2` (with `-ffp-contract=off`, so
-each step of a Float rounds as in the interpreter). The executable holds no
-interpreter and no program text.
+each step of a Float rounds as in the interpreter). The executable carries
+the parts of the runtime the program uses and the source lines a run-time error can point at.
 
 | Part | Files |
 |---|---|
@@ -353,16 +353,16 @@ of three runs, wall-clock time of the whole process; peak resident memory.
 
 | Program | Interpreter | Compiled | Hand-written C++ | Compiled against interpreter | Compiled against hand-written | Peak memory: interpreter / compiled / hand-written |
 |---|---|---|---|---|---|---|
-| `fib` - recursion, fib(35) | 7,820 ms | 29 ms | 15 ms | 270x | 1.93x | 5.8 / 5.0 / 1.5 MiB |
-| `loops` - arithmetic in nested loops | 6,816 ms | 126 ms | 126 ms | 54x | 1.00x | 6.1 / 5.2 / 2.0 MiB |
-| `lists` - 300,000 items appended, changed, summed | 1,025 ms | 7 ms | 7 ms | 146x | 1.00x | 115.4 / 8.8 / 7.2 MiB |
-| `maps` - 400,000 inserts, 800,000 lookups, erases, a word count | 1,582 ms | 88 ms | 106 ms | 18x | 0.83x | 298.1 / 24.8 / 24.4 MiB |
-| `records` - 400,000 enum values matched ten times, struct fields changed in place | 5,927 ms | 26 ms | 25 ms | 228x | 1.04x | 638.8 / 20.8 / 19.2 MiB |
-| `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 52 ms | 2 ms | 2 ms | 26x | 1.00x | 42.2 / 5.8 / 4.1 MiB |
-| `byvalue` - the same work without `inout`: a new list each call | 11,490 ms | 114 ms | 122 ms | 101x | 0.93x | 54.3 / 6.8 / 5.3 MiB |
-| `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 6,374 ms | 45 ms | 44 ms | 142x | 1.02x | 6.0 / 5.3 / 3.6 MiB |
-| `vectors` - a map of four operations and a dot over a million items, 100 times (fused kernels) | 704 ms | 240 ms | 176 ms | 2.9x | 1.36x | 51.7 / 35.4 / 26.1 MiB |
-| `hello` - start and stop | 1 ms | 1 ms | 1 ms | - | - | 5.5 / 4.9 / 1.5 MiB |
+| `fib` - recursion, fib(35) | 9,882 ms | 35 ms | 17 ms | 282x | 2.06x | 6.3 / 4.3 / 1.6 MiB |
+| `loops` - arithmetic in nested loops | 7,572 ms | 160 ms | 156 ms | 47x | 1.03x | 6.7 / 4.4 / 2.0 MiB |
+| `lists` - 300,000 items appended, changed, summed | 1,154 ms | 10 ms | 8 ms | 115x | 1.25x | 116.1 / 8.0 / 7.1 MiB |
+| `maps` - 400,000 inserts, 800,000 lookups, erases, a word count | 1,474 ms | 101 ms | 116 ms | 15x | 0.87x | 278.0 / 14.6 / 24.5 MiB |
+| `records` - 400,000 enum values matched ten times, struct fields changed in place | 6,999 ms | 32 ms | 29 ms | 219x | 1.10x | 639.6 / 20.0 / 19.1 MiB |
+| `inout` - a list of 100,000 changed through `inout`, 5,000 calls | 58 ms | 2 ms | 2 ms | 29x | 1.00x | 43.0 / 5.1 / 4.2 MiB |
+| `byvalue` - the same work without `inout`: a new list each call | 14,831 ms | 121 ms | 109 ms | 123x | 1.11x | 55.3 / 5.9 / 5.2 MiB |
+| `scan` - a 32 MiB file read 64 KiB at a time: bytes, lines, FNV-1a | 8,468 ms | 60 ms | 55 ms | 141x | 1.09x | 6.9 / 4.5 / 3.7 MiB |
+| `vectors` - a map of four operations and a dot over a million items, 100 times (fused kernels) | 1,284 ms | 384 ms | 254 ms | 3.3x | 1.51x | 52.2 / 34.6 / 26.2 MiB |
+| `hello` - start and stop | 2 ms | 1 ms | 1 ms | - | - | 6.1 / 4.3 / 1.5 MiB |
 
 `vectors` before the fused kernels (the tree of `88779fc`, the same machine, the same
 program): 2,538 ms interpreted and 4,778 ms compiled, 82.0 / 88.7 MiB. The compiled program
@@ -372,9 +372,9 @@ The compiled `scan` on files of growing size - the memory does not grow with the
 
 | File | Time | Peak memory |
 |---|---|---|
-| 32 MiB | 46 ms | 5.4 MiB |
-| 256 MiB | 343 ms | 5.3 MiB |
-| 1 GiB | 1,335 ms | 5.3 MiB |
+| 32 MiB | 56 ms | 4.4 MiB |
+| 256 MiB | 431 ms | 4.4 MiB |
+| 1 GiB | 1,645 ms | 4.4 MiB |
 
 `docker build --target bench`:
 

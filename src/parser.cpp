@@ -3243,13 +3243,6 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
       return found == pending.end() ? -1 : static_cast<int>(found - pending.begin());
     };
     imports_of(*parsed[i], static_cast<int>(i), place, uses);
-    // A compiled program parses its files again, with no manifest to read: each import of a
-    // package keeps the file it names.
-    for (const auto& [wanted, target] : by_package[i]) {
-      for (std::size_t k = 0; k < pending.size(); ++k) {
-        if (tidy_path(pending[k].path) == target) sources.files[i].packages.emplace_back(wanted, static_cast<int>(k));
-      }
-    }
   }
   for (std::size_t k = 0; k < library.size(); ++k) {
     imports_of(*library[k], fresh[k], nullptr, uses);  // a module of the library imports only modules of the library
@@ -3259,46 +3252,6 @@ std::unique_ptr<ast::Program> load_program(const std::string& path, const FileRe
   for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
   for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
   join(*program, std::move(*parsed[0]), false, diagnostics);
-  name_program(*program, uses, fresh, nullptr, diagnostics);
-  return program;
-}
-
-std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vector<Diagnostic>& diagnostics) {
-  auto program = std::make_unique<ast::Program>();
-  std::vector<std::unique_ptr<ast::Program>> parsed;
-  for (std::size_t i = 0; i < sources.files.size(); ++i) {
-    parsed.push_back(parse(sources.files[i].text, diagnostics, static_cast<int>(i)));
-  }
-  std::vector<const ast::Program*> files;
-  for (const auto& file : parsed) files.push_back(file.get());
-  std::vector<int> fresh;
-  std::vector<std::unique_ptr<ast::Program>> library = library_for(files, {}, nullptr, diagnostics, fresh);
-  // The files are named by the paths they were read from (load_program), so an import
-  // names the same file here as it did there.
-  std::vector<ImportUse> uses;
-  for (std::size_t i = 0; i < parsed.size(); ++i) {
-    const auto place = [&sources, i](const std::string& wanted) {
-      for (const auto& [named, file] : sources.files[i].packages) {
-        if (named == wanted) return file;
-      }
-      std::string package_name;
-      std::string inside;
-      if (names_package(wanted, package_name, inside)) return -1;
-      const std::string target = tidy_path(wanted[0] == '/' ? wanted : directory_of(sources.files[i].name) + wanted);
-      for (std::size_t k = 0; k < sources.files.size(); ++k) {
-        if (tidy_path(sources.files[k].name) == target) return static_cast<int>(k);
-      }
-      return -1;
-    };
-    imports_of(*parsed[i], static_cast<int>(i), place, uses);
-  }
-  for (std::size_t k = 0; k < library.size(); ++k) {
-    imports_of(*library[k], fresh[k], nullptr, uses);  // a module of the library imports only modules of the library
-  }
-  for (std::size_t i = 1; i < parsed.size(); ++i) fresh.push_back(static_cast<int>(i));
-  for (auto& module : library) join(*program, std::move(*module), true, diagnostics);
-  for (std::size_t i = 1; i < parsed.size(); ++i) join(*program, std::move(*parsed[i]), true, diagnostics);
-  if (!parsed.empty()) join(*program, std::move(*parsed[0]), false, diagnostics);
   name_program(*program, uses, fresh, nullptr, diagnostics);
   return program;
 }

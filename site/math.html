@@ -13,17 +13,17 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" aria-current="page" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Math and geometric algebra</h1>
-<p class="lede">Arithmetic on vectors and matrices, the geometry of spaces and geometric algebra run as fused kernels, in a summing order the language defines, on a backend the program picks: the CPU, a GPU, a QPU, or one registered by name.</p>
+<p class="lede">Vectors, matrices, the geometry of spaces and geometric algebra run as fused kernels, summed in an order the language defines, on a backend the program picks: the CPU, a GPU, a QPU, or one registered by name.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#kernels">Fused kernels</a><a href="#sum-order">The order of a sum is part of the language</a><a href="#backends">Backends</a><a href="#chains">The chains gpu and qpu</a><a href="#geometric-algebra">Geometric algebra</a><a href="#ga-builtins">The built-ins</a><a href="#ga-objects">Objects and relations</a><a href="#ga-maps">Conformal maps, exp and log</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="kernels">Fused kernels</h2>
-<p>An expression of <code>+ - * /</code> and unary <code>-</code> whose value is a <code>Vec</code>, with <code>Vec</code> and number operands, is one kernel: one pass over the items that makes no list in between. <code>dot(x, y)</code> and <code>norm(x)</code> are kernels that sum, and so are three built-ins on matrices (a matrix being a <code>List&lt;Vec&gt;</code> of rows): <code>matvec(m, x)</code>, <code>dots(a, b)</code> and <code>distances(m, q)</code>. <code>v += w</code>, <code>v -= w</code>, <code>v *= s</code> and <code>v /= s</code> write into <code>v</code>.</p>
+<p>An expression of <code>+ - * /</code> on <code>Vec</code>s and numbers is one kernel: one pass, no list in between. <code>dot</code> and <code>norm</code> sum, and so do <code>matvec(m, x)</code>, <code>dots(a, b)</code> and <code>distances(m, q)</code> on a matrix, a <code>List&lt;Vec&gt;</code> of rows. <code>v += w</code> and the like write into <code>v</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/vectors.conforma">vectors.conforma</a><span>conforma run vectors.conforma</span></figcaption>
 <pre data-example="vectors"><code>let a = [1.0, 2.0, 3.0];
@@ -39,7 +39,7 @@ print(dots(m, [a, b]));
 [[1, 0.5], [4, -2], [6, 3.5]]
 </code></pre>
 </figure>
-<p><code>abs</code>, <code>sqrt</code>, <code>exp</code>, <code>acos</code> and <code>asin</code> of a <code>Vec</code> work on each item, and are operations of the kernel too: <code>sqrt(abs(a - b) * 0.5)</code> over two <code>Vec</code>s is one kernel. <code>acos</code> and <code>asin</code> of a <code>Vec</code> first clip each item to <code>[-1, 1]</code>.</p>
+<p><code>abs</code>, <code>sqrt</code>, <code>exp</code>, <code>acos</code> and <code>asin</code> of a <code>Vec</code> are part of the kernel too: <code>sqrt(abs(a - b) * 0.5)</code> is one.</p>
 <figure class="code">
 <figcaption><a href="examples/vector_functions.conforma">vector_functions.conforma</a><span>conforma run vector_functions.conforma</span></figcaption>
 <pre data-example="vector_functions"><code>let d = [0.0, 1.0, 2.0];
@@ -51,11 +51,11 @@ print(acos([1.0, 2.0, -3.0]), asin([1.5, 0.0]));
 [0, 0, 3.14159] [1.5708, 0]
 </code></pre>
 </figure>
-<p>Vectors of different sizes are an error at the operation that joins them (E0900 "the two vectors have different sizes"). On the CPU a kernel is a compiled loop: the eight lanes of a sum unrolled, a map four items a step, a matrix kernel tiled, and a kernel of 65,536 items or more shared out among the program's threads by blocks.</p>
+<p>Vectors of different sizes are an error where they are joined (E0900). On the CPU a kernel is a compiled loop of eight lanes, a matrix kernel is tiled, and one of 65,536 items or more is shared out among the threads.</p>
 
 <h3 id="sum-order">The order of a sum is part of the language</h3>
-<p>So that every target and every backend gives the same digits, the items are taken in blocks of 4096, in order. In a block, item <code>i</code> goes to lane <code>i mod 8</code>; each lane adds its items in order from <code>+0.0</code>, and the block's sum is <code>((l0 + l1) + (l2 + l3)) + ((l4 + l5) + (l6 + l7))</code>. Each operation is rounded to a double: there is no fused multiply-add. So the interpreter, a native program, a WebAssembly program and a program with a pool of threads print the same digits.</p>
-<p><code>dot_accurate(x, y)</code> and <code>norm_accurate(x)</code> are accurate sums (Ogita, Rump and Oishi's Dot2 and Sum2) in the same lanes and blocks: each product taken exactly with a fused multiply-add, the rounding errors carried, the result as accurate as a sum done in twice the precision and rounded once.</p>
+<p>Items are taken in blocks of 4096; in a block, item <code>i</code> goes to lane <code>i mod 8</code>, and the lanes are added in pairs. Every operation is rounded to a double, with no fused multiply-add. So the interpreter, a native program, WebAssembly and any number of threads print the same digits.</p>
+<p><code>dot_accurate</code> and <code>norm_accurate</code> give a sum as accurate as one in twice the precision, rounded once.</p>
 <figure class="code">
 <figcaption><a href="examples/accurate_sum.conforma">accurate_sum.conforma</a><span>conforma run accurate_sum.conforma</span></figcaption>
 <pre data-example="accurate_sum"><code>let x = [1e17, 1.0, -1e17];
@@ -69,12 +69,12 @@ print(dot(x, ones), dot_accurate(x, ones), norm_accurate([3.0, 4.0]));
 </div></section>
 <section class="band"><div class="in">
 <h2 id="backends">Backends</h2>
-<p>Every kernel has a description that every backend reads in the same way: its inputs, its scalars, and what is done to one item, as operations in postfix order on a stack. The C header <code>include/conforma/math.h</code> gives it (<code>conforma_math_kernel</code>). A backend is a function that takes a description and either runs it, writing the result, or hands it back to the CPU:</p>
+<p>Every kernel has one description: its inputs, its scalars, and what is done to an item, as operations in postfix order (<code>include/conforma/math.h</code>). A backend runs it, or hands it back to the CPU:</p>
 <pre data-lang="c"><code>int run(void* user, const conforma_math_kernel* kernel, double* out);
 int conforma_register_math(const char* name, const conforma_math_vtable* vtable, void* user);
 int conforma_math_cpu(const conforma_math_kernel* kernel, double* out);
 </code></pre>
-<p>A backend is registered by name by C or C++ code in the program's process - the host of a library, a C++ function the program calls, or a host that embeds the engine - and a program picks one in its settings. Then every kernel is offered to that backend first, and one it hands back runs on the CPU. A backend that is not registered when the program starts is an error. The registry takes no lock: a backend is added with a compare-exchange. Four names are the engine's own: <code>cpu</code> (the compiled loops, the default), <code>shared</code> (the CPU running the description itself, with the same digits as <code>cpu</code>), and the chains <code>gpu</code> and <code>qpu</code>.</p>
+<p>C or C++ code in the process registers a backend by name, and the program picks one in its settings; one that is not registered is an error. The engine's own are <code>cpu</code>, <code>shared</code> (the CPU running the description itself, with the same digits), and the chains <code>gpu</code> and <code>qpu</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/backend_shared.conforma">backend_shared.conforma</a><span>conforma run backend_shared.conforma</span></figcaption>
 <pre data-example="backend_shared"><code>math {
@@ -97,13 +97,13 @@ print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]), [1.0, 2.0] * 3.0);
 <tr><td><code>qpu</code></td><td>1. the host's QPU device; 2. the QPU simulated on the level <code>gpu</code> takes (1, 2, 3 or 4)</td></tr>
 </tbody></table></div>
 <ul>
-<li><strong>A device of the host</strong> is one that C or C++ code in the process puts at the head of a chain with <code>conforma_register_math_device("gpu" or "qpu", &amp;device, user)</code>.</li>
-<li><strong>The engine's Vulkan GPU</strong> is in a build made with <code>-DCONFORMA_GPU=ON</code>; Vulkan is opened at run time, so the binary runs where there is none. It runs <code>NEG</code> and <code>ABS</code> in a compute shader and hands back kernels with <code>SQRT</code>, <code>EXP</code>, <code>ACOS</code>, <code>ASIN</code> and accurate sums, whose digits Vulkan's doubles do not promise.</li>
-<li><strong>The browser's WebGPU</strong> is the level of a WebAssembly library in a browser that has WebGPU and JavaScript Promise Integration (JSPI). The loader compiles the engine's shader in WGSL, the Vulkan level's with each <code>+</code>, <code>-</code>, <code>*</code> and <code>/</code> of doubles worked out exactly on pairs of 32-bit integers (WGSL has no 64-bit float), so it gives the CPU's digits. The module waits for the GPU through JSPI: the library's functions give Promises, run one after another, and its <code>async</code> is <code>true</code>. <code>conformaLoad({ webgpu: false })</code>, a browser without WebGPU or JSPI, and Node.js keep to the GPU simulated on the CPU.</li>
+<li><strong>A device of the host</strong>: C or C++ code puts one at the head of a chain with <code>conforma_register_math_device</code>.</li>
+<li><strong>The engine's Vulkan GPU</strong>, in a build with <code>-DCONFORMA_GPU=ON</code>; Vulkan is opened at run time. Kernels whose digits Vulkan's doubles do not promise (<code>SQRT</code>, <code>EXP</code>, <code>ACOS</code>, <code>ASIN</code>, accurate sums) go back to the CPU.</li>
+<li><strong>The browser's WebGPU</strong>, for a WebAssembly library in a browser that has JSPI. WGSL has no 64-bit float, so doubles are worked out exactly on pairs of 32-bit integers, with the CPU's digits. The library's functions then give Promises; <code>conformaLoad({ webgpu: false })</code> turns it off.</li>
 <li><strong>The GPU simulated on the CPU</strong> runs what the compute shader runs, invocation by invocation, on the CPU's threads; it is always there.</li>
-<li><strong>The QPU simulated on the gpu</strong> takes a sum whose item is a product <code>X * Y</code> (<code>dot</code>, <code>norm</code>, <code>matvec</code>, <code>dots</code>, <code>distances</code>) of at most 65,536 items and 256 results: it amplitude-encodes X and Y, runs a Hadamard test between them and reads the overlap off the probability of the ancilla, every gate on the state vector a kernel run by the level <code>gpu</code> takes. Anything else is handed back to the CPU.</li>
+<li><strong>The QPU simulated on the gpu</strong> takes sums of products of at most 65,536 items and 256 results: it encodes both sides in amplitudes, runs a Hadamard test and reads the overlap. The rest goes back to the CPU.</li>
 </ul>
-<p><strong>Digits.</strong> Every level of <code>gpu</code> gives the digits of <code>cpu</code>. Every simulated level of <code>qpu</code> gives the same digits as the others: those of <code>cpu</code> for <code>norm</code> and <code>distances</code>, and for <code>dot</code>, <code>matvec</code> and <code>dots</code> the circuit's, a few units of 2^-52 of the product of the two lengths away. <strong>Which level ran</strong> is never hidden: <code>math_backend()</code> gives it, and <code>conforma run --verbose</code> prints it on standard error with how many kernels ran there and how many were handed back.</p>
+<p>Every level of <code>gpu</code> gives the digits of <code>cpu</code>. The simulated <code>qpu</code> gives them for <code>norm</code> and <code>distances</code>, and is a few units of 2^-52 of the product of the lengths away for <code>dot</code>, <code>matvec</code> and <code>dots</code>. <code>math_backend()</code> says which level ran, and <code>conforma run --verbose</code> how many kernels ran there.</p>
 <figure class="code">
 <figcaption><a href="examples/backend_qpu.conforma">backend_qpu.conforma</a><span>conforma run backend_qpu.conforma</span></figcaption>
 <pre data-example="backend_qpu"><code>import "std:text";
@@ -120,12 +120,12 @@ print(starts_with(math_backend(), "qpu simulated on the gpu"));
 true
 </code></pre>
 </figure>
-<p class="note">The repository's Dockerfile target <code>gpu</code> builds the Vulkan level and runs it on Mesa's lavapipe, a Vulkan device in software on the CPU; the target <code>browser</code> runs the WebGPU level in Chromium's headless shell on SwiftShader, a GPU in software. A device of the host gives its own digits, and the QPU levels of the engine are simulations of their circuit.</p>
-<p><strong>The host's choice.</strong> The kernels are the same whatever runs them, so the host that starts a program may choose the backend in place of the one the program names: <code>conforma_math_choose(name)</code> in C or C++, the environment variable <code>CONFORMA_MATH</code> for <code>conforma run</code> and for a built program, or <code>conformaLoad({ math: name })</code> for a WebAssembly library. The name is <code>cpu</code>, <code>shared</code>, <code>gpu</code>, <code>qpu</code> or a registered backend's, and a chain still takes the first of its levels that is available. Run as <code>CONFORMA_MATH=qpu</code>, a program that names <code>backend: shared</code> prints <code>qpu simulated on the gpu simulated on the CPU</code> for <code>math_backend()</code> on a machine with neither a QPU nor a GPU. A name that is none of those is refused.</p>
+<p class="note">CI runs the Vulkan level on Mesa's lavapipe and WebGPU in Chromium on SwiftShader, both GPUs in software.</p>
+<p>The host may choose in place of the program: <code>conforma_math_choose(name)</code> in C, the variable <code>CONFORMA_MATH</code>, or <code>conformaLoad({ math: name })</code>.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="geometric-algebra">Geometric algebra</h2>
-<p>Elliptic conformal geometric algebra puts the points of an n-dimensional space (and the unit sphere in it, where the points of an elliptic space live), spheres, planes, lines and circles into one algebra, in which rotations, translations and dilations are products. A multivector is a <code>Vec</code> of 2^(n+2) coordinates, for n from 1 to 10: 32 for n = 3, 4096 for n = 10. Coordinate <code>i</code> is the basis blade whose vectors are the bits set in <code>i</code>: bit <code>k</code> (for <code>k &lt; n</code>) is <code>e(k+1)</code>, bit <code>n</code> is <code>e+</code> (squares to 1), bit <code>n + 1</code> is <code>e-</code> (squares to -1). The origin is <code>e0 = (e- - e+) / 2</code>, infinity is <code>einf = e+ + e-</code>, and a point <code>x</code> is the null vector <code>x + |x|^2 / 2 einf + e0</code>, so the inner product of two points is <code>-|x - y|^2 / 2</code>.</p>
+<p>Points, spheres, planes, lines and circles of an n-dimensional space lie in one algebra, in which rotations, translations and dilations are products. A multivector is a <code>Vec</code> of 2^(n+2) coordinates, n from 1 to 10. Coordinate <code>i</code> is the blade of the vectors whose bits are set in <code>i</code>: <code>e1</code> to <code>en</code>, then <code>e+</code> (squares to 1) and <code>e-</code> (to -1). A point <code>x</code> is <code>x + |x|^2 / 2 einf + e0</code>, so the inner product of two points is <code>-|x - y|^2 / 2</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/ga_points.conforma">ga_points.conforma</a><span>conforma run ga_points.conforma</span></figcaption>
 <pre data-example="ga_points"><code>let x = ga_point([1.0, 2.0, 3.0]);
@@ -151,7 +151,7 @@ print(ga_dist(a, ga_point([0.0, 0.0, 1.0])), ga_dist(a, ga_point([-1.0, 0.0, 0.0
 1.5708 0
 </code></pre>
 </figure>
-<p>A product is a sparse fused kernel: only the coordinates of <code>a</code> that are not 0 and the result blades that can be other than 0, each coordinate an accurate sum. So the product of two points, or a rotor applied to a point, takes time in proportion to the coordinates they hold, not to 2^(n+2) squared. <code>ga_apply_all(V, xs)</code> builds the matrix of the map <code>X -&gt; V X ~V</code> once and applies it to a whole list in one kernel:</p>
+<p>A product is a sparse fused kernel over the coordinates that are not 0, so a rotor applied to a point does not cost 2^(n+2) squared. <code>ga_apply_all(V, xs)</code> applies one map to a whole list in one kernel:</p>
 <figure class="code">
 <figcaption><a href="examples/ga_apply_all.conforma">ga_apply_all.conforma</a><span>conforma run ga_apply_all.conforma</span></figcaption>
 <pre data-example="ga_apply_all"><code>let quarter = ga_rotor(ga_outer(ga_blade(3, 1), ga_blade(3, 2)), 1.5707963267948966);
@@ -184,7 +184,7 @@ for m in moved {
 <p>Every <code>ga_</code> built-in, with its signature, is listed in the <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md#geometric-algebra">language reference</a>.</p>
 
 <h3 id="ga-objects">Objects and relations</h3>
-<p>Spheres, planes, caps and points are each a vector <code>X</code> in dual form, and each is also a region, the points <code>P</code> with <code>P . X &gt;= 0</code>: the inside of a sphere, the side of a plane its normal points to, a cap of the unit sphere. The relation of two regions is read off their inner product. The direct form of an object is the outer product of points: <code>ga_round</code> and <code>ga_flat</code>.</p>
+<p>A sphere, a plane, a cap or a point is a vector <code>X</code>, and also a region, the points <code>P</code> with <code>P . X &gt;= 0</code>. How two regions meet is read off their inner product.</p>
 <figure class="code">
 <figcaption><a href="examples/ga_objects.conforma">ga_objects.conforma</a><span>conforma run ga_objects.conforma</span></figcaption>
 <pre data-example="ga_objects"><code>let a = ga_sphere([0.0, 0.0, 0.0], 2.0);
@@ -209,7 +209,7 @@ line [0, 0, 2] [1, 1, 0]
 </figure>
 
 <h3 id="ga-maps">Conformal maps, exp and log</h3>
-<p>A conformal map keeps angles; each is a versor <code>V</code>, applied to any object by the sandwich <code>V^ X V^-1</code> (<code>ga_sandwich</code>), and composition is the geometric product. <code>ga_exp</code> of a bivector has closed forms for rotations, boosts, moves, scalings, transversions and screws; <code>ga_log</code> gives the bivector of smallest angle of a rotor, a translator, a dilator, a boost, a motor or two commuting planes; <code>ga_interp</code> moves between two versors at constant speed.</p>
+<p>A conformal map is a versor <code>V</code>, applied to any object by <code>V^ X V^-1</code> (<code>ga_sandwich</code>) and composed by the product. <code>ga_exp</code> makes one from a bivector, <code>ga_log</code> gives the bivector of smallest angle, <code>ga_interp</code> moves between two at constant speed.</p>
 <figure class="code">
 <figcaption><a href="examples/ga_maps.conforma">ga_maps.conforma</a><span>conforma run ga_maps.conforma</span></figcaption>
 <pre data-example="ga_maps"><code>let p = ga_point([1.0, 2.0, 0.5]);
@@ -229,7 +229,6 @@ print(ga_unpoint(ga_sandwich(half, ga_point([0.0, 0.0, 0.0]))), ga_log(ga_transl
 [1, 2, 3] -1
 </code></pre>
 </figure>
-<p>All of them are offered to the program's math backend like any other kernel, and the interpreter and a compiled program run the same code, so they print the same. No coordinate of a result is <code>-0</code>.</p>
 </div></section>
 <section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
@@ -239,16 +238,7 @@ print(ga_unpoint(ga_sandwich(half, ga_point([0.0, 0.0, 0.0]))), ga_log(ga_transl
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html" aria-current="page">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

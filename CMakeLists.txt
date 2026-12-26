@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(conforma VERSION 3.6.0 LANGUAGES CXX)
+project(conforma VERSION 3.7.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Language level: C++20 by default; -DCONFORMA_CXX_STANDARD=23 is accepted.
@@ -72,6 +72,7 @@ set(CONFORMA_SOURCES
   src/typecheck.cpp
   src/ir.cpp
   src/codegen.cpp
+  src/declared.cpp
   src/wasm.cpp
   src/pack.cpp
   src/stdlib.cpp
@@ -85,6 +86,7 @@ set(CONFORMA_SOURCES
 set(CONFORMA_TEST_SOURCES
   tests/test_conforma.cpp
   tests/test_common.cpp
+  tests/test_tables.cpp
   tests/test_geometry.cpp
   tests/test_space.cpp
   tests/test_quantum.cpp
@@ -127,6 +129,14 @@ function(conforma_configure target)
   # Each `*`, `+` and `-` of a Float rounds on its own, as in a compiled program (see `build`
   # in src/main.cpp): no multiply-add fused by the compiler.
   target_compile_options(${target} PRIVATE -ffp-contract=off)
+  # A section for each function and each table: a compiled program is linked with the runtime library, and the linker
+  # leaves out of it, and out of the command, what nothing reaches.
+  target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
+  if(APPLE)
+    target_link_options(${target} PRIVATE -Wl,-dead_strip)
+  else()
+    target_link_options(${target} PRIVATE -Wl,--gc-sections)
+  endif()
   if(CONFORMA_WERROR)
     target_compile_options(${target} PRIVATE -Werror)
   endif()
@@ -150,6 +160,9 @@ set_target_properties(conforma_lib PROPERTIES OUTPUT_NAME conforma)
 target_include_directories(conforma_lib PUBLIC include PRIVATE src)
 target_link_libraries(conforma_lib PUBLIC Threads::Threads)
 conforma_configure(conforma_lib)
+# -O2 where CMake's Release says -O3: programs, which carry parts of this library, are an eighth smaller. The loops of the
+# kernels are unrolled by hand and compiled for each width of register, so they are as fast.
+target_compile_options(conforma_lib PRIVATE $<$<CONFIG:Release>:-O2>)
 if(CONFORMA_GPU)
   # The compute shader of the `gpu` level, compiled to SPIR-V here and kept in the engine as an
   # array (math_gpu_spirv.h): at run time it is only loaded. Vulkan is opened with dlopen.

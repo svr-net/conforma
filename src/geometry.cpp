@@ -892,11 +892,10 @@ std::vector<std::uint32_t> prune_neighbors(const Manifold& m, const IDistanceMet
 // from addresses it computes, and asks for them ahead. The rest of a node (label, radius, level,
 // links above layer 0, tags) is in its Node; what it meets and its edges in lists beside it.
 struct EcHnsw::Node {
-  Label label = 0;
-  double radius = 0.0;                            // > 0: a cap of this geodesic radius
+  double radius = 0.0;             // > 0: a cap of this geodesic radius
   int level = 0;
-  std::vector<std::vector<std::uint32_t>> upper;  // one list per layer 1..level
-  std::vector<std::uint32_t> tags;                // tag ids, sorted
+  ShortList<std::uint32_t> upper;  // layers 1..level: stride_ words each, the count and then the ids
+  ShortList<std::uint32_t> tags;   // tag ids, sorted
 };
 
 // The storage of kSpan node ids (the last span: those given out so far). Every array has room
@@ -910,9 +909,9 @@ struct EcHnsw::Span {
   std::vector<Node> nodes;
   std::vector<std::uint8_t> grade;                    // each node's Grade (a space with channels)
   std::vector<std::uint8_t> dirty;                    // each node's Dirty bits, for the next save
-  std::vector<std::vector<MeetRef>> meets;            // what each node meets: none, or kSpan lists
-  std::vector<std::vector<EdgeRef>> out;              // each node's edges out: none, or kSpan lists
-  std::vector<std::vector<EdgeRef>> in;               // and in
+  std::vector<ShortList<MeetRef>> meets;              // what each node meets: none, or kSpan lists
+  std::vector<ShortList<EdgeRef>> out;                // each node's edges out: none, or kSpan lists
+  std::vector<ShortList<EdgeRef>> in;                 // and in
 
   Span(std::size_t dim, std::size_t stride0)
       : coords(kSpan * dim, 0.0), omegas(kSpan, 0.0), dead(kSpan, 0), links0(kSpan * stride0, 0u), nodes(kSpan),
@@ -953,15 +952,11 @@ std::size_t EcHnsw::span_bytes(const Span& s) {
   std::size_t bytes = sizeof(Span) + s.coords.capacity() * sizeof(double) + s.omegas.capacity() * sizeof(double) + s.dead.capacity() +
                       s.links0.capacity() * sizeof(std::uint32_t) + s.nodes.capacity() * sizeof(Node) + s.grade.capacity() +
                       s.dirty.capacity();
-  for (const Node& n : s.nodes) {
-    bytes += n.upper.capacity() * sizeof(std::vector<std::uint32_t>) + n.tags.capacity() * sizeof(std::uint32_t);
-    for (const auto& list : n.upper) bytes += list.capacity() * sizeof(std::uint32_t);
-  }
-  bytes += s.meets.capacity() * sizeof(std::vector<MeetRef>);
-  for (const auto& list : s.meets) bytes += list.capacity() * sizeof(MeetRef);
-  bytes += (s.out.capacity() + s.in.capacity()) * sizeof(std::vector<EdgeRef>);
-  for (const auto& list : s.out) bytes += list.capacity() * sizeof(EdgeRef);
-  for (const auto& list : s.in) bytes += list.capacity() * sizeof(EdgeRef);
+  for (const Node& n : s.nodes) bytes += n.upper.bytes() + n.tags.bytes();
+  bytes += s.meets.capacity() * sizeof(ShortList<MeetRef>) + (s.out.capacity() + s.in.capacity()) * sizeof(ShortList<EdgeRef>);
+  for (const auto& list : s.meets) bytes += list.bytes();
+  for (const auto& list : s.out) bytes += list.bytes();
+  for (const auto& list : s.in) bytes += list.bytes();
   return bytes;
 }
 
@@ -998,6 +993,9 @@ inline const std::uint32_t* EcHnsw::block0(std::uint32_t id) const {
   return span_of(id, false).links0.data() + (id & kInSpan) * stride0_;
 }
 inline std::uint32_t* EcHnsw::block0_w(std::uint32_t id) { return span_of(id, true).links0.data() + (id & kInSpan) * stride0_; }
+inline std::uint32_t* EcHnsw::block_w(std::uint32_t id, int layer) {
+  return layer == 0 ? block0_w(id) : node_w(id).upper.data() + (static_cast<std::size_t>(layer) - 1) * stride_;
+}
 inline const std::uint32_t* EcHnsw::links(std::uint32_t id, int layer, std::size_t* count) const {
   if (layer != 0) return upper_links(id, layer, count);
   const std::uint32_t* block = block0(id);
@@ -1007,27 +1005,27 @@ inline const std::uint32_t* EcHnsw::links(std::uint32_t id, int layer, std::size
 inline int EcHnsw::channel_of(std::uint32_t id) const { return params_.channels ? static_cast<int>(grade_byte(id)) : 0; }
 inline Grade EcHnsw::grade_at(std::uint32_t id) const { return params_.channels ? static_cast<Grade>(grade_byte(id)) : Grade::None; }
 inline Grade EcHnsw::link_grade(const MeetRef& link) const { return link.grade != Grade::None ? link.grade : grade_at(link.id); }
-inline const std::vector<EcHnsw::MeetRef>& EcHnsw::meet_list(std::uint32_t id) const {
-  static const std::vector<MeetRef> none;
+inline const ShortList<EcHnsw::MeetRef>& EcHnsw::meet_list(std::uint32_t id) const {
+  static const ShortList<MeetRef> none;
   const Span& s = span_of(id, false);
   return s.meets.empty() ? none : s.meets[id & kInSpan];
 }
-inline std::vector<EcHnsw::MeetRef>& EcHnsw::meet_list_w(std::uint32_t id) {
+inline ShortList<EcHnsw::MeetRef>& EcHnsw::meet_list_w(std::uint32_t id) {
   Span& s = span_of(id, true);
   if (s.meets.empty()) s.meets.resize(kSpan);
   return s.meets[id & kInSpan];
 }
-inline const std::vector<EcHnsw::EdgeRef>& EcHnsw::out_list(std::uint32_t id) const {
-  static const std::vector<EdgeRef> none;
+inline const ShortList<EcHnsw::EdgeRef>& EcHnsw::out_list(std::uint32_t id) const {
+  static const ShortList<EdgeRef> none;
   const Span& s = span_of(id, false);
   return s.out.empty() ? none : s.out[id & kInSpan];
 }
-inline const std::vector<EcHnsw::EdgeRef>& EcHnsw::in_list(std::uint32_t id) const {
-  static const std::vector<EdgeRef> none;
+inline const ShortList<EcHnsw::EdgeRef>& EcHnsw::in_list(std::uint32_t id) const {
+  static const ShortList<EdgeRef> none;
   const Span& s = span_of(id, false);
   return s.in.empty() ? none : s.in[id & kInSpan];
 }
-inline std::vector<EcHnsw::EdgeRef>& EcHnsw::out_list_w(std::uint32_t id) {
+inline ShortList<EcHnsw::EdgeRef>& EcHnsw::out_list_w(std::uint32_t id) {
   Span& s = span_of(id, true);
   if (s.out.empty()) {
     s.out.resize(kSpan);
@@ -1035,7 +1033,7 @@ inline std::vector<EcHnsw::EdgeRef>& EcHnsw::out_list_w(std::uint32_t id) {
   }
   return s.out[id & kInSpan];
 }
-inline std::vector<EcHnsw::EdgeRef>& EcHnsw::in_list_w(std::uint32_t id) {
+inline ShortList<EcHnsw::EdgeRef>& EcHnsw::in_list_w(std::uint32_t id) {
   Span& s = span_of(id, true);
   if (s.out.empty()) {
     s.out.resize(kSpan);
@@ -1061,7 +1059,7 @@ struct Bytes {
     raw(&x, sizeof x);
   }
   template <class T>
-  void list(const std::vector<T>& v) {
+  void list(const ShortList<T>& v) {
     put(static_cast<std::uint32_t>(v.size()));
     if (!v.empty()) raw(v.data(), v.size() * sizeof(T));
   }
@@ -1082,7 +1080,7 @@ struct Reading {
     return x;
   }
   template <class T>
-  void list(std::vector<T>& v) {
+  void list(ShortList<T>& v) {
     v.resize(get<std::uint32_t>());
     if (!v.empty()) raw(v.data(), v.size() * sizeof(T));
   }
@@ -1119,12 +1117,10 @@ std::vector<std::uint8_t> EcHnsw::encode_span(const Span& s) const {
   out.raw(s.dirty.data(), s.dirty.size());
   out.raw(s.links0.data(), s.links0.size() * sizeof(std::uint32_t));
   for (const Node& n : s.nodes) {
-    out.put(n.label);
     out.put(n.radius);
     out.put(static_cast<std::int32_t>(n.level));
     // The lists above layer 0 as they are: a node moved away by compact keeps its level and no lists.
-    out.put(static_cast<std::uint32_t>(n.upper.size()));
-    for (const auto& list : n.upper) out.list(list);
+    out.list(n.upper);
     out.list(n.tags);
   }
   out.put(static_cast<std::uint8_t>(s.meets.empty() ? 0 : 1));
@@ -1145,11 +1141,9 @@ std::unique_ptr<EcHnsw::Span> EcHnsw::decode_span(const std::vector<std::uint8_t
   in.raw(s->dirty.data(), s->dirty.size());
   in.raw(s->links0.data(), s->links0.size() * sizeof(std::uint32_t));
   for (Node& n : s->nodes) {
-    n.label = in.get<Label>();
     n.radius = in.get<double>();
     n.level = in.get<std::int32_t>();
-    n.upper.resize(in.get<std::uint32_t>());
-    for (auto& list : n.upper) in.list(list);
+    in.list(n.upper);
     in.list(n.tags);
   }
   if (in.get<std::uint8_t>() != 0) {
@@ -1399,6 +1393,7 @@ EcHnsw::EcHnsw(Space space, HnswParams params)
   prune_.backfill = params_.backfill;
   dim_ = space_.manifold.dim;
   stride0_ = params_.M_max0 + 1;
+  stride_ = params_.M + 1;
   if (params_.memory == 0) {
     // A limit for every index that sets none, in bytes: to see a program run with its spaces
     // mostly out of memory.
@@ -1440,9 +1435,9 @@ void EcHnsw::set_route_metric(std::shared_ptr<const IDistanceMetric> metric) {
 
 // --- storage --------------------------------------------------------------------------------
 const std::uint32_t* EcHnsw::upper_links(std::uint32_t id, int layer, std::size_t* count) const {
-  const std::vector<std::uint32_t>& list = node(id).upper[static_cast<std::size_t>(layer) - 1];
-  *count = list.size();
-  return list.data();
+  const std::uint32_t* block = node(id).upper.data() + (static_cast<std::size_t>(layer) - 1) * stride_;
+  *count = block[0];
+  return block + 1;
 }
 
 std::vector<std::uint32_t> EcHnsw::links_of(std::uint32_t id, int layer) const {
@@ -1452,14 +1447,20 @@ std::vector<std::uint32_t> EcHnsw::links_of(std::uint32_t id, int layer) const {
 }
 
 void EcHnsw::set_links(std::uint32_t id, int layer, const std::uint32_t* ids, std::size_t count) {
-  if (layer == 0) {
-    if (count >= stride0_) throw std::length_error("more links on layer 0 than M_max0");
-    std::uint32_t* block = block0_w(id);
-    std::copy(ids, ids + count, block + 1);
-    block[0] = static_cast<std::uint32_t>(count);
-    return;
-  }
-  node_w(id).upper[static_cast<std::size_t>(layer) - 1].assign(ids, ids + count);
+  if (count > cap(layer)) throw std::length_error("more links on layer " + std::to_string(layer) + " than its room");
+  std::uint32_t* block = block_w(id, layer);
+  std::copy(ids, ids + count, block + 1);
+  block[0] = static_cast<std::uint32_t>(count);
+}
+
+std::uint32_t EcHnsw::id_of(Label label) const {
+  const std::size_t id = ids_.find(static_cast<std::size_t>(mix_key(label)), [&](std::size_t i) { return labels_[i] == label && !dead(static_cast<std::uint32_t>(i)); });
+  return id == SlotTable::kNone ? kNone : static_cast<std::uint32_t>(id);
+}
+
+void EcHnsw::know_labels() {
+  ids_.make(count_);
+  for (std::size_t id = 0; id < count_; ++id) ids_.place(static_cast<std::size_t>(mix_key(labels_[id])), id);
 }
 
 std::uint32_t EcHnsw::add_node(Label label, const Vec& unit, double omega, int level) {
@@ -1474,10 +1475,15 @@ std::uint32_t EcHnsw::add_node(Label label, const Vec& unit, double omega, int l
     }
   }
   ++count_;
+  labels_.push_back(label);
+  if (ids_.full(count_)) {
+    know_labels();
+  } else {
+    ids_.place(static_cast<std::size_t>(mix_key(label)), id);
+  }
   Node& node = node_w(id);
-  node.label = label;
   node.level = level;
-  node.upper.resize(static_cast<std::size_t>(level));
+  node.upper.resize(static_cast<std::size_t>(level) * stride_);
   std::copy(unit.begin(), unit.end(), row(id));
   set_omega(id, omega);
   return id;
@@ -1503,6 +1509,7 @@ void EcHnsw::shrink_to(std::uint32_t kept) {
       }
     }
   }
+  labels_.resize(kept);
   slots_.resize((static_cast<std::size_t>(kept) + kSpan - 1) >> kSpanBits);
   take_arrivals();
   const std::size_t slots = slots_.size();
@@ -1714,13 +1721,9 @@ bool EcHnsw::link_back(std::uint32_t other, int layer, std::uint32_t id) {
   const std::uint32_t* list = links(other, layer, &count);
   if (std::find(list, list + count, id) != list + count) return false;
   if (count < cap(layer)) {
-    if (layer == 0) {
-      std::uint32_t* block = block0_w(other);
-      block[1 + count] = id;
-      block[0] = static_cast<std::uint32_t>(count + 1);
-    } else {
-      node_w(other).upper[static_cast<std::size_t>(layer) - 1].push_back(id);
-    }
+    std::uint32_t* block = block_w(other, layer);
+    block[1 + count] = id;
+    block[0] = static_cast<std::uint32_t>(count + 1);
   } else {
     // A full list: chosen again from itself and the new node.
     choose_again(other, layer, &id, 1);
@@ -1780,21 +1783,20 @@ int EcHnsw::link_new(std::uint32_t id) {
 int EcHnsw::insert(Label label, const Vec& v) {
   if (params_.channels) return insert_point(label, v, Rng::mix(label, 0));
   if (v.size() != space_.manifold.dim) throw std::invalid_argument("vector dimension does not match the space");
-  if (by_label_.count(label) != 0) throw std::invalid_argument("label already present in the index");
+  if (id_of(label) != kNone) throw std::invalid_argument("label already present in the index");
   if (count_ >= kNone - 1) throw std::length_error("index is full");
   const Vec unit = normalize(v);
   const double omega = space_.omega(unit);
   const int level = sample_level(rng_, params_.M, omega / space_.field.omega0(), params_.alpha, params_.max_level);
   const std::uint32_t id = add_node(label, unit, omega, level);
-  by_label_[label] = id;
   return link_new(id);
 }
 
 bool EcHnsw::update_vec(Label label, const Vec& v) {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return false;
   if (v.size() != space_.manifold.dim) throw std::invalid_argument("vector dimension does not match the space");
-  const std::uint32_t id = it->second;
+  const std::uint32_t id = entry;
   const Grade grade = grade_at(id);
   if (grade == Grade::Pair || grade == Grade::Circle) {
     throw std::invalid_argument("a pair or a circle is where its points were: remove it and insert it again");
@@ -1827,9 +1829,9 @@ bool EcHnsw::update_vec(Label label, const Vec& v) {
 }
 
 bool EcHnsw::remove(Label label) {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
-  const std::uint32_t id = it->second;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return false;
+  const std::uint32_t id = entry;
   if (params_.channels) {
     keep_pair_ends(id);  // the pairs made from it stay where they were made
     unmeet(id);
@@ -1837,7 +1839,6 @@ bool EcHnsw::remove(Label label) {
   drop_edges(id);
   set_dead(id, 1);
   touch(id, kDirtyMeta);
-  by_label_.erase(it);
   --live_;
   ++tombstones_;
   const int ch = channel_of(id);
@@ -1891,12 +1892,11 @@ std::size_t EcHnsw::repair() {
   }
   for (std::uint32_t id = 0; id < count_; ++id) {
     if (!dead(id)) continue;
-    std::uint32_t* block = block0_w(id);
-    bool had = block[0] != 0;
-    block[0] = 0;
-    for (auto& list : node_w(id).upper) {
-      had = had || !list.empty();
-      list.clear();
+    bool had = false;
+    for (int l = 0; l <= node(id).level; ++l) {
+      std::uint32_t* block = block_w(id, l);
+      had = had || block[0] != 0;
+      block[0] = 0;
     }
     if (had) touch(id, kDirtyLinks);
   }
@@ -1919,22 +1919,17 @@ std::size_t EcHnsw::compact() {
     trim_now();
     const std::uint32_t k = remap[i];
     if (k == kNone) continue;
-    const std::uint32_t* from = block0(i);
-    std::uint32_t* to = block0_w(k);
-    const std::uint32_t count = from[0];
-    std::uint32_t m = 0;
-    for (std::uint32_t j = 0; j < count; ++j) {
-      const std::uint32_t mapped = remap[from[1 + j]];
-      if (mapped != kNone) to[1 + m++] = mapped;
-    }
-    to[0] = m;
-    for (auto& list : node_w(i).upper) {
-      std::size_t w = 0;
-      for (const std::uint32_t other : list) {
-        if (remap[other] != kNone) list[w++] = remap[other];
+    const auto renumber = [&remap](const std::uint32_t* from, std::uint32_t* to) {
+      const std::uint32_t count = from[0];
+      std::uint32_t m = 0;
+      for (std::uint32_t j = 0; j < count; ++j) {
+        const std::uint32_t mapped = remap[from[1 + j]];
+        if (mapped != kNone) to[1 + m++] = mapped;
       }
-      list.resize(w);
-    }
+      to[0] = m;
+    };
+    renumber(block0(i), block0_w(k));
+    for (int l = 1; l <= node(i).level; ++l) renumber(block_w(i, l), block_w(i, l));
     if (params_.channels) {
       // A live node meets live nodes only (unmeet unlinked the removed ones).
       for (MeetRef& m : meet_list_w(i)) m.id = remap[m.id];
@@ -1950,6 +1945,7 @@ std::size_t EcHnsw::compact() {
       set_omega(k, omega_of(i));
       set_dead(k, false);
       node_w(k) = std::move(node_w(i));
+      labels_[k] = labels_[i];
       move_view(i, k);
       if (params_.channels) {
         set_grade(k, grade_byte(i));
@@ -1993,10 +1989,9 @@ std::size_t EcHnsw::compact() {
     if (clive_[ch] == 0) top_[ch] = -1;
   }
   if (live_ == 0) max_level_ = -1;
-  by_label_.clear();
+  know_labels();
   cap_ids_.clear();
   for (std::uint32_t i = 0; i < count_; ++i) {
-    by_label_[node(i).label] = i;
     if (node(i).radius > 0.0) cap_ids_.push_back(i);
   }
   rebuild_tag_members();
@@ -2013,8 +2008,8 @@ void EcHnsw::record_layer(SearchStats* stats, int layer, std::uint32_t entry, co
   if (stats == nullptr) return;
   LayerTrace trace;
   trace.layer = layer;
-  trace.entry = node(entry).label;
-  trace.exit = out.empty() ? trace.entry : node(out.front().id).label;
+  trace.entry = labels_[entry];
+  trace.exit = out.empty() ? trace.entry : labels_[out.front().id];
   trace.hops = static_cast<std::uint32_t>(after.hops - before.hops);
   trace.dist_evals = static_cast<std::uint32_t>(after.evals - before.evals);
   trace.best = out.empty() ? 0.0 : out.front().dist;
@@ -2053,7 +2048,7 @@ RouteState EcHnsw::descend_in(const Vec& q_raw, int to_layer, SearchStats* stats
   }
   // A target above the top layer means "no layer searched yet".
   out.layer = target > top ? top + 1 : target;
-  for (const Cand& cand : cur) out.candidates.push_back(Hit{node(cand.id).label, cand.dist});
+  for (const Cand& cand : cur) out.candidates.push_back(Hit{labels_[cand.id], cand.dist});
   if (stats != nullptr) {
     stats->hops += c.hops;
     stats->dist_evals += c.evals;
@@ -2072,8 +2067,8 @@ RouteState EcHnsw::refine(const Vec& q_raw, const RouteState& from, std::size_t 
   {
     std::vector<std::uint32_t> ids;
     for (const Hit& hit : from.candidates) {
-      const auto it = by_label_.find(hit.label);
-      if (it != by_label_.end()) ids.push_back(it->second);
+      const std::uint32_t entry = id_of(hit.label);
+      if (entry != kNone) ids.push_back(entry);
     }
     std::vector<double> dists(ids.size());
     dist_batch(q.data(), omega_q, ids.data(), ids.size(), dists.data(), c);
@@ -2101,7 +2096,7 @@ RouteState EcHnsw::refine(const Vec& q_raw, const RouteState& from, std::size_t 
   }
   out.layer = 0;
   for (const Cand& cand : cur) {
-    if (!dead(cand.id)) out.candidates.push_back(Hit{node(cand.id).label, cand.dist});
+    if (!dead(cand.id)) out.candidates.push_back(Hit{labels_[cand.id], cand.dist});
   }
   if (stats != nullptr) {
     stats->hops += c.hops;
@@ -2116,9 +2111,9 @@ std::vector<Hit> EcHnsw::rerank(const Vec& q_raw, std::vector<Hit> hits, const I
   out.reserve(hits.size());
   Vec point;
   for (const Hit& hit : hits) {
-    const auto it = by_label_.find(hit.label);
-    if (it == by_label_.end()) continue;
-    point.assign(row(it->second), row(it->second) + dim_);
+    const std::uint32_t entry = id_of(hit.label);
+    if (entry == kNone) continue;
+    point.assign(row(entry), row(entry) + dim_);
     out.push_back(Hit{hit.label, metric.distance(q, point)});
   }
   std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) {
@@ -2208,7 +2203,7 @@ std::vector<Hit> EcHnsw::brute_force(const Vec& q_raw, std::size_t k, const IDis
     for (std::uint32_t i = 0; i < count_; ++i) {
       if (dead(i)) continue;
       point.assign(row(i), row(i) + dim_);
-      all.push_back(Hit{node(i).label, metric->distance(q, point)});
+      all.push_back(Hit{labels_[i], metric->distance(q, point)});
     }
   } else {
     // Every live node in one batch of kernels.
@@ -2220,7 +2215,7 @@ std::vector<Hit> EcHnsw::brute_force(const Vec& q_raw, std::size_t k, const IDis
     std::vector<double> dists(ids.size());
     Counters unused;
     dist_batch(q.data(), omega_q, ids.data(), ids.size(), dists.data(), unused);
-    for (std::size_t j = 0; j < ids.size(); ++j) all.push_back(Hit{node(ids[j]).label, dists[j]});
+    for (std::size_t j = 0; j < ids.size(); ++j) all.push_back(Hit{labels_[ids[j]], dists[j]});
   }
   // The k closest, by distance then label (the labels differ, so these are the first k of the
   // whole order).
@@ -2237,17 +2232,17 @@ std::vector<Hit> EcHnsw::brute_force_radius(const Vec& q, double radius) const {
   return all;
 }
 
-bool EcHnsw::contains(Label label) const { return by_label_.count(label) != 0; }
+bool EcHnsw::contains(Label label) const { return id_of(label) != kNone; }
 
 int EcHnsw::level_of(Label label) const {
-  const auto it = by_label_.find(label);
-  return it == by_label_.end() ? -1 : node(it->second).level;
+  const std::uint32_t entry = id_of(label);
+  return entry == kNone ? -1 : node(entry).level;
 }
 
 const Vec* EcHnsw::vector_of(Label label) const {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return nullptr;
-  const std::uint32_t id = it->second;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return nullptr;
+  const std::uint32_t id = entry;
   Slot& slot = *slots_[id >> kSpanBits];
   std::atomic<Vec*>* views = slot.views.load(std::memory_order_acquire);
   if (views == nullptr) {
@@ -2268,20 +2263,20 @@ const Vec* EcHnsw::vector_of(Label label) const {
 }
 
 bool EcHnsw::point_of(Label label, Vec& out) const {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
-  out.assign(row(it->second), row(it->second) + dim_);
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return false;
+  out.assign(row(entry), row(entry) + dim_);
   return true;
 }
 
 std::vector<Label> EcHnsw::neighbors(Label label, int layer) const {
   std::vector<Label> out;
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end() || layer < 0 || layer > node(it->second).level) return out;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone || layer < 0 || layer > node(entry).level) return out;
   std::size_t count = 0;
-  const std::uint32_t* list = links(it->second, layer, &count);
+  const std::uint32_t* list = links(entry, layer, &count);
   for (std::size_t j = 0; j < count; ++j) {
-    if (!dead(list[j])) out.push_back(node(list[j]).label);
+    if (!dead(list[j])) out.push_back(labels_[list[j]]);
   }
   return out;
 }
@@ -2317,11 +2312,11 @@ bool EcHnsw::check_invariants(std::string* why) const {
   std::size_t live = 0;
   for (std::uint32_t id = 0; id < count_; ++id) {
     const Node& nd = node(id);
-    if (static_cast<int>(nd.upper.size()) != nd.level) return fail("layer count != level + 1");
+    if (nd.upper.size() != static_cast<std::size_t>(nd.level) * stride_) return fail("layer count != level + 1");
     if (dead(id)) continue;
     ++live;
-    const auto it = by_label_.find(nd.label);
-    if (it == by_label_.end() || it->second != id) return fail("label map does not point at the node");
+    const std::uint32_t entry = id_of(labels_[id]);
+    if (entry == kNone || entry != id) return fail("label map does not point at the node");
     for (int l = 0; l <= nd.level; ++l) {
       std::size_t count = 0;
       const std::uint32_t* list = links(id, l, &count);
@@ -2438,9 +2433,9 @@ void EcHnsw::touch(std::uint32_t id, std::uint8_t what) {
 }
 
 std::uint32_t EcHnsw::node_of(Label label) const {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) throw std::invalid_argument("label not present in the index");
-  return it->second;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) throw std::invalid_argument("label not present in the index");
+  return entry;
 }
 
 double EcHnsw::clamp_radius(double radius) const {
@@ -2449,8 +2444,8 @@ double EcHnsw::clamp_radius(double radius) const {
 }
 
 std::uint32_t EcHnsw::tag_id(const std::string& tag) const noexcept {
-  const auto it = tag_ids_.find(tag);
-  return it == tag_ids_.end() ? kNone : it->second;
+  const std::size_t at = tag_names_.find(tag);
+  return at == NameTable::kNone ? kNone : static_cast<std::uint32_t>(at);
 }
 
 bool EcHnsw::has_tag(std::uint32_t id, std::uint32_t tag) const noexcept {
@@ -2464,7 +2459,7 @@ int EcHnsw::insert(Label label, const Vec& v, double radius, const std::vector<s
     return r > 0.0 ? insert_sphere(label, v, r, Rng::mix(label, 0), tags) : insert_point(label, v, Rng::mix(label, 0), tags);
   }
   const int level = insert(label, v);
-  const std::uint32_t id = by_label_.at(label);
+  const std::uint32_t id = node_of(label);
   node_w(id).radius = r;
   if (r > 0.0) cap_ids_.push_back(id);
   for (const std::string& tag : tags) add_tag(label, tag);
@@ -2472,21 +2467,16 @@ int EcHnsw::insert(Label label, const Vec& v, double radius, const std::vector<s
 }
 
 std::uint32_t EcHnsw::intern_tag(const std::string& tag) {
-  std::uint32_t t = tag_id(tag);
-  if (t == kNone) {
-    t = static_cast<std::uint32_t>(tag_names_.size());
-    tag_names_.push_back(tag);
-    tag_ids_.emplace(tag, t);
-  }
-  return t;
+  const std::uint32_t t = tag_id(tag);
+  return t != kNone ? t : static_cast<std::uint32_t>(tag_names_.add(tag, tag_names_.size()));
 }
 
 void EcHnsw::insert_edge(Label from, Label to, const std::string& tag) {
-  const auto a = by_label_.find(from);
-  const auto b = by_label_.find(to);
-  if (a == by_label_.end() || b == by_label_.end()) throw std::invalid_argument("label not present in the index");
-  if (a->second == b->second) throw std::invalid_argument("an edge joins two entries, not an entry to itself");
-  const EdgeOp op{a->second, b->second, intern_tag(tag), false};
+  const std::uint32_t a = id_of(from);
+  const std::uint32_t b = id_of(to);
+  if (a == kNone || b == kNone) throw std::invalid_argument("label not present in the index");
+  if (a == b) throw std::invalid_argument("an edge joins two entries, not an entry to itself");
+  const EdgeOp op{a, b, intern_tag(tag), false};
   apply_edge(op);
   journal_edge(op);
   trim_now();
@@ -2500,12 +2490,12 @@ std::size_t EcHnsw::insert_edges(const std::vector<Label>& froms, const std::vec
   const std::size_t n = froms.size();
   std::vector<EdgeOp> ops(n);
   for (std::size_t i = 0; i < n; ++i) {
-    const auto a = by_label_.find(froms[i]);
-    const auto b = by_label_.find(tos[i]);
-    if (a == by_label_.end() || b == by_label_.end()) throw std::invalid_argument("label not present in the index");
-    if (a->second == b->second) throw std::invalid_argument("an edge joins two entries, not an entry to itself");
-    ops[i].from = a->second;
-    ops[i].to = b->second;
+    const std::uint32_t a = id_of(froms[i]);
+    const std::uint32_t b = id_of(tos[i]);
+    if (a == kNone || b == kNone) throw std::invalid_argument("label not present in the index");
+    if (a == b) throw std::invalid_argument("an edge joins two entries, not an entry to itself");
+    ops[i].from = a;
+    ops[i].to = b;
   }
   for (std::size_t i = 0; i < n; ++i) ops[i].tag = intern_tag(tags[i]);
   // The lists out of each entry, in the order of the spans of the entries they come from; then
@@ -2557,7 +2547,7 @@ std::size_t EcHnsw::insert_edges(const std::vector<Label>& froms, const std::vec
 }
 
 void EcHnsw::journal_edge(const EdgeOp& op) {
-  if (edges_whole_) return;
+  if (renumbered_ || edges_whole_) return;  // the next save writes every edge
   edge_journal_.push_back(op);
   if (params_.memory != 0 && edge_journal_.size() * sizeof(EdgeOp) > params_.memory / 8) {
     std::vector<EdgeOp>().swap(edge_journal_);
@@ -2566,11 +2556,11 @@ void EcHnsw::journal_edge(const EdgeOp& op) {
 }
 
 std::size_t EcHnsw::remove_edge(Label from, Label to, const std::string& tag) {
-  const auto a = by_label_.find(from);
-  const auto b = by_label_.find(to);
+  const std::uint32_t a = id_of(from);
+  const std::uint32_t b = id_of(to);
   const std::uint32_t t = tag_id(tag);
-  if (a == by_label_.end() || b == by_label_.end() || t == kNone) return 0;
-  const EdgeOp op{a->second, b->second, t, true};
+  if (a == kNone || b == kNone || t == kNone) return 0;
+  const EdgeOp op{a, b, t, true};
   const std::size_t removed = apply_edge(op);
   if (removed > 0) journal_edge(op);
   trim_now();
@@ -2636,17 +2626,17 @@ void EcHnsw::drop_edges(std::uint32_t id) {
 
 std::vector<std::pair<Label, std::uint32_t>> EcHnsw::edges_out(Label label) const {
   std::vector<std::pair<Label, std::uint32_t>> out;
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return out;
-  for (const EdgeRef& e : out_list(it->second)) out.emplace_back(node(e.other).label, e.tag);
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return out;
+  for (const EdgeRef& e : out_list(entry)) out.emplace_back(labels_[e.other], e.tag);
   return out;
 }
 
 std::vector<std::pair<Label, std::uint32_t>> EcHnsw::edges_in(Label label) const {
   std::vector<std::pair<Label, std::uint32_t>> out;
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return out;
-  for (const EdgeRef& e : in_list(it->second)) out.emplace_back(node(e.other).label, e.tag);
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return out;
+  for (const EdgeRef& e : in_list(entry)) out.emplace_back(labels_[e.other], e.tag);
   return out;
 }
 
@@ -2657,7 +2647,7 @@ std::vector<EcHnsw::Edge> EcHnsw::edges_within(const Label* from, const std::vec
     const std::uint32_t id = node_of(*end);
     ids.push_back(id);
     if (params_.channels) {
-      for (const Hit& h : under(*end)) ids.push_back(by_label_.at(h.label));
+      for (const Hit& h : under(*end)) ids.push_back(node_of(h.label));
     }
     std::sort(ids.begin(), ids.end());
     in.assign(count_, 0);
@@ -2725,23 +2715,23 @@ std::vector<EcHnsw::Edge> EcHnsw::edges_within(const Label* from, const std::vec
   out.reserve(found.size());
   for (const Ids& e : found) {
     trim_now();
-    const Label a = node(e.from).label;
-    out.push_back(Edge{a, e.tag, node(e.to).label});
+    const Label a = labels_[e.from];
+    out.push_back(Edge{a, e.tag, labels_[e.to]});
   }
   return out;
 }
 
 bool EcHnsw::add_tag(Label label, const std::string& tag) {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return false;
   const std::uint32_t t = intern_tag(tag);
-  auto& tags = node_w(it->second).tags;
+  auto& tags = node_w(entry).tags;
   const auto at = std::lower_bound(tags.begin(), tags.end(), t);
   if (at != tags.end() && *at == t) return false;
   tags.insert(at, t);
   if (tag_members_.size() <= t) tag_members_.resize(t + 1);
-  tag_members_[t].push_back(it->second);
-  touch(it->second, kDirtyMeta);
+  tag_members_[t].push_back(entry);
+  touch(entry, kDirtyMeta);
   return true;
 }
 
@@ -2759,24 +2749,25 @@ std::size_t EcHnsw::tag_count(const std::string& tag) const {
 }
 
 bool EcHnsw::remove_tag(Label label, const std::string& tag) {
-  const auto it = by_label_.find(label);
+  const std::uint32_t entry = id_of(label);
   const std::uint32_t t = tag_id(tag);
-  if (it == by_label_.end() || t == kNone) return false;
-  auto& tags = node_w(it->second).tags;
+  if (entry == kNone || t == kNone) return false;
+  auto& tags = node_w(entry).tags;
   const auto at = std::lower_bound(tags.begin(), tags.end(), t);
   if (at == tags.end() || *at != t) return false;
-  tags.erase(at);
-  std::vector<std::uint32_t>& members = tag_members_[t];
-  members.erase(std::find(members.begin(), members.end(), it->second));
-  touch(it->second, kDirtyMeta);
+  tags.erase(at, at + 1);
+  auto& members = tag_members_[t];
+  const auto member = std::find(members.begin(), members.end(), entry);
+  members.erase(member, member + 1);
+  touch(entry, kDirtyMeta);
   return true;
 }
 
 std::vector<std::string> EcHnsw::tags_of(Label label) const {
   std::vector<std::string> out;
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return out;
-  for (const std::uint32_t t : node(it->second).tags) out.push_back(tag_names_[t]);
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return out;
+  for (const std::uint32_t t : node(entry).tags) out.emplace_back(tag_names_.name_at(t));
   return out;
 }
 
@@ -2867,7 +2858,7 @@ std::vector<Hit> EcHnsw::search_tagged(const Vec& q_raw, std::size_t k, const st
     const std::uint32_t entry = cur.front().id;
     search_layer_tagged(q.data(), omega_q, cur, width, c, t, cur);
     record_layer(stats, 0, entry, cur, before, c);
-    for (std::size_t i = 0; i < cur.size() && i < k; ++i) hits.push_back(Hit{node(cur[i].id).label, cur[i].dist});
+    for (std::size_t i = 0; i < cur.size() && i < k; ++i) hits.push_back(Hit{labels_[cur[i].id], cur[i].dist});
   }
   if (stats != nullptr) {
     stats->hops += c.hops;
@@ -2897,7 +2888,7 @@ std::vector<Hit> EcHnsw::brute_force_tagged(const Vec& q_raw, std::size_t k, con
   }
   std::vector<Hit> all;
   all.reserve(ids.size());
-  for (std::size_t j = 0; j < ids.size(); ++j) all.push_back(Hit{node(ids[j]).label, dists[j]});
+  for (std::size_t j = 0; j < ids.size(); ++j) all.push_back(Hit{labels_[ids[j]], dists[j]});
   const std::size_t keep = std::min(k, all.size());
   std::partial_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(keep), all.end(), hit_less);
   all.resize(keep);
@@ -2906,35 +2897,35 @@ std::vector<Hit> EcHnsw::brute_force_tagged(const Vec& q_raw, std::size_t k, con
 
 // --- caps --------------------------------------------------------------------------------
 bool EcHnsw::set_radius(Label label, double radius) {
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return false;
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return false;
   const double r = clamp_radius(radius);
   if (params_.channels) {
     // A sphere stays a sphere (its grade is what it is); what it holds is found again.
-    if (grade_at(it->second) != Grade::Sphere || r <= 0.0) {
+    if (grade_at(entry) != Grade::Sphere || r <= 0.0) {
       throw std::invalid_argument("with channels, only a sphere has a radius, and it stays greater than 0");
     }
-    if (node(it->second).radius == r) return true;
-    unmeet(it->second);
-    node_w(it->second).radius = r;
-    touch(it->second, kDirtyMeta);
-    meet_new(it->second);
+    if (node(entry).radius == r) return true;
+    unmeet(entry);
+    node_w(entry).radius = r;
+    touch(entry, kDirtyMeta);
+    meet_new(entry);
     return true;
   }
-  Node& nd = node_w(it->second);
-  if (nd.radius == 0.0 && r > 0.0 && std::find(cap_ids_.begin(), cap_ids_.end(), it->second) == cap_ids_.end()) {
-    cap_ids_.push_back(it->second);
+  Node& nd = node_w(entry);
+  if (nd.radius == 0.0 && r > 0.0 && std::find(cap_ids_.begin(), cap_ids_.end(), entry) == cap_ids_.end()) {
+    cap_ids_.push_back(entry);
   }
   if (nd.radius != r) {
     nd.radius = r;
-    touch(it->second, kDirtyMeta);
+    touch(entry, kDirtyMeta);
   }
   return true;
 }
 
 double EcHnsw::radius_of(Label label) const {
-  const auto it = by_label_.find(label);
-  return it == by_label_.end() ? -1.0 : node(it->second).radius;
+  const std::uint32_t entry = id_of(label);
+  return entry == kNone ? -1.0 : node(entry).radius;
 }
 
 CapRelation EcHnsw::relation_of(std::uint32_t a, std::uint32_t b, double d) const noexcept {
@@ -3006,7 +2997,7 @@ std::vector<Hit> EcHnsw::caps_containing(const Vec& q_raw) const {
   std::vector<Hit> out;
   for (std::size_t j = 0; j < caps.size(); ++j) {
     const double r = node(caps[j]).radius;
-    if (r >= diameter || d[j] <= r) out.push_back(Hit{node(caps[j]).label, r});
+    if (r >= diameter || d[j] <= r) out.push_back(Hit{labels_[caps[j]], r});
   }
   std::sort(out.begin(), out.end(), hit_less);
   return out;
@@ -3021,7 +3012,7 @@ std::vector<Hit> EcHnsw::caps_over(Label label) const {
   for (std::size_t j = 0; j < caps.size(); ++j) {
     if (caps[j] == x) continue;
     const char* rel = relation_of(caps[j], x, d[j]).relation;
-    if (rel[0] == 'c' || rel[0] == 'e') out.push_back(Hit{node(caps[j]).label, node(caps[j]).radius});
+    if (rel[0] == 'c' || rel[0] == 'e') out.push_back(Hit{labels_[caps[j]], node(caps[j]).radius});
   }
   std::sort(out.begin(), out.end(), hit_less);
   return out;
@@ -3042,7 +3033,7 @@ std::vector<Hit> EcHnsw::caps_under(Label label) const {
     geodesic_batch(row(c), ids, d);
     for (std::size_t j = 0; j < ids.size(); ++j) {
       const char* rel = relation_of(c, ids[j], d[j]).relation;
-      if (rel[0] == 'c' || rel[0] == 'e') out.push_back(Hit{node(ids[j]).label, d[j]});
+      if (rel[0] == 'c' || rel[0] == 'e') out.push_back(Hit{labels_[ids[j]], d[j]});
     }
   }
   std::sort(out.begin(), out.end(), hit_less);
@@ -3058,7 +3049,7 @@ std::vector<Hit> EcHnsw::caps_overlapping(Label label) const {
   for (std::size_t j = 0; j < caps.size(); ++j) {
     if (caps[j] == x) continue;
     if (relation_of(caps[j], x, d[j]).relation[0] == 'o') {
-      out.push_back(Hit{node(caps[j]).label, d[j] - node(caps[j]).radius - node(x).radius});
+      out.push_back(Hit{labels_[caps[j]], d[j] - node(caps[j]).radius - node(x).radius});
     }
   }
   std::sort(out.begin(), out.end(), hit_less);
@@ -3074,7 +3065,7 @@ std::vector<Hit> EcHnsw::caps_disjoint(Label label, std::size_t k) const {
   for (std::size_t j = 0; j < caps.size(); ++j) {
     if (caps[j] == x) continue;
     if (relation_of(caps[j], x, d[j]).relation[0] == 'd') {
-      out.push_back(Hit{node(caps[j]).label, d[j] - node(caps[j]).radius - node(x).radius});
+      out.push_back(Hit{labels_[caps[j]], d[j] - node(caps[j]).radius - node(x).radius});
     }
   }
   const std::size_t keep = std::min(k, out.size());
@@ -3111,7 +3102,7 @@ std::vector<Hit> EcHnsw::expand(Label start, std::size_t hops, std::size_t limit
     }
     std::vector<Hit> ring;
     ring.reserve(next.size());
-    for (std::size_t j = 0; j < next.size(); ++j) ring.push_back(Hit{node(next[j]).label, dists[j]});
+    for (std::size_t j = 0; j < next.size(); ++j) ring.push_back(Hit{labels_[next[j]], dists[j]});
     std::sort(ring.begin(), ring.end(), hit_less);
     for (const Hit& h : ring) {
       if (out.size() == limit) break;
@@ -3155,7 +3146,7 @@ std::vector<Label> EcHnsw::graph_path(Label from_label, Label to_label, std::siz
   std::vector<Label> path;
   if (!found) return path;
   for (std::uint32_t at = to;; at = parent.at(at)) {
-    path.push_back(node(at).label);
+    path.push_back(labels_[at]);
     if (at == from) break;
   }
   std::reverse(path.begin(), path.end());
@@ -3280,7 +3271,7 @@ std::size_t EcHnsw::insert_batch(const std::vector<Label>& labels, const std::ve
     seen.reserve(labels.size());
     for (std::size_t i = 0; i < labels.size(); ++i) {
       if (vs[i].size() != space_.manifold.dim) throw std::invalid_argument("vector dimension does not match the space");
-      if (by_label_.count(labels[i]) != 0 || !seen.insert(labels[i]).second) {
+      if (id_of(labels[i]) != kNone || !seen.insert(labels[i]).second) {
         throw std::invalid_argument("label already present in the index");
       }
     }
@@ -3319,7 +3310,6 @@ std::size_t EcHnsw::insert_batch(const std::vector<Label>& labels, const std::ve
       const double omega = space_.omega(unit);
       const int level = sample_level(rng_, params_.M, omega / space_.field.omega0(), params_.alpha, params_.max_level);
       const std::uint32_t id = add_node(labels[i], unit, omega, level);
-      by_label_[labels[i]] = id;
       part.push_back(id);
     }
     const auto ch = static_cast<std::size_t>(channel_of(part[0]));
@@ -3491,13 +3481,12 @@ void EcHnsw::need_channels(const char* what) const {
 
 std::uint32_t EcHnsw::add_graded(Label label, const Vec& unit, Grade grade, std::uint64_t key) {
   if (unit.size() != space_.manifold.dim) throw std::invalid_argument("vector dimension does not match the space");
-  if (by_label_.count(label) != 0) throw std::invalid_argument("label already present in the index");
+  if (id_of(label) != kNone) throw std::invalid_argument("label already present in the index");
   if (count_ >= kNone - 1) throw std::length_error("index is full");  // GCOVR_EXCL_LINE: 4 billion entries
   const double omega = space_.omega(unit);
   const int level = key_level(key, params_.M, omega / space_.field.omega0(), params_.alpha, params_.max_level);
   const std::uint32_t id = add_node(label, unit, omega, level);
   set_grade(id, static_cast<std::uint8_t>(grade));
-  by_label_[label] = id;
   return id;
 }
 
@@ -3537,10 +3526,10 @@ std::string EcHnsw::make_shape(const std::vector<Label>& points, Shape* shape, V
   const bool pair = points.size() == 2;
   std::uint32_t ids[3] = {kNone, kNone, kNone};
   for (std::size_t k = 0; k < points.size(); ++k) {
-    const auto it = by_label_.find(points[k]);
-    if (it == by_label_.end()) return "label not present in the index";
-    if (grade_byte(it->second) != static_cast<std::uint8_t>(Grade::Point)) return "a pair or a circle is made from points";
-    ids[k] = it->second;
+    const std::uint32_t entry = id_of(points[k]);
+    if (entry == kNone) return "label not present in the index";
+    if (grade_byte(entry) != static_cast<std::uint8_t>(Grade::Point)) return "a pair or a circle is made from points";
+    ids[k] = entry;
   }
   const Manifold& m = space_.manifold;
   const Vec va(row(ids[0]), row(ids[0]) + dim_);
@@ -3637,12 +3626,12 @@ int EcHnsw::insert_circle(Label label, Label a, Label b, Label c, std::uint64_t 
 
 std::vector<Label> EcHnsw::ends(Label label) const {
   std::vector<Label> out;
-  const auto it = by_label_.find(label);
-  if (it == by_label_.end()) return out;
-  const auto shape = shapes_.find(it->second);
+  const std::uint32_t entry = id_of(label);
+  if (entry == kNone) return out;
+  const auto shape = shapes_.find(entry);
   if (shape == shapes_.end()) return out;
   for (const std::uint32_t p : shape->second) {
-    if (!dead(p)) out.push_back(node(p).label);
+    if (!dead(p)) out.push_back(labels_[p]);
   }
   return out;
 }
@@ -3895,7 +3884,7 @@ void EcHnsw::link_meet(std::uint32_t a, std::uint32_t b, Meet how) {
 }
 
 void EcHnsw::unlink_meet(std::uint32_t a, std::uint32_t b) {
-  const auto drop = [](std::vector<MeetRef>& list, std::uint32_t other) {
+  const auto drop = [](ShortList<MeetRef>& list, std::uint32_t other) {
     list.erase(std::remove_if(list.begin(), list.end(), [&](const MeetRef& m) { return m.id == other; }), list.end());
   };
   drop(meet_list_w(a), b);
@@ -4339,7 +4328,7 @@ bool EcHnsw::fit_in(const std::vector<std::uint32_t>& in, const Vec& start, doub
 
 std::vector<std::uint32_t> EcHnsw::fit_within(Label label, const Vec& centre, const std::vector<Label>& within) const {
   if (centre.size() != dim_) throw std::invalid_argument("vector dimension does not match the space");
-  if (by_label_.count(label) != 0) throw std::invalid_argument("label already present in the index");
+  if (id_of(label) != kNone) throw std::invalid_argument("label already present in the index");
   if (within.empty()) throw std::invalid_argument("a sphere is fitted within one sphere at least");
   std::vector<std::uint32_t> in;
   for (const Label w : within) {
@@ -4496,7 +4485,7 @@ EcHnsw::Place EcHnsw::find_place(std::uint64_t seed, const Vec& centre, double r
   // In the order of `in`.
   Place place;
   for (const std::uint32_t s : in) {
-    if (std::find(lies.begin(), lies.end(), s) != lies.end()) place.lies.push_back(node(s).label);
+    if (std::find(lies.begin(), lies.end(), s) != lies.end()) place.lies.push_back(labels_[s]);
   }
   place.at = std::move(at);
   place.radius = r;
@@ -4611,7 +4600,7 @@ void EcHnsw::meet_new(std::uint32_t x) {
       // The circles both ends lie on: those the first end is on that hold the second.
       Vec a, b;
       pair_ends(x, a, b);
-      for (const MeetRef& m : std::vector<MeetRef>(meet_list(sh.through[0]))) {
+      for (const MeetRef& m : ShortList<MeetRef>(meet_list(sh.through[0]))) {
         if (m.how != Meet::On || grade_at(m.id) != Grade::Circle) continue;
         if (on_circle(m.id, a.data()) && on_circle(m.id, b.data())) link_meet(x, m.id, Meet::On);
       }
@@ -4626,7 +4615,7 @@ void EcHnsw::meet_new(std::uint32_t x) {
       // The pairs whose ends are both on it.
       Vec a, b;
       for (const std::uint32_t p : on) {
-        for (const MeetRef& m : std::vector<MeetRef>(meet_list(p))) {
+        for (const MeetRef& m : ShortList<MeetRef>(meet_list(p))) {
           if (m.how != Meet::End || grade_at(m.id) != Grade::Pair) continue;
           pair_ends(m.id, a, b);
           if (on_circle(x, a.data()) && on_circle(x, b.data())) link_meet(m.id, x, Meet::On);
@@ -4666,7 +4655,7 @@ void EcHnsw::unmeet(std::uint32_t x, bool keep_ends) {
       }
     }
   }
-  for (const MeetRef& m : std::vector<MeetRef>(meet_list(x))) {
+  for (const MeetRef& m : ShortList<MeetRef>(meet_list(x))) {
     if (!keep_ends || m.how != Meet::End) unlink_meet(x, m.id);
   }
   roots_.erase(x);
@@ -4685,15 +4674,15 @@ void EcHnsw::rebuild_roots() {
 
 Grade EcHnsw::grade_of(Label label) const {
   if (!params_.channels) return Grade::None;
-  const auto it = by_label_.find(label);
-  return it == by_label_.end() ? Grade::None : grade_at(it->second);
+  const std::uint32_t entry = id_of(label);
+  return entry == kNone ? Grade::None : grade_at(entry);
 }
 
 std::vector<Label> EcHnsw::meets(Label label, Meet how) const {
   need_channels("meets");
   std::vector<Label> out;
   for (const MeetRef& m : meet_list(node_of(label))) {
-    if (m.how == how) out.push_back(node(m.id).label);
+    if (m.how == how) out.push_back(labels_[m.id]);
   }
   std::sort(out.begin(), out.end());
   return out;
@@ -4710,7 +4699,7 @@ std::vector<Hit> EcHnsw::over(Label label) const {
     stack.pop_back();
     if ((marks.get(s) & kWalked) != 0) continue;
     marks.set(s, kWalked);
-    out.push_back(Hit{node(s).label, node(s).radius});
+    out.push_back(Hit{labels_[s], node(s).radius});
     for (const std::uint32_t h : holders_linked(s)) stack.push_back(h);
   }
   std::sort(out.begin(), out.end(), hit_less);
@@ -4740,7 +4729,7 @@ std::vector<Hit> EcHnsw::under(Label label) const {
   std::vector<double> d;
   geodesic_batch(row(s), found, d);
   out.reserve(found.size());
-  for (std::size_t i = 0; i < found.size(); ++i) out.push_back(Hit{node(found[i]).label, d[i]});
+  for (std::size_t i = 0; i < found.size(); ++i) out.push_back(Hit{labels_[found[i]], d[i]});
   std::sort(out.begin(), out.end(), hit_less);
   return out;
 }
@@ -4772,7 +4761,7 @@ std::vector<Hit> EcHnsw::search_across(const Vec& q, Grade from, Grade to, std::
   std::vector<std::uint32_t> ids;
   std::unordered_set<std::uint32_t> seen;
   for (const Hit& h : near) {
-    for (const MeetRef& m : meet_list(by_label_.at(h.label))) {
+    for (const MeetRef& m : meet_list(node_of(h.label))) {
       if (static_cast<std::size_t>(grade_byte(m.id)) == want && seen.insert(m.id).second) ids.push_back(m.id);
     }
   }
@@ -4781,7 +4770,7 @@ std::vector<Hit> EcHnsw::search_across(const Vec& q, Grade from, Grade to, std::
   geodesic_batch(unit.data(), ids, d);
   std::vector<Hit> out;
   out.reserve(ids.size());
-  for (std::size_t i = 0; i < ids.size(); ++i) out.push_back(Hit{node(ids[i]).label, d[i]});
+  for (std::size_t i = 0; i < ids.size(); ++i) out.push_back(Hit{labels_[ids[i]], d[i]});
   std::sort(out.begin(), out.end(), hit_less);
   if (out.size() > k) out.resize(k);
   return out;
@@ -4804,7 +4793,7 @@ std::vector<Label> EcHnsw::level_down(Label label) const {
   std::vector<Label> out;
   if (level == 0) return out;
   for (const std::uint32_t other : links_of(id, level - 1)) {
-    if (!dead(other)) out.push_back(node(other).label);
+    if (!dead(other)) out.push_back(labels_[other]);
   }
   return out;
 }
@@ -4812,7 +4801,7 @@ std::vector<Label> EcHnsw::level_down(Label label) const {
 // --- the records of a saved index --------------------------------------------------------
 namespace {
 
-void put_tags(spacefile::Out& p, const std::vector<std::uint32_t>& tags) {
+void put_tags(spacefile::Out& p, const ShortList<std::uint32_t>& tags) {
   p.u32(static_cast<std::uint32_t>(tags.size()));
   for (const std::uint32_t t : tags) p.u32(t);
 }
@@ -4866,7 +4855,7 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
     const Node& n = node(id);
     p.clear();
     p.u32(id);
-    p.u64(n.label);
+    p.u64(labels_[id]);
     p.i32(n.level);
     p.u8(dead(id) ? 1 : 0);
     p.f64(n.radius);
@@ -4883,11 +4872,11 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
   for (std::size_t from = full ? 0 : saved_tags_; ok && from < tag_names_.size();) {
     std::size_t to = from;
     std::size_t bytes = 0;
-    while (to < tag_names_.size() && to - from < 4096 && bytes < (1u << 20)) bytes += 4 + tag_names_[to++].size();
+    while (to < tag_names_.size() && to - from < 4096 && bytes < (1u << 20)) bytes += 4 + tag_names_.name_at(to++).size();
     p.clear();
     p.u32(static_cast<std::uint32_t>(from));
     p.u32(static_cast<std::uint32_t>(to - from));
-    for (std::size_t t = from; t < to; ++t) p.str(tag_names_[t]);
+    for (std::size_t t = from; t < to; ++t) p.str(tag_names_.name_at(t));
     ok = out.record(spacefile::kTags, p);
     from = to;
   }
@@ -5037,7 +5026,7 @@ bool EcHnsw::save_records(spacefile::Writer& out, bool full) {
 
 void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
   trim_now();
-  const auto read_tags = [&](std::vector<std::uint32_t>& tags) {
+  const auto read_tags = [&](ShortList<std::uint32_t>& tags) {
     const std::uint32_t n = in.u32();
     if (n > in.left() / 4) bad_record("a tag list runs past its record");
     tags.resize(n);
@@ -5049,17 +5038,22 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
   };
   // The lists of layers 0 .. level, into `first` (layer 0) and `upper`.
   std::vector<std::uint32_t> first;
-  const auto read_lists = [&](std::vector<std::vector<std::uint32_t>>& upper, int level) {
+  const auto read_lists = [&](ShortList<std::uint32_t>& upper, int level) {
     const std::uint32_t layers = in.u32();
     if (static_cast<std::int64_t>(layers) != static_cast<std::int64_t>(level) + 1) bad_record("the layer count is not the level + 1");
-    upper.assign(layers - 1, {});
+    upper.resize((layers - 1) * stride_);
     for (std::uint32_t l = 0; l < layers; ++l) {
       const std::uint32_t n = in.u32();
       if (n > in.left() / 4) bad_record("a list of links runs past its record");
-      // Layer 0 is kept in M_max0 places a node; check_invariants would refuse a longer list.
-      if (l == 0 && n > params_.M_max0) bad_record("degree cap exceeded on layer 0");
-      std::vector<std::uint32_t>& list = l == 0 ? first : upper[l - 1];
-      list.resize(n);
+      if (n > cap(static_cast<int>(l))) bad_record("degree cap exceeded on layer " + std::to_string(l));
+      std::uint32_t* list = nullptr;
+      if (l == 0) {
+        first.resize(n);
+        list = first.data();
+      } else {
+        list = upper.data() + (l - 1) * stride_;
+        *list++ = n;
+      }
       for (std::uint32_t i = 0; i < n; ++i) list[i] = in.u32();
     }
   };
@@ -5108,16 +5102,16 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
       if (first != tag_names_.size()) bad_record("tag ids out of order");
       for (std::uint32_t i = 0; i < count; ++i) {
         std::string name = in.str();
-        if (!tag_ids_.emplace(name, static_cast<std::uint32_t>(tag_names_.size())).second) bad_record("a tag named twice");
-        tag_names_.push_back(std::move(name));
+        if (tag_id(name) != kNone) bad_record("a tag named twice");
+        (void)intern_tag(name);
       }
       break;
     }
     case spacefile::kNode: {
       const std::uint32_t id = in.u32();
       if (id > count_ || id >= kNone - 1) bad_record("an entry out of order");
+      const Label label = in.u64();
       Node fresh;
-      fresh.label = in.u64();
       fresh.level = in.i32();
       if (fresh.level < 0 || fresh.level > params_.max_level) bad_record("a level out of range");
       const std::uint8_t deleted = in.u8();
@@ -5133,26 +5127,23 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
       }
       read_lists(fresh.upper, fresh.level);
       if (id < count_) {  // a later version of the entry
-        const Node& old = node(id);
-        if (old.label != fresh.label) bad_record("an entry changed its label");
+        if (labels_[id] != label) bad_record("an entry changed its label");
         if (dead(id) && deleted == 0) bad_record("a removed entry came back");
-        if (!dead(id)) by_label_.erase(old.label);
         node_w(id) = std::move(fresh);
         std::copy(point.begin(), point.end(), row(id));
         set_omega(id, 1.0);
       } else {
-        const int level = fresh.level;
-        (void)add_node(fresh.label, point, 1.0, level);
+        if (deleted == 0 && id_of(label) != kNone) bad_record("a label used twice");
+        (void)add_node(label, point, 1.0, fresh.level);
         node_w(id) = std::move(fresh);
       }
       set_dead(id, deleted);
       set_links(id, 0, first.data(), first.size());
-      if (!dead(id) && !by_label_.emplace(node(id).label, id).second) bad_record("a label used twice");
       break;
     }
     case spacefile::kLinks: {
       const std::uint32_t id = existing();
-      std::vector<std::vector<std::uint32_t>> upper;
+      ShortList<std::uint32_t> upper;
       read_lists(upper, node(id).level);
       node_w(id).upper = std::move(upper);
       set_links(id, 0, first.data(), first.size());
@@ -5164,7 +5155,6 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
       if (deleted > 1) bad_record("a flag out of range");
       Node& nd = node_w(id);
       if (dead(id) && deleted == 0) bad_record("a removed entry came back");
-      if (!dead(id) && deleted == 1) by_label_.erase(nd.label);
       set_dead(id, deleted);
       nd.radius = read_radius();
       read_tags(nd.tags);
@@ -5222,7 +5212,8 @@ void EcHnsw::load_record(std::uint8_t type, spacefile::In& in) {
       }
       const std::uint32_t n = in.u32();
       if (n > in.left() / 5) bad_record("a list of meets runs past its record");
-      std::vector<MeetRef> meets(n);
+      ShortList<MeetRef> meets;
+      meets.resize(n);
       for (MeetRef& m : meets) {
         m.id = in.u32();
         const std::uint8_t how = in.u8();
@@ -5292,7 +5283,7 @@ void EcHnsw::finish_load() {
 std::uint64_t EcHnsw::label_digest() const {
   std::uint64_t sum = 0;
   for (std::uint32_t id = 0; id < count_; ++id) {
-    if (!dead(id)) sum += Rng::mix(node(id).label, 0);
+    if (!dead(id)) sum += Rng::mix(labels_[id], 0);
   }
   return sum;
 }
@@ -5304,13 +5295,11 @@ std::uint64_t EcHnsw::memory_bytes() const {
     const Span* s = slot->span.load(std::memory_order_acquire);
     if (s != nullptr) bytes += span_bytes(*s);
   }
-  // An unordered_map: one pointer per bucket, one allocated node (next pointer and the pair) per entry.
-  bytes += by_label_.bucket_count() * sizeof(void*) + by_label_.size() * (sizeof(void*) + sizeof(std::pair<const Label, std::uint32_t>));
-  bytes += tag_ids_.bucket_count() * sizeof(void*);
-  for (const std::string& name : tag_names_) bytes += 2 * (sizeof(std::string) + name.capacity()) + sizeof(void*) + sizeof(std::uint32_t);
+  bytes += labels_.capacity() * sizeof(Label) + ids_.bytes();
+  bytes += tag_names_.bytes();
   bytes += (cap_ids_.capacity() + circle_ids_.capacity()) * sizeof(std::uint32_t) + dirty_list_.capacity() * sizeof(std::uint32_t);
-  bytes += tag_members_.capacity() * sizeof(std::vector<std::uint32_t>);
-  for (const auto& members : tag_members_) bytes += members.capacity() * sizeof(std::uint32_t);
+  bytes += tag_members_.capacity() * sizeof(ShortList<std::uint32_t>);
+  for (const auto& members : tag_members_) bytes += members.bytes();
   bytes += shapes_.bucket_count() * sizeof(void*);
   for (const auto& [id, shape] : shapes_) {
     bytes += sizeof(void*) + sizeof(std::pair<const std::uint32_t, Shape>) + shape.geo.capacity() * sizeof(double);

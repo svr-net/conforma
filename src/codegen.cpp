@@ -44,6 +44,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "conforma/quantum.hpp"
@@ -169,11 +170,6 @@ std::string fixed_literal(const Type& t, bool negative, uint128 magnitude) {
   if (t.kind == K::U64) return "UINT64_C(" + std::to_string(negative ? 0 : small) + ")";
   if (negative) return "static_cast<" + c + ">(-INT64_C(" + std::to_string(small) + "))";
   return "static_cast<" + c + ">(INT64_C(" + std::to_string(small) + "))";
-}
-
-std::string span(Span s) {
-  return "Span{" + std::to_string(s.line) + ", " + std::to_string(s.col) + ", " + std::to_string(s.len) +
-         (s.file != 0 ? ", " + std::to_string(s.file) : std::string()) + "}";
 }
 
 /// A name the checker made (`first<Int>`, `Pair<Int, String>`, `fn#2`) as part of a C++
@@ -431,28 +427,18 @@ class Generator {
       out_ += "\n";
     }
     main_function();
-    out_ += "\n// The program as the runtime starts it: its files, its actors and its first statements.\n";
+    out_ += "\n// The program as the runtime starts it: its declarations, the parts of the runtime it uses, its actors, its first\n"
+            "// statements, and the lines an error of the run can point at.\n";
     out_ += "void conforma_program(cf::Program& program) {\n";
-    for (const SourceFile& file : sources.files) {
-      out_ += "  program.sources.files.push_back(conforma::SourceFile{" + quote(file.name) + ",\n";
-      const std::string_view source = file.text;
-      std::size_t at = 0;
-      bool any = false;
-      while (at < source.size()) {
-        std::size_t end = source.find('\n', at);
-        end = end == std::string_view::npos ? source.size() : end + 1;
-        out_ += "      " + quote(source.substr(at, end - at)) + "\n";
-        at = end;
-        any = true;
-      }
-      if (!any) out_ += "      \"\"\n";
-      // The package imports of the file, with the file each names: no manifest is read at run time.
-      std::string packages;
-      for (const auto& [wanted, index] : file.packages) {
-        packages += std::string(packages.empty() ? "" : ", ") + "{" + quote(wanted) + ", " + std::to_string(index) + "}";
-      }
-      out_ += "      , {" + packages + "}});\n";
+    std::vector<Span> places;
+    const std::string declarations = pack_declarations(program_, &places);
+    for (const Span& s : places) lines_[s.file].insert(s.line);
+    if (!declarations.empty()) {
+      out_ += "  program.declarations = std::string_view(" + quote(declarations) + ", " + std::to_string(declarations.size()) + ");\n";
     }
+    const std::string parts = parts_used();
+    if (!parts.empty()) out_ += "  program.parts = {" + parts + "};\n";
+    source_lines(sources);
     for (const ActorDecl* decl : actors) {
       const std::string& name = decl->name;
       // The fields as the actor's stored state names them, with the hash of each shape.
@@ -486,6 +472,66 @@ class Generator {
   };
 
   void line(const std::string& text) { out_ += std::string(static_cast<std::size_t>(indent_) * 2, ' ') + text + "\n"; }
+
+  /// A place in the source, as the generated code hands it to the runtime: its line goes with the program.
+  std::string span(Span s) {
+    lines_[s.file].insert(s.line);
+    return "Span{" + std::to_string(s.line) + ", " + std::to_string(s.col) + ", " + std::to_string(s.len) +
+           (s.file != 0 ? ", " + std::to_string(s.file) : std::string()) + "}";
+  }
+
+  /// A call of one of the runtime's built-ins by its name.
+  std::string built_in(const std::string& fn, const std::string& args, const std::string& at) {
+    built_ins_.insert(fn);
+    return "ctx.builtin(" + quote(fn) + ", " + args + ", " + at + ")";
+  }
+
+  /// The parts of the runtime (native.hpp) that this program's declarations and calls reach.
+  std::string parts_used() const {
+    std::set<std::string> used;
+    for (const Item& item : program_.items) {
+      if (item.kind == Item::Kind::Space) used.insert("spaces");
+      const bool quantum = item.kind == Item::Kind::Gate || item.kind == Item::Kind::Defcal ||
+                           (item.kind == Item::Kind::Config && item.config->section == "quantum");
+      if (quantum) used.insert("qubits");
+    }
+    if (qubits_) used.insert("qubits");
+    for (const std::string& fn : built_ins_) {
+      if (fn.rfind("ga_", 0) == 0) used.insert("algebra");
+      if (fn.rfind("grammar_", 0) == 0) used.insert("grammars");
+      if (fn.rfind("links_", 0) == 0) used.insert("links");
+    }
+    std::string out;
+    for (const std::string& part : used) out += std::string(out.empty() ? "" : ", ") + "&cf::" + part;
+    return out;
+  }
+
+  /// The text of each file and library module that a place of the program lies in: the lines the places are on, the
+  /// others left empty, so that every line keeps its number.
+  void source_lines(const SourceSet& sources) {
+    for (const auto& [file, wanted] : lines_) {
+      std::string_view name = "<program>";
+      std::string_view text;
+      if (file >= kLibraryFile) {
+        const LibraryModule& module = library_modules().at(static_cast<std::size_t>(file - kLibraryFile));
+        name = module.name;
+        text = module.text;
+      } else if (static_cast<std::size_t>(file) < sources.files.size()) {
+        name = sources.files[static_cast<std::size_t>(file)].name;
+        text = sources.files[static_cast<std::size_t>(file)].text;
+      }
+      out_ += "  program.sources.push_back(cf::SourceText{" + std::to_string(file) + ", " + quote(name) + ",";
+      std::string skipped;  // the ends of the lines before a wanted one, which stand empty
+      int number = 1;
+      for (std::size_t at = 0; at < text.size() && number <= *wanted.rbegin(); ++number) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        if (wanted.count(number) != 0) out_ += "\n      " + quote(std::exchange(skipped, {}) + std::string(text.substr(at, end - at)));
+        skipped += '\n';
+        at = end + 1;
+      }
+      out_ += " \"\"});\n";
+    }
+  }
 
   /// The list constants, each a vector of its own, declared before the functions (one that
   /// another names first) and built once, when the program starts (see build_constant_lists).
@@ -972,7 +1018,7 @@ class Generator {
   }
 
   // --- conversions ----------------------------------------------------------------------
-  Code convert(Code code, const Type& have, const Type& want, Span at) const {
+  Code convert(Code code, const Type& have, const Type& want, Span at) {
     const std::string from = ctype(have);
     const std::string to = ctype(want);
     if (from == to) return code;
@@ -1482,6 +1528,7 @@ class Generator {
     const std::string body = std::move(out_);
     out_ = std::move(saved);
     indent_ = saved_indent;
+    qubits_ = true;
     return {"([&]() -> Value { ctx.dur_begin();\n" + body + "return ctx.dur_end(" + sp + "); })()", true};
   }
 
@@ -1601,7 +1648,7 @@ class Generator {
     if (op == "~") {
       const Code x = boxed(lhs);
       const Code y = boxed(rhs);
-      return {"cf::from<double>(ctx.builtin(\"cdist\", {" + x.text + ", " + y.text + "}, " + sp + "), " + sp + ")", true};
+      return {"cf::from<double>(" + built_in("cdist", "{" + x.text + ", " + y.text + "}", sp) + ", " + sp + ")", true};
     }
     return operate(op, gen(lhs), a, gen(rhs), b, t, e.span);
   }
@@ -1794,6 +1841,7 @@ class Generator {
   /// order the lowering reads its parts, then run for its value.
   Code quantum_value(const Expr& e) {
     const std::string& fn = e.text;
+    qubits_ = true;
     std::string out = "([&]() -> double { cf::QStmt q_; ";
     if (fn == "expect") {
       out += "q_.kind = conforma::quantum::Instr::Kind::Expect; q_.text = " + as(*e.args[0], make(K::String)).text + "; ";
@@ -2043,6 +2091,7 @@ class Generator {
     }
 
     // --- qubits and quantum values --------------------------------------------------------
+    qubits_ = qubits_ || fn == "qubit" || fn == "qreg";
     if (fn == "qubit") return {"ctx.qalloc(1, false, " + sp + ")", true};
     if (fn == "qreg") return {"ctx.qalloc(" + as(arg(0), make(K::Int)).text + ", true, " + sp + ")", true};
     if (fn == "expect" || fn == "prob" || fn == "q_angle_sim" || fn == "q_swap_kernel") return quantum_value(e);
@@ -2254,7 +2303,7 @@ class Generator {
       const Type packed = fn == "pack" ? arg_type(0) : (t.elem ? *t.elem : make(K::Any));
       const std::string layout = "([]() -> const Value& { static const Value shape = cf::layout(" + quote(pack_layout(packed, info_)) +
                                  "); return shape; }())";
-      return convert({"ctx.builtin(" + quote(fn) + ", " + builtin_args({take(arg(0), make(K::Any)).text, layout}) + ", " + sp + ")", true},
+      return convert({built_in(fn, builtin_args({take(arg(0), make(K::Any)).text, layout}), sp), true},
                      make(K::Any), t, e.span);
     }
 
@@ -2263,7 +2312,7 @@ class Generator {
     // of bytes is not copied on its way in.
     std::vector<std::string> args;
     for (const ExprPtr& a : e.args) args.push_back(take(*a, make(K::Any)).text);
-    return convert({"ctx.builtin(" + quote(fn) + ", " + builtin_args(args) + ", " + sp + ")", true}, make(K::Any), t, e.span);
+    return convert({built_in(fn, builtin_args(args), sp), true}, make(K::Any), t, e.span);
   }
 
   // --- statements ---------------------------------------------------------------------------
@@ -2287,6 +2336,7 @@ class Generator {
     const std::string sp = span(s.span);
     line("{");
     ++indent_;
+    qubits_ = true;
     line("cf::QStmt q_;");
     const auto operands = [&] {
       for (const ExprPtr& o : s.operands) line("q_.operands.push_back(" + boxed(*o).text + ");");
@@ -2749,6 +2799,7 @@ class Generator {
       case Stmt::Kind::Barrier:
       case Stmt::Kind::Channel: quantum_stmt(s); break;
       case Stmt::Kind::Box: {
+        qubits_ = true;
         line("ctx.box_begin(" + boxed(*s.value).text + ", " + sp + ");");
         straight(*s.body);
         line("ctx.box_end(" + sp + ");");
@@ -3632,6 +3683,9 @@ class Generator {
   const ProgramInfo& info_;
   const bool library_;  ///< `conforma build --lib`: no `main`; C and JavaScript call the exported functions
   std::string out_;
+  std::set<std::string> built_ins_;       ///< the runtime's built-ins the code calls by name
+  bool qubits_ = false;                   ///< the code sends something to the quantum machine
+  std::map<int, std::set<int>> lines_;    ///< by file: the lines the code hands the runtime a place on
   int indent_ = 0;
   std::vector<std::map<std::string, Local>> scopes_;
   Plan plan_;                                  ///< while plan_moves reads a body

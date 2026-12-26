@@ -1,10 +1,11 @@
 // The library side of compiled programs (conforma/native.hpp), driven by programs written
-// here by hand as `conforma build` would generate them: a program's files, its actors and
-// its first statements. What a compiled program reaches only when something fails.
+// here by hand as `conforma build` would generate them: a program's declarations, its actors
+// and its first statements. What a compiled program reaches only when something fails.
 #include <pthread.h>
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "conforma/ast.hpp"
 #include "conforma/engine.hpp"
 #include "conforma/native.hpp"
 #include "test_framework.hpp"
@@ -42,8 +44,13 @@ std::string errors(const std::vector<Diagnostic>& diagnostics) {
   return out;
 }
 
-void add_source(native::Program& program, const std::string& text) {
-  program.sources.files.push_back(SourceFile{"cov_b.conforma", text, {}});
+/// The declarations of `text`, as `conforma build` writes them into the program.
+void declare(native::Program& program, const std::string& text) {
+  static std::deque<std::string> kept;  // the program holds views of the bytes, as compiled code holds its literals
+  std::vector<Diagnostic> diagnostics;
+  const auto parsed = parse(text, diagnostics);
+  CHECK_MSG(diagnostics.empty(), errors(diagnostics));
+  program.declarations = kept.emplace_back(pack_declarations(*parsed));
 }
 
 /// An actor whose handlers are written here: `Hi` takes one argument, `Boom` throws what is
@@ -77,7 +84,7 @@ const char* const kActors =
 
 native::Program actors_program(void (*main)(native::Ctx&)) {
   native::Program program;
-  add_source(program, kActors);
+  declare(program, kActors);
   program.actors.push_back(native::ActorEntry{"A", [] { return std::unique_ptr<native::NativeActor>(new HandActor()); }, {}});
   program.actors.push_back(native::ActorEntry{"Boss", [] { return std::unique_ptr<native::NativeActor>(new HandActor("escalate")); }, {}});
   program.actors.push_back(native::ActorEntry{"W", [] { return std::unique_ptr<native::NativeActor>(new HandActor()); }, {}});
@@ -98,7 +105,6 @@ TEST(cov_b_native, the_helpers_of_compiled_code) {
 
 TEST(cov_b_native, a_main_that_throws_what_is_not_a_failure) {
   native::Program program;
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx&) { throw std::logic_error("not a run-time error"); };
   Engine engine;
   std::vector<Diagnostic> diagnostics;
@@ -112,7 +118,6 @@ TEST(cov_b_native, a_main_that_throws_what_is_not_a_failure) {
   CHECK_MSG(errors(found) == "E0900 line 0: not a run-time error\n", errors(found));
 
   native::Program failing;
-  add_source(failing, "print(0);\n");
   failing.main = [](native::Ctx&) { throw native::Failure("stopped here", Span{1, 1, 0}); };
   Engine third;
   std::vector<Diagnostic> more;
@@ -160,7 +165,6 @@ TEST(cov_b_native, compiled_actors_that_fail) {
 TEST(cov_b_native, a_compiled_program_started_with_arguments) {
   static std::atomic<int> runs{0};
   native::Program program;
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx& ctx) {
     runs.fetch_add(1);
     ctx.tell(RuntimeValue(ActorId{"W", "w"}), "Boom", {}, Span{});  // a failure that reaches the root, reported
@@ -181,7 +185,6 @@ TEST(cov_b_native, a_compiled_program_started_with_arguments) {
 
 TEST(cov_b_native, a_compiled_main_that_returns_an_error) {
   native::Program program;
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx& ctx) {
     RecordV err;  // Err("gave up") of a Result<Unit, String>
     err.tag = 1;
@@ -196,7 +199,6 @@ TEST(cov_b_native, a_compiled_main_that_returns_an_error) {
 TEST(cov_b_native, compiled_code_writes_a_list_of_numbers_as_bytes) {
   // Compiled code may hand `write` its bytes as a list of numbers.
   native::Program program;
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx& ctx) {
     const RuntimeValue err = ctx.builtin("stderr", {}, Span{});
     ValueList bytes{RuntimeValue(std::int64_t{104}), RuntimeValue(std::int64_t{105}), RuntimeValue(std::int64_t{10})};
@@ -229,7 +231,6 @@ TEST(cov_b_native, compiled_code_hands_vectors_and_lists_to_the_runtime) {
   static std::string seen;
   seen.clear();
   native::Program program;
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx& ctx) {
     const RuntimeValue v(std::vector<double>{4.0, 9.0});
     const auto text = [](const RuntimeValue& x) { return x.to_string(); };
@@ -272,7 +273,7 @@ TEST(cov_b_native, an_opened_program_activates_its_actors_with_their_fields_afte
   // open_native has returned and freed the copy of the program it registered them from: each actor holds its own
   // list of fields. The memory that copy used is taken back and overwritten before the actor is first asked.
   native::Program program;
-  add_source(program, "actor S {\n  state count: Int = 0;\n  state name: String = \"\";\n  on Hi(n: Int) { }\n}\n");
+  declare(program, "actor S {\n  state count: Int = 0;\n  state name: String = \"\";\n  on Hi(n: Int) { }\n}\n");
   program.actors.push_back(native::ActorEntry{"S", [] { return std::unique_ptr<native::NativeActor>(new StatefulActor()); },
                                               {StateField{"count", "Int", 1}, StateField{"name", "String", 2}}});
   program.main = [](native::Ctx&) {};
@@ -292,7 +293,6 @@ TEST(cov_b_native, an_opened_program_activates_its_actors_with_their_fields_afte
 namespace {
 std::atomic<int> g_small_stack{0};
 void build_actors_for_stack(native::Program& program) {
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx&) {};
 }
 void* call_on_a_small_stack(void*) {
@@ -328,7 +328,6 @@ void build_actors(native::Program& program) {
   program = actors_program([](native::Ctx&) {});
 }
 void build_broken(native::Program& program) {
-  add_source(program, "print(0);\n");
   program.main = [](native::Ctx&) { throw std::logic_error("did not start"); };
 }
 
@@ -384,4 +383,61 @@ TEST(cov_b_native, exported_calls_in_the_wrong_order) {
   }
   conforma_close();
   CHECK(conforma_result() != nullptr || native::export_result().empty());
+}
+
+TEST(cov_b_native, the_declarations_a_program_carries_are_those_it_was_built_from) {
+  const std::string source =
+      "system { seed: 3, threads: 0, ask_timeout: 2s }\n"
+      "quantum { backend: density, max_qubits: 6, depolarizing: 0.01, t1: 50us }\n"
+      "space S { dim: 3, model: elliptic, M: 8, kappa: -(-1.5) }\n"
+      "gate flip(t: Angle, a, b) { ctrl @ rz(t / 2.0) a, b; inv @ s a; pow(2) @ x b; }\n"
+      "defcal x(a) [duration: 20ns] { rz(pi) a; }\n"
+      "defcal cx(a, b) [duration: 40ns, depolarizing: 0.02];\n"
+      "actor A [mailbox: 4] { on Hi() { } }\n"
+      "def f() { }\n";
+  std::vector<Diagnostic> diagnostics;
+  const auto program = parse(source, diagnostics);
+  if (!diagnostics.empty()) {
+    CHECK_MSG(false, errors(diagnostics));
+    return;
+  }
+  std::vector<Span> places;
+  const std::string bytes = pack_declarations(*program, &places);
+  const auto again = unpack_declarations(bytes);
+  // Everything the runtime sets up, in the order written, and not the function, which is C++ in a compiled program.
+  CHECK_EQ(again->items.size(), program->items.size() - 1);
+  CHECK_EQ(pack_declarations(*again), bytes);
+  CHECK(!places.empty());
+  for (const Span& place : places) CHECK(place.line >= 1 && place.line <= 7);
+  // Bytes that were not written by it: every shorter piece is an end inside a declaration or fewer of them.
+  std::size_t whole = 0;
+  for (std::size_t n = 0; n < bytes.size(); ++n) {
+    const std::string piece = bytes.substr(0, n);
+    const std::string why = failure_of([&] { (void)unpack_declarations(piece); });
+    CHECK(why == "<nothing thrown>" || why == "the declarations of the program are cut short");
+    whole += why == "<nothing thrown>" ? 1 : 0;
+  }
+  CHECK_EQ(whole, again->items.size());  // no bytes, and an end after each declaration but the last
+  CHECK_EQ(failure_of([] { (void)unpack_declarations(std::string("\x7e\x00\x01\x01\x01\x00", 6)); }),
+           std::string("the declarations of the program hold a kind that is none"));
+}
+
+TEST(cov_b_native, a_program_built_without_a_part_of_the_runtime_says_which_built_in_it_misses) {
+  // `conforma build` names the parts a program uses, so no program it makes comes here.
+  static std::string seen;
+  const auto run = [](std::vector<native::Part> parts) {
+    seen.clear();
+    native::Program program;
+    program.parts = std::move(parts);
+    program.main = [](native::Ctx& ctx) {
+      seen = failure_of([&] { seen = ctx.builtin("ga_rev", {RuntimeValue(std::vector<double>(32, 1.0))}, Span{}).to_string(); });
+    };
+    Engine engine;
+    std::vector<Diagnostic> diagnostics;
+    CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
+    return seen;
+  };
+  CHECK_EQ(run({}), std::string("the program was built without the part of the runtime that has `ga_rev`"));
+  const std::string with = run({&native::algebra});
+  CHECK_MSG(with.find("without the part") == std::string::npos, with);
 }

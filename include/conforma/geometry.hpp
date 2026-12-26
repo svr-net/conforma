@@ -58,6 +58,7 @@
 #include <vector>
 
 #include "conforma/common.hpp"
+#include "conforma/map.hpp"
 
 namespace conforma {
 
@@ -658,7 +659,7 @@ class EcHnsw {
   /// The number of edges.
   std::size_t edge_count() const noexcept { return edge_count_; }
   /// The name of a tag by its id.
-  const std::string& tag_name(std::uint32_t tag) const { return tag_names_.at(tag); }
+  std::string_view tag_name(std::uint32_t tag) const { return tag_names_.name_at(tag); }
 
   // --- the graph, for reasoning -----------------------------------------------------
   /// Breadth-first over the live entries of layer 0 from `start`, at most `hops` links
@@ -806,6 +807,8 @@ class EcHnsw {
   inline void set_grade(std::uint32_t id, std::uint8_t grade);
   inline const std::uint32_t* block0(std::uint32_t id) const;
   inline std::uint32_t* block0_w(std::uint32_t id);
+  /// The words of the links of `id` on `layer`: the count, then the ids.
+  inline std::uint32_t* block_w(std::uint32_t id, int layer);
   /// The links of `id` on `layer` (at most its level): *count ids from the pointer.
   inline const std::uint32_t* links(std::uint32_t id, int layer, std::size_t* count) const;
   const std::uint32_t* upper_links(std::uint32_t id, int layer, std::size_t* count) const;
@@ -861,6 +864,8 @@ class EcHnsw {
                            std::uint32_t tag, std::vector<Cand>& out) const;
   bool has_tag(std::uint32_t id, std::uint32_t tag) const noexcept;
   std::uint32_t tag_id(const std::string& tag) const noexcept;
+  std::uint32_t id_of(Label label) const;    ///< the live node of a label, else kNone
+  void know_labels();                        ///< makes ids_ again, with room for as many more
   std::uint32_t node_of(Label label) const;  ///< throws std::invalid_argument when unknown
   double clamp_radius(double radius) const;
   CapRelation relation_of(std::uint32_t a, std::uint32_t b, double d) const noexcept;
@@ -890,10 +895,12 @@ class EcHnsw {
   bool route_conformal_ = false;     ///< route_ is that of d_EC (else d_E)
   std::size_t dim_ = 0;
   std::size_t stride0_ = 0;  ///< words of a node's links on layer 0: the count, then M_max0 ids
+  std::size_t stride_ = 0;   ///< and on each layer above it: the count, then M_max ids
   std::uint32_t count_ = 0;  ///< node ids given out: 0 .. count_ - 1
   /// The spans, one slot each (a slot stays where it is; its span may be out of memory).
   mutable std::vector<std::unique_ptr<Slot>> slots_;
-  std::unordered_map<Label, std::uint32_t> by_label_;
+  std::vector<Label> labels_;  ///< by node id: they stay in memory when a span goes
+  SlotTable ids_;              ///< the node ids by their labels, the removed ones too
   // The router channels: channel 0 is the one graph of an index without channels; with
   // channels, channel g holds the entries of grade g. Each has its entry point, its top level
   // and its count of live entries; max_level_ is the top level of all of them.
@@ -906,8 +913,7 @@ class EcHnsw {
   std::size_t tombstones_ = 0;
   Rng rng_;
   // Tags: the names in the order of first use; each node holds the ids of its own, sorted.
-  std::vector<std::string> tag_names_;
-  std::unordered_map<std::string, std::uint32_t> tag_ids_;
+  NameTable tag_names_;
   /// The id of a tag, given one when it is new.
   std::uint32_t intern_tag(const std::string& tag);
   /// An edge as one end keeps it: the other end and the tag.
@@ -945,7 +951,7 @@ class EcHnsw {
   std::size_t apply_edge(const EdgeOp& op);
   /// The edges of a node that goes, removed (and written down for the next save).
   void drop_edges(std::uint32_t id);
-  std::vector<std::vector<std::uint32_t>> tag_members_;  ///< by tag id: the nodes with the tag
+  std::vector<ShortList<std::uint32_t>> tag_members_;  ///< by tag id: the nodes with the tag
   void rebuild_tag_members();
   // Nodes that have had a radius > 0 (the scans of the caps look only at these).
   std::vector<std::uint32_t> cap_ids_;
@@ -990,12 +996,12 @@ class EcHnsw {
   inline Grade grade_at(std::uint32_t id) const;
   /// The grade of what a link leads to, without a look at the entry when the link carries it.
   inline Grade link_grade(const MeetRef& link) const;
-  inline const std::vector<MeetRef>& meet_list(std::uint32_t id) const;
-  inline std::vector<MeetRef>& meet_list_w(std::uint32_t id);
-  inline const std::vector<EdgeRef>& out_list(std::uint32_t id) const;
-  inline const std::vector<EdgeRef>& in_list(std::uint32_t id) const;
-  inline std::vector<EdgeRef>& out_list_w(std::uint32_t id);
-  inline std::vector<EdgeRef>& in_list_w(std::uint32_t id);
+  inline const ShortList<MeetRef>& meet_list(std::uint32_t id) const;
+  inline ShortList<MeetRef>& meet_list_w(std::uint32_t id);
+  inline const ShortList<EdgeRef>& out_list(std::uint32_t id) const;
+  inline const ShortList<EdgeRef>& in_list(std::uint32_t id) const;
+  inline ShortList<EdgeRef>& out_list_w(std::uint32_t id);
+  inline ShortList<EdgeRef>& in_list_w(std::uint32_t id);
   void need_channels(const char* what) const;
   /// The node of a new entry of a channel (no links yet), its level from the key.
   std::uint32_t add_graded(Label label, const Vec& unit, Grade grade, std::uint64_t key);

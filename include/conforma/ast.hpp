@@ -40,11 +40,6 @@ struct Span {
 struct SourceFile {
   std::string name;
   std::string text;
-  /// The imports of the file that name a package (`import "geometry:shapes";`), each with
-  /// the index of the file it was found as: a package's place is read from its
-  /// `conforma.package` when the program is loaded, and these keep it for a program that
-  /// is parsed again later (a compiled one), where no manifest is read.
-  std::vector<std::pair<std::string, int>> packages;
 };
 /// The files of one program. `files[0]` is the file it starts in; every file it
 /// imports, directly or through another, follows once.
@@ -555,7 +550,7 @@ struct Program {
   std::vector<Item> items;
   std::vector<std::string> trailing_comments;
   /// The names that are not known in every file, once the program's files are joined
-  /// (load_program, parse_sources, join_library); none for a single parsed text.
+  /// (load_program, join_library); none for a single parsed text.
   std::shared_ptr<const ModuleNames> names;
 };
 
@@ -578,10 +573,12 @@ using FileReader = std::function<bool(const std::string& path, std::string& text
 /// `name` is how the starting file is reported (default: its path).
 std::unique_ptr<ast::Program> load_program(const std::string& path, const FileReader& read, SourceSet& sources,
                                            std::vector<Diagnostic>& diagnostics, const std::string& name = {});
-/// The same from files already read (a compiled program carries its sources): parses
-/// `sources.files` in order and joins them. Imports of files are not followed; the
-/// library modules the files import join them.
-std::unique_ptr<ast::Program> parse_sources(const SourceSet& sources, std::vector<Diagnostic>& diagnostics);
+/// The declarations of a checked program that the runtime itself sets up - settings, spaces, gates, calibrations, the
+/// options of actors - as bytes, which a compiled program carries and reads back when it starts. Their places are added
+/// to `places`: an error while the program starts points at one of them.
+std::string pack_declarations(const ast::Program& program, std::vector<Span>* places = nullptr);
+/// Those declarations again. Throws std::runtime_error on bytes pack_declarations did not write.
+std::unique_ptr<ast::Program> unpack_declarations(std::string_view bytes);
 /// A chunk of text is a program without files. The library modules it imports
 /// (`import "std:list";`) join it in front of its own declarations and those imports are
 /// taken out; an import of a file stays, for the checker to refuse. A module named in

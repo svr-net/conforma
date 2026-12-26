@@ -13,17 +13,17 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" aria-current="page" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Modules, effects and I/O</h1>
-<p class="lede">Programs of several files and packages, constants, <code>main</code> and its exit status, the effects a signature declares, files read a piece at a time, and the diagnostics the checker gives.</p>
+<p class="lede">Programs of several files and packages, constants, <code>main</code>, effects, files read a piece at a time, and the checker's diagnostics.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#modules">Several files</a><a href="#private">Private names and fields</a><a href="#packages">Packages</a><a href="#constants">Constants</a><a href="#main">main and the exit status</a><a href="#effects">Effects</a><a href="#files">Files and streams</a><a href="#diagnostics">Diagnostics</a><a href="#codes">The codes</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="modules">Several files</h2>
-<p><code>import "path.conforma";</code> joins another file's declarations to the program; the path is taken from the directory of the file that holds the import, and a file imported from several places is read once. An imported file holds declarations only (E0212). <code>import "path.conforma" as name;</code> reaches the file's declarations by that name - <code>name.area(...)</code>, <code>name.LIMIT</code>, the type <code>name.Circle</code> - without joining them to the names every file knows, so they clash with no other file's.</p>
+<p><code>import "path.conforma";</code> joins another file's declarations; the path starts from the importing file, and a file is read once. An imported file holds declarations only (E0212). With <code>as name</code> they are reached by that name, <code>name.area(...)</code>, and clash with no other file's.</p>
 <figure class="code">
 <figcaption><a href="examples/modules_main.conforma">modules_main.conforma</a><span>conforma run modules_main.conforma</span></figcaption>
 <pre data-example="modules_main"><code>import "shapes.conforma" as shapes;
@@ -65,10 +65,10 @@ def perimeter(s: Square) -&gt; Float {
 }
 </code></pre>
 </figure>
-<p>A file offers the files it imports by name: when <code>geo.conforma</code> holds <code>import "shapes.conforma" as shapes;</code>, a file that imports it as <code>geo</code> reaches <code>geo.shapes.area(c)</code>. <code>private import "words.conforma" as words;</code> keeps the name to its own file. Actors, spaces and gates are the program's: each has one name in every file.</p>
+<p>A file offers the files it imports by name: <code>geo.shapes.area(c)</code>. <code>private import</code> keeps the name to its own file. Actors, spaces and gates have one name in every file.</p>
 
 <h3 id="private">Private names and fields</h3>
-<p><code>private</code> in front of a <code>def</code>, a <code>const</code>, a <code>struct</code> or an <code>enum</code> makes it known in its own file only. <code>private</code> in front of a field keeps the field to the file that declares the struct: there it is read, changed and built like any other; elsewhere reading it, changing it or building the struct is E0326. A file keeps what holds its values together this way:</p>
+<p><code>private</code> keeps a <code>def</code>, a <code>const</code>, a <code>struct</code> or an <code>enum</code> to its own file, and a field to the file that declares the struct: elsewhere reading it, changing it or building the struct is E0326.</p>
 <figure class="code">
 <figcaption><a href="examples/private_fields.conforma">private_fields.conforma</a><span>conforma run private_fields.conforma</span></figcaption>
 <pre data-example="private_fields"><code>struct Tally {
@@ -106,7 +106,7 @@ print(tally.share("a"), tally.share("z"));
 <pre data-output="private_fields.out"><code>0.5 0
 </code></pre>
 </figure>
-<p>The library is imported the same way: with <code>import "std:list" as list;</code> the module keeps its names to itself, and the program may have a <code>sort</code> of its own.</p>
+<p><code>import "std:list" as list;</code> keeps the module's names to itself, so the program may have a <code>sort</code> of its own.</p>
 <figure class="code">
 <figcaption><a href="examples/import_named.conforma">import_named.conforma</a><span>conforma run import_named.conforma</span></figcaption>
 <pre data-example="import_named"><code>import "std:list" as list;
@@ -138,10 +138,10 @@ needs text =0.3.1
 </code></pre>
 <ul>
 <li><code>name</code>: letters, digits and <code>_</code> (<code>std</code> is the library's); <code>version</code>: three whole numbers.</li>
-<li><code>needs NAME VERSIONS</code>: <code>1.2</code> takes 1.2.0 and the later versions before 2.0.0; before 1.0 the second number is the one that may change what a package offers (<code>0.3</code> takes 0.3.0 up to before 0.4.0); <code>0.0.3</code> and <code>=1.2.3</code> take that one version only.</li>
+<li><code>needs NAME VERSIONS</code>: <code>1.2</code> takes 1.2.0 up to before 2.0.0, <code>0.3</code> takes 0.3.0 up to before 0.4.0, <code>0.0.3</code> and <code>=1.2.3</code> that one version.</li>
 <li><code>import "geometry:shapes" as shapes;</code> imports <code>shapes.conforma</code> of the package <code>geometry</code>; what follows the <code>:</code> is a path inside the package's directory.</li>
-<li>The package of a program is the nearest directory with a <code>conforma.package</code> from its first file upwards; the packages it needs are the directories <code>packages/NAME</code> beside that manifest. Nothing fetches them from a network, and a program holds one version of each; every <code>needs</code> line of every package is checked against it.</li>
-<li>Refused (E0215): a version a <code>needs</code> line does not take, a package the importing file's own package does not need, a path that leaves the package, a manifest that says what it may not.</li>
+<li>A program's package is the nearest directory upwards with a <code>conforma.package</code>; those it needs are in <code>packages/NAME</code> beside it. Nothing is fetched from a network, and a program holds one version of each.</li>
+<li>Refused (E0215): a version no <code>needs</code> line takes, a package not needed, a path that leaves the package.</li>
 </ul>
 <pre data-lang="text"><code>app/
   conforma.package            name app, version 0.1.0, needs geometry 1.2
@@ -159,7 +159,7 @@ needs text =0.3.1
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="constants">Constants</h2>
-<p><code>const NAME = value;</code> names a number, a Bool, a String, an angle, a duration, or a list, an array or a map of them, that never changes. Its value is built from literals, lists, maps, other constants, operators and number conversions (E0318), and it is known in every function, handler and file. Nothing changes a constant (E0307); <code>var xs = K;</code> makes a copy that can change. A list or a map constant is built once, when the program starts, and read where it is: <code>K[i]</code> and <code>f(K)</code> copy nothing.</p>
+<p><code>const NAME = value;</code> is built from literals, lists, maps, other constants, operators and conversions (E0318), known everywhere and never changed (E0307). It is made once and read where it is: <code>K[i]</code> copies nothing.</p>
 <figure class="code">
 <figcaption><a href="examples/consts.conforma">consts.conforma</a><span>conforma run consts.conforma</span></figcaption>
 <pre data-example="consts"><code>const KIB = 1024;
@@ -187,7 +187,7 @@ def main() {
 </div></section>
 <section class="band"><div class="in">
 <h2 id="main">main and the exit status</h2>
-<p>A program that declares <code>main</code> starts there and has no statements of its own. <code>main</code> takes nothing or the program's arguments (<code>args: List&lt;String&gt;</code>), and returns nothing, an <code>Int</code> - the exit status, 0 .. 255 - or a <code>Result&lt;Unit, String&gt;</code>: an <code>Err</code> is reported on standard error and the status is 1. <code>args()</code> gives the arguments anywhere.</p>
+<p><code>main</code> takes nothing or <code>args: List&lt;String&gt;</code>, and returns nothing, an <code>Int</code> (the exit status, 0 to 255) or a <code>Result&lt;Unit, String&gt;</code>, whose <code>Err</code> is reported with status 1. <code>args()</code> gives the arguments anywhere.</p>
 <figure class="code">
 <figcaption><a href="examples/exit_status.conforma">exit_status.conforma</a><span>conforma run exit_status.conforma</span></figcaption>
 <pre data-example="exit_status"><code>// main returns an Int: the exit status of the program, 0 .. 255.
@@ -234,7 +234,7 @@ def main() -&gt; Result&lt;Unit, String&gt; {
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="effects">Effects</h2>
-<p>A function's effects are part of its signature. A function may only do what its effects allow, including through the functions it calls; the checker reports the first thing that goes beyond them (E0401) and says what to add. A handler of an actor has <code>actor_io</code> unless it declares its own list. The top level may do everything.</p>
+<p>A function does only what its signature's effects allow, through the functions it calls too; the checker names the first thing beyond them (E0401). A handler has <code>actor_io</code> unless it says otherwise; the top level may do everything.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Effect</th><th>What needs it</th></tr></thead>
 <tbody>
@@ -329,7 +329,7 @@ through an actor:   closest to z is z
 </div></section>
 <section class="band"><div class="in">
 <h2 id="files">Files and streams</h2>
-<p>A file is read and written a piece at a time, of a size the program chooses, so the memory a program uses does not grow with the file it works on. Every operation needs <code>io</code> and answers with a <code>Result</code> whose error names the file and what the operating system said.</p>
+<p>A file is read and written a piece at a time, so memory does not grow with it. Every operation needs <code>io</code> and gives a <code>Result</code>.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Call</th><th>Gives</th></tr></thead>
 <tbody>
@@ -384,8 +384,8 @@ def main() -&gt; Result&lt;Unit, String&gt; with io {
 <pre data-output="files.out"><code>1000 8890 true
 </code></pre>
 </figure>
-<p><code>save</code> is how a file is replaced safely: written under another name, forced to the device, then given its name, so a reader sees the old file or the new one, never half of one. A <code>File</code> stays in the function that opened it, or goes to a function as an argument; it is not a field and not part of a message.</p>
-<p>Directories, the environment and random bytes need <code>io</code> too: <code>list_dir(path)</code> (the names in the order of their bytes), <code>make_dir(path)</code>, <code>remove_dir(path)</code>, <code>is_dir(path)</code>, <code>modified_ms(path)</code>, <code>env(name)</code> (an <code>Option&lt;String&gt;</code>) and <code>random_bytes(n)</code> (from <code>/dev/urandom</code>). The clocks <code>clock_ns()</code> and <code>unix_ms()</code> are in <a href="library.html#time"><code>std:time</code></a>.</p>
+<p><code>save</code> replaces a file safely: a reader sees the old one or the new one. A <code>File</code> stays in the function that opened it or goes to one as an argument.</p>
+<p>Directories, the environment and random bytes are <a href="reference.html#files">built in</a> too; the clocks are in <a href="library.html#time"><code>std:time</code></a>.</p>
 <figure class="code">
 <figcaption><a href="examples/dirs.conforma">dirs.conforma</a><span>conforma run dirs.conforma</span></figcaption>
 <pre data-example="dirs"><code>// A directory and everything in it, or a file.
@@ -499,7 +499,7 @@ effect_leak.conforma:22:5: error[E0401]: a tell (`!`) needs the effect actor_io,
     = hint: add `with actor_io, approx_route` to the handler `Quiet.Ping`, or move this out of it
 </code></pre>
 </figure>
-<p><code>conforma check --json</code> prints one JSON object per diagnostic (<code>severity</code>, <code>code</code>, <code>message</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>len</code>, <code>hint</code>). A fault while the program runs is E0900, with the line:</p>
+<p><code>conforma check --json</code> prints one JSON object per diagnostic. A fault while the program runs is E0900, with the line:</p>
 <figure class="code">
 <figcaption><a href="examples/runtime_error.conforma">runtime_error.conforma</a><span>conforma run runtime_error.conforma</span></figcaption>
 <pre data-example="runtime_error"><code>// A fault of the program itself stops it: E0900, with the line, and exit status 1.
@@ -531,7 +531,7 @@ print(ns[3]);
 <tr><td>E0301, E0308</td><td>a value of another space; the wrong number of coordinates</td></tr>
 <tr><td>E0306</td><td>a setting that does not exist or has a wrong value</td></tr>
 <tr><td>E0310</td><td><code>break</code> or <code>continue</code> outside a loop</td></tr>
-<tr><td>E0311</td><td><code>match</code>: a value or variant without a case, a case never reached, a pattern that does not fit, ways of a case that name different values, more than 256 ways</td></tr>
+<tr><td>E0311</td><td><code>match</code>: a value without a case, a case never reached, a pattern that does not fit</td></tr>
 <tr><td>E0312, E0313</td><td>a value whose type is not known (<code>None</code>, <code>[:]</code>, <code>par_map()</code>, <code>unpack(...)</code>, ...); a <code>try</code> where the function cannot leave with it</td></tr>
 <tr><td>E0314</td><td>a struct or an enum that cannot hold what it declares, or never ends</td></tr>
 <tr><td>E0315</td><td><code>append</code>, <code>pop</code>, <code>clear</code>, <code>erase</code> inside a larger expression</td></tr>
@@ -565,16 +565,7 @@ print(ns[3]);
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html" aria-current="page">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

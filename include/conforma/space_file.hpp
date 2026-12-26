@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -82,7 +83,7 @@ class Out {
   void u64(std::uint64_t x);
   void i32(std::int32_t x) { u32(static_cast<std::uint32_t>(x)); }
   void f64(double x);
-  void str(const std::string& s);
+  void str(std::string_view s);
   /// Writes x over the four bytes at `at` (a count known only after what follows it).
   void patch_u32(std::size_t at, std::uint32_t x);
   const std::vector<std::uint8_t>& bytes() const noexcept { return b_; }

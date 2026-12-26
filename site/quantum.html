@@ -13,12 +13,12 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" aria-current="page" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Quantum operations</h1>
-<p class="lede">Quantum statements in the style of OpenQASM 3 are part of the language: qubits, gates and gate definitions, modifiers, measurement that steers what happens next, timing and noise. They run on the engine's simulators, and the circuit that ran can be written out as OpenQASM 3.</p>
+<p class="lede">Qubits, gates, modifiers, measurement that steers what follows, timing and noise, in the style of OpenQASM 3, on built-in simulators; the circuit that ran can be written out as OpenQASM 3.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#gates">Qubits, gates and measurement</a><a href="#affine">Qubits are affine</a><a href="#timing">Timing</a><a href="#noise">Noise</a><a href="#kernels">Quantum kernels</a><a href="#qasm">Exporting OpenQASM 3</a><a href="#whole-program">A whole program</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
@@ -58,13 +58,13 @@ true
 </code></pre>
 </figure>
 <ul>
-<li><code>qubit()</code> and <code>qreg(n)</code> allocate qubits in state 0. They are released at the end of their scope, and also when a function, a handler or a top-level chunk ends in an error.</li>
-<li>Gates are statements: <code>h x y z s sdg t tdg id</code>, <code>rx(a) ry(a) rz(a) p(a)</code>, <code>u(a, b, c)</code>, <code>cx</code> (also <code>cnot</code>), <code>cz</code>, <code>swap</code>, <code>iswap</code>, <code>ccx</code> (also <code>toffoli</code>), <code>gphase(a)</code>, and the gates a program declares with <code>gate name(parameters, qubits) { ... }</code>.</li>
+<li><code>qubit()</code> and <code>qreg(n)</code> give qubits in state 0, released at the end of their scope.</li>
+<li>Gates are statements: <code>h x y z s sdg t tdg id</code>, <code>rx ry rz p</code> of an angle, <code>u(a, b, c)</code>, <code>cx</code>, <code>cz</code>, <code>swap</code>, <code>iswap</code>, <code>ccx</code>, <code>gphase(a)</code>, and those a program declares with <code>gate name(parameters, qubits) { ... }</code>.</li>
 <li>Modifiers stand before a gate and combine: <code>ctrl @</code>, <code>ctrl(n) @</code>, <code>negctrl @</code>, <code>inv @</code>, <code>pow(k) @</code>. The controls are the first operands.</li>
 <li><code>measure q</code> gives a <code>CBit</code>, <code>measure r</code> a <code>CReg</code>. The result can steer what happens next (<code>if (bit == 1) { x t; }</code>).</li>
-<li><code>prob(q)</code> is the probability of reading 1, and <code>expect("ZZ", r)</code> the expectation value of a Pauli string. Both are read from the simulated state, so they are exact numbers (of a noisy state, when noise is configured).</li>
+<li><code>prob(q)</code> is the probability of reading 1, <code>expect("ZZ", r)</code> the expectation of a Pauli string, both exact, read from the simulated state.</li>
 </ul>
-<p>Quantum work has the effect <code>quantum_stochastic</code>: a function that measures says so in its signature (see <a href="programs.html#effects">effects</a>). The <code>quantum { }</code> settings give the simulator (<code>backend: statevector</code>, the default, or <code>density</code>), the <code>seed</code> that makes a run repeatable, <code>shots</code> and <code>max_qubits</code> (at most 24: the state vector holds 2^n complex numbers and the density matrix 4^n).</p>
+<p>Measuring has the effect <code>quantum_stochastic</code>. The <code>quantum { }</code> settings give the simulator (<code>statevector</code> or <code>density</code>), the <code>seed</code>, <code>shots</code> and <code>max_qubits</code> (at most 24).</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="affine">Qubits are affine</h2>
@@ -77,7 +77,7 @@ true
 <li>a qubit measured on one branch of an <code>if</code>, or in an earlier pass of a loop, counts as "maybe measured" afterwards (E0505);</li>
 <li>a qubit cannot be put in a list or printed (E0506), nor sent in a message (E0703).</li>
 </ul>
-<p>Indices the checker cannot follow (<code>r[i]</code> with a computed <code>i</code>) are checked when the program runs, with the same rules. Here is the repository's <code>examples/errors/qubit_reuse.conforma</code>, and what <code>conforma check</code> says about it:</p>
+<p>An index the checker cannot follow is checked when the program runs. What <code>conforma check</code> says about <code>examples/errors/qubit_reuse.conforma</code>:</p>
 <figure class="code">
 <figcaption><a href="examples/qubit_reuse.conforma">qubit_reuse.conforma</a><span>conforma check qubit_reuse.conforma</span></figcaption>
 <pre data-example="qubit_reuse"><code>// Qubits are affine: one owner, no copies, and no use after measurement without a reset.
@@ -140,7 +140,7 @@ print("scheduled");
 scheduled
 </code></pre>
 </figure>
-<p>Each run of quantum statements is scheduled as soon as possible per qubit. Durations come from the timing model (50 ns for a one-qubit gate, 300 ns for two qubits, 600 ns for three, 1 us for measure and reset) unless a <code>defcal</code> gives a gate its own. <code>delay[d] q;</code> idles a qubit, <code>barrier</code> aligns its operands, <code>box [duration: d] { }</code> fixes the length of a block - a <code>Stretch</code> delay in it takes up the slack - and <code>durationof({ ... })</code> gives the length of a block without running it. Timing is nominal: pulses are not simulated.</p>
+<p>Statements are scheduled as soon as possible per qubit: 50 ns for one qubit, 300 for two, 600 for three, 1 us for measure and reset, unless a <code>defcal</code> says otherwise. <code>delay[d] q;</code> idles, <code>barrier</code> aligns, <code>box [duration: d] { }</code> fixes a length, a <code>Stretch</code> taking up the slack, and <code>durationof({ ... })</code> measures a block without running it. Pulses are not simulated.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="noise">Noise</h2>
@@ -169,7 +169,7 @@ print(expect("ZZ", r) &lt; 0.9);
 true
 </code></pre>
 </figure>
-<p><code>channel name(p) q;</code> applies one of the channels <code>depolarizing</code>, <code>amplitude_damping</code> and <code>phase_damping</code> with strength <code>p</code>. The statevector backend holds pure states only, so it refuses them instead of ignoring them: a <code>channel</code> statement is E0604 at check time, and noise settings stop the program when it starts. A <code>defcal</code> can also give one gate its own noise: <code>defcal cx(a, b) [duration: 220ns, depolarizing: 0.02];</code>.</p>
+<p><code>channel name(p) q;</code> applies <code>depolarizing</code>, <code>amplitude_damping</code> or <code>phase_damping</code>. The statevector backend holds pure states only and refuses them (E0604). A <code>defcal</code> can give one gate its own noise: <code>defcal cx(a, b) [duration: 220ns, depolarizing: 0.02];</code>.</p>
 <p>The repository's <code>examples/noise_program.conforma</code>:</p>
 <figure class="code">
 <figcaption><a href="examples/noise_program.conforma">noise_program.conforma</a><span>conforma run noise_program.conforma</span></figcaption>
@@ -255,7 +255,7 @@ print(abs(estimate - cos(dist(u, v)) * cos(dist(u, v))) &lt; 0.1);
 <pre data-output="quantum_kernel.out"><code>true
 </code></pre>
 </figure>
-<p><code>q_swap_kernel(u, v, S)</code> encodes two points as quantum states and estimates their overlap <code>|&lt;u|v&gt;|^2</code> with a swap test; in an elliptic space that is <code>cos^2</code> of their geodesic distance, so <code>u</code> and <code>-u</code> have kernel 1. <code>q_angle_sim(a, b)</code> does the same for two registers of equal size. With <code>shots: 0</code> (the default) the value is the exact probability; with <code>shots: N</code> it is an estimate from <code>N</code> runs. A swap-test kernel between two vectors of dimension <code>d</code> uses <code>2 * ceil(log2 d) + 1</code> qubits.</p>
+<p><code>q_swap_kernel(u, v, S)</code> estimates the overlap <code>|&lt;u|v&gt;|^2</code> of two points with a swap test: in an elliptic space <code>cos^2</code> of their distance. <code>q_angle_sim(a, b)</code> does it for two registers. <code>shots: 0</code> gives the exact probability, <code>shots: N</code> an estimate. Vectors of <code>d</code> numbers take <code>2 * ceil(log2 d) + 1</code> qubits.</p>
 <p>A hybrid query: the index proposes candidates (classical, approximate) and a quantum kernel re-ranks them (stochastic). This is the repository's <code>examples/hybrid_kernel.conforma</code>:</p>
 <figure class="code">
 <figcaption><a href="examples/hybrid_kernel.conforma">hybrid_kernel.conforma</a><span>conforma run hybrid_kernel.conforma</span></figcaption>
@@ -336,7 +336,7 @@ after turning one of them: 0.43
 </div></section>
 <section class="band"><div class="in">
 <h2 id="qasm">Exporting OpenQASM 3</h2>
-<p><code>conforma export-qasm program.conforma -o out.qasm</code> runs the program and writes the circuit that ran: the instructions, with the branches that were taken - not the program with its <code>if</code>s. In this program the measurement gave 1, so the <code>x</code> under the <code>if</code> is in the circuit:</p>
+<p><code>conforma export-qasm program.conforma -o out.qasm</code> runs the program and writes the circuit that ran, with the branches that were taken. Here the measurement gave 1, so the <code>x</code> under the <code>if</code> is in it:</p>
 <figure class="code">
 <figcaption><a href="examples/bell_qasm.conforma">bell_qasm.conforma</a><span>conforma run bell_qasm.conforma</span></figcaption>
 <pre data-example="bell_qasm"><code>quantum {
@@ -498,7 +498,7 @@ h takes 30ns and h then cx takes 250ns
 after the box: P(d = 1) = 0.5
 </code></pre>
 </figure>
-<p class="note">The simulators are the only quantum backends. Quantum results are draws: a run is repeatable through its seed, and an estimate from <code>N</code> shots has a standard error of about <code>1/sqrt(N)</code>.</p>
+<p class="note">Quantum results are draws: a seed repeats a run, and an estimate from <code>N</code> shots has a standard error of about <code>1/sqrt(N)</code>.</p>
 </div></section>
 <section class="band pager-band"><div class="in">
 <nav class="pager" aria-label="Previous and next page">
@@ -508,16 +508,7 @@ after the box: P(d = 1) = 0.5
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html" aria-current="page">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

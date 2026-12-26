@@ -17,10 +17,11 @@
 // qubits, bits, angles, durations, actor references, futures) are held as
 // RuntimeValue; `box` and `unbox` convert at that boundary.
 //
-// The binary carries its source text: the declarations in it (spaces, gates,
-// calibrations, `quantum` and `system` settings, actor options) are applied
-// at start-up exactly as the interpreter applies them, and a run-time error
-// is shown with its source line.
+// The binary carries what it needs and no more. Its declarations (spaces,
+// gates, calibrations, `quantum` and `system` settings, actor options) are
+// bytes, applied at start-up exactly as the interpreter applies them; the
+// parts of the runtime it uses are named in it, and the linker leaves the
+// others out; and of its source it has the lines a run-time error can be at.
 #pragma once
 
 #include <algorithm>
@@ -187,8 +188,27 @@ struct ActorEntry {
   std::vector<StateField> fields;  ///< the state, as its snapshot names it: name, type, shape
 };
 
+/// The parts of the runtime that not every program needs. A compiled program is linked with those it names in
+/// `Program::parts`, which `conforma build` finds out, and the linker leaves the code of the others out of it.
+struct Parts;
+using Part = void (*)(Parts&);
+void spaces(Parts& parts);    ///< `space`: the index, the conformal field, entities and queries
+void qubits(Parts& parts);    ///< the quantum machine, gates and calibrations
+void algebra(Parts& parts);   ///< `ga_...`
+void grammars(Parts& parts);  ///< `grammar_...`: a grammar learned from read sentences
+void links(Parts& parts);     ///< `links_...`: a dictionary of links
+
+/// The lines of one file that an error of the run can point at, each at its number (the others are empty).
+struct SourceText {
+  int file = 0;  ///< Span::file
+  std::string_view name;
+  std::string_view text;
+};
+
 struct Program {
-  SourceSet sources;  ///< the program's files: their declarations are applied at start-up
+  std::vector<SourceText> sources;
+  std::string_view declarations;  ///< the settings, spaces, gates and actors' options, as pack_declarations wrote them
+  std::vector<Part> parts;
   std::vector<ActorEntry> actors;
   void (*main)(Ctx&) = nullptr;
 };

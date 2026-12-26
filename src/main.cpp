@@ -343,7 +343,7 @@ int cmd_fmt(const Args& args) {
   std::vector<Diagnostic> diagnostics;
   const auto program = conforma::parse(source, diagnostics);
   if (conforma::has_errors(diagnostics)) {
-    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{args.file, source, {}}}}, args.json);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{args.file, source}}}, args.json);
     return 1;
   }
   const std::string formatted = conforma::format(*program);
@@ -497,6 +497,15 @@ std::string shell_quote(const std::string& text) {
   return out + "'";
 }
 
+/// The linker's options to leave out every section that nothing reaches, and the names of what is left.
+#if defined(__APPLE__)
+constexpr char kDropUnused[] = "-Wl,-dead_strip";
+constexpr char kDropNames[] = " -Wl,-x";
+#else
+constexpr char kDropUnused[] = "-Wl,--gc-sections";
+constexpr char kDropNames[] = " -s";
+#endif
+
 int cmd_build(const Args& args) {
   namespace fs = std::filesystem;
   const bool wasm = args.target == "wasm";
@@ -552,7 +561,9 @@ int cmd_build(const Args& args) {
   // -ffp-contract=off: each `*`, `+` and `-` rounds as the interpreter's does. Fused into one
   // multiply-add, `a * b - c` rounds once: clang does so by default (Emscripten's too, when it
   // works a constant out), g++ where the machine has the instruction.
-  const std::string flags = " -std=c++20 -O2 -ffp-contract=off -I" + shell_quote(include_dir) + " ";
+  // A section for each function and each table, here and in the runtime library, so that the linker can leave out
+  // those nothing reaches: the program carries what it uses.
+  const std::string flags = " -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -I" + shell_quote(include_dir) + " ";
   std::string links;  // after the runtime, as a linker reads libraries
   for (const std::string& link : args.links) links += " " + shell_quote(link);
   std::string command;
@@ -596,7 +607,7 @@ int cmd_build(const Args& args) {
   } else {
     command = shell_quote(cxx) + flags + shell_quote(cpp_path);
     for (const std::string& file : cpp_files) command += " " + shell_quote(file);
-    command += " " + shell_quote(library) + links + " -pthread -o " + shell_quote(output);
+    command += " " + shell_quote(library) + links + " -pthread " + kDropUnused + (args.keep_cpp ? "" : kDropNames) + " -o " + shell_quote(output);
   }
   const int status = std::system(command.c_str());
   std::error_code ec;
@@ -719,7 +730,7 @@ int cmd_repl(const Args& args) {
     std::vector<Diagnostic> diagnostics;
     (void)engine.run(chunk, diagnostics);
     std::fflush(stdout);
-    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{"<repl>", chunk, {}}}}, false);
+    report(diagnostics, conforma::SourceSet{{conforma::SourceFile{"<repl>", chunk}}}, false);
     report_failures(engine);
     chunk.clear();
   }

@@ -13,17 +13,17 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the content</a>
-<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.6.0</a>
+<header class="top"><div class="bar"><a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.2"/><ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><ellipse cx="16" cy="16" rx="5" ry="13" fill="none" stroke="#5b6cf0" stroke-width="1.8"/><circle cx="22.5" cy="10" r="2.6" fill="#e0782f"/></svg><span>Conforma</span></a><a class="ver" href="releases.html" title="The release this site describes">3.7.0</a>
 <nav class="toc" aria-label="Pages"><a href="index.html" title="Overview">Overview</a><a href="start.html" title="Getting started">Start</a><a href="basics.html" title="Values and statements">Values</a><a href="types.html" aria-current="page" title="Structs, enums and match">Types</a><a href="functions.html" title="Functions">Functions</a><a href="programs.html" title="Modules, effects and I/O">Programs</a><a href="concurrency.html" title="Concurrency">Concurrency</a><a href="math.html" title="Math and geometric algebra">Math</a><a href="spaces.html" title="Spaces and EC-HNSW">Spaces</a><a href="quantum.html" title="Quantum">Quantum</a><a href="library.html" title="Standard library">Library</a><a href="reference.html" title="Every function">Every function</a><a href="interop.html" title="C, C++ and JavaScript">Interop</a><a href="binary.html" title="Binary data and files">Binary data</a><a href="performance.html" title="Performance">Performance</a><a href="limits.html" title="Limits">Limits</a><a href="releases.html" title="Releases">Releases</a></nav></div></header>
 <main id="main">
 <section class="band"><div class="in">
 <h1>Structs, enums and match</h1>
-<p class="lede">Records with named fields, values that are one of several variants, and a <code>match</code> that must have a case for every value. Nothing is thrown and nothing is null.</p>
+<p class="lede">Records, values that are one of several variants, and a <code>match</code> that must cover every value. Nothing is thrown and nothing is null.</p>
 <nav class="onpage" aria-label="On this page"><span class="onpage-title">On this page</span><a href="#structs-and-enums">Structs and enums</a><a href="#errors">Missing values and errors</a><a href="#match">match</a><a href="#match-values">Values, ranges and match as an expression</a><a href="#match-guards">Conditions</a><a href="#match-nested">Patterns inside variants</a><a href="#match-ways">Several patterns at one place</a></nav>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="structs-and-enums">Structs and enums</h2>
-<p>A <code>struct</code> is a record with named fields: built by position or by name, read and changed field by field, compared with <code>==</code>, copied when it is assigned. An <code>enum</code> is a value that is one of its variants, and a variant may hold values. <code>match</code> takes a value apart and must have a case for every variant (or <code>_</code> for the rest): a variant added later is an error at every <code>match</code> that forgot it (E0311), not a surprise at run time.</p>
+<p>A <code>struct</code> has named fields, is built by position or by name, compared with <code>==</code> and copied when assigned. An <code>enum</code> is one of its variants, which may hold values. A variant added later is an error at every <code>match</code> that forgot it (E0311).</p>
 <figure class="code">
 <figcaption><a href="examples/structs_enums.conforma">structs_enums.conforma</a><span>conforma run structs_enums.conforma</span></figcaption>
 <pre data-example="structs_enums"><code>struct Fact {
@@ -63,11 +63,11 @@ print(area(Rect(3, 4.5)), round(area(Circle(1)), 3), Empty);
 13.5 3.142 Empty
 </code></pre>
 </figure>
-<p>A field is of any type that holds data - numbers, strings, lists, maps, other structs and enums, <code>Option</code> - but not a qubit, a file or a future (E0314). A struct may hold its own type where the chain can end (in a <code>List</code>, a <code>Map</code> or an <code>Option</code>); an enum may hold itself directly. Structs and enums travel in messages, live in actor state, are map keys when they hold no Float (<code>Map&lt;Cell, Int&gt;</code>), and are packed as bytes by <a href="binary.html"><code>pack</code></a>. Structs and enums can also take type parameters (<code>struct Pair&lt;A, B&gt;</code>, <code>enum Tree&lt;T&gt;</code>): see <a href="functions.html#generic-types">functions</a>. A field marked <code>private</code> is kept to its own file: see <a href="programs.html#private">modules</a>.</p>
+<p>A field holds any data, but not a qubit, a file or a future (E0314). A struct may hold its own type in a <code>List</code>, a <code>Map</code> or an <code>Option</code>, an enum directly. Both travel in messages, live in actor state, are map keys without a Float, and are <a href="binary.html">packed</a>. They take <a href="functions.html#generic-types">type parameters</a>, and a field may be <a href="programs.html#private"><code>private</code></a>.</p>
 </div></section>
 <section class="band"><div class="in">
 <h2 id="errors">Missing values and errors</h2>
-<p>A value that may be missing is an <code>Option&lt;T&gt;</code>: <code>Some(v)</code> or <code>None</code>. Something that may fail gives a <code>Result&lt;T, E&gt;</code>: <code>Ok(v)</code> or <code>Err(e)</code>. The caller sees both in the signature and has to look. <code>try</code> in front of an <code>Option</code> or a <code>Result</code> gives the value inside, or leaves the function at once with the <code>None</code> or the <code>Err</code>; the function must itself return an <code>Option</code>, or a <code>Result</code> with the same type of error (E0313).</p>
+<p>A value that may be missing is an <code>Option&lt;T&gt;</code>, <code>Some(v)</code> or <code>None</code>; what may fail gives a <code>Result&lt;T, E&gt;</code>, <code>Ok(v)</code> or <code>Err(e)</code>. <code>try</code> gives the value inside, or leaves the function at once with the <code>None</code> or the <code>Err</code>, which the function must be able to return (E0313).</p>
 <figure class="code">
 <figcaption><a href="examples/options_results.conforma">options_results.conforma</a><span>conforma run options_results.conforma</span></figcaption>
 <pre data-example="options_results"><code>def digit(c: String) -&gt; Result&lt;Int, String&gt; {
@@ -115,12 +115,12 @@ Some(8) -1
 twice: 24
 </code></pre>
 </figure>
-<p>A <code>Result</code> cannot be dropped without a look (E0316): a call whose result is a <code>Result</code> is not a statement by itself. <code>try f();</code> passes a failure on, <code>let _ = f();</code> says the outcome does not matter. <code>is_some is_none is_ok is_err</code> ask which case a value is, <code>unwrap_or(value, otherwise)</code> gives the inside or the second argument, and <code>unwrap</code> stops the program when the value is the other case. <code>Ok()</code> is the success of a <code>Result&lt;Unit, E&gt;</code>.</p>
-<p>What still stops a program while it runs is a fault of the program, not of its input: an index outside a list, a key that a map does not have, a division by zero, <code>unwrap</code> of the wrong case, <code>assert</code> and <code>fail</code>. It is reported as E0900 with the line, and the exit status is 1 (see <a href="programs.html#diagnostics">diagnostics</a>).</p>
+<p>A <code>Result</code> cannot be dropped without a look (E0316): <code>try f();</code> passes a failure on, <code>let _ = f();</code> says it does not matter. <code>unwrap_or(value, otherwise)</code> gives the inside or the second argument; <code>unwrap</code> stops the program on the other case. <code>Ok()</code> is the success of a <code>Result&lt;Unit, E&gt;</code>.</p>
+<p>What stops a running program is a fault of its own: an index outside a list, a missing key, a division by zero, <code>unwrap</code>, <code>assert</code>, <code>fail</code>. It is E0900 with the line, and the exit status is 1.</p>
 </div></section>
 <section class="band b2"><div class="in">
 <h2 id="match">match</h2>
-<p><code>match</code> takes enums, <code>Option</code>, <code>Result</code>, whole numbers, strings and Bools, as a statement or as an expression. The cases are tried in order and the first that takes the value runs.</p>
+<p><code>match</code> takes enums, <code>Option</code>, <code>Result</code>, whole numbers, strings and Bools, as a statement or an expression. The first case that takes the value runs.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Pattern</th><th>Takes</th></tr></thead>
 <tbody>
@@ -135,7 +135,7 @@ twice: 24
 </tbody></table></div>
 
 <h3 id="match-values">Values, ranges and match as an expression</h3>
-<p>Where a value is used, <code>match</code> gives one: each case is then an expression with a <code>,</code> after it instead of a block, and all cases give one type. A <code>match</code> on a number or a string ends with <code>_</code>; on a Bool, <code>true</code> and <code>false</code> are enough.</p>
+<p>As an expression, each case is a value with a <code>,</code> after it, all of one type. On a number or a string, <code>match</code> ends with <code>_</code>.</p>
 <figure class="code">
 <figcaption><a href="examples/match_values.conforma">match_values.conforma</a><span>conforma run match_values.conforma</span></figcaption>
 <pre data-example="match_values"><code>enum Token {
@@ -195,7 +195,7 @@ print(str(n) + " is " + parity);
 </figure>
 
 <h3 id="match-guards">Conditions</h3>
-<p>A case may have a condition after <code>if</code>. It is read once the names of the case are bound, and when it does not hold the next case is tried. A case with a condition does not count when the checker looks for a case of every value, so it stands before the case of the same variant that has none (after it, it would never be reached: E0311).</p>
+<p>A case may have a condition after <code>if</code>; when it does not hold, the next case is tried. It does not count as covering its variant, so it stands before the case without one (E0311).</p>
 <figure class="code">
 <figcaption><a href="examples/match_guards.conforma">match_guards.conforma</a><span>conforma run match_guards.conforma</span></figcaption>
 <pre data-example="match_guards"><code>enum Reading {
@@ -231,7 +231,7 @@ none less than none a few many
 </figure>
 
 <h3 id="match-nested">Patterns inside variants</h3>
-<p>Inside the parentheses each place has a pattern of its own: a name, <code>_</code>, a value or a range, or a variant with what it holds, at any depth. The checker reads the cases of a variant together: a <code>match</code> whose cases leave a value out is E0311, and the message names a value no case takes (<code>no case for: Some(Dot)</code>); a case whose values the cases before it take already is never reached (E0311).</p>
+<p>Each place in the parentheses has a pattern of its own, at any depth: a name, <code>_</code>, a value, a range, or a variant. A value left out is E0311, and the message names it (<code>no case for: Some(Dot)</code>); so is a case never reached.</p>
 <figure class="code">
 <figcaption><a href="examples/match_nested.conforma">match_nested.conforma</a><span>conforma run match_nested.conforma</span></figcaption>
 <pre data-example="match_nested"><code>enum Expr {
@@ -276,7 +276,7 @@ none a few many no file
 </figure>
 
 <h3 id="match-ways">Several patterns at one place</h3>
-<p>A place may take one of several patterns, with <code>|</code> between them, at any depth: <code>Some(1 | 2)</code> is <code>Some(1) | Some(2)</code>. A case with <code>|</code> may name values when each of its ways names the same ones, each of one type: <code>Circle(r) | Ring(_, r) =&gt; r</code>. A case takes a value in at most 256 ways.</p>
+<p><code>|</code> puts several patterns at one place, at any depth: <code>Some(1 | 2)</code>. Its ways must name the same values, each of one type: <code>Circle(r) | Ring(_, r) =&gt; r</code>. A case takes a value in at most 256 ways.</p>
 <figure class="code">
 <figcaption><a href="examples/match_ways.conforma">match_ways.conforma</a><span>conforma run match_ways.conforma</span></figcaption>
 <pre data-example="match_ways"><code>enum Shape {
@@ -329,16 +329,7 @@ few some many no message no file
 </div></section>
 </main>
 <footer class="band foot"><div class="in">
-<div class="sitemap">
-<div><p class="sitemap-group">Start</p><ul><li><a href="index.html">Overview</a></li><li><a href="start.html">Getting started</a></li></ul></div>
-<div><p class="sitemap-group">Language</p><ul><li><a href="basics.html">Values and statements</a></li><li><a href="types.html" aria-current="page">Structs, enums and match</a></li><li><a href="functions.html">Functions</a></li><li><a href="programs.html">Modules, effects and I/O</a></li></ul></div>
-<div><p class="sitemap-group">Built in</p><ul><li><a href="concurrency.html">Concurrency</a></li><li><a href="math.html">Math and geometric algebra</a></li><li><a href="spaces.html">Spaces and EC-HNSW</a></li><li><a href="quantum.html">Quantum</a></li></ul></div>
-<div><p class="sitemap-group">Library and interop</p><ul><li><a href="library.html">Standard library</a></li><li><a href="reference.html">Every function</a></li><li><a href="interop.html">C, C++ and JavaScript</a></li><li><a href="binary.html">Binary data and files</a></li></ul></div>
-<div><p class="sitemap-group">Project</p><ul><li><a href="performance.html">Performance</a></li><li><a href="limits.html">Limits</a></li><li><a href="releases.html">Releases</a></li></ul></div>
-<div><p class="sitemap-group">Source</p><ul><li><a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Reference</a></li><li><a href="https://github.com/svr-net/conforma/releases">Releases</a></li><li><a href="https://github.com/svr-net/conforma">GitHub</a></li></ul></div>
-</div>
-<p>Conforma 3.6.0 &middot; MIT License &middot; This site describes release 3.6.0 and the <code>main</code> branch it was made from.</p>
-<p><a href="https://github.com/svr-net/conforma">Repository</a> &middot; <a href="https://github.com/svr-net/conforma/releases">Releases</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference (docs/language.md)</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changelog</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/LICENSE">License</a></p>
+<p>Conforma 3.7.0 &middot; MIT License &middot; This site describes release 3.7.0. <a href="https://github.com/svr-net/conforma">Source</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/docs/language.md">Language reference</a> &middot; <a href="https://github.com/svr-net/conforma/blob/main/CHANGELOG.md">Changes</a></p>
 </div></footer>
 </body>
 </html>

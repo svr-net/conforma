@@ -38,6 +38,9 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -111,6 +114,62 @@ struct RoutePayload final : MessagePayload {
 /// The hits of many queries at once (nearest_all), in the order of the queries.
 struct BatchPayload final : MessagePayload {
   std::vector<std::vector<Hit>> hits;
+};
+/// Many names in one text, one after another: what a batch sends to the space's actors and gets from them.
+struct Names final : MessagePayload {
+  std::string text;
+  std::vector<std::size_t> ends;  ///< where each name ends in `text`
+  Names() = default;
+  explicit Names(const ValueList& names) {
+    ends.reserve(names.size());
+    for (const RuntimeValue& name : names) add(name.as<std::string>());
+  }
+  void add(std::string_view name) {
+    text += name;
+    ends.push_back(text.size());
+  }
+  std::size_t size() const noexcept { return ends.size(); }
+  std::string_view operator[](std::size_t i) const {
+    const std::size_t begin = i == 0 ? 0 : ends[i - 1];
+    return std::string_view(text).substr(begin, ends[i] - begin);
+  }
+};
+/// Many labels, one for each name asked about; a name the space does not hold has kNoLabel.
+struct Labels final : MessagePayload {
+  std::vector<Label> all;
+};
+constexpr Label kNoLabel = ~Label{0};
+/// Lists of labels, one after another, and where each list ends.
+struct LabelLists final : MessagePayload {
+  std::vector<Label> all;
+  std::vector<std::size_t> ends;
+  void end() { ends.push_back(all.size()); }
+  std::vector<Label> operator[](std::size_t i) const {
+    const auto at = [this](std::size_t k) { return all.begin() + static_cast<std::ptrdiff_t>(k == 0 ? 0 : ends[k - 1]); };
+    return std::vector<Label>(at(i), at(i + 1));
+  }
+};
+/// The entries a batch puts in: what each is called and labelled, and, as its kind needs them, its centre and radius,
+/// the spheres it is to lie in or the points it goes through, and its tags (none at all, or a list for each).
+struct EntryBatch final : MessagePayload {
+  std::shared_ptr<const Names> names;
+  std::vector<Label> labels;
+  std::vector<Vec> centres;
+  std::vector<double> radii;
+  LabelLists of;
+  std::vector<std::vector<std::string>> tags;
+  /// What an entry's level comes from in a space with channels, so that the same names make the same graph.
+  std::vector<std::uint64_t> keys() const {
+    std::vector<std::uint64_t> out(names->size());
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = Rng::hash((*names)[i]);
+    return out;
+  }
+};
+/// Edges between entries, in their order.
+struct EdgeBatch final : MessagePayload {
+  std::vector<Label> froms;
+  std::vector<Label> tos;
+  std::vector<std::string> tags;
 };
 struct QueryRequest final : MessagePayload {
   ir::RoutePlan plan;
@@ -194,6 +253,21 @@ RuntimeValue request(ActorSystem& sys, const ActorId& to, std::string type, std:
     throw std::runtime_error(error->message);
   }
   return reply;
+}
+
+/// request for a batch: the payload is shared with the actor, and what it answers is of the kind `T`.
+template <class T>
+std::shared_ptr<const T> batch_of(ActorSystem& sys, const ActorId& to, std::string type, std::shared_ptr<const MessagePayload> payload) {
+  const RuntimeValue reply = request(sys, to, std::move(type), {}, std::move(payload));
+  return std::static_pointer_cast<const T>(std::get<OpaqueV>(reply.v).payload);
+}
+
+/// The names of the entries hit, in their order.
+std::shared_ptr<const Names> names_for(ActorSystem& sys, const std::string& space, const std::vector<Hit>& hits) {
+  auto labels = std::make_shared<Labels>();
+  labels->all.reserve(hits.size());
+  for (const Hit& h : hits) labels->all.push_back(h.label);
+  return batch_of<Names>(sys, coordinator_of(space), "Names", std::move(labels));
 }
 
 void trace_event(ActorSystem& sys, const std::string& kind, const std::string& actor, std::string text) {
@@ -643,6 +717,12 @@ ConformalField decode_field(spacefile::In& in, std::size_t dim) {
 
 /// SpaceCoordinator/<space>: the conformal field, the entity directory and
 /// the embedding of one space. Never waits.
+/// The hash of a name, the same for a string and for a piece of a longer text.
+struct NameHash {
+  using is_transparent = void;
+  std::size_t operator()(std::string_view name) const noexcept { return std::hash<std::string_view>{}(name); }
+};
+
 class SpaceCoordinatorActor final : public Actor {
  public:
   explicit SpaceCoordinatorActor(std::string name) : name_(std::move(name)), router_(router_of(name_)) {}
@@ -652,6 +732,8 @@ class SpaceCoordinatorActor final : public Actor {
   }
 
  private:
+  using ByName = std::unordered_map<std::string, Label, NameHash, std::equal_to<>>;
+
   Vec checked(const RuntimeValue& value) const {
     Vec v = to_vec(value);
     if (v.size() != space_.manifold.dim) throw std::runtime_error("the vector has " + std::to_string(v.size()) + " coordinates, but the space `" + name_ + "` has dim " + std::to_string(space_.manifold.dim));
@@ -665,6 +747,12 @@ class SpaceCoordinatorActor final : public Actor {
   }
 
   ActorId entity_of(const std::string& entity) const { return ActorId{kEntity, name_ + "/" + entity}; }
+
+  void hold(std::string_view entity, Label label) { by_label_[label] = &by_name_.emplace(entity, label).first->first; }
+  void let_go(ByName::iterator it) {
+    by_label_.erase(it->second);
+    by_name_.erase(it);
+  }
 
   RuntimeValue handle(ActorContext& ctx, const ActorMessage& m) {
     const std::string& t = m.type;
@@ -690,60 +778,59 @@ class SpaceCoordinatorActor final : public Actor {
         throw std::runtime_error("the space `" + name_ + "` already holds an entity named \"" + entity + "\"");
       }
       const Label label = next_++;
-      by_name_[entity] = label;
-      by_label_[label] = entity;
+      hold(entity, label);
       note(true, label, entity);
       return static_cast<std::int64_t>(label);
     }
     if (t == "ReserveAll") {  // every name or none
-      const ValueList& names = std::get<ValueList>(m.args.at(0).v);
-      std::set<std::string> seen;
-      for (const RuntimeValue& name : names) {
-        const std::string& entity = to_text(name);
-        if (by_name_.count(entity) != 0 || !seen.insert(entity).second) {
-          throw std::runtime_error("the space `" + name_ + "` already holds an entity named \"" + entity + "\"");
+      const Names& names = payload_of<Names>(m);
+      std::unordered_set<std::string_view> seen;
+      seen.reserve(names.size());
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        if (by_name_.find(names[i]) != by_name_.end() || !seen.insert(names[i]).second) {
+          throw std::runtime_error("the space `" + name_ + "` already holds an entity named \"" + std::string(names[i]) + "\"");
         }
       }
-      ValueList labels;
-      labels.reserve(names.size());
-      for (const RuntimeValue& name : names) {
+      auto labels = std::make_shared<Labels>();
+      labels->all.reserve(names.size());
+      for (std::size_t i = 0; i < names.size(); ++i) {
         const Label label = next_++;
-        by_name_[to_text(name)] = label;
-        by_label_[label] = to_text(name);
-        note(true, label, to_text(name));
-        labels.emplace_back(static_cast<std::int64_t>(label));
+        hold(names[i], label);
+        if (journaling_) note(true, label, std::string(names[i]));
+        labels->all.push_back(label);
       }
-      return labels;
+      return OpaqueV{std::move(labels)};
     }
     if (t == "RemoveAll") {  // the labels of the names it held, each name let go; a name it does not hold is left out
-      ValueList labels;
-      for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
-        const std::string& entity = to_text(name);
-        const auto it = by_name_.find(entity);
+      const Names& names = payload_of<Names>(m);
+      auto labels = std::make_shared<Labels>();
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto it = by_name_.find(names[i]);
         if (it == by_name_.end()) continue;
-        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
-        labels.emplace_back(static_cast<std::int64_t>(it->second));
+        if (ctx.system().is_active(entity_of(it->first))) (void)ctx.tell(entity_of(it->first), msg("Forget"));
+        labels->all.push_back(it->second);
         note(false, it->second, {});
-        by_label_.erase(it->second);
-        by_name_.erase(it);
+        let_go(it);
       }
-      return labels;
+      return OpaqueV{std::move(labels)};
     }
     if (t == "UnreserveAll") {  // the names fit_caps found no place for, or a batch the router failed
-      for (const RuntimeValue& name : std::get<ValueList>(m.args.at(0).v)) {
-        const auto it = by_name_.find(to_text(name));
+      const Names& names = payload_of<Names>(m);
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto it = by_name_.find(names[i]);
         if (it == by_name_.end()) continue;  // GCOVR_EXCL_LINE: every name sent was reserved
         note(false, it->second, {});
-        by_label_.erase(it->second);
-        by_name_.erase(it);
+        let_go(it);
       }
       return UnitV{};
     }
     if (t == "Renew") {  // the space as declared, empty: no names, labels from 1, the declared field, nothing journaled
+      std::vector<std::pair<Label, const std::string*>> active;
       for (const auto& [entity, label] : by_name_) {
-        (void)label;
-        if (ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
+        if (ctx.system().is_active(entity_of(entity))) active.emplace_back(label, &entity);
       }
+      std::sort(active.begin(), active.end());
+      for (const auto& [label, entity] : active) (void)ctx.tell(entity_of(*entity), msg("Forget"));
       by_name_.clear();
       by_label_.clear();
       next_ = 1;
@@ -778,13 +865,13 @@ class SpaceCoordinatorActor final : public Actor {
       return load_names(ctx, in, "the data", limit, entries, digest);
     }
     if (t == "Bytes") {
-      // Two map nodes for each name (a red-black node: colour and three pointers, then the
-      // pair), and the name's own allocation when it does not fit in the string.
+      // Two map nodes for each name (its hash, name and label; its label and where the name is), each with the one
+      // after it and a place in its table, and the name's own allocation when it does not fit in the string.
       std::uint64_t bytes = 0;
       for (const auto& [entity, label] : by_name_) {
         (void)label;
         const std::uint64_t heap = entity.capacity() > 15 ? entity.capacity() + 1 : 0;
-        bytes += 2 * (32 + sizeof(std::string) + sizeof(Label)) + 2 * heap;
+        bytes += (4 * sizeof(void*) + sizeof(std::string) + sizeof(Label)) + (3 * sizeof(void*) + sizeof(Label)) + heap;
       }
       for (const NameOp& op : journal_) bytes += sizeof(NameOp) + (op.name.capacity() > 15 ? op.name.capacity() + 1 : 0);
       return static_cast<std::int64_t>(bytes);
@@ -802,35 +889,31 @@ class SpaceCoordinatorActor final : public Actor {
       } else if (t == "Remove" || t == "Unreserve") {
         if (t == "Remove" && ctx.system().is_active(entity_of(entity))) (void)ctx.tell(entity_of(entity), msg("Forget"));
         note(false, label, {});
-        by_label_.erase(label);
-        by_name_.erase(it);
+        let_go(it);
       }
       return static_cast<std::int64_t>(label);
     }
     if (t == "LabelsOf" || t == "FindAll") {
-      // The labels of the names in each list, by list; a name it does not hold is an error
-      // (LabelsOf) or -1 (FindAll).
-      ValueList out;
-      for (const RuntimeValue& list : std::get<ValueList>(m.args.at(0).v)) {
-        ValueList labels;
-        for (const RuntimeValue& name : std::get<ValueList>(list.v)) {
-          const auto it = by_name_.find(to_text(name));
-          if (it == by_name_.end() && t == "LabelsOf") {
-            throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + to_text(name) + "\"");
-          }
-          labels.emplace_back(it == by_name_.end() ? std::int64_t{-1} : static_cast<std::int64_t>(it->second));
+      // The label of each name; a name it does not hold is an error (LabelsOf) or has kNoLabel (FindAll).
+      const Names& names = payload_of<Names>(m);
+      auto labels = std::make_shared<Labels>();
+      labels->all.reserve(names.size());
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto it = by_name_.find(names[i]);
+        if (it == by_name_.end() && t == "LabelsOf") {
+          throw std::runtime_error("the space `" + name_ + "` holds no entity named \"" + std::string(names[i]) + "\"");
         }
-        out.emplace_back(std::move(labels));
+        labels->all.push_back(it == by_name_.end() ? kNoLabel : it->second);
       }
-      return out;
+      return OpaqueV{std::move(labels)};
     }
     if (t == "Names") {
-      ValueList names;
-      for (const RuntimeValue& label : std::get<ValueList>(m.args.at(0).v)) {
-        const auto it = by_label_.find(static_cast<Label>(to_int(label)));
-        names.emplace_back(it != by_label_.end() ? it->second : std::string("?"));
+      auto names = std::make_shared<Names>();
+      for (const Label label : payload_of<Labels>(m).all) {
+        const auto it = by_label_.find(label);
+        names->add(it != by_label_.end() ? std::string_view(*it->second) : std::string_view("?"));
       }
-      return names;
+      return OpaqueV{std::move(names)};
     }
     if (t == "Size") return static_cast<std::int64_t>(by_name_.size());
     if (t == "Anchor") {
@@ -932,7 +1015,10 @@ class SpaceCoordinatorActor final : public Actor {
     };
     start();
     if (full) {
-      for (const auto& [label, entity] : by_label_) add(true, label, entity);
+      // In the order of the labels, so that the same names make the same file.
+      std::vector<std::pair<Label, const std::string*>> all(by_label_.begin(), by_label_.end());
+      std::sort(all.begin(), all.end());
+      for (const auto& [label, entity] : all) add(true, label, *entity);
     } else {
       for (const NameOp& op : journal_) add(op.add, op.label, op.name);
     }
@@ -957,8 +1043,8 @@ class SpaceCoordinatorActor final : public Actor {
     std::vector<std::uint8_t> payload;
     bool have_field = false;
     ConformalField field;
-    std::map<std::string, Label> by_name;
-    std::map<Label, std::string> by_label;
+    ByName by_name;
+    std::unordered_map<Label, const std::string*> by_label;
     Label next = next_;
     while (in.offset() < limit) {
       if (in.next(type, payload) != spacefile::Reader::Next::Record) throw std::runtime_error(path + " changed while it was loaded");
@@ -975,15 +1061,16 @@ class SpaceCoordinatorActor final : public Actor {
           const Label label = r.u64();
           if (op == 1) {
             std::string entity = r.str();
-            if (by_label.count(label) != 0 || !by_name.emplace(entity, label).second) {
+            const auto [at, fresh] = by_name.emplace(std::move(entity), label);
+            if (!fresh || !by_label.emplace(label, &at->first).second) {
               throw std::runtime_error(path + " does not fit: a name or a label used twice");
             }
-            by_label.emplace(label, std::move(entity));
           } else {
             const auto it = by_label.find(label);
             if (op != 0 || it == by_label.end()) throw std::runtime_error(path + " does not fit: a removed name that was not there");
-            by_name.erase(it->second);
+            const auto name = by_name.find(*it->second);
             by_label.erase(it);
+            by_name.erase(name);
           }
         }
         if (!r.done()) throw std::runtime_error(path + " does not fit: a record longer than its contents");
@@ -1017,8 +1104,9 @@ class SpaceCoordinatorActor final : public Actor {
   bool created_ = false;
   Space space_;
   std::optional<interop::EmbeddingFn> embedding_;
-  std::map<std::string, Label> by_name_;
-  std::map<Label, std::string> by_label_;
+  // The names, each once: by_label_ points at the name by_name_ holds, which stays where it is until it is erased.
+  ByName by_name_;
+  std::unordered_map<Label, const std::string*> by_label_;
   Label next_ = 1;
   double omega0_ = 1.0;  // the declared field's, which renew puts back
   std::vector<NameOp> journal_;
@@ -1026,14 +1114,16 @@ class SpaceCoordinatorActor final : public Actor {
   std::uint64_t field_saved_ = ~std::uint64_t{0};
 };
 
-/// LayerRouter/<space>: owns the EC-HNSW index. Never waits. Its batches (insert_all,
-/// nearest_all) share their work out among the program's threads (`system { threads: N }`).
+/// LayerRouter/<space>: owns the EC-HNSW index. Never waits. Its batches (insert_all, fit_caps,
+/// nearest_all) share their work out among the program's own threads (`system { threads: N }`):
+/// those that have no message to handle meanwhile.
 class LayerRouterActor final : public Actor {
  public:
   LayerRouterActor(std::string name, unsigned threads) : name_(std::move(name)), threads_(threads == 0 ? 1 : threads) {}
 
-  RuntimeValue receive(ActorContext&, const ActorMessage& m) override {
+  RuntimeValue receive(ActorContext& ctx, const ActorMessage& m) override {
     return guarded([&] {
+      if (threads_ > 1) loops_ = ctx.system().loops();
       RuntimeValue out = handle(m);
       // Between messages nothing holds the index's storage: with a memory limit, the spans
       // used least lately go out here.
@@ -1098,73 +1188,60 @@ class LayerRouterActor final : public Actor {
       return static_cast<std::int64_t>(index.insert(label, v, radius, tags));
     }
     if (t == "InsertAll") {
-      std::vector<Label> labels;
-      std::vector<Vec> vs;
-      for (const RuntimeValue& label : std::get<ValueList>(m.args.at(0).v)) labels.push_back(label_of(label));
-      for (const RuntimeValue& v : std::get<ValueList>(m.args.at(1).v)) vs.push_back(to_vec(v));
-      if (index.params().channels) {
-        std::vector<std::uint64_t> keys;
-        for (const RuntimeValue& name : std::get<ValueList>(m.args.at(2).v)) keys.push_back(Rng::hash(to_text(name)));
-        return static_cast<std::int64_t>(index.insert_batch(labels, vs, keys, threads_));
-      }
-      return static_cast<std::int64_t>(index.insert_batch(labels, vs, threads_));
+      const EntryBatch& batch = payload_of<EntryBatch>(m);
+      if (index.params().channels) return static_cast<std::int64_t>(index.insert_batch(batch.labels, batch.centres, batch.keys(), threads_));
+      return static_cast<std::int64_t>(index.insert_batch(batch.labels, batch.centres, threads_));
     }
     if (t == "InsertCaps") {
       // One message for many caps, inserted one after another in the order given, as `insert_cap` inserts each: with
       // channels each meets those before it as it comes in.
-      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
-      const ValueList& vs = std::get<ValueList>(m.args.at(1).v);
-      const ValueList& radii = std::get<ValueList>(m.args.at(2).v);
-      const ValueList& names = std::get<ValueList>(m.args.at(3).v);
+      const EntryBatch& batch = payload_of<EntryBatch>(m);
+      const std::vector<std::uint64_t> keys = batch.keys();
       const std::vector<std::string> tags;
-      for (std::size_t i = 0; i < labels.size(); ++i) {
-        const Label label = label_of(labels[i]);
-        const Vec v = to_vec(vs[i]);
-        const double radius = to_double(radii[i]);
+      for (std::size_t i = 0; i < batch.labels.size(); ++i) {
+        const Label label = batch.labels[i];
+        const Vec& v = batch.centres[i];
+        const double radius = batch.radii[i];
         if (index.params().channels) {
-          const std::uint64_t key = Rng::hash(to_text(names[i]));
-          (void)(radius > 0.0 ? index.insert_sphere(label, v, radius, key, tags) : index.insert_point(label, v, key, tags));
+          (void)(radius > 0.0 ? index.insert_sphere(label, v, radius, keys[i], tags) : index.insert_point(label, v, keys[i], tags));
         } else {
           (void)index.insert(label, v, radius, tags);
         }
       }
-      return static_cast<std::int64_t>(labels.size());
+      return static_cast<std::int64_t>(batch.labels.size());
     }
     if (t == "FitCaps") {
       // One message for many spheres, each fitted (fit_sphere) in the order given, after those before it. A sphere it lies
       // in may be one of the batch: one fitted before it, or none when that one found no place (it is then left out of
       // the list, and with nothing left the sphere finds no place either). Checked before any is put in.
       if (!index.params().channels) throw std::runtime_error("`fit_caps` needs a space with channels (channels: grade)");
-      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
-      const ValueList& vs = std::get<ValueList>(m.args.at(1).v);
-      const ValueList& radii = std::get<ValueList>(m.args.at(2).v);
-      const ValueList& withins = std::get<ValueList>(m.args.at(3).v);
-      const ValueList& names = std::get<ValueList>(m.args.at(4).v);
-      const ValueList& tags = std::get<ValueList>(m.args.at(5).v);  // none, or one list for each
-      std::set<Label> batch;
-      for (std::size_t i = 0; i < labels.size(); ++i) {
-        for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
-          const Label label = label_of(w);
-          if (batch.count(label) != 0) continue;
-          if (index.grade_of(label) != Grade::Sphere) throw std::runtime_error("`fit_caps` fits a sphere within spheres, of the space or of the batch before it");
+      const EntryBatch& batch = payload_of<EntryBatch>(m);
+      const std::size_t n = batch.labels.size();
+      const std::vector<std::uint64_t> all_keys = batch.keys();
+      {
+        std::unordered_set<Label> before;
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+          for (; k < batch.of.ends[i]; ++k) {
+            if (before.count(batch.of.all[k]) == 0 && index.grade_of(batch.of.all[k]) != Grade::Sphere) {
+              throw std::runtime_error("`fit_caps` fits a sphere within spheres, of the space or of the batch before it");
+            }
+          }
+          before.insert(batch.labels[i]);
         }
-        batch.insert(label_of(labels[i]));
       }
-      std::vector<std::vector<Label>> lies(labels.size());
+      std::vector<std::vector<Label>> lies(n);
       const auto within_of = [&](std::size_t i) {
-        std::vector<Label> within;
-        for (const RuntimeValue& w : std::get<ValueList>(withins[i].v)) {
-          const Label label = label_of(w);
-          if (index.grade_of(label) == Grade::Sphere) within.push_back(label);
-        }
+        std::vector<Label> within = batch.of[i];
+        std::erase_if(within, [&](Label label) { return index.grade_of(label) != Grade::Sphere; });
         return within;
       };
-      for (std::size_t i = 0; i < labels.size();) {
-        if (to_double(radii[i]) > 0.0) {
+      for (std::size_t i = 0; i < n;) {
+        if (batch.radii[i] > 0.0) {
           const std::vector<Label> within = within_of(i);
           if (!within.empty()) {
-            lies[i] = index.fit_sphere(label_of(labels[i]), to_vec(vs[i]), to_double(radii[i]), within, Rng::hash(to_text(names[i])),
-                                       tags.empty() ? std::vector<std::string>{} : texts_of(tags[i]));
+            lies[i] = index.fit_sphere(batch.labels[i], batch.centres[i], batch.radii[i], within, all_keys[i],
+                                       batch.tags.empty() ? std::vector<std::string>{} : batch.tags[i]);
           }
           ++i;
           continue;
@@ -1176,31 +1253,29 @@ class LayerRouterActor final : public Actor {
         std::vector<std::vector<Label>> in;
         std::vector<std::uint64_t> keys;
         std::vector<std::vector<std::string>> its;
-        for (; i < labels.size() && to_double(radii[i]) <= 0.0; ++i) {
+        for (; i < n && batch.radii[i] <= 0.0; ++i) {
           std::vector<Label> within = within_of(i);
           if (within.empty()) continue;
           which.push_back(i);
-          ids.push_back(label_of(labels[i]));
-          centres.push_back(to_vec(vs[i]));
+          ids.push_back(batch.labels[i]);
+          centres.push_back(batch.centres[i]);
           in.push_back(std::move(within));
-          keys.push_back(Rng::hash(to_text(names[i])));
-          if (!tags.empty()) its.push_back(texts_of(tags[i]));
+          keys.push_back(all_keys[i]);
+          if (!batch.tags.empty()) its.push_back(batch.tags[i]);
         }
         std::vector<std::vector<Label>> got = index.fit_points(ids, centres, in, keys, its, threads_);
         for (std::size_t k = 0; k < which.size(); ++k) lies[which[k]] = std::move(got[k]);
       }
-      ValueList out;
-      out.reserve(labels.size());
+      auto out = std::make_shared<LabelLists>();
       for (const std::vector<Label>& one : lies) {
-        ValueList held;
-        for (const Label label : one) held.emplace_back(static_cast<std::int64_t>(label));
-        out.emplace_back(std::move(held));
+        out->all.insert(out->all.end(), one.begin(), one.end());
+        out->end();
       }
-      return out;
+      return OpaqueV{std::move(out)};
     }
     if (t == "RemoveAll") {
       std::int64_t removed = 0;
-      for (const RuntimeValue& label : std::get<ValueList>(m.args.at(0).v)) removed += index.remove(label_of(label)) ? 1 : 0;
+      for (const Label label : payload_of<Labels>(m).all) removed += index.remove(label) ? 1 : 0;
       return removed;
     }
     // --- router channels by grade ---
@@ -1213,51 +1288,32 @@ class LayerRouterActor final : public Actor {
                                                            label_of(m.args.at(4)), Rng::hash(to_text(m.args.at(1))), texts_of(m.args.at(5))));
     }
     if (t == "InsertShapes") {
-      // Pairs (two lists of points) or circles (three), checked before any is put in.
-      const ValueList& labels = std::get<ValueList>(m.args.at(0).v);
-      const ValueList& lists = std::get<ValueList>(m.args.at(1).v);
-      const ValueList& tags = std::get<ValueList>(m.args.at(2).v);
-      const ValueList& names = std::get<ValueList>(m.args.at(3).v);
-      std::vector<std::vector<Label>> points(labels.size());
-      for (std::size_t i = 0; i < labels.size(); ++i) {
-        for (const RuntimeValue& list : lists) points[i].push_back(label_of(std::get<ValueList>(list.v).at(i)));
-        const std::string why = index.shape_error(points[i]);
-        if (!why.empty()) throw std::runtime_error("`" + to_text(names[i]) + "`: " + why);
+      // Pairs (two points each) or circles (three), checked before any is put in.
+      const EntryBatch& batch = payload_of<EntryBatch>(m);
+      const std::size_t n = batch.labels.size();
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::string why = index.shape_error(batch.of[i]);
+        if (!why.empty()) throw std::runtime_error("`" + std::string((*batch.names)[i]) + "`: " + why);
       }
-      for (std::size_t i = 0; i < labels.size(); ++i) {
-        const Label label = label_of(labels[i]);
-        const std::uint64_t key = Rng::hash(to_text(names[i]));
-        const std::vector<std::string> its = tags.empty() ? std::vector<std::string>{} : texts_of(tags[i]);
-        if (points[i].size() == 2) {
-          (void)index.insert_pair(label, points[i][0], points[i][1], key, its);
+      const std::vector<std::uint64_t> keys = batch.keys();
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::vector<Label> points = batch.of[i];
+        const std::vector<std::string> its = batch.tags.empty() ? std::vector<std::string>{} : batch.tags[i];
+        if (points.size() == 2) {
+          (void)index.insert_pair(batch.labels[i], points[0], points[1], keys[i], its);
         } else {
-          (void)index.insert_circle(label, points[i][0], points[i][1], points[i][2], key, its);
+          (void)index.insert_circle(batch.labels[i], points[0], points[1], points[2], keys[i], its);
         }
       }
-      return static_cast<std::int64_t>(labels.size());
+      return static_cast<std::int64_t>(n);
     }
     if (t == "InsertEdges" || t == "RemoveEdges") {
       // Edges between entries, in the order given; removing: every edge of each (from, to, tag).
-      const ValueList& froms = std::get<ValueList>(m.args.at(0).v);
-      const ValueList& tos = std::get<ValueList>(m.args.at(1).v);
-      const ValueList& tags = std::get<ValueList>(m.args.at(2).v);
+      const EdgeBatch& edges = payload_of<EdgeBatch>(m);
+      if (t == "InsertEdges") return static_cast<std::int64_t>(index.insert_edges(edges.froms, edges.tos, edges.tags, threads_));
       std::int64_t n = 0;
-      if (t == "InsertEdges") {
-        for (std::size_t i = 0; i < froms.size(); ++i) {
-          if (label_of(froms[i]) == label_of(tos[i])) throw std::runtime_error("an edge joins two entries, not an entry to itself");
-        }
-        std::vector<Label> a(froms.size());
-        std::vector<Label> b(froms.size());
-        std::vector<std::string> names(froms.size());
-        for (std::size_t i = 0; i < froms.size(); ++i) {
-          a[i] = label_of(froms[i]);
-          b[i] = label_of(tos[i]);
-          names[i] = to_text(tags[i]);
-        }
-        return static_cast<std::int64_t>(index.insert_edges(a, b, names, threads_));
-      }
-      for (std::size_t i = 0; i < froms.size(); ++i) {
-        n += static_cast<std::int64_t>(index.remove_edge(label_of(froms[i]), label_of(tos[i]), to_text(tags[i])));
+      for (std::size_t i = 0; i < edges.froms.size(); ++i) {
+        n += static_cast<std::int64_t>(index.remove_edge(edges.froms[i], edges.tos[i], edges.tags[i]));
       }
       return n;
     }
@@ -1439,6 +1495,7 @@ class LayerRouterActor final : public Actor {
     space.manifold = spec_.manifold;
     space.field = field;
     auto index = std::make_unique<EcHnsw>(space, params);
+    index->set_loops(loops_);
     if (spec_.metric == "path") {
       index->set_route_metric(std::make_shared<PathIntegralConformalMetric>(&index->space(), spec_.path_steps));
     } else if (spec_.metric != "midpoint") {
@@ -1635,6 +1692,7 @@ class LayerRouterActor final : public Actor {
   std::uint64_t saved_token_ = 0;
   std::uint64_t saves_ = 0;
   unsigned threads_ = 1;
+  KernelPool* loops_ = nullptr;  // the program's threads, for the index's batches (one thread: none)
 };
 
 /// Query/<client>: runs one RoutePlan against the router of its space, step by
@@ -1742,15 +1800,12 @@ class QueryActor final : public Actor {
 
     // Names come from the coordinator's directory.
     const std::vector<Hit>& found = have_hits ? hits : state.candidates;
-    ValueList labels;
-    for (const Hit& h : found) labels.emplace_back(static_cast<std::int64_t>(h.label));
-    const RuntimeValue names_reply = request(sys, coordinator_of(space), "Names", {RuntimeValue(std::move(labels))});
-    const ValueList& names = std::get<ValueList>(names_reply.v);
+    const std::shared_ptr<const Names> names = names_for(sys, space, found);
     std::vector<HitV> named;
     for (std::size_t i = 0; i < found.size(); ++i) {
       HitV h;
       h.space = space;
-      h.entity = ActorId{kEntity, space + "/" + to_text(names.at(i))};
+      h.entity = ActorId{kEntity, space + "/" + std::string((*names)[i])};
       h.label = found[i].label;
       h.dist = found[i].dist;
       named.push_back(std::move(h));
@@ -3021,17 +3076,13 @@ class Vm {
 
   /// Hits of the index as the language's hits: their names from the coordinator.
   ValueList named_hits(const std::string& space, const std::vector<Hit>& hits) {
-    ValueList labels;
-    labels.reserve(hits.size());
-    for (const Hit& h : hits) labels.emplace_back(static_cast<std::int64_t>(h.label));
-    const RuntimeValue names = request(sys_, coordinator_of(space), "Names", {RuntimeValue(std::move(labels))});
-    const ValueList& n = std::get<ValueList>(names.v);
+    const std::shared_ptr<const Names> names = names_for(sys_, space, hits);
     ValueList out;
     out.reserve(hits.size());
     for (std::size_t i = 0; i < hits.size(); ++i) {
       HitV h;
       h.space = space;
-      h.entity = ActorId{kEntity, space + "/" + to_text(n.at(i))};
+      h.entity = ActorId{kEntity, space + "/" + std::string((*names)[i])};
       h.label = hits[i].label;
       h.dist = hits[i].dist;
       out.emplace_back(std::move(h));
@@ -3050,7 +3101,27 @@ class Vm {
       return RuntimeValue(n);
     };
     const auto hits_of = [&](const RuntimeValue& reply) { return named_hits(space, opaque_as<RoutePayload>(reply).hits); };
-    const auto names_of = [&](const RuntimeValue& labels) { return request(sys_, coordinator, "Names", {labels}); };
+    const auto names_of = [&](const RuntimeValue& labels) {
+      auto asked = std::make_shared<Labels>();
+      for (const RuntimeValue& label : std::get<ValueList>(labels.v)) asked->all.push_back(static_cast<Label>(to_int(label)));
+      const std::shared_ptr<const Names> names = batch_of<Names>(sys_, coordinator, "Names", std::move(asked));
+      ValueList out;
+      out.reserve(names->size());
+      for (std::size_t i = 0; i < names->size(); ++i) out.emplace_back(std::string((*names)[i]));
+      return RuntimeValue(std::move(out));
+    };
+    // The names of a batch, and the labels the coordinator gives them (every one or none) or has for them.
+    const auto names_in = [&](std::size_t i) { return std::make_shared<const Names>(std::get<ValueList>(a.at(i).v)); };
+    const auto reserve = [&](const std::shared_ptr<const Names>& names) { return batch_of<Labels>(sys_, coordinator, "ReserveAll", names)->all; };
+    const auto tags_in = [&](std::size_t i) {
+      std::vector<std::vector<std::string>> out;
+      if (a.size() <= i) return out;
+      for (const RuntimeValue& list : std::get<ValueList>(a.at(i).v)) {
+        std::vector<std::string>& one = out.emplace_back();
+        for (const RuntimeValue& tag : std::get<ValueList>(list.v)) one.push_back(to_text(tag));
+      }
+      return out;
+    };
     if (fn == "insert" || fn == "insert_cap") {
       const Vec v = position(space, a.at(2));
       double radius = 0.0;
@@ -3085,20 +3156,19 @@ class Vm {
                                std::to_string(centres.size()) + " centres, " + std::to_string(radii.size()) + " radii",
                            span);
       }
-      ValueList vs;
-      ValueList rs;
-      vs.reserve(centres.size());
-      rs.reserve(radii.size());
-      for (const RuntimeValue& c : centres) vs.emplace_back(position(space, c));
+      auto batch = std::make_shared<EntryBatch>();
+      batch->centres.reserve(centres.size());
+      for (const RuntimeValue& c : centres) batch->centres.push_back(position(space, c));
       for (const double radius : radii) {
         if (!(radius >= 0.0) || !std::isfinite(radius)) throw RuntimeError("a radius must be a finite number of 0 or more", span);
-        rs.emplace_back(radius);
       }
-      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      batch->radii = std::move(radii);
+      batch->names = names_in(1);
+      batch->labels = reserve(batch->names);
       try {
-        return request(sys_, router, "InsertCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), a.at(1)});
+        return request(sys_, router, "InsertCaps", {}, batch);
       } catch (...) {  // GCOVR_EXCL_START: after the reservation the router fails only when its reply misses the ask timeout or memory runs out
-        (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
+        (void)sys_.tell(coordinator, msg("UnreserveAll", {}, batch->names));
         throw;
       }  // GCOVR_EXCL_STOP
     }
@@ -3118,59 +3188,61 @@ class Vm {
                                std::to_string(radii.size()) + " radii, " + std::to_string(withins.size()) + " lists",
                            span);
       }
-      ValueList vs;
-      ValueList rs;
-      vs.reserve(centres.size());
-      rs.reserve(radii.size());
-      for (const RuntimeValue& c : centres) vs.emplace_back(position(space, c));
+      auto batch = std::make_shared<EntryBatch>();
+      batch->centres.reserve(centres.size());
+      for (const RuntimeValue& c : centres) batch->centres.push_back(position(space, c));
       for (const double radius : radii) {
         if (!(radius >= 0.0) || !std::isfinite(radius)) throw RuntimeError("a radius must be a finite number of 0 or more (0: a point)", span);
-        rs.emplace_back(radius);
       }
+      batch->radii = std::move(radii);
+      auto spheres = std::make_shared<Names>();
       for (const RuntimeValue& within : withins) {
-        if (std::get<ValueList>(within.v).empty()) throw RuntimeError("`fit_caps` fits each sphere within one sphere at least", span);
+        const ValueList& one = std::get<ValueList>(within.v);
+        if (one.empty()) throw RuntimeError("`fit_caps` fits each sphere within one sphere at least", span);
+        for (const RuntimeValue& sphere : one) spheres->add(to_text(sphere));
+        batch->of.ends.push_back(spheres->size());
       }
-      const RuntimeValue tags = a.size() > 5 ? a.at(5) : RuntimeValue(ValueList{});
-      if (a.size() > 5 && std::get<ValueList>(tags.v).size() != names.size()) {
+      batch->tags = tags_in(5);
+      if (a.size() > 5 && batch->tags.size() != names.size()) {
         throw RuntimeError("`fit_caps` needs one list of tags for each name: " + std::to_string(names.size()) + " names, " +
-                               std::to_string(std::get<ValueList>(tags.v).size()) + " lists of tags",
+                               std::to_string(batch->tags.size()) + " lists of tags",
                            span);
       }
-      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
-      RuntimeValue held;
+      batch->names = names_in(1);
+      batch->labels = reserve(batch->names);
+      std::shared_ptr<const LabelLists> held;
       try {
         // Each sphere to lie in by its label: a name of the batch is reserved already.
-        const RuntimeValue within_labels = request(sys_, coordinator, "LabelsOf", {a.at(4)});
-        held = request(sys_, router, "FitCaps", {ids, RuntimeValue(std::move(vs)), RuntimeValue(std::move(rs)), within_labels, a.at(1), tags});
+        batch->of.all = batch_of<Labels>(sys_, coordinator, "LabelsOf", std::move(spheres))->all;
+        held = batch_of<LabelLists>(sys_, router, "FitCaps", batch);
       } catch (...) {
-        (void)request(sys_, coordinator, "UnreserveAll", {a.at(1)});
+        (void)request(sys_, coordinator, "UnreserveAll", {}, batch->names);
         throw;
       }
       // The names it found no place for let go; for the rest, the spheres each lies in by name.
-      const ValueList& lists = std::get<ValueList>(held.v);
-      ValueList unplaced;
-      ValueList flat;
-      for (std::size_t i = 0; i < lists.size(); ++i) {
-        const ValueList& one = std::get<ValueList>(lists[i].v);
-        if (one.empty()) unplaced.push_back(names[i]);
-        flat.insert(flat.end(), one.begin(), one.end());
-      }
-      if (!unplaced.empty()) (void)request(sys_, coordinator, "UnreserveAll", {RuntimeValue(std::move(unplaced))});
-      const RuntimeValue flat_names = names_of(RuntimeValue(std::move(flat)));
-      const ValueList& all = std::get<ValueList>(flat_names.v);
-      ValueList out;
-      out.reserve(lists.size());
+      auto unplaced = std::make_shared<Names>();
       std::size_t at = 0;
-      for (const RuntimeValue& list : lists) {
-        const std::size_t n = std::get<ValueList>(list.v).size();
-        out.emplace_back(ValueList(all.begin() + static_cast<std::ptrdiff_t>(at), all.begin() + static_cast<std::ptrdiff_t>(at + n)));
-        at += n;
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        if (held->ends[i] == at) unplaced->add((*batch->names)[i]);
+        at = held->ends[i];
+      }
+      if (unplaced->size() != 0) (void)request(sys_, coordinator, "UnreserveAll", {}, std::move(unplaced));
+      auto asked = std::make_shared<Labels>();
+      asked->all = held->all;
+      const std::shared_ptr<const Names> all = batch_of<Names>(sys_, coordinator, "Names", std::move(asked));
+      ValueList out;
+      out.reserve(names.size());
+      at = 0;
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        ValueList one;
+        one.reserve(held->ends[i] - at);
+        for (; at < held->ends[i]; ++at) one.emplace_back(std::string((*all)[at]));
+        out.emplace_back(std::move(one));
       }
       return out;
     }
     if (fn == "remove_all") {
-      const RuntimeValue labels = request(sys_, coordinator, "RemoveAll", {a.at(1)});
-      return request(sys_, router, "RemoveAll", {labels});
+      return request(sys_, router, "RemoveAll", {}, batch_of<Labels>(sys_, coordinator, "RemoveAll", names_in(1)));
     }
     if (fn == "insert_all") {
       const ValueList& names = std::get<ValueList>(a.at(1).v);
@@ -3180,14 +3252,15 @@ class Vm {
                                std::to_string(positions.size()) + " positions",
                            span);
       }
-      ValueList vs;
-      vs.reserve(positions.size());
-      for (const RuntimeValue& p : positions) vs.emplace_back(position(space, p));
-      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      auto batch = std::make_shared<EntryBatch>();
+      batch->centres.reserve(positions.size());
+      for (const RuntimeValue& p : positions) batch->centres.push_back(position(space, p));
+      batch->names = names_in(1);
+      batch->labels = reserve(batch->names);
       try {
-        return request(sys_, router, "InsertAll", {ids, RuntimeValue(std::move(vs)), a.at(1)});
+        return request(sys_, router, "InsertAll", {}, batch);
       } catch (...) {  // GCOVR_EXCL_START: after the reservation the router fails only when its reply misses the ask timeout or memory runs out
-        (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
+        (void)sys_.tell(coordinator, msg("UnreserveAll", {}, batch->names));
         throw;
       }  // GCOVR_EXCL_STOP
     }
@@ -3263,29 +3336,33 @@ class Vm {
       // Many pairs or circles in one message, in the order given; every one or none.
       const std::size_t n = fn == "insert_pairs" ? 4 : 5;
       const ValueList& names = std::get<ValueList>(a.at(1).v);
-      ValueList lists;
       for (std::size_t i = 2; i < n; ++i) {
         if (std::get<ValueList>(a.at(i).v).size() != names.size()) {
           throw RuntimeError("`" + fn + "` needs one point of each list for each name: " + std::to_string(names.size()) + " names, " +
                                  std::to_string(std::get<ValueList>(a.at(i).v).size()) + " points in a list",
                              span);
         }
-        lists.push_back(a.at(i));
       }
-      const ValueList empty;
-      const ValueList& tags = a.size() > n ? std::get<ValueList>(a.at(n).v) : empty;
-      if (a.size() > n && tags.size() != names.size()) {
+      auto batch = std::make_shared<EntryBatch>();
+      batch->tags = tags_in(n);
+      if (a.size() > n && batch->tags.size() != names.size()) {
         throw RuntimeError("`" + fn + "` needs a list of tags for each name: " + std::to_string(names.size()) + " names, " +
-                               std::to_string(tags.size()) + " lists of tags",
+                               std::to_string(batch->tags.size()) + " lists of tags",
                            span);
       }
       // The points first (an unknown name is an error before anything is reserved), then the names.
-      const RuntimeValue points = request(sys_, coordinator, "LabelsOf", {RuntimeValue(std::move(lists))});
-      const RuntimeValue ids = request(sys_, coordinator, "ReserveAll", {a.at(1)});
+      auto points = std::make_shared<Names>();
+      for (std::size_t k = 0; k < names.size(); ++k) {
+        for (std::size_t i = 2; i < n; ++i) points->add(to_text(std::get<ValueList>(a.at(i).v)[k]));
+        batch->of.ends.push_back(points->size());
+      }
+      batch->of.all = batch_of<Labels>(sys_, coordinator, "LabelsOf", std::move(points))->all;
+      batch->names = names_in(1);
+      batch->labels = reserve(batch->names);
       try {
-        return request(sys_, router, "InsertShapes", {ids, points, a.size() > n ? a.at(n) : RuntimeValue(ValueList{}), a.at(1)});
+        return request(sys_, router, "InsertShapes", {}, batch);
       } catch (...) {
-        (void)sys_.tell(coordinator, msg("UnreserveAll", {a.at(1)}));
+        (void)sys_.tell(coordinator, msg("UnreserveAll", {}, batch->names));
         throw;
       }
     }
@@ -3301,22 +3378,24 @@ class Vm {
       }
       // Every name is the space's (an error before anything changes); removing, a name it does
       // not hold has no edges.
-      if (fn == "remove_edges") {
-        const RuntimeValue found = request(sys_, coordinator, "FindAll", {RuntimeValue(ValueList{a.at(1), a.at(2)})});
-        const ValueList& f = std::get<ValueList>(std::get<ValueList>(found.v).at(0).v);
-        const ValueList& t = std::get<ValueList>(std::get<ValueList>(found.v).at(1).v);
-        ValueList fs, ts, gs;
-        for (std::size_t i = 0; i < froms.size(); ++i) {
-          if (to_int(f[i]) < 0 || to_int(t[i]) < 0) continue;
-          fs.push_back(f[i]);
-          ts.push_back(t[i]);
-          gs.push_back(tags[i]);
-        }
-        return request(sys_, router, "RemoveEdges", {RuntimeValue(std::move(fs)), RuntimeValue(std::move(ts)), RuntimeValue(std::move(gs))});
+      const bool insert = fn == "insert_edges";
+      const std::size_t n = froms.size();
+      auto ends = std::make_shared<Names>();
+      ends->ends.reserve(2 * n);
+      for (const RuntimeValue& from : froms) ends->add(to_text(from));
+      for (const RuntimeValue& to : tos) ends->add(to_text(to));
+      const std::shared_ptr<const Labels> labels = batch_of<Labels>(sys_, coordinator, insert ? "LabelsOf" : "FindAll", std::move(ends));
+      auto edges = std::make_shared<EdgeBatch>();
+      edges->froms.reserve(n);
+      edges->tos.reserve(n);
+      edges->tags.reserve(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        if (labels->all[i] == kNoLabel || labels->all[n + i] == kNoLabel) continue;
+        edges->froms.push_back(labels->all[i]);
+        edges->tos.push_back(labels->all[n + i]);
+        edges->tags.push_back(to_text(tags[i]));
       }
-      const RuntimeValue ends = request(sys_, coordinator, "LabelsOf", {RuntimeValue(ValueList{a.at(1), a.at(2)})});
-      const ValueList& lists = std::get<ValueList>(ends.v);
-      return request(sys_, router, "InsertEdges", {lists.at(0), lists.at(1), a.at(3)});
+      return request(sys_, router, insert ? "InsertEdges" : "RemoveEdges", {}, std::move(edges));
     }
     if (fn == "edges_of" || fn == "edges_within") {
       RuntimeValue edges;
@@ -3530,27 +3609,29 @@ class Vm {
     return result_ok(RuntimeValue(std::move(names)));
   }
 
-  RuntimeValue builtin(const std::string& fn, const Args& a, Span span) {
+  RuntimeValue builtin(const std::string& called, const Args& a, Span span) {
+    // As a view, a comparison with a name of another length is one of two numbers, with no call.
+    const std::string_view fn(called);
     const auto num = [&a](std::size_t i) { return to_double(a.at(i)); };
     // Atomic<Int> and Atomic<U64>: each operation one atomic instruction on the cell every copy
     // shares, as the compiled program does it (cf::Atomic).
     // ParMap, ParSet and ParIndex: the operations are methods, settled by the checker as
     // `ParMap.put` and the like.
     if (fn == "par_map" || fn == "par_set") return make_par(fn == "par_map");
-    if (fn.size() > 4 && fn.compare(0, 3, "Par") == 0 && fn.find('.') != std::string::npos) return par_op(fn, a);
+    if (fn.size() > 4 && fn.compare(0, 3, "Par") == 0 && fn.find('.') != std::string::npos) return par_op(called, a);
     if (fn == "atomic") {
       const bool is_unsigned = a.at(0).is<std::uint64_t>();
       return OpaqueV{std::make_shared<const AtomicCell>(static_cast<std::uint64_t>(to_int(a.at(0))), is_unsigned)};
     }
     if (a.size() != 0 && (fn == "load" || fn == "store" || fn == "exchange" || fn == "fetch_add" || fn == "fetch_sub" ||
                           fn == "compare_exchange")) {
-      if (const AtomicCell* cell = atomic_cell(a[0])) return atomic_op(*cell, fn, a);
+      if (const AtomicCell* cell = atomic_cell(a[0])) return atomic_op(*cell, called, a);
     }
     // abs, sqrt, exp, acos or asin of a Vec handed over as a value: each item, one kernel.
     if (a.size() == 1 && std::holds_alternative<std::vector<double>>(a[0].v)) {
-      if (const std::uint8_t op = fuse::elementwise(fn); op != 0) {
+      if (const std::uint8_t op = fuse::elementwise(called); op != 0) {
         fuse::Kernel k;
-        k.name = fn;
+        k.name = called;
         k.span = span;
         k.shape = CONFORMA_MATH_MAP;
         k.gives = fuse::Gives::Vec;
@@ -3559,7 +3640,7 @@ class Vm {
         return run_kernel(k, {&a[0]}, shared_.math);
       }
     }
-    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) return geometric_algebra(fn, a, span);
+    if (fn.size() > 3 && fn.compare(0, 3, "ga_") == 0) return geometric_algebra(called, a, span);
     // math
     if (fn == "sqrt") return std::sqrt(num(0));
     if (fn == "sin") return std::sin(num(0));
@@ -3670,7 +3751,7 @@ class Vm {
         fn == "distances") {
       // The fused kernel of the call, on the values it is handed.
       fuse::Kernel k;
-      if (!fuse::leaf_call(fn, a.size(), span, k)) throw std::runtime_error("`" + fn + "` was called with the wrong number of arguments");
+      if (!fuse::leaf_call(called, a.size(), span, k)) throw std::runtime_error("`" + called + "` was called with the wrong number of arguments");
       std::vector<const RuntimeValue*> leaves;
       for (std::size_t i = 0; i < a.size(); ++i) leaves.push_back(&a[i]);
       return run_kernel(k, leaves, shared_.math);
@@ -3723,11 +3804,11 @@ class Vm {
     // bytes, text, slices
     if (fn == "grammar_learn" || fn == "grammar_load" || fn == "grammar_read" || fn == "grammar_scores" || fn == "grammar_relations" ||
         fn == "grammar_tags") {
-      return grammar_builtin(fn, a, shared_.math);
+      return grammar_builtin(called, a, shared_.math);
     }
     if (fn == "links_compile" || fn == "links_load" || fn == "links_names" || fn == "links_entries" || fn == "links_sentences" ||
         fn == "links_acceptable" || fn == "links_dictionary" || fn == "links_class") {
-      return links_builtin(fn, a);
+      return links_builtin(called, a);
     }
     if (fn == "bytes") {
       const std::string& text = to_text(a.at(0));
@@ -3802,7 +3883,7 @@ class Vm {
     }
     if (fn == "stdin" || fn == "stdout" || fn == "stderr") {
       auto handle = std::make_shared<FileHandle>();
-      handle->path = fn;
+      handle->path = called;
       handle->kind = fn == "stdin" ? FileHandle::Kind::Stdin : fn == "stdout" ? FileHandle::Kind::Stdout : FileHandle::Kind::Stderr;
       handle->file = fn == "stdin" ? stdin : fn == "stdout" ? stdout : stderr;
       handle->reads = fn == "stdin";
@@ -4092,7 +4173,7 @@ class Vm {
     }
 
     // spaces: the first argument is the space's name
-    if (space_basis(fn, a.size())) return space_basis_call(fn, a, span);
+    if (space_basis(called, a.size())) return space_basis_call(called, a, span);
     if (fn == "insert" || fn == "update" || fn == "remove" || fn == "lookup" || fn == "layer" || fn == "anchor" ||
         fn == "set_anchor" || fn == "zoom" || fn == "adapt" || fn == "repair" || fn == "compact" || fn == "size" ||
         fn == "layers" || fn == "embed") {
@@ -4166,7 +4247,7 @@ class Vm {
       sys_.run_until_idle();
       return UnitV{};
     }
-    if (fn != "checkpoint") throw std::runtime_error("there is no built-in function named `" + fn + "`");
+    if (fn != "checkpoint") throw std::runtime_error("there is no built-in function named `" + called + "`");
     if (ctx_ != nullptr) ctx_->checkpoint();
     return UnitV{};
   }

@@ -285,6 +285,19 @@ RuntimeValue box(const T& value) {
 inline RuntimeValue box(std::vector<std::uint8_t>&& bytes) { return BytesV{std::move(bytes)}; }
 inline RuntimeValue box(std::string&& text) { return RuntimeValue(std::move(text)); }
 inline RuntimeValue box(std::vector<double>&& numbers) { return RuntimeValue(std::move(numbers)); }
+template <class T>
+RuntimeValue box(std::vector<T>&& items) {
+  ValueList out;
+  out.reserve(items.size());
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if constexpr (std::is_same_v<T, bool>) {
+      out.emplace_back(static_cast<bool>(items[i]));
+    } else {
+      out.push_back(box(std::move(items[i])));
+    }
+  }
+  return out;
+}
 
 template <class T>
 T unbox(const RuntimeValue& value) {

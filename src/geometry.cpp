@@ -18,6 +18,7 @@
 #include <malloc.h>
 #endif
 
+#include "conforma/kernel.hpp"
 #include "conforma/math.hpp"
 #include "conforma/space_file.hpp"
 
@@ -3162,13 +3163,24 @@ std::vector<Label> EcHnsw::graph_path(Label from_label, Label to_label, std::siz
 }
 
 // --- batches on threads -----------------------------------------------------------------
-void EcHnsw::parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body) {
+void EcHnsw::parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body) const {
   if (n == 0) return;
   if (threads == 0) {
     const unsigned cores = std::thread::hardware_concurrency();
     threads = cores == 0 ? 1u : std::min(cores, 16u);
   }
   constexpr std::size_t kRun = 4;  // items a thread claims at a time
+  if (loops_ != nullptr) {
+    // The program's own threads, which spin for work anyway: a batch starts none that would share the processors with
+    // them, and each thread keeps the marks of its searches (Scratch, WalkMarks) from one batch to the next.
+    const bool shared_out = threads > 1 && n > kRun && loops_->run(n, kRun, [&](unsigned, std::size_t begin, std::size_t end) {
+      for (std::size_t i = begin; i < end; ++i) body(i);
+    });
+    if (!shared_out) {
+      for (std::size_t i = 0; i < n; ++i) body(i);
+    }
+    return;
+  }
   const std::size_t runs = (n + kRun - 1) / kRun;
   const std::size_t helpers = std::min<std::size_t>(threads - 1, runs > 0 ? runs - 1 : 0);
   std::atomic<std::size_t> next{0};
@@ -3217,6 +3229,19 @@ std::vector<std::vector<Hit>> EcHnsw::search_batch(const std::vector<Vec>& queri
   parallel_for(queries.size(), threads, [&](std::size_t i) { out[i] = search(queries[i], k, ef); });
   return out;
 }
+
+namespace {
+/// The `most` first of the candidates, in order (all of them when there are no more).
+template <typename C>
+void keep_nearest(std::vector<C>& candidates, std::size_t most) {
+  if (candidates.size() > most) {
+    const auto end = candidates.begin() + static_cast<std::ptrdiff_t>(most);
+    std::nth_element(candidates.begin(), end, candidates.end());
+    candidates.resize(most);
+  }
+  std::sort(candidates.begin(), candidates.end());
+}
+}  // namespace
 
 void EcHnsw::find_for(std::uint32_t id, Found& out) const {
   const int level = node(id).level;
@@ -3324,6 +3349,19 @@ std::size_t EcHnsw::insert_batch(const std::vector<Label>& labels, const std::ve
         max_level_ = std::max(max_level_, level);
       }
     }
+    // The entries of the part on each layer, in their order: their nodes, and their places in the part.
+    struct OnLayer {
+      std::vector<std::uint32_t> ids;
+      std::vector<std::size_t> at;
+    };
+    std::vector<OnLayer> on(static_cast<std::size_t>(*std::max_element(tops.begin(), tops.end()) + 1));
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::size_t layers = std::min(on.size(), static_cast<std::size_t>(node(part[i]).level) + 1);
+      for (std::size_t l = 0; l < layers; ++l) {
+        on[l].ids.push_back(part[i]);
+        on[l].at.push_back(i);
+      }
+    }
     chosen.resize(count);
     parallel_for(count - start, threads, [&](std::size_t k) {
       const std::size_t i = start + k;
@@ -3332,28 +3370,37 @@ std::size_t EcHnsw::insert_batch(const std::vector<Label>& labels, const std::ve
       const double omega_q = omega_of(id);
       std::vector<Choice>& mine = chosen[i];
       mine.assign(static_cast<std::size_t>(tops[i] + 1), Choice{});
-      std::vector<std::uint32_t> ids;
       std::vector<double> dists;
       std::vector<Cand> candidates;
+      const std::size_t most = params_.ef_construction;
       for (int l = tops[i]; l >= 0; --l) {
         candidates.clear();
         if (static_cast<std::size_t>(l) < found[i].layers.size()) candidates = found[i].layers[static_cast<std::size_t>(l)];
-        ids.clear();
-        for (std::size_t j = 0; j < i; ++j) {
-          if (node(part[j]).level >= l) ids.push_back(part[j]);
+        const std::size_t searched = candidates.size();
+        const OnLayer& peers = on[static_cast<std::size_t>(l)];
+        const auto before = static_cast<std::size_t>(std::lower_bound(peers.at.begin(), peers.at.end(), i) - peers.at.begin());
+        if (before != 0) {
+          // With as many found as are kept, one further off than the farthest of them is not among the best.
+          // The entry point of a channel that was empty is found and one of the part: then all are compared.
+          const double limit =
+              start == 0 && searched >= most ? candidates.back().dist : std::numeric_limits<double>::infinity();
+          dists.resize(before);
+          Counters unused;
+          dist_batch(q, omega_q, peers.ids.data(), before, dists.data(), unused, limit);
+          for (std::size_t j = 0; j < before; ++j) {
+            if (!(dists[j] <= limit)) continue;
+            if (start != 0 && peers.at[j] == 0) {  // the entry point: once, at its smaller distance
+              const auto known = std::find_if(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(searched),
+                                              [&](const Cand& c) { return c.id == peers.ids[j]; });
+              if (known != candidates.begin() + static_cast<std::ptrdiff_t>(searched)) {
+                known->dist = std::min(known->dist, dists[j]);
+                continue;
+              }
+            }
+            candidates.push_back(Cand{dists[j], peers.ids[j]});
+          }
         }
-        dists.resize(ids.size());
-        Counters unused;
-        if (!ids.empty()) dist_batch(q, omega_q, ids.data(), ids.size(), dists.data(), unused);
-        for (std::size_t j = 0; j < ids.size(); ++j) candidates.push_back(Cand{dists[j], ids[j]});
-        // Each node once (the entry point of an empty index is in both lists), at its smallest distance.
-        std::sort(candidates.begin(), candidates.end(),
-                  [](const Cand& a, const Cand& b) { return a.id < b.id || (a.id == b.id && a.dist < b.dist); });
-        candidates.erase(std::unique(candidates.begin(), candidates.end(),
-                                     [](const Cand& a, const Cand& b) { return a.id == b.id; }),
-                         candidates.end());
-        std::sort(candidates.begin(), candidates.end());
-        if (candidates.size() > params_.ef_construction) candidates.resize(params_.ef_construction);
+        keep_nearest(candidates, most);
         if (candidates.empty()) continue;
         mine[static_cast<std::size_t>(l)] = Choice{true, select(id, q, omega_q, candidates, l)};
       }

@@ -61,6 +61,8 @@
 
 namespace conforma {
 
+class KernelPool;
+
 namespace math {
 struct Backend;
 }
@@ -433,6 +435,9 @@ class EcHnsw {
   /// Overrides the routing metric (default: MidpointConformalMetric over this
   /// index's space). The index was built for dissimilarities, not metrics.
   void set_route_metric(std::shared_ptr<const IDistanceMetric> metric);
+  /// The pool whose threads take the batches' work (kernel.hpp; it lives longer than the index). None: a batch
+  /// starts threads of its own.
+  void set_loops(KernelPool* loops) noexcept { loops_ = loops; }
   const IDistanceMetric& route_metric() const noexcept { return *metric_; }
 
   // --- dynamic maintenance -------------------------------------------------
@@ -862,9 +867,10 @@ class EcHnsw {
   /// d_E from the point `from` to each node of ids, into out (batches of kernels).
   void geodesic_batch(const double* from, const std::vector<std::uint32_t>& ids, std::vector<double>& out) const;
   std::vector<std::uint32_t> live_caps() const;
-  /// Runs body(i) for i in [0, n) on up to `threads` threads (detached helpers that claim
-  /// runs of items by fetch-add; the caller works too and spins until the helpers are out).
-  static void parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body);
+  /// Runs body(i) for i in [0, n) on up to `threads` threads: those of the pool given (set_loops), else
+  /// detached helpers that claim runs of items by fetch-add; the caller works too and spins until
+  /// the helpers are out.
+  void parallel_for(std::size_t n, unsigned threads, const std::function<void(std::size_t)>& body) const;
   /// One new entry of a batch: what the parallel phase found for it on each layer.
   struct Found;
   /// insert_batch, with what holds each new point (the smallest spheres, sorted) when that is known: null, it is searched for.
@@ -879,6 +885,7 @@ class EcHnsw {
   HnswParams params_;
   PruneParams prune_;
   std::shared_ptr<const IDistanceMetric> metric_;
+  KernelPool* loops_ = nullptr;      ///< whose threads the batches run on (set_loops)
   const Manifold* route_ = nullptr;  ///< the manifold of a built-in routing metric, else null
   bool route_conformal_ = false;     ///< route_ is that of d_EC (else d_E)
   std::size_t dim_ = 0;

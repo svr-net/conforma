@@ -208,6 +208,23 @@ TEST(cov_b_native, compiled_code_writes_a_list_of_numbers_as_bytes) {
   CHECK_MSG(engine.run_native(program, diagnostics), errors(diagnostics));
 }
 
+TEST(cov_b_native, a_list_that_is_not_read_again_moves_into_its_box) {
+  std::vector<std::vector<double>> rows{{1.0, 2.0}, {3.0}};
+  const double* first = rows[0].data();
+  const RuntimeValue boxed = native::box(std::move(rows));
+  const ValueList& items = boxed.as<ValueList>();
+  CHECK_EQ(items.size(), std::size_t{2});
+  CHECK(items[0].as<std::vector<double>>().data() == first);  // the numbers themselves, not a copy
+  CHECK(items[1].as<std::vector<double>>() == (std::vector<double>{3.0}));
+  // The same value as from a list that is kept, whatever the items are.
+  const std::vector<std::vector<std::string>> words{{"a", "a word longer than a string holds in itself"}, {}};
+  CHECK(native::box(std::vector<std::vector<std::string>>(words)) == native::box(words));
+  const std::vector<bool> flags{true, false};
+  CHECK(native::box(std::vector<bool>(flags)) == native::box(flags));
+  const std::vector<std::int64_t> numbers{7, -1};
+  CHECK(native::box(std::vector<std::int64_t>(numbers)) == native::box(numbers));
+}
+
 TEST(cov_b_native, compiled_code_hands_vectors_and_lists_to_the_runtime) {
   static std::string seen;
   seen.clear();

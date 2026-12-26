@@ -17,6 +17,7 @@
 #include <thread>
 #include <unordered_set>
 
+#include "conforma/actor.hpp"
 #include "conforma/bench.hpp"
 #include "conforma/engine.hpp"
 #include "conforma/geometry.hpp"
@@ -162,6 +163,32 @@ TEST(space, a_batch_builds_the_same_graph_on_any_number_of_threads) {
   std::printf("    recall@10 of a batch-built graph %.4f, one insert after another %.4f\n", batch, serial);
   CHECK(batch >= 0.97);
   CHECK(batch >= serial - 0.02);
+}
+
+TEST(space, a_batch_on_the_threads_of_a_program_builds_the_same_graph) {
+  // The threads of an actor system take the batch's parts (set_loops). A search keeps fewer than a part has entries, so
+  // that most of those of its part before it are no choice of an entry.
+  SystemConfig config;
+  config.threads = 3;
+  ActorSystem system(config);
+  HnswParams params;
+  params.ef_construction = 24;
+  Built a = build(1500, 12, 23, params, false);
+  Built b = build(1500, 12, 23, params, false);
+  std::vector<Label> labels(a.data.size());
+  for (std::size_t i = 0; i < labels.size(); ++i) labels[i] = static_cast<Label>(i);
+  CHECK_EQ(a.index->insert_batch(labels, a.data, 1), labels.size());
+  b.index->set_loops(system.loops());
+  CHECK_EQ(b.index->insert_batch(labels, b.data, 4), labels.size());
+  std::string why;
+  CHECK_MSG(b.index->check_invariants(&why), why);
+  CHECK(graph_of(*a.index, labels.size()) == graph_of(*b.index, labels.size()));
+  const std::vector<std::vector<Hit>> shared = b.index->search_batch(b.queries, 10, 0, 4);
+  const std::vector<std::vector<Hit>> alone = b.index->search_batch(b.queries, 10, 0, 1);  // one thread: the caller's
+  for (std::size_t i = 0; i < b.queries.size(); ++i) CHECK(same_hits(shared[i], alone[i]));
+  double sum = 0.0;
+  for (const Vec& q : b.queries) sum += recall(b.index->search(q, 10), b.index->brute_force(q, 10));
+  CHECK(sum / static_cast<double>(b.queries.size()) >= 0.95);
 }
 
 TEST(space, a_batch_goes_into_a_graph_that_has_entries) {

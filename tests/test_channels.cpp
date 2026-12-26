@@ -12,6 +12,7 @@
 #include <tuple>
 #include <vector>
 
+#include "conforma/actor.hpp"
 #include "conforma/engine.hpp"
 #include "conforma/geometry.hpp"
 #include "conforma/space_file.hpp"
@@ -713,8 +714,14 @@ TEST(channels, many_fitted_points_lie_where_each_is_fitted_alone_on_any_number_o
   spheres(alone);
   std::vector<Labels> lies_alone;
   for (std::size_t i = 0; i < kPoints; ++i) lies_alone.push_back(alone.fit_sphere(labels[i], centres[i], 0.0, withins[i], keys[i], tags[i]));
-  for (const unsigned threads : {1U, 4U}) {
+  // On one thread, on threads of the batch's own, and on those of a program.
+  SystemConfig config;
+  config.threads = 3;
+  ActorSystem system(config);
+  for (const int run : {0, 1, 2}) {
+    const unsigned threads = run == 0 ? 1U : 4U;
     EcHnsw index(space_of(Model::Spherical), channel_params());
+    if (run == 2) index.set_loops(system.loops());
     spheres(index);
     const std::vector<Labels> lies = index.fit_points(labels, centres, withins, keys, tags, threads);
     CHECK_EQ(lies.size(), kPoints);

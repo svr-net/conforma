@@ -5,6 +5,19 @@ notes of a release are its section here (see `.github/release.sh`).
 
 ## Unreleased
 
+## 3.6.0
+
+- Batches into a space (`insert_all`, `insert_caps`, `fit_caps`, `insert_edges`, `nearest_all`) take less time and build
+  the same space, byte for byte. Their work runs on the program's own threads, those that have no message to handle, where
+  each batch started threads of its own that shared the processors with them and began with empty search marks. Each new
+  entry's choice among those of its part keeps the best as it goes, where it sorted them all. Names and labels go to the
+  space's actors and back in one piece, where each was a value of 128 bytes, copied two or three times on the way. The
+  directory of names is a hash table. 100,000 points, each fitted into one of 400 spheres (dimension 16), go in in 1.0 s,
+  where 3.5.0 takes 1.9 s; 20,000 points with `M: 16` in 2.4 s, where it takes 3.8 s; 300,000 edges between them in 0.34 s,
+  where it takes 1.16 s (4 threads, the middle of three runs of each in turn).
+- A call of a built-in function finds it sooner: comparing its name with those of the built-ins calls nothing. A compiled
+  program moves a list it does not read again into the call, where each of its items was copied.
+
 ## 3.5.0
 
 - `edges_within(S, from, tag, to)`: the edges of a space found by what their ends lie in and by their tag. Each end is

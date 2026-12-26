@@ -4478,7 +4478,8 @@ index, and the router answers them one after another.
 
 `insert_all(S, names, positions)` inserts many entries in one message, and
 `nearest_all(S, queries, k)` answers many queries. Both share their work out among the
-program's threads (`system { threads: 4 }`; one without it). Each thread searches with
+program's threads (`system { threads: 4 }`; one without it), those that have no message to
+handle meanwhile: a batch starts no threads of its own. Each thread searches with
 state of its own, each list of links is changed by one thread at a time, and no thread
 waits on a lock: the others spin until the last one is done. What they give does not
 depend on the number of threads: `nearest_all` gives what `nearest` gives for each query,
